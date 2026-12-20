@@ -303,7 +303,7 @@ ifeq ($(platform),linux-aarch64)
     LDFLAGS += $(SHARED)
     CFLAGS  += -fPIC
     CXXFLAGS += -fPIC
-    LIBS    += -ldl -lm -lz
+    LIBS    += -ldl -lm -lz -lGLESv2
 
     PLATFORM_DEFINES += -DARM -D__aarch64__ -DLSB_FIRST -DGL_GLEXT_PROTOTYPES -DHAVE_PPC_JIT
     PLATFORM_DEFINES += -DGLES -Dgles -DHAVE_OPENGLES=1 -DHAVE_OPENGLES3=1 -DCORE_GLES -D__glext_h_ -D__GLEXT_H_
