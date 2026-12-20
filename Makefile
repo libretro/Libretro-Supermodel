@@ -280,7 +280,7 @@ PLATFORM_DEFINES :=
 # ============ UNIX/LINUX (Default) ============
 ifeq ($(platform),unix)
     TARGET := $(TARGET_NAME)_libretro.so
-    LDFLAGS += -shared -fPIC
+    LDFLAGS += -shared -fPIC -Wl,--version-script=$(CORE_DIR)/link.T
     CFLAGS += -fPIC
     CXXFLAGS += -fPIC
     # Legacy3D uses GLU's perspective helper. Unlike desktop OpenGL entry
