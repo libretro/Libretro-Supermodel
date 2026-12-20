@@ -250,6 +250,16 @@ ifdef DROP_LEGACY3D
     SOURCES_CXX := $(filter-out $(LEGACY3D_SOURCES),$(SOURCES_CXX))
 endif
 endif
+# GLES=1: desktop Linux with a GLES 3.0 context, for frontends that offer no desktop GL
+ifeq ($(platform),unix)
+ifeq ($(GLES),1)
+    SOURCES_C := $(filter-out %/glsym/glsym_gl.c,$(SOURCES_C))
+    SOURCES_C += $(LIBRETRO_COMM_DIR)/glsym/glsym_es3.c
+ifdef DROP_LEGACY3D
+    SOURCES_CXX := $(filter-out $(LEGACY3D_SOURCES),$(SOURCES_CXX))
+endif
+endif
+endif
 # iOS and tvOS are GLES too, and there is no desktop GL on either to fall back
 # on, so Legacy3D goes whatever RENDERER says, as it does for osx and android.
 ifneq ($(filter $(platform),ios-arm64 tvos-arm64),)
@@ -286,7 +296,13 @@ ifeq ($(platform),unix)
     # Legacy3D uses GLU's perspective helper. Unlike desktop OpenGL entry
     # points supplied by the Libretro frontend, GLU is not guaranteed to be
     # exported by the frontend process and must be an explicit dependency.
-    LIBS += -ldl -lm -lz -lGLU
+    ifeq ($(GLES),1)
+        PLATFORM_DEFINES += -DGL_GLEXT_PROTOTYPES
+        PLATFORM_DEFINES += -DGLES -Dgles -DHAVE_OPENGLES=1 -DHAVE_OPENGLES3=1 -DCORE_GLES -D__glext_h_ -D__GLEXT_H_
+        LIBS += -ldl -lm -lz -lGLESv2
+    else
+        LIBS += -ldl -lm -lz -lGLU
+    endif
     ifeq ($(strip $(CROSS_COMPILE)),)
         INCFLAGS += -I/usr/include
     endif
