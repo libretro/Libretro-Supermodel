@@ -301,7 +301,7 @@ ifeq ($(platform),unix)
         PLATFORM_DEFINES += -DGLES -Dgles -DHAVE_OPENGLES=1 -DHAVE_OPENGLES3=1 -DCORE_GLES -D__glext_h_ -D__GLEXT_H_
         LIBS += -ldl -lm -lz -lGLESv2
     else
-        LIBS += -ldl -lm -lz -lGLU
+        LIBS += -ldl -lm -lz -lGLU -lGL
     endif
     ifeq ($(strip $(CROSS_COMPILE)),)
         INCFLAGS += -I/usr/include
