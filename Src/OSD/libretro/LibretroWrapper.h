@@ -4,7 +4,7 @@
 #include <libretro.h>
 #include "ROMSet.h"
 #include <Inputs/Input.h>
-#include <GL/glew.h>
+#include "OSD/libretro/gl_api.h"
 #include "LibretroTiming.h"
 
 #ifndef LIBRETRO_WRAPPER_H
@@ -26,6 +26,8 @@ public:
     static std::string s_configFilePath;
     static std::string s_gameXMLFilePath;
     static std::string s_musicXMLFilePath;
+    static std::string s_savePath;    // with the separator at the end, as the next
+    static std::string s_assetsPath;
     
     LibretroWrapper();
     virtual ~LibretroWrapper();
@@ -70,7 +72,8 @@ public:
     void setSuperAA(SuperAA* val) { superAA = val; }
     void setCRTColors(CRTcolor val) { CRTcolors = val; }
     void setHwRender(retro_hw_render_callback val) { hw_render = val; }
-    void InitializePaths(const std::string& systemPath);
+    static const std::string& GetAssetsPath() { return s_assetsPath; }
+    void InitializePaths(const std::string& systemPath, const std::string& savePath);
     // viewWidth/Height: the 4:3 game area; outputWidth/Height: the whole frame (wider in
     // widescreen). The game area is centred in the frame.
     void UpdateScreenSize(unsigned viewWidth, unsigned viewHeight,

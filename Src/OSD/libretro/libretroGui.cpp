@@ -1,4 +1,4 @@
-#include <GL/glew.h>
+#include "OSD/libretro/gl_api.h"
 #include "libretroGui.h"
 #include "../../Pkgs/imgui/imgui.h"
 #include "../../Pkgs/imgui/imgui_impl_opengl3.h"

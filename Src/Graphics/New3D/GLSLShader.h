@@ -1,7 +1,7 @@
 #ifndef _GLSLSHADER_H_
 #define _GLSLSHADER_H_
 
-#include <GL/glew.h>
+#include "OSD/libretro/gl_api.h"
 #include <map>
 #include <cstring>
 

@@ -10,7 +10,7 @@
 #include <algorithm>
 #include <features/features_cpu.h>
 #include <file/file_path.h>
-#include <GL/glew.h>
+#include "OSD/libretro/gl_api.h"
 #if !defined(ANDROID) && !defined(CORE_GLES)
 #include <glsym/rglgen.h>
 #endif
@@ -23,7 +23,6 @@
 #include "Util/Format.h"
 #include "Util/NewConfig.h"
 #include "Util/ConfigBuilders.h"
-#include "OSD/FileSystemPath.h"
 #include "GameLoader.h"
 #include "libretro_cbs.h"
 #include "vfs_ioapi.h"
@@ -123,6 +122,8 @@ std::string LibretroWrapper::s_analysisPath;
 std::string LibretroWrapper::s_configFilePath;
 std::string LibretroWrapper::s_gameXMLFilePath;
 std::string LibretroWrapper::s_musicXMLFilePath;
+std::string LibretroWrapper::s_savePath;
+std::string LibretroWrapper::s_assetsPath;
 
 static Util::Config::Node s_runtime_config("Global");
 static LibretroWrapper* g_ctx = nullptr;
@@ -197,7 +198,7 @@ static std::string ResolveSystemAsset(const std::string& systemPath,
     return preferredPath;
 }
 
-void LibretroWrapper::InitializePaths(const std::string& systemPath)
+void LibretroWrapper::InitializePaths(const std::string& systemPath, const std::string& savePath)
 {
     // The Supermodel subdirectory is owned by the frontend's system path.
     // Use the negotiated Libretro VFS instead of relying on filesystem helper
@@ -220,6 +221,8 @@ void LibretroWrapper::InitializePaths(const std::string& systemPath)
                                             bundled_games_xml, bundled_games_xml_len);
     s_musicXMLFilePath = ResolveSystemAsset(systemPath, "Music.xml");
     s_analysisPath     = systemPath + "/Analysis/";
+    s_assetsPath       = systemPath + "/Assets/";
+    s_savePath         = savePath + "/";
 
     if (log_cb)
     {
@@ -278,7 +281,7 @@ void LibretroWrapper::Screenshot()
     unsigned number = 0;
     do
     {
-        file = Util::Format() << FileSystemPath::GetPath(FileSystemPath::Screenshots)
+        file = Util::Format() << s_savePath
             << "Screenshot_" << std::setfill('0') << std::setw(4) << number++ << ".bmp";
     }
     while (path_is_valid(file.c_str()));
@@ -294,10 +297,10 @@ void LibretroWrapper::Screenshot()
 static const int STATE_FILE_VERSION = 6;  // keep in sync with standalone Supermodel
 static unsigned s_saveSlot = 0;           // save state slot #
 
-static void SaveState(IEmulator *Model3)
+static void SaveState(IEmulator *Model3, const std::string& savePath)
 {
   CBlockFile  SaveState;
-  std::string file_path = Util::Format() << FileSystemPath::GetPath(FileSystemPath::Saves) << Model3->GetGame().name << ".st" << s_saveSlot;
+  std::string file_path = Util::Format() << savePath << Model3->GetGame().name << ".st" << s_saveSlot;
   
   if (Result::OKAY != SaveState.Create(file_path, "Supermodel Save State", "Supermodel Version " SUPERMODEL_VERSION))
   {
@@ -314,12 +317,12 @@ static void SaveState(IEmulator *Model3)
   InfoLog("Saved state to '%s'.", file_path.c_str());
 }
 
-static void LoadState(IEmulator *Model3, std::string file_path = std::string())
+static void LoadState(IEmulator *Model3, const std::string& savePath, std::string file_path = std::string())
 {
   CBlockFile  SaveState;
 
   if (file_path.empty())
-    file_path = Util::Format() << FileSystemPath::GetPath(FileSystemPath::Saves) << Model3->GetGame().name << ".st" << s_saveSlot;
+    file_path = Util::Format() << savePath << Model3->GetGame().name << ".st" << s_saveSlot;
 
   if (Result::OKAY != SaveState.Load(file_path))
   {
@@ -537,7 +540,7 @@ int LibretroWrapper::SuperModelInit(const Game &game) {
   Model3->Reset();
 
   if (!initialState.empty())
-    LoadState(Model3, initialState);
+    LoadState(Model3, s_savePath, initialState);
 
   fpsFramesElapsed = 0;
   return 0;
@@ -604,7 +607,7 @@ int LibretroWrapper::Supermodel(const Game &game, bool skipRender)
     else if (Inputs->uiSaveState->Pressed())
     {
       if (!paused) Model3->PauseThreads();
-      SaveState(Model3);
+      SaveState(Model3, s_savePath);
       if (!paused) Model3->ResumeThreads();
     }
     else if (Inputs->uiChangeSlot->Pressed())
@@ -616,7 +619,7 @@ int LibretroWrapper::Supermodel(const Game &game, bool skipRender)
     else if (Inputs->uiLoadState->Pressed())
     {
       if (!paused) Model3->PauseThreads();
-      LoadState(Model3);
+      LoadState(Model3, s_savePath);
       if (!paused) Model3->ResumeThreads();
     }
     else if (Inputs->uiMusicVolUp->Pressed())

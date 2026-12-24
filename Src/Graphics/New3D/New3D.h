@@ -31,7 +31,7 @@
 #include <unordered_map>
 #include <deque>
 #include <retro_atomic.h>
-#include <GL/glew.h>
+#include "OSD/libretro/gl_api.h"
 #include "Types.h"
 #include "Graphics/IRender3D.h"
 #include "Model.h"

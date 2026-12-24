@@ -18,12 +18,10 @@ COREFLAGS := \
     -I$(CORE_DIR) \
     -I$(DEPS_DIR)/ugui \
     -I$(COMM_DIR)/include \
-    -I$(CORE_DIR)/Src/OSD/libretro/include \
     -I$(CORE_DIR)/Src/OSD/libretro \
     -I$(CORE_DIR)/Src \
     -I$(CORE_DIR)/Src/CPU/68K/Musashi \
-    -I$(CORE_DIR)/Src/CPU/68K/Musashi/generated \
-    -I$(CORE_DIR)/Src/OSD/Android/include
+    -I$(CORE_DIR)/Src/CPU/68K/Musashi/generated
 
 SOURCES_C := \
     $(CORE_DIR)/Src/Pkgs/unzip.c \
@@ -135,8 +133,7 @@ SOURCES_CXX := \
     $(CORE_DIR)/Src/OSD/libretro/LibretroNetBoard.cpp \
     $(CORE_DIR)/Src/OSD/libretro/LibretroWrapper.cpp \
     $(CORE_DIR)/Src/OSD/libretro/vfs_ioapi.cpp \
-    $(CORE_DIR)/Src/OSD/libretro/libretro.cpp \
-    $(CORE_DIR)/Src/OSD/Unix/FileSystemPath.cpp
+    $(CORE_DIR)/Src/OSD/libretro/libretro.cpp
 
 include $(CLEAR_VARS)
 LOCAL_MODULE := retro

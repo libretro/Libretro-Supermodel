@@ -28,7 +28,7 @@
 #ifndef INCLUDED_RENDER2D_H
 #define INCLUDED_RENDER2D_H
 
-#include <GL/glew.h>
+#include "OSD/libretro/gl_api.h"
 #include <memory>
 #include "Supermodel.h"
 #include "Util/NewConfig.h"

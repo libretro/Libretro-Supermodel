@@ -2,41 +2,47 @@
 #include "Supermodel.h"
 #include "Graphics/New3D/New3D.h"
 #include "Graphics/GLSLVersion.h"
-#include "OSD/FileSystemPath.h"
-#include <GL/glew.h>
+#include "LibretroWrapper.h"
+#include "OSD/libretro/gl_api.h"
+#include <cstring>
 #include <vector>
 #include <fstream>
 #include "Inputs/Inputs.h"
 #include "Util/Format.h"
 
-// Simple BMP Loader
-// This assumes standard 24-bit or 32-bit BMPs used by Supermodel
+// Reads the pixels of an uncompressed 32-bit BMP, the kind the crosshairs come in
 static uint8_t* LoadBMPRaw(const std::string& filename, int& w, int& h) {
-    // Corrected modes: std::ios::in for reading, std::ios::binary for binary data
     std::ifstream f(filename, std::ios::in | std::ios::binary);
-    if (!f) return nullptr;
-
     unsigned char header[54];
-    f.read((char*)header, 54);
+    if (!f.read((char*)header, sizeof(header)) || header[0] != 'B' || header[1] != 'M')
+        return nullptr;
 
-    // BMP headers store width at offset 18 and height at 22
-    w = *(int*)&header[18];
-    h = *(int*)&header[22];
+    uint32_t offset, width, height;
+    uint16_t bits;
+    memcpy(&offset, &header[10], 4);
+    memcpy(&width,  &header[18], 4);
+    memcpy(&height, &header[22], 4);
+    memcpy(&bits,   &header[28], 2);
+    if (bits != 32 || width == 0 || height == 0 || width > 4096 || height > 4096)
+        return nullptr;
 
-    // Calculate size (assuming 32-bit BGRA or 24-bit BGR padded)
-    // Most Supermodel crosshairs are 32-bit with alpha
-    int size = 4 * w * h; 
+    const size_t size = (size_t)4 * width * height;
     uint8_t* data = new uint8_t[size];
-    
-    f.read((char*)data, size);
-    f.close();
+    f.seekg(offset);
+    if (!f.read((char*)data, size)) {
+        delete[] data;
+        return nullptr;
+    }
+
+    w = (int)width;
+    h = (int)height;
     return data;
 }
 
 Result CCrosshair::Init()
 {
-  const std::string p1CrosshairFile = Util::Format() << FileSystemPath::GetPath(FileSystemPath::Assets) << "p1crosshair.bmp";
-  const std::string p2CrosshairFile = Util::Format() << FileSystemPath::GetPath(FileSystemPath::Assets) << "p2crosshair.bmp";
+  const std::string p1CrosshairFile = Util::Format() << LibretroWrapper::GetAssetsPath() << "p1crosshair.bmp";
+  const std::string p2CrosshairFile = Util::Format() << LibretroWrapper::GetAssetsPath() << "p2crosshair.bmp";
 
   m_crosshairStyle = Util::ToLower(m_config["CrosshairStyle"].ValueAs<std::string>());
   if (m_crosshairStyle == "bmp")
@@ -51,8 +57,8 @@ Result CCrosshair::Init()
 
   // For now, let's use the bitmap metadata
   int w1, h1, w2, h2;
-  uint8_t* pixelsP1 = LoadBMPRaw(p1CrosshairFile, w1, h1);
-  uint8_t* pixelsP2 = LoadBMPRaw(p2CrosshairFile, w2, h2);
+  uint8_t* pixelsP1 = m_isBitmapCrosshair ? LoadBMPRaw(p1CrosshairFile, w1, h1) : nullptr;
+  uint8_t* pixelsP2 = m_isBitmapCrosshair ? LoadBMPRaw(p2CrosshairFile, w2, h2) : nullptr;
 
   if (!pixelsP1 || !pixelsP2) {
       // If files missing, fallback to vector style
@@ -74,10 +80,9 @@ Result CCrosshair::Init()
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
 
       glBindTexture(GL_TEXTURE_2D, 0);
-
-      delete[] pixelsP1;
-      delete[] pixelsP2;
   }
+  delete[] pixelsP1;
+  delete[] pixelsP2;
 
   // FIXED: Libretro handles scaling via the frontend. 
   // We set DPI multiplier to 1.0 (neutral).

@@ -1,7 +1,7 @@
 #ifndef FBO_H
 #define FBO_H
 
-#include <GL/glew.h>
+#include "OSD/libretro/gl_api.h"
 #include "GLSLShader.h"
 #include "Model.h"
 

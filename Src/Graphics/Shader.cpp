@@ -44,7 +44,7 @@
 
 #include <new>
 #include <cstdio>
-#include <GL/glew.h>
+#include "OSD/libretro/gl_api.h"
 #include "Supermodel.h"
 
 

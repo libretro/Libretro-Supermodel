@@ -57,7 +57,6 @@ DEPS_DIR := $(CORE_DIR)/deps
 INCFLAGS := -I$(CORE_DIR) \
             -I$(DEPS_DIR)/ugui \
             -I$(LIBRETRO_COMM_DIR)/include \
-            -I$(CORE_DIR)/Src/OSD/libretro/include \
             -I$(CORE_DIR)/Src/OSD/libretro \
             -I$(CORE_DIR)/Src \
             -I$(CORE_DIR)/Src/CPU/68K/Musashi \
@@ -103,8 +102,10 @@ SOURCES_C := $(CORE_DIR)/Src/Pkgs/unzip.c \
              $(LIBRETRO_COMM_DIR)/rthreads/retro_eventcount.c \
              $(CORE_DIR)/Src/OSD/libretro/board_thread.c
 
-# Add libretro-common glsym for non-Android
-ifeq (,$(findstring android,$(platform)))
+# Add libretro-common glsym
+ifneq (,$(findstring android,$(platform)))
+    SOURCES_C += $(LIBRETRO_COMM_DIR)/glsym/glsym_es3.c
+else
     SOURCES_C += $(LIBRETRO_COMM_DIR)/glsym/glsym_gl.c \
                  $(LIBRETRO_COMM_DIR)/glsym/rglgen.c
 endif
@@ -190,16 +191,6 @@ SOURCES_CXX := $(CORE_DIR)/Src/CPU/PowerPC/PPCDisasm.cpp \
                $(CORE_DIR)/Src/OSD/libretro/LibretroWrapper.cpp \
                $(CORE_DIR)/Src/OSD/libretro/vfs_ioapi.cpp \
                $(CORE_DIR)/Src/OSD/libretro/libretro.cpp
-
-# Platform-specific OSD FileSystemPath implementation
-ifeq ($(platform),win)
-    SOURCES_CXX += $(CORE_DIR)/Src/OSD/Windows/FileSystemPath.cpp
-else ifeq ($(platform),osx)
-    SOURCES_CXX += $(CORE_DIR)/Src/OSD/OSX/FileSystemPath.cpp
-else
-    # osx, unix, android, rpi64, aarch64 all use Unix FileSystemPath
-    SOURCES_CXX += $(CORE_DIR)/Src/OSD/Unix/FileSystemPath.cpp
-endif
 
 # Renderer selection: new3d (default) or legacy.
 #   make platform=rpi64 RENDERER=legacy
@@ -446,8 +437,7 @@ ifeq ($(platform),android)
     PLATFORM_DEFINES += -DEGL_EGLEXT_PROTOTYPES
     LIBS += -lGLESv3 -llog -lz
     
-    # Prepend Android shim headers to resolve <GL/glew.h> to our shim
-    INCFLAGS := -I$(CORE_DIR)/Src/OSD/Android/include $(INCFLAGS)
+    PLATFORM_DEFINES += -DGLES -Dgles -DHAVE_OPENGLES=1 -DHAVE_OPENGLES3=1 -DCORE_GLES -D__glext_h_ -D__GLEXT_H_
     
     # --- NDK Detection ---
     # Check common locations if NDK_ROOT is not already set

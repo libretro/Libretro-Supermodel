@@ -22,7 +22,7 @@
 #include "LibretroWrapper.h"
 #include "LibretroTiming.h"
 #include "LibretroNetBoard.h"
-#include <GL/glew.h>
+#include "OSD/libretro/gl_api.h"
 #include "../../Graphics/SuperAA.h"
 #include "libretro_core_options.h"
 #include "CLibretroInputSystem.h"
@@ -1403,7 +1403,7 @@ bool retro_load_game(const struct retro_game_info *info)
    }
 
    ppc_set_jit_enabled(g_options.jit_enable);
-   wrapper.InitializePaths(retro_base_directory);
+   wrapper.InitializePaths(retro_base_directory, retro_save_directory);
    wrapper.setHwRender(hw_render); 
 
    enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_XRGB8888;

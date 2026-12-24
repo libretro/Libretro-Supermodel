@@ -32,7 +32,7 @@
 #include "TextureRefs.h"
 #include "Graphics/IRender3D.h"
 #include "Graphics/New3D/Mat4.h"	// matrix stack: replaces the fixed-function one
-#include <GL/glew.h>
+#include "OSD/libretro/gl_api.h"
 #include "Util/NewConfig.h"
 #include "Types.h"
 
