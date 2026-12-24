@@ -42,6 +42,10 @@ public:
     CRTcolor getCRTColors() const { return CRTcolors; }
     const Game &getGame() const { return game; }
     IEmulator* getEmulator() const { return Model3; }
+    // Stop the board threads around anything that touches the machine's state from
+    // outside of a frame. The sound board runs freely between frames.
+    void PauseMachine();
+    void ResumeMachine();
     void Reset();   // hard reset of the emulated machine (retro_reset)
     FrameTimings GetTimings() const;
     // Video cadence chosen when the content was loaded (Model 3 Timing Mode).

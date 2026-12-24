@@ -779,6 +779,18 @@ Result LibretroWrapper::ConfigureInputs(CInputs *Inputs, Util::Config::Node *fil
 
 // Same sequence as the uiReset hotkey handler: the render/sound threads must be parked
 // while the machine is reset, or they keep touching state that Reset() is tearing down.
+void LibretroWrapper::PauseMachine()
+{
+  if (Model3 && !paused)
+    Model3->PauseThreads();
+}
+
+void LibretroWrapper::ResumeMachine()
+{
+  if (Model3 && !paused)
+    Model3->ResumeThreads();
+}
+
 void LibretroWrapper::Reset()
 {
     if (!Model3)

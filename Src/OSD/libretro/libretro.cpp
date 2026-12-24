@@ -1950,13 +1950,15 @@ size_t retro_serialize_size(void)
     if (wrapper.getEmulator() != nullptr)
     {
         CBlockFileCounter counter;
+        wrapper.PauseMachine();
         write_save_state(counter, true, true);
+        wrapper.ResumeMachine();
         g_cached_serialize_size = counter.GetSize();
     }
     return g_cached_serialize_size;
 }
 
-bool retro_serialize(void* data, size_t size)
+static bool serialize_state(void* data, size_t size)
 {
     if (!data || wrapper.getEmulator() == nullptr)
         return false;
@@ -2000,7 +2002,15 @@ bool retro_serialize(void* data, size_t size)
     return true;
 }
 
-bool retro_unserialize(const void* data, size_t size)
+bool retro_serialize(void* data, size_t size)
+{
+    wrapper.PauseMachine();
+    const bool ok = serialize_state(data, size);
+    wrapper.ResumeMachine();
+    return ok;
+}
+
+static bool unserialize_state(const void* data, size_t size)
 {
     if (!data || size == 0 || wrapper.getEmulator() == nullptr)
         return false;
@@ -2113,6 +2123,14 @@ bool retro_unserialize(const void* data, size_t size)
     // The state carries its own NVRAM, cabinet type included.
     update_star_wars_cabinet_orientation();
     return true;
+}
+
+bool retro_unserialize(const void* data, size_t size)
+{
+    wrapper.PauseMachine();
+    const bool ok = unserialize_state(data, size);
+    wrapper.ResumeMachine();
+    return ok;
 }
 
 // --- Input Descriptors & Callbacks ---
