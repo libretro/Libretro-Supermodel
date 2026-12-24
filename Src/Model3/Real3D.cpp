@@ -225,8 +225,8 @@ uint32_t CReal3D::SyncSnapshots(void)
   if (!m_gpuMultiThreaded)
     return 0;
 
-  // Update read-only queue
-  queuedUploadTexturesRO = queuedUploadTextures;
+  // Hand the queue over to the renderer
+  std::swap(queuedUploadTexturesRO, queuedUploadTextures);
   queuedUploadTextures.clear();
 
   Render3D->SetBlockCulling(m_blockCullingRO);
@@ -292,13 +292,13 @@ void CReal3D::SyncBufferedMem(UpdateBlock* updateBlock, uint32_t* updateBuffer, 
             auto count      = ub->Count();
             auto startAddr  = ub->startAddr;
 
-            for (auto i = 0u; i < count; i++) {
+            memcpy(dst + startAddr, ub->data, (size_t)count * 4);
 
-                auto addr = startAddr + i;
-                dst[addr] = ub->data[i];
+            if (m_gpuMultiThreaded) {
+                const uint32_t lastPage = (ub->lastAddr * 4) >> PAGE_WIDTH;
 
-                if (m_gpuMultiThreaded) {
-                    MARK_DIRTY(dirty, (addr*4));
+                for (uint32_t page = (startAddr * 4) >> PAGE_WIDTH; page <= lastPage; page++) {
+                    MARK_DIRTY(dirty, page << PAGE_WIDTH);
                 }
             }
 
@@ -469,6 +469,10 @@ void CReal3D::StoreTexture(unsigned level, unsigned xPos, unsigned yPos, unsigne
 
   const unsigned* const decode = (tileX == 8) ? decode8x8 : (tileX == 4) ? decode8x4 : (tileX == 2) ? decode8x2 : nullptr;
 
+  // Tiles are written through locals, so that nothing has to be reloaded for every texel
+  uint16_t* const texRAM = textureRAM;
+  const uint32_t texRAMSize = 2048 * 2048;  // texels. Data past the last row has nowhere to go.
+
   texDataOffset = 0;
 
   if (sixteenBit)  // 16-bit textures
@@ -480,20 +484,18 @@ void CReal3D::StoreTexture(unsigned level, unsigned xPos, unsigned yPos, unsigne
       {
         // Inner 2 loops: NxN texels for the current tile
         uint32_t destOffset = y * 2048 + x;
-        for (uint32_t yy = 0; yy < tileY; yy++)
+        for (uint32_t yy = 0; yy < tileY && destOffset + tileX <= texRAMSize; yy++)
         {
+          uint16_t* const dest = texRAM + destOffset;
+          const unsigned* const src = decode + yy * tileX;
+
           for (uint32_t xx = 0; xx < tileX; xx++)
-          {
-            if (m_gpuMultiThreaded)
-              MARK_DIRTY(textureRAMDirty, destOffset * 2);
+            dest[xx] = texData[src[xx]];
 
-            textureRAM[destOffset++] = texData[decode[yy * tileX + xx]];
-
-            texDataOffset++;
-          }
-          destOffset += 2048 - tileX; // next line
+          destOffset += 2048; // next line
         }
         texData += tileY * tileX; // next tile
+        texDataOffset += tileY * tileX;
       }
     }
   }
@@ -511,6 +513,7 @@ void CReal3D::StoreTexture(unsigned level, unsigned xPos, unsigned yPos, unsigne
     // Outer 2 loops: NxN tiles
     const uint8_t byteSelect = (uint8_t)writeLSB | ((uint8_t)writeMSB << 1);
     static constexpr uint16_t byteMask[4] = {0xFFFF, 0xFF00, 0x00FF, 0x0000};
+    const uint16_t keepMask = byteMask[byteSelect];
     const uint32_t offset = std::max(1u, (tileY * tileX) / 2);
     for (uint32_t y = yPos; y < (yPos + height); y += tileY)
     {
@@ -518,31 +521,33 @@ void CReal3D::StoreTexture(unsigned level, unsigned xPos, unsigned yPos, unsigne
       {
         // Inner 2 loops: NxN texels for the current tile
         uint32_t destOffset = y * 2048 + x;
-        for (uint32_t yy = 0; yy < tileY; yy++)
+        for (uint32_t yy = 0; yy < tileY && (writeLSB | writeMSB) && destOffset + tileX <= texRAMSize; yy++)
         {
+          uint16_t* const dest = texRAM + destOffset;
+
           for (uint32_t xx = 0; xx < tileX; xx++)
           {
-            if (writeLSB | writeMSB) {
-              if (m_gpuMultiThreaded)
-                MARK_DIRTY(textureRAMDirty, destOffset * 2);
-              textureRAM[destOffset] &= byteMask[byteSelect];
-              const uint8_t shift = (8 * ((xx & 1) ^ 1));
-              const uint8_t index = (yy ^ 1) * tileX + (xx ^ 1) - (tileX & 1);
+            const uint8_t shift = (8 * ((xx & 1) ^ 1));
+            const uint8_t index = (yy ^ 1) * tileX + (xx ^ 1) - (tileX & 1);
+            const uint16_t texel = ((texData[decode[index] / 2] >> shift) & 0xFF) * 0x0101;
 
-              uint16_t tempData = (texData[decode[index] / 2] >> shift) & 0xFF;
-
-              tempData |= tempData << 8;
-              tempData &= byteMask[byteSelect] ^ 0xFFFF;
-              textureRAM[destOffset] |= tempData;
-            }
-            destOffset++;
+            dest[xx] = (dest[xx] & keepMask) | (texel & ~keepMask);
           }
-          destOffset += 2048 - tileX; // next line
+          destOffset += 2048; // next line
         }
         texData += offset; // next tile
         texDataOffset += offset; // next tile
       }
     }
+  }
+
+  // A dirty page is one line of texture RAM
+  static_assert(PAGE_SIZE == 2048 * sizeof(uint16_t), "one texture RAM line per page");
+  if (m_gpuMultiThreaded && (sixteenBit || writeLSB || writeMSB))
+  {
+    const uint32_t lastLine = std::min(2047u, yPos + height - 1 + (xPos + width - 1) / 2048);
+    for (uint32_t y = yPos; y <= lastLine; y++)
+      MARK_DIRTY(textureRAMDirty, y << PAGE_WIDTH);
   }
 
   // Signal to renderer that textures have changed
