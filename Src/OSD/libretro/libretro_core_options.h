@@ -206,7 +206,7 @@ static struct retro_core_option_v2_definition option_defs[] = {
       "supermodel_quad_rendering",
       "Quad Rendering",
       NULL,
-      "New3D only. Render the Model 3's quadrilaterals as quads, through a geometry shader, instead of splitting them into two triangles. Requires restarting the content.",
+      "New3D only. Render the Model 3's quadrilaterals as quads instead of splitting them into two triangles. The Direct3D 9 and OpenGL (ARB2) renderers cannot and draw triangles. Requires restarting the content.",
       NULL,
       "video",
       {
