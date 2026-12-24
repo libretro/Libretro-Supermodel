@@ -1,0 +1,108 @@
+/* A fragment's colour from its interpolated attributes */
+layout(location = 0) out vec4 out0;       /* opaque */
+layout(location = 1) out vec4 out1;       /* transparent layer 1 */
+layout(location = 2) out vec4 out2;       /* transparent layer 2 */
+
+/* Reverse z in [0, 1]. A logarithm of it where the depth buffer is fixed point. */
+float StoredDepth(float z)
+{
+   if (HAS(BIT_LAYERED))
+      z *= 1.0 + 1.0 / 512.0;
+   if (view.viewMisc.y > 0.0)
+      z = (z > 0.0) ? log2(z) * (1.0 / 40.0) + 1.0 : 0.0;
+   return clamp(z, 0.0, 1.0);
+}
+
+float Sqr(float a)
+{
+   return a * a;
+}
+
+void ShadeFragment(vec3 viewVertex, vec3 viewNormal, vec2 texCoord, vec4 colour, float fixedShade, float lodBase, vec2 fragCoord, float w)
+{
+   vec4 colData = colour;
+   vec4 tex1    = vec4(1.0);
+   vec4 final;
+   float fog    = draw.params.z * clamp(view.fogColour.w + -viewVertex.z * view.fogParams.x, 0.0, 1.0);
+   float range  = 0.0;
+   float enable, ellipse, d;
+
+   if (HAS(BIT_TEXTURED))
+      tex1 = GetTextureValue(texCoord, lodBase, w, colour.a);
+
+   if (view.spotRange.z > 0.0 && !HAS(BIT_LIGHTING))
+   {
+      /* luminous polygons on step 1.5 */
+      if (HAS(BIT_FIXED_SHADING))
+         colData.rgb *= 1.0 + fixedShade + view.viewMisc.x;
+      else
+         colData.rgb *= 1.5;
+   }
+   final = tex1 * colData;
+   if (final.a < (1.0 / 32.0))
+      discard;
+
+   {
+      vec2 e  = (fragCoord - view.spotEllipse.xy) / view.spotEllipse.zw;
+      ellipse = max(0.0, 1.0 - (e.x * e.x + e.y * e.y));
+   }
+   enable = step(view.spotRange.x, -viewVertex.z);
+   if (view.spotRange.y != 0.0)
+   {
+      float ext = abs(view.spotRange.y);
+      d     = min(view.spotRange.x + ext + viewVertex.z, 0.0);
+      range = 1.0 / Sqr(d * (1.0 / (1.0 + ext)) - 1.0);
+      range *= enable;
+   }
+
+   if (HAS(BIT_LIGHTING))
+   {
+      vec3 light;
+      float sun = HAS(BIT_FIXED_SHADING) ? fixedShade : dot(view.sunVector.xyz, viewNormal);
+      sun = clamp(sun, -1.0, 1.0);
+      /* translucent polygons are always clamped */
+      if (view.spotColour.w > 0.0 || final.a < 0.999)
+         sun = max(sun, 0.0);
+      light  = vec3(sun * view.sunVector.w + view.viewMisc.x);
+      light += view.spotColour.rgb * (range * ellipse);
+      if (view.spotRange.w > 0.0)
+         light = min(light, vec3(1.0));
+      final.rgb *= light;
+
+      if (HAS(BIT_SPECULAR))
+      {
+         float specular;
+         if (HAS(BIT_SMOOTH))
+         {
+            int s = SHININESS;
+            specular  = pow(max(0.0, sun), (s == 0) ? 8.0 : ((s == 1) ? 16.0 : ((s == 2) ? 32.0 : 64.0)));
+            specular *= (s <= 1) ? 1.6 : ((s == 2) ? 2.4 : 3.2);
+         }
+         else
+         {
+            vec3 r   = reflect(-view.sunVector.xyz, viewNormal);
+            specular = max(0.0, r.z);
+         }
+         specular *= draw.params.w;
+         specular *= view.sunVector.w;
+         if (colData.a < 1.0)
+            final.a = max(final.a, specular);
+         final.rgb += vec3(specular);
+      }
+   }
+   final.rgb = min(final.rgb, vec3(1.0));
+   final.rgb = mix(final.rgb,
+         view.fogColour.rgb * view.fogParams.z
+         + view.spotFogColour.rgb * view.fogParams.y * view.fogColour.rgb * (enable * ellipse),
+         fog);
+
+   out0 = vec4(0.0);
+   out1 = vec4(0.0);
+   out2 = vec4(0.0);
+   if (LAYER == 0)
+      out0 = vec4(final.rgb, 1.0);
+   else if (LAYER == 1)
+      out1 = final;
+   else
+      out2 = final;
+}

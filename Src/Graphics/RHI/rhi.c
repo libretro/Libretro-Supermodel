@@ -27,6 +27,7 @@
  * it directly.
  */
 
+#include <math.h>
 #include <string.h>
 
 #include "rhi.h"
@@ -83,4 +84,9 @@ const rhi_backend_t *rhi_select(const char *option, retro_environment_t env, ret
          return rhi_backends[i];
    }
    return NULL;
+}
+
+float rhi_depth_from_log(float stored)
+{
+   return (float)pow(2.0, ((double)stored - 1.0) * 40.0);
 }

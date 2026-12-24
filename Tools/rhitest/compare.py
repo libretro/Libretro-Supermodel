@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Compares two rhitest runs picture by picture.
+
+    compare.py <reference.ppm> <other.ppm> [tolerance [percent]]
+
+A pixel differs when a channel is off by more than the tolerance (2). The runs
+match when no picture has more than the given percentage (0.5) of such pixels.
+RHITEST_DIFF=<n> writes picture n of both runs, and where they differ, to
+diff.ppm.
+"""
+import os
+import sys
+
+import numpy as np
+
+
+def pictures(path):
+    with open(path, 'rb') as f:
+        while f.readline():
+            width, height = map(int, f.readline().split())
+            f.readline()
+            yield np.frombuffer(f.read(width * height * 3), np.uint8).reshape(height, width, 3)
+
+
+def main():
+    if len(sys.argv) < 3:
+        sys.exit(__doc__)
+    tolerance = int(sys.argv[3]) if len(sys.argv) > 3 else 2
+    limit = float(sys.argv[4]) if len(sys.argv) > 4 else 0.5
+    a, b = list(pictures(sys.argv[1])), list(pictures(sys.argv[2]))
+    worst, worst_at, identical, failed = 0.0, 0, 0, len(a) != len(b) or not a
+    drawn = 0
+    if failed:
+        print('%d pictures against %d' % (len(a), len(b)))
+    for i, (x, y) in enumerate(zip(a, b)):
+        if x.shape != y.shape:
+            print('picture %d: %s against %s' % (i, x.shape, y.shape))
+            failed = True
+            continue
+        diff = np.abs(x.astype(int) - y).max(axis=2)
+        off = 100.0 * (diff > tolerance).mean()
+        identical += not diff.any()
+        drawn += x.any()
+        if off > worst:
+            worst, worst_at = off, i
+        if os.environ.get('RHITEST_DIFF') == str(i):
+            mask = np.repeat((np.minimum(diff * 8, 255)).astype(np.uint8)[:, :, None], 3, axis=2)
+            out = np.concatenate([x, y, mask], axis=1)
+            with open('diff.ppm', 'wb') as f:
+                f.write(b'P6\n%d %d\n255\n' % (out.shape[1], out.shape[0]) + out.tobytes())
+    failed = failed or worst > limit
+    print('%s: %d pictures (%d not black), %d identical, at most %.3f%% of pixels off by more than %d (picture %d)'
+          % ('DIFFERENT' if failed else 'ok', len(a), drawn, identical, worst, tolerance, worst_at))
+    return 1 if failed else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -11,6 +11,7 @@ COREFLAGS := \
     -D_FILE_OFFSET_BITS=64 -D_POSIX_C_SOURCE=200809L -D_GNU_SOURCE \
     -DEGL_EGLEXT_PROTOTYPES \
     -DGLES -Dgles -DHAVE_OPENGLES=1 -DHAVE_OPENGLES3=1 -DCORE_GLES -D__glext_h_ -D__GLEXT_H_ \
+    -DHAVE_VULKAN \
     -DGIT_VERSION=\"$(GIT_VERSION)\" \
     -O3 -DNDEBUG \
     -ffunction-sections -fdata-sections \
@@ -21,7 +22,8 @@ COREFLAGS := \
     -I$(CORE_DIR)/Src/OSD/libretro \
     -I$(CORE_DIR)/Src \
     -I$(CORE_DIR)/Src/CPU/68K/Musashi \
-    -I$(CORE_DIR)/Src/CPU/68K/Musashi/generated
+    -I$(CORE_DIR)/Src/CPU/68K/Musashi/generated \
+    -isystem $(DEPS_DIR)/vulkan/include
 
 SOURCES_C := \
     $(CORE_DIR)/Src/Pkgs/unzip.c \
@@ -34,6 +36,7 @@ SOURCES_C := \
     $(DEPS_DIR)/ugui/ugui.c \
     $(CORE_DIR)/Src/ugui_tools.c \
     $(CORE_DIR)/Src/Graphics/RHI/rhi.c \
+    $(CORE_DIR)/Src/Graphics/RHI/rhi_vulkan.c \
     $(COMM_DIR)/streams/file_stream.c \
     $(COMM_DIR)/streams/file_stream_transforms.c \
     $(COMM_DIR)/file/file_path.c \

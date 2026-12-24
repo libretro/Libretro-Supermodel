@@ -31,3 +31,7 @@ nul
 *.md
 !Docs/**/*.md
 !CONTRIBUTING.md
+
+# built by Tools/
+/Tools/rhitest/rhitest
+/Tools/rhitest/rhitest.exe

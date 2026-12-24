@@ -146,8 +146,8 @@ typedef struct rhi_draw
 {
    float model[12];             /* rows of the modelview matrix */
    float params[4];             /* model scale, node alpha, fog intensity, specular value */
-   uint32_t bits[4];            /* RHI_BIT_*, texture position, texture size,
-                                   and the layer, which is the backend's */
+   uint32_t bits[4];            /* RHI_BIT_*, texture position, texture size.
+                                   The last one is the backend's */
 } rhi_draw_t;
 
 typedef struct rhi_post
@@ -287,6 +287,9 @@ extern const rhi_backend_t rhi_backend_deko3d;
  * renderer, which is also what "auto" means where the frontend's video driver
  * has nothing more fitting. */
 const rhi_backend_t *rhi_select(const char *option, retro_environment_t env, retro_log_printf_t log);
+
+/* The reverse z that shaders/glsl/scene_light.inc stored as a logarithm */
+float rhi_depth_from_log(float stored);
 
 /* The backend in use, NULL with the OpenGL renderer */
 extern const rhi_backend_t *g_rhi;

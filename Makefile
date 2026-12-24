@@ -273,6 +273,16 @@ ifneq ($(filter %/Legacy3D/Legacy3D.cpp,$(SOURCES_CXX)),)
     RENDERER_DEFINES += -DHAVE_LEGACY3D
 endif
 
+# Renderers besides OpenGL. Each is offered by the Renderer option where it is built
+# in. None links against anything: the frontend hands over the API's functions.
+HAVE_VULKAN ?= 1
+
+ifeq ($(HAVE_VULKAN),1)
+    SOURCES_C += $(CORE_DIR)/Src/Graphics/RHI/rhi_vulkan.c
+    RENDERER_DEFINES += -DHAVE_VULKAN
+    INCFLAGS += -isystem $(DEPS_DIR)/vulkan/include
+endif
+
 # GIT version
 GIT_VERSION := " $(shell git rev-parse --short HEAD || echo unknown)"
 ifneq ($(GIT_VERSION)," unknown")
