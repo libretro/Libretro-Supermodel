@@ -46,25 +46,25 @@
 #endif // NET_BOARD
 #include "Util/NewConfig.h"
 #include "Graphics/SuperAA.h"
-#include "OSD/Thread.h"
+#include "OSD/libretro/board_thread.h"
 
 /*
  * FrameTimings
  *
- * Timings within a frame, for debugging purposes
+ * Timings within a frame, in ticks of the CPU's performance counter, for debugging purposes
  */
 struct FrameTimings
 {
-  UINT32 ppcTicks;
+  UINT64 ppcTicks;
   UINT32 syncSize;
-  UINT32 syncTicks;
-  UINT32 renderTicks;
-  UINT32 sndTicks;
-  UINT32 drvTicks;
+  UINT64 syncTicks;
+  UINT64 renderTicks;
+  UINT64 sndTicks;
+  UINT64 drvTicks;
 #ifdef NET_BOARD
-  UINT32 netTicks;
+  UINT64 netTicks;
 #endif
-  UINT32 frameTicks;
+  UINT64 frameTicks;
   UINT64 frameId;
 };
 
@@ -209,21 +209,13 @@ private:
 #endif
 
   bool    StartThreads(void);                         // Starts all threads
-  bool    StopThreads(void);                          // Stops all threads
-  void    DeleteThreadObjects(void);                  // Deletes all threads and synchronization objects
+  void    StopThreads(void);                          // Stops all threads
 
-  static int StartMainBoardThread(void *data);        // Callback to start PPC main board thread
-  static int StartSoundBoardThread(void *data);       // Callback to start sound board thread (unsync'd)
-  static int StartSoundBoardThreadSyncd(void *data);  // Callback to start sound board thread (sync'd)
-  static int StartDriveBoardThread(void *data);       // Callback to start drive board thread
+  static void RunMainBoardThread(void *data);         // Runs PPC main board for a frame, in step with render thread
+  static void RunSoundBoardThread(void *data);        // Runs sound board until the audio buffer is full, at its own pace
+  static void RunDriveBoardThread(void *data);        // Runs drive board for a frame, in step with render thread
 
-  static void AudioCallback(void *data);              // Audio buffer callback
-
-  bool    WakeSoundBoardThread(void);                 // Used by audio callback to wake sound board thread (when not sync'd with render thread)
-  int     RunMainBoardThread(void);                   // Runs PPC main board thread (sync'd in step with render thread)
-  int     RunSoundBoardThread(void);                  // Runs sound board thread (not sync'd in step with render thread, ie running at full speed)
-  int     RunSoundBoardThreadSyncd(void);             // Runs sound board thread (sync'd in step with render thread)
-  int     RunDriveBoardThread(void);                  // Runs drive board thread (sync'd in step with render thread)
+  static void AudioCallback(void *data);              // Audio buffer callback, wakes sound board thread
 
   // Runtime configuration
   Util::Config::Node &m_config;
@@ -278,31 +270,14 @@ private:
   // Multiple threading
   bool        gpusReady;           // True if GPUs are ready to render
   bool        startedThreads;      // True if threads have been created and started
-  bool        pauseThreads;        // True if threads should pause
-  bool        stopThreads;         // True if threads should stop
-  bool        syncSndBrdThread;    // True if sound board thread should be sync'd in step with render thread
-  CThread     *ppcBrdThread;       // PPC main board thread
-  CThread     *sndBrdThread;       // Sound board thread
-  CThread     *drvBrdThread;       // Drive board thread
-  bool        ppcBrdThreadRunning; // Flag to indicate PPC main board thread is currently processing
-  bool        ppcBrdThreadDone;    // Flag to indicate PPC main board thread has finished processing
-  bool        sndBrdThreadRunning; // Flag to indicate sound board thread is currently processing
-  bool        sndBrdThreadDone;    // Flag to indicate sound board thread has finished processing
-  bool        sndBrdWakeNotify;    // Flag to indicate that sound board thread has been woken by audio callback (when not sync'd with render thread)
-  bool        drvBrdThreadRunning; // Flag to indicate drive board thread is currently processing
-  bool        drvBrdThreadDone;    // Flag to indicate drive board thread has finished processing
-
-  // Thread synchronization objects
-  CSemaphore  *ppcBrdThreadSync;
-  CSemaphore  *sndBrdThreadSync;
-  CMutex      *sndBrdNotifyLock;
-  CCondVar    *sndBrdNotifySync;
-  CSemaphore  *drvBrdThreadSync;
-  CMutex      *notifyLock;
-  CCondVar    *notifySync;
+  retro_atomic_int_t pauseThreads; // Set if the sound board thread should pause
+  board_thread_t m_ppcBoardThread = {};   // PPC main board thread
+  board_thread_t m_soundBoardThread = {}; // Sound board thread
+  board_thread_t m_driveBoardThread = {}; // Drive board thread
 
   // Frame timings
   FrameTimings timings;
+  retro_atomic_size_t m_soundTicks;  // written by the sound board thread, which is not in step with the frame
 
   // Other devices
   CIRQ        IRQ;            // Model 3 IRQ controller

@@ -67,7 +67,7 @@ Anyways credit to R. Belmont and ElSemi for the code, and for being awesome emul
 
 #include "Supermodel.h"
 #include "SCSPDSP.h"
-#include "OSD/Thread.h"
+#include <retro_atomic.h>
 
 
 #include <cstdio>
@@ -77,7 +77,6 @@ Anyways credit to R. Belmont and ElSemi for the code, and for being awesome emul
 
 
 static const Util::Config::Node *s_config = 0;
-static bool s_multiThreaded = false;
 bool legacySound; // For LegacySound (SCSP DSP) config option.
 
 #define USEDSP
@@ -121,7 +120,6 @@ static constexpr double srate=44100;
 #define DWORD UINT32
 #endif
 
-static CMutex *MIDILock;	// for safe access to the MIDI FIFOs
 static int (*Run68kCB)(int cycles);
 static void (*Int68kCB)(int irq);
 static DWORD IrqTimA;
@@ -136,10 +134,11 @@ unsigned short MCIPD;
 
 static BYTE MidiOutStack[16];
 static BYTE MidiOutW=0,MidiOutR=0;
-static BYTE MidiStack[MIDI_STACK_SIZE];
+static retro_atomic_int_t MidiStack[MIDI_STACK_SIZE];
 static BYTE MidiOutFill;
-static BYTE MidiInFill;
-static BYTE MidiW=0,MidiR=0;
+static BYTE MidiR=0;				// read position, belongs to the sound board's thread
+static BYTE MidiInUnderruns=0;		// reads while the input FIFO was empty, they count against its fill level
+static retro_atomic_int_t MidiW;	// write position, belongs to the main board's thread
 static BYTE HasSlaveSCSP=0;
 
 static DWORD FNS_Table[0x400];
@@ -347,20 +346,8 @@ void CheckPendingIRQ()
 	DWORD pend=SCSPs->data[0x20/2];
 	DWORD en=SCSPs->data[0x1e/2];
 
-	/*
-	 * MIDI FIFO critical section
-	 *
-	 * NOTE: I don't think a mutex is really needed here, so I've disabled
-	 * this critical section.
-	 */
-	//if (g_Config.multiThreaded)
-	//	MIDILock->Lock();
-
-	if(MidiW!=MidiR)
+	if(MidiR != retro_atomic_load_acquire_int(&MidiW))
 	{
-		//if (g_Config.multiThreaded)
-		//	MIDILock->Unlock();
-
 		//SCSP.data[0x20/2]|=0x8;	//Hold midi line while there are commands pending
 
 		//Int68kCB(IrqMidi);
@@ -370,9 +357,6 @@ void CheckPendingIRQ()
 		SCSP->data[0x20 / 2] |= 8;
 		pend |= 8;
 	}
-
-	//if (g_Config.multiThreaded)
-	//	MIDILock->Unlock();
 
 	unsigned int irqLevel = 0;
 
@@ -459,6 +443,7 @@ void Compute_EG(_SLOT *slot)
 }
 
 void SCSP_StopSlot(_SLOT *slot,int keyoff);
+static void SCSP_MidiOutW(BYTE val);
 
 int EG_Update(_SLOT *slot)
 {
@@ -593,7 +578,6 @@ void SCSP_StopSlot(_SLOT *slot,int keyoff)
 Result SCSP_Init(const Util::Config::Node &config, int n)
 {
 	s_config = &config;
-	s_multiThreaded = config["MultiThreaded"].ValueAs<bool>();
 	legacySound = config["LegacySoundDSP"].ValueAs<bool>();
 
 	if(n==2)
@@ -616,10 +600,11 @@ Result SCSP_Init(const Util::Config::Node &config, int n)
 	SCSP->SCSPRAM_LENGTH = 512 * 1024;
 	SCSP->DSP.SCSPRAM = (UINT16 *)SCSP->SCSPRAM;
 	SCSP->DSP.SCSPRAM_LENGTH = (512 * 1024) / 2;
-	MidiR=MidiW=0;
+	MidiR=0;
+	retro_atomic_int_init(&MidiW, 0);
 	MidiOutR=MidiOutW=0;
 	MidiOutFill=0;
-	MidiInFill=0;
+	MidiInUnderruns=0;
 
 
 	for(int i=0;i<0x400;++i)
@@ -752,13 +737,6 @@ Result SCSP_Init(const Util::Config::Node &config, int n)
 	TimCnt[0] = 0xffff;
 	TimCnt[1] = 0xffff;
 	TimCnt[2] = 0xffff;
-
-	// MIDI FIFO mutex
-	MIDILock = CThread::CreateMutex();
-	if (NULL == MIDILock)
-	{
-		return ErrorLog("Unable to create MIDI mutex!");
-	}
 
 	return Result::OKAY;
 }
@@ -942,28 +920,20 @@ void SCSP_UpdateRegR(int reg)
 		unsigned short v = SCSP->data[0x4 / 2];
 		v &= 0xff00;
 
-		/*
-		 * MIDI FIFO critical section!
-		 */
-		if (s_multiThreaded)
-			MIDILock->Lock();
-
-		v |= MidiStack[MidiR];
+		v |= (unsigned short)retro_atomic_load_relaxed_int(&MidiStack[MidiR]);
 		//printf("read MIDI\n");
-		if (MidiR != MidiW)
+		if (MidiR != retro_atomic_load_acquire_int(&MidiW))
 		{
 			++MidiR;
 			MidiR &= MIDI_STACK_SIZE_MASK;
 			//Int68kCB(IrqMidi);
 		}
+		else
+			++MidiInUnderruns;
 
-		MidiInFill--;
 		SCSP->data[0x4 / 2] = v;
 
 		CheckPendingIRQ();
-
-		if (s_multiThreaded)
-			MIDILock->Unlock();
 	}
 	break;
 	case 8:
@@ -1735,102 +1705,26 @@ void SCSP_SetCB(int (*Run68k)(int cycles),void (*Int68k)(int irq))
 	Run68kCB=Run68k;
 }
 
+// Called by the main board, whose thread is the only writer of the MIDI input FIFO
 void SCSP_MidiIn(BYTE val)
 {
-	/*
-	 * MIDI FIFO critical section
-	 */
-	if (s_multiThreaded)
-		MIDILock->Lock();
+	const int idxW = retro_atomic_load_relaxed_int(&MidiW);
 
 	//DebugLog("Midi Buffer push %02X",val);
-	MidiStack[MidiW++]=val;
-	MidiW&=MIDI_STACK_SIZE_MASK;
-	MidiInFill++;
+	retro_atomic_store_relaxed_int(&MidiStack[idxW], val);
+	retro_atomic_store_release_int(&MidiW, (idxW + 1) & MIDI_STACK_SIZE_MASK);
 	//Int68kCB(IrqMidi);
 //	SCSP.data[0x20/2]|=0x8;
-
-	if (s_multiThreaded)
-		MIDILock->Unlock();
 }
 
-void SCSP_MidiOutW(BYTE val)
+// Nothing is connected to the MIDI output, only its state is kept
+static void SCSP_MidiOutW(BYTE val)
 {
-	/*
-	 * MIDI FIFO critical section
-	 */
-	if (s_multiThreaded)
-		MIDILock->Lock();
-
 	//printf("68K: MIDI out\n");
 	//DebugLog("Midi Out Buffer push %02X",val);
-	MidiStack[MidiOutW++]=val;
-	MidiOutW&=31;
+	MidiOutStack[MidiOutW & 15]=val;
+	MidiOutW=(MidiOutW + 1) & 31;
 	++MidiOutFill;
-
-	if (s_multiThreaded)
-		MIDILock->Unlock();
-}
-
-
-unsigned char SCSP_MidiOutR()
-{
-	unsigned char val;
-
-	if(MidiOutR==MidiOutW)	// I don't think this needs to be a critical section...
-		return 0xff;
-
-	/*
-	 * MIDI FIFO critical section
-	 */
-	if (s_multiThreaded)
-		MIDILock->Lock();
-
-	val=MidiStack[MidiOutR++];
-	//DebugLog("Midi Out Buffer pop %02X",val);
-	MidiOutR&=31;
-	--MidiOutFill;
-
-	if (s_multiThreaded)
-		MIDILock->Unlock();
-
-	return val;
-}
-
-unsigned char SCSP_MidiOutFill()
-{
-	unsigned char v;
-
-	/*
-	 * MIDI FIFO critical section
-	 */
-	if (s_multiThreaded)
-		MIDILock->Lock();
-
-	v = MidiOutFill;
-
-	if (s_multiThreaded)
-		MIDILock->Unlock();
-
-	return v;
-}
-
-unsigned char SCSP_MidiInFill()
-{
-	unsigned char v;
-
-	/*
-	 * MIDI FIFO critical section
-	 */
-	if (s_multiThreaded)
-		MIDILock->Lock();
-
-	v = MidiInFill;
-
-	if (s_multiThreaded)
-		MIDILock->Unlock();
-
-	return v;
 }
 
 void SCSP_RTECheck()
@@ -1957,10 +1851,15 @@ void SCSP_SaveState(CBlockFile *StateFile)
 	StateFile->Write(MidiOutStack, sizeof(MidiOutStack));
 	StateFile->Write(&MidiOutW, sizeof(MidiOutW));
 	StateFile->Write(&MidiOutR, sizeof(MidiOutR));
-	StateFile->Write(MidiStack, sizeof(MidiStack));
+	BYTE midiStack[MIDI_STACK_SIZE];
+	for (int i = 0; i < MIDI_STACK_SIZE; ++i)
+		midiStack[i] = (BYTE)retro_atomic_load_relaxed_int(&MidiStack[i]);
+	StateFile->Write(midiStack, sizeof(midiStack));
 	StateFile->Write(&MidiOutFill, sizeof(MidiOutFill));
-	StateFile->Write(&MidiInFill, sizeof(MidiInFill));
-	StateFile->Write(&MidiW, sizeof(MidiW));
+	const BYTE midiW = (BYTE)retro_atomic_load_acquire_int(&MidiW);
+	const BYTE midiInFill = (BYTE)(midiW - MidiR - MidiInUnderruns);
+	StateFile->Write(&midiInFill, sizeof(midiInFill));
+	StateFile->Write(&midiW, sizeof(midiW));
 	StateFile->Write(&MidiR, sizeof(MidiR));
 	StateFile->Write(TimPris, sizeof(TimPris));
 	StateFile->Write(TimCnt, sizeof(TimCnt));
@@ -2049,11 +1948,17 @@ void SCSP_LoadState(CBlockFile *StateFile)
 	StateFile->Read(MidiOutStack, sizeof(MidiOutStack));
 	StateFile->Read(&MidiOutW, sizeof(MidiOutW));
 	StateFile->Read(&MidiOutR, sizeof(MidiOutR));
-	StateFile->Read(MidiStack, sizeof(MidiStack));
+	BYTE midiStack[MIDI_STACK_SIZE] = {};
+	StateFile->Read(midiStack, sizeof(midiStack));
+	for (int i = 0; i < MIDI_STACK_SIZE; ++i)
+		retro_atomic_store_relaxed_int(&MidiStack[i], midiStack[i]);
 	StateFile->Read(&MidiOutFill, sizeof(MidiOutFill));
-	StateFile->Read(&MidiInFill, sizeof(MidiInFill));
-	StateFile->Read(&MidiW, sizeof(MidiW));
+	BYTE midiW = 0, midiInFill = 0;
+	StateFile->Read(&midiInFill, sizeof(midiInFill));
+	StateFile->Read(&midiW, sizeof(midiW));
 	StateFile->Read(&MidiR, sizeof(MidiR));
+	MidiInUnderruns = (BYTE)(midiW - MidiR - midiInFill);
+	retro_atomic_store_release_int(&MidiW, midiW);
 	StateFile->Read(TimPris, sizeof(TimPris));
 	StateFile->Read(TimCnt, sizeof(TimCnt));
 
@@ -2143,6 +2048,4 @@ void SCSP_Deinit(void)
 #ifdef USEDSP
 	free(SCSP->MIXBuf);
 #endif
-	delete MIDILock;
-	MIDILock = NULL;
 }

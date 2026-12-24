@@ -8,7 +8,8 @@
 #include <memory>
 #include <vector>
 #include <algorithm>
-#include <chrono>
+#include <features/features_cpu.h>
+#include <file/file_path.h>
 #include <GL/glew.h>
 #if !defined(ANDROID) && !defined(CORE_GLES)
 #include <glsym/rglgen.h>
@@ -50,7 +51,6 @@ void ResetLibretroAudio();   // libretroAudio.cpp
 
 // --- External Audio Hooks ---
 extern void PlayCallback(void *userdata, UINT8 *stream, int len);
-extern UINT32 GetAvailableAudioLen();
 extern int bytes_per_frame_host;
 extern retro_environment_t environ_cb;
 extern retro_log_printf_t log_cb;  // defined in libretro.cpp
@@ -273,16 +273,15 @@ void LibretroWrapper::SaveFrameBuffer(const std::string& file)
 
 void LibretroWrapper::Screenshot()
 {
-    time_t now = std::time(nullptr);
-    tm* ltm = std::localtime(&now);
-    std::string file = Util::Format() << FileSystemPath::GetPath(FileSystemPath::Screenshots)
-        << "Screenshot_" << std::setfill('0') << std::setw(4) << (1900 + ltm->tm_year)
-        << '-' << std::setw(2) << (1 + ltm->tm_mon)
-        << '-' << std::setw(2) << ltm->tm_mday
-        << "_(" << std::setw(2) << ltm->tm_hour
-        << '-' << std::setw(2) << ltm->tm_min
-        << '-' << std::setw(2) << ltm->tm_sec
-        << ").bmp";
+    // The first number that is not taken
+    std::string file;
+    unsigned number = 0;
+    do
+    {
+        file = Util::Format() << FileSystemPath::GetPath(FileSystemPath::Screenshots)
+            << "Screenshot_" << std::setfill('0') << std::setw(4) << number++ << ".bmp";
+    }
+    while (path_is_valid(file.c_str()));
 
     std::cout << "Screenshot created: " << file << std::endl;
     this->SaveFrameBuffer(file);
@@ -544,11 +543,10 @@ int LibretroWrapper::SuperModelInit(const Game &game) {
   return 0;
 }
 
-// The clock is only read while the timing overlay is on
-static std::chrono::steady_clock::time_point TimingNow()
+// The performance counter is only read while the timing overlay is on
+static uint64_t TimingNow()
 {
-    return g_options.timing_overlay ? std::chrono::steady_clock::now()
-                                    : std::chrono::steady_clock::time_point();
+    return g_options.timing_overlay ? (uint64_t)cpu_features_get_perf_counter() : 0;
 }
 
 int LibretroWrapper::Supermodel(const Game &game, bool skipRender)
@@ -558,17 +556,15 @@ int LibretroWrapper::Supermodel(const Game &game, bool skipRender)
     if (paused)
     {
         Model3->RenderFrame();
-        lastEngineMs = std::chrono::duration<float, std::milli>(
-            TimingNow() - engineStart).count();
-        lastAudioSubmitMs = 0.0f;
+        lastEngineTicks = TimingNow() - engineStart;
+        lastAudioSubmitTicks = 0;
     }
     else
     {
         Model3->RunFrame(skipRender);
 
         const auto audioStart = TimingNow();
-        lastEngineMs = std::chrono::duration<float, std::milli>(
-            audioStart - engineStart).count();
+        lastEngineTicks = audioStart - engineStart;
 
         // One video frame carries exactly 44.1 kHz worth of audio for the selected
         // Model 3 Timing Mode: a fixed 735 samples at 60 Hz (the sound board's own
@@ -585,8 +581,7 @@ int LibretroWrapper::Supermodel(const Game &game, bool skipRender)
             m_frameRateMicroHz, m_audioFrameRemainder);
         PlayCallback(NULL, NULL,
                      static_cast<int>(audioFrames * LibretroTiming::kStereoAudioBytesPerFrame));
-        lastAudioSubmitMs = std::chrono::duration<float, std::milli>(
-            TimingNow() - audioStart).count();
+        lastAudioSubmitTicks = TimingNow() - audioStart;
     }
 
     if (Inputs->uiExit->Pressed())

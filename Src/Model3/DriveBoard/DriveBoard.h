@@ -38,8 +38,7 @@
 #include "Game.h"
 #include "Z80CTC.h"
 
-#include <deque>
-#include <mutex>
+#include <retro_atomic.h>
 
 /*
  * CDriveBoard
@@ -289,8 +288,11 @@ protected:
   // Commands written by the main board, each shown to the Z80 for a whole frame: the drive board runs its frame in
   // one go, in its own thread when multi-threaded, and a command changing during it could be seen for fewer
   // NMIs than the program needs to take it (Scud Race's: 4)
-  std::mutex m_commandMutex;
-  std::deque<UINT8> m_commands;
+  static constexpr unsigned MAX_PENDING_COMMANDS = 16;
+  static constexpr unsigned COMMAND_RING_SIZE = 256;  // larger, so that the writer stays clear of what is being read
+  retro_atomic_int_t m_commands[COMMAND_RING_SIZE] = {};
+  retro_atomic_int_t m_commandsWritten = {};  // belongs to the main board's thread
+  int m_commandsRead = 0;                     // belongs to the drive board's thread
   UINT8 m_lastCommand;
 
   UINT8 m_dip1;           // Value of DIP switch 1

@@ -56,6 +56,7 @@ SOURCES_C := \
     $(COMM_DIR)/queues/retro_spsc.c \
     $(COMM_DIR)/rthreads/rthreads.c \
     $(COMM_DIR)/rthreads/retro_eventcount.c \
+    $(CORE_DIR)/Src/OSD/libretro/board_thread.c \
     $(COMM_DIR)/glsym/glsym_es3.c
 
 SOURCES_CXX := \
@@ -125,7 +126,6 @@ SOURCES_CXX := \
     $(CORE_DIR)/Src/Pkgs/tinyxml2.cpp \
     $(CORE_DIR)/Src/ROMSet.cpp \
     $(CORE_DIR)/Src/OSD/libretro/libretroAudio.cpp \
-    $(CORE_DIR)/Src/OSD/libretro/libretroThread.cpp \
     $(CORE_DIR)/Src/OSD/libretro/libretroCrosshair.cpp \
     $(CORE_DIR)/Src/OSD/libretro/libretroGui.cpp \
     $(CORE_DIR)/Src/OSD/libretro/LibretroBlockFileMemory.cpp \

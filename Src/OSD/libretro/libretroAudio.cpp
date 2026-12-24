@@ -2,7 +2,8 @@
 #include "Supermodel.h"
 #include <cmath>
 #include <algorithm>
-#include <mutex>
+#include <cstring>
+#include <retro_spsc.h>
 #include "libretro_cbs.h"
 #include "LibretroTiming.h"
 
@@ -37,51 +38,39 @@ float balanceFactorRearLeft   = 1.0f;
 float balanceFactorRearRight  = 1.0f;
 
 static bool enabled = true;                     // True if sound output is enabled
-static constexpr bool underRunLoop = true;      // True if should loop back to beginning of buffer on under-run, otherwise sound is just skipped
-static UINT32 audioBufferSize = 0;              // Size (in bytes) of audio buffer
-static INT8* audioBuffer = NULL;                // Audio buffer
-static UINT32 writePos = 0;                     // Current position at which writing into buffer
-static UINT32 playPos = 0;                      // Current position at which playing data in buffer via callback
-static bool writeWrapped = false;               // True if write position has wrapped around at end of buffer but play position has not done so yet
-static unsigned underRuns = 0;                  // Number of buffer under-runs that have occured
-static unsigned overRuns = 0;                   // Number of buffer over-runs that have occured
+// Stereo frames on their way from the sound board, which may run in a thread of
+// its own, to the frontend. Neither side ever waits for the other.
+static retro_spsc_t audioQueue;
+static bool audioQueueReady = false;
+static INT16 lastPlayedFrame[2] = { 0, 0 };     // Faded out if the sound board falls behind
 static unsigned shortWrites = 0;                // Frontend batch callbacks that accepted fewer frames than requested
 static AudioCallbackFPtr callback = NULL;       // Pointer to audio callback that is called when audio buffer is less than half empty
 static void* callbackData = NULL;               // Pointer to data to be passed to audio callback when it is called
-static std::mutex s_audioMutex;
 static const Util::Config::Node* s_config = 0;
 
 // Called with the sound thread parked during a machine reset.
 void ResetLibretroAudio()
 {
-    std::lock_guard<std::mutex> lock(s_audioMutex);
-    if (audioBuffer) memset(audioBuffer, 0, audioBufferSize);
-    // Match OpenAudio's startup queue. An empty reset can make the asynchronous
-    // producer wrap onto playPos during under-run recovery: the consumer then
-    // sees an empty queue while the producer sees a full one, leaving silence.
-    playPos = 0;
-    writePos = audioBuffer ? 2 * bytes_per_frame_host : 0;
-    writeWrapped = false;
+    if (!audioQueueReady)
+        return;
+
+    // Start with two silent packets, so that the frontend has something to play
+    // while the sound board produces its first ones.
+    static const INT16 silence[2 * 1024] = {};
+    size_t bytes = 2 * bytes_per_frame_host;
+    retro_spsc_clear(&audioQueue);
+    while (bytes > 0)
+    {
+        const size_t written = retro_spsc_write(&audioQueue, silence, std::min(bytes, sizeof(silence)));
+        if (written == 0)
+            break;
+        bytes -= written;
+    }
+    lastPlayedFrame[0] = lastPlayedFrame[1] = 0;
 }
 
-UINT32 GetAvailableAudioLen()
-{
-    // Simple circular buffer distance
-    if (writePos >= playPos)
-    {
-        return writePos - playPos;
-    }
-    else
-    {
-        // Write has wrapped around, play has not
-        return (audioBufferSize - playPos) + writePos;
-    }
-}
 void SetAudioCallback(AudioCallbackFPtr newCallback, void* newData)
 {
-    // Scoped lock: Automatically unlocks when it goes out of scope
-    std::lock_guard<std::mutex> lock(s_audioMutex);
-
     callback = newCallback;
     callbackData = newData;
 }
@@ -130,95 +119,51 @@ static INT16 ClampINT16(float x)
 }
 void PlayCallback(void* /*data*/, uint8_t* /*stream*/, int len)
 {
-    std::lock_guard<std::mutex> lock(s_audioMutex);
-    if (!enabled || !audio_batch_cb) return;
+    if (!enabled || !audio_batch_cb || !audioQueueReady) return;
 
-    UINT32 avail = GetAvailableAudioLen();
-    UINT32 to_read = (avail < (UINT32)len) ? avail : (UINT32)len;
-    
-    INT8* src1 = nullptr;
-    INT8* src2 = nullptr;
-    UINT32 len1 = 0, len2 = 0;
+    size_t frames = static_cast<size_t>(len) / bytes_per_sample_host;
+    bool frontend_short_write = false;
 
-    if (to_read > 0)
+    // The frontend reads right out of the queue. What it does not accept stays
+    // queued for the next call, and nothing is submitted after it.
+    while (frames > 0 && !frontend_short_write)
     {
-        if (playPos + to_read > audioBufferSize)
+        const void* data = nullptr;
+        const size_t queued = retro_spsc_peek_span(&audioQueue, &data) / bytes_per_sample_host;
+        const size_t requested = std::min(frames, queued);
+        if (requested == 0)
+            break;
+
+        const INT16* samples = static_cast<const INT16*>(data);
+        const size_t accepted = std::min(audio_batch_cb(samples, requested), requested);
+        if (accepted > 0)
         {
-            src1 = audioBuffer + playPos;
-            len1 = audioBufferSize - playPos;
-            src2 = audioBuffer;
-            len2 = to_read - len1;
+            lastPlayedFrame[0] = samples[2 * (accepted - 1)];
+            lastPlayedFrame[1] = samples[2 * (accepted - 1) + 1];
+            retro_spsc_skip(&audioQueue, accepted * bytes_per_sample_host);
         }
-        else
-        {
-            src1 = audioBuffer + playPos;
-            len1 = to_read;
-        }
-
-        UINT32 consumed_bytes = 0;
-        bool frontend_short_write = false;
-
-        if (len1 > 0)
-        {
-            const size_t requested_frames = len1 / bytes_per_sample_host;
-            const size_t accepted_frames = std::min(
-                audio_batch_cb((const int16_t*)src1, requested_frames),
-                requested_frames);
-            consumed_bytes += static_cast<UINT32>(
-                accepted_frames * bytes_per_sample_host);
-            frontend_short_write = accepted_frames != requested_frames;
-        }
-
-        // Preserve submission order across the ring-buffer boundary. If the
-        // frontend only accepted part of the first span, leave both the
-        // unaccepted frames and the wrapped span queued for the next call.
-        if (!frontend_short_write && len2 > 0)
-        {
-            const size_t requested_frames = len2 / bytes_per_sample_host;
-            const size_t accepted_frames = std::min(
-                audio_batch_cb((const int16_t*)src2, requested_frames),
-                requested_frames);
-            consumed_bytes += static_cast<UINT32>(
-                accepted_frames * bytes_per_sample_host);
-            frontend_short_write = accepted_frames != requested_frames;
-        }
-
-        if (frontend_short_write)
-            ++shortWrites;
-
-        const UINT32 old_play_pos = playPos;
-        playPos = (playPos + consumed_bytes) % audioBufferSize;
-        if (old_play_pos + consumed_bytes >= audioBufferSize)
-            writeWrapped = false;
-
-        // A short frontend write is not an emulator under-run. Do not append
-        // synthetic samples after data the frontend explicitly deferred.
-        if (frontend_short_write)
-            to_read = static_cast<UINT32>(len);
+        frames -= accepted;
+        frontend_short_write = accepted != requested;
     }
 
-    int missing_bytes = len - to_read;
-    if (missing_bytes > 0)
+    if (!frontend_short_write && frames > 0)
     {
-        // Get last two samples for interpolation
-        int16_t* lastSample = (int16_t*)(audioBuffer + ((playPos - 4 + audioBufferSize) % audioBufferSize));
-        
-        static int16_t fade_buf[4096];
-        int samples_to_fill = missing_bytes / 4;
-        
-        // Linear fade to silence (less jarring than sudden repeat or silence)
-        for (int i = 0; i < samples_to_fill && i < 2048; i++) {
-            float fade = 1.0f - (float)i / (float)samples_to_fill;
-            fade_buf[i*2]   = (int16_t)(lastSample[0] * fade);  // Left
-            fade_buf[i*2+1] = (int16_t)(lastSample[1] * fade);  // Right
+        // The sound board has fallen behind. Fade to silence, which is less
+        // jarring than a sudden stop.
+        static INT16 fade_buf[2 * 2048];
+        const size_t requested = std::min<size_t>(frames, 2048);
+        for (size_t i = 0; i < requested; i++)
+        {
+            const float fade = 1.0f - (float)i / (float)requested;
+            fade_buf[i*2]   = (INT16)(lastPlayedFrame[0] * fade);  // Left
+            fade_buf[i*2+1] = (INT16)(lastPlayedFrame[1] * fade);  // Right
         }
-        
-        const size_t requested_frames = static_cast<size_t>(samples_to_fill);
-        const size_t accepted_frames = std::min(
-            audio_batch_cb(fade_buf, requested_frames), requested_frames);
-        if (accepted_frames != requested_frames)
-            ++shortWrites;
+        lastPlayedFrame[0] = lastPlayedFrame[1] = 0;
+        frontend_short_write = audio_batch_cb(fade_buf, requested) < requested;
     }
+
+    if (frontend_short_write)
+        ++shortWrites;
 
     if (callback) callback(callbackData);
 }
@@ -356,20 +301,8 @@ static void MixChannels(unsigned numSamples, const float* leftFrontBuffer, const
     }
 }
 
-/*
-static void LogAudioInfo(SDL_AudioSpec *fmt)
-{
-    InfoLog("Audio device information:");
-    InfoLog("    Frequency: %d", fmt->freq);
-    InfoLog("     Channels: %d", fmt->channels);
-    InfoLog("Sample Format: %d", fmt->format);
-    InfoLog("");
-}
-*/
-
 /// <summary>
 /// Prepare audio subsystem on host.
-/// The requested channels is deduced, and SDL will make sure it is compatible with this.
 /// </summary>
 /// <param name="config"></param>
 /// <returns></returns>
@@ -382,7 +315,7 @@ Result OpenAudio(const Util::Config::Node& config)
     // want to support 4-channel surround in RetroArch (which is complex).
     nbHostAudioChannels = 2; 
 
-    // Mixer Balance Logic (Keep this - it's math, not SDL)
+    // Mixer Balance Logic
     float balancelr = std::max(-100.f, std::min(100.f, s_config->Get("BalanceLeftRight").ValueAs<float>()));
     balancelr *= 0.01f;
     BalanceLeftRight = balancelr;
@@ -406,30 +339,13 @@ Result OpenAudio(const Util::Config::Node& config)
     bytes_per_sample_host = (nbHostAudioChannels * sizeof(INT16));
     bytes_per_frame_host = (samples_per_frame_host * bytes_per_sample_host);
 
-    // 3. Buffer Allocation
-    // We still need a small temporary mix buffer to interleave L/R samples
-    // before sending them to the Libretro callback.
-    if (audioBuffer) {
-        delete[] audioBuffer;
-        audioBuffer = nullptr;
-    }
-
-    // Allocate enough for roughly one frame of audio (standard is ~735 samples for 60fps)
-    // We'll be safe and allocate 4096 bytes.
-    audioBufferSize = 8192 * bytes_per_sample_host;  // Double the buffer
-    audioBuffer = new(std::nothrow) INT8[audioBufferSize];
-    
-    if (audioBuffer == NULL) {
+    // 3. Queue between the sound board and the frontend
+    if (audioQueueReady)
+        retro_spsc_free(&audioQueue);
+    audioQueueReady = retro_spsc_init(&audioQueue, 8192 * bytes_per_sample_host);
+    if (!audioQueueReady)
         return Result::FAIL;
-    }
-    // 4. State initialization. The ring buffer cannot represent full and
-    // empty with identical read/write positions. Seed two silent packets so
-    // the first frontend callback has valid data while it wakes the
-    // asynchronous SoundBoard thread. That thread then replaces the initial
-    // silence with real audio and keeps the buffer filled.
     ResetLibretroAudio();
-    underRuns = 0;
-    overRuns = 0;
     shortWrites = 0;
 
     // In Libretro, "starting" audio just means we are ready to accept calls.
@@ -440,104 +356,43 @@ Result OpenAudio(const Util::Config::Node& config)
 
 bool OutputAudio(unsigned numSamples, const float* leftFrontBuffer, const float* rightFrontBuffer, const float* leftRearBuffer, const float* rightRearBuffer, bool flipStereo)
 {
-    INT16* src;
+    if (!audioQueueReady)
+        return true;
 
-    // 1. Bound Check
     if (numSamples > (unsigned)samples_per_frame_host)
         numSamples = samples_per_frame_host;
 
-    // 2. Mix Phase (This is CPU heavy, we do it BEFORE the lock to keep FPS high)
-    // Using a static buffer to avoid stack overflow (Model 3 buffers can be large)
-    static INT16 mixBuffer[NUM_CHANNELS_M3 * 4096]; 
-    MixChannels(numSamples, leftFrontBuffer, rightFrontBuffer, leftRearBuffer, rightRearBuffer, mixBuffer, flipStereo);
+    // Without room for all of it the packet is dropped
+    const size_t room = retro_spsc_write_avail(&audioQueue);
+    if (room < numSamples * bytes_per_sample_host)
+        return true;
 
-    // 3. Thread Safety: Replace SDL_LockAudio
-    std::lock_guard<std::mutex> lock(s_audioMutex);
-
-    UINT32 numBytes = numSamples * bytes_per_sample_host;
-    UINT32 playEndPos = playPos + bytes_per_frame_host;
-
-    // Logic for wrap-around and under-run remains identical to preserve your "85% fix"
-    if (playEndPos > writePos && writeWrapped)
-        writePos += audioBufferSize;
-
-    if (playEndPos > writePos)
+    // Mix straight into the queue, in two parts if it wraps around
+    for (unsigned done = 0; done < numSamples; )
     {
-        underRuns++;
-        if (underRunLoop)
-        {
-            playPos = writePos + numBytes + bytes_per_frame_host;
-            if (playPos >= audioBufferSize)
-                playPos -= audioBufferSize;
-            else
-            {
-                writeWrapped = true;
-                writePos += audioBufferSize;
-            }
-        }
-        else
-        {
-            do { writePos += numBytes; } while (playEndPos > writePos);
-        }
+        void* dest = nullptr;
+        const size_t span = retro_spsc_write_begin(&audioQueue, &dest) / bytes_per_sample_host;
+        const unsigned count = (unsigned)std::min<size_t>(numSamples - done, span);
+        if (count == 0)
+            break;
+        MixChannels(count, leftFrontBuffer + done, rightFrontBuffer + done,
+                    leftRearBuffer + done, rightRearBuffer + done, dest, flipStereo);
+        retro_spsc_write_end(&audioQueue, count * bytes_per_sample_host);
+        done += count;
     }
 
-    bool overRun = writePos + numBytes > playPos + audioBufferSize;
-    bool bufferFull = writePos + 2 * bytes_per_frame_host > playPos + audioBufferSize;
-
-    if (writePos >= audioBufferSize)
-        writePos -= audioBufferSize;
-
-    if (overRun)
-    {
-        overRuns++;
-        bufferFull = true;
-        // Discarding chunk...
-    }
-    else
-    {
-        src = mixBuffer;
-        INT8* dst1;
-        INT8* dst2;
-        UINT32 len1;
-        UINT32 len2;
-
-        if (writePos + numBytes > audioBufferSize)
-        {
-            dst1 = audioBuffer + writePos;
-            dst2 = audioBuffer;
-            len1 = audioBufferSize - writePos;
-            len2 = numBytes - len1;
-        }
-        else
-        {
-            dst1 = audioBuffer + writePos;
-            dst2 = nullptr;
-            len1 = numBytes;
-            len2 = 0;
-        }
-
-        // Copy to ring buffer
-        memcpy(dst1, src, len1);
-        if (len2 > 0 && dst2 != nullptr)
-        {
-            memcpy(dst2, (UINT8*)src + len1, len2);
-        }
-
-        writePos += numBytes;
-        if (writePos >= audioBufferSize)
-        {
-            writePos -= audioBufferSize;
-            writeWrapped = true;
-        }
-    }
-
-    return bufferFull;
+    // Full once there is no room for another packet after this one
+    return room < 2 * (size_t)bytes_per_frame_host;
 }
 
 
 void CloseAudio()
 {
+    if (audioQueueReady)
+        retro_spsc_free(&audioQueue);
+    audioQueueReady = false;
+
     if (shortWrites > 0)
-        InfoLog("[Supermodel] Audio frontend reported %u partial batch submission(s); unaccepted ring-buffer frames were preserved.",
+        InfoLog("[Supermodel] Audio frontend reported %u partial batch submission(s); unaccepted frames were kept for the next one.",
                 shortWrites);
 }

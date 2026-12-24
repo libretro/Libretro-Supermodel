@@ -28,12 +28,15 @@
 #ifndef INCLUDED_RTC72421_H
 #define INCLUDED_RTC72421_H
 
+#include <ctime>
 #include "Types.h"
+#include "BlockFile.h"
 
 /*
  * CRTC72421:
  *
- * Epson RTC-72421 real-time clock.
+ * Epson RTC-72421 real-time clock. It is set to the host's local time once,
+ * when the machine is created, and then runs on emulated time.
  */
 class CRTC72421
 {
@@ -63,6 +66,29 @@ public:
 	void WriteRegister(unsigned reg, UINT8 data);
 	 
 	/*
+	 * SetFrameRate(framesPerSecond):
+	 *
+	 * Sets how many frames make up a second.
+	 */
+	void SetFrameRate(float framesPerSecond);
+
+	/*
+	 * RunFrame(void):
+	 *
+	 * Advances the clock by one frame.
+	 */
+	void RunFrame(void);
+
+	/*
+	 * SaveState(SaveState):
+	 * LoadState(SaveState):
+	 *
+	 * Save and restore the time. States without it leave the clock alone.
+	 */
+	void SaveState(CBlockFile *SaveState);
+	void LoadState(CBlockFile *SaveState);
+
+	/*
 	 * Reset(void):
 	 *
 	 * Does nothing. Provided for compability with other device objects. The
@@ -86,6 +112,11 @@ public:
 	 */
 	CRTC72421(void);
 	~CRTC72421(void);
+
+private:
+	struct tm m_time;
+	UINT32 m_frameRate;	// in millionths of a frame per second
+	UINT32 m_fraction;	// millionths of a frame since the last full second
 };
 
 

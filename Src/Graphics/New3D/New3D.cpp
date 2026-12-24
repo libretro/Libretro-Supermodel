@@ -40,10 +40,12 @@ CNew3D::CNew3D(const Util::Config::Node &config, const std::string& gameName) :
 	m_vrom(nullptr),
 	m_textureRAM(nullptr),
 	m_prev{ 0 },
-	m_prevTexCoords{ 0 },
-	m_blockCulling(false)
+	m_prevTexCoords{ 0 }
 {
-	m_sunClamp		= true;
+	retro_atomic_int_init(&m_sunClamp, 1);
+	retro_atomic_int_init(&m_blockCulling, 0);
+	for (auto& los : m_losVisible)
+		retro_atomic_int_init(&los, 0);
 	m_numPolyVerts	= 3;
 	m_primType		= GL_TRIANGLES;
 
@@ -443,16 +445,13 @@ void CNew3D::DisableRenderStates()
 
 void CNew3D::RenderFrame(void)
 {
-	// Collect async LOS results from the previous frame into m_losBack
-	// before the swap, so they become visible to the CPU via m_losFront
+	// Collect async LOS results from the previous frame into m_losCollected
+	// before they are made visible to the CPU
 	CollectLosResults();
 
-	{
-		std::lock_guard<std::mutex> guard(m_losMutex);
-		std::swap(m_losBack, m_losFront);
-		for (int i = 0; i < 4; i++) {
-			m_losBack->value[i] = 0;
-		}
+	for (int i = 0; i < 4; i++) {
+		retro_atomic_store_release_int(&m_losVisible[i], Util::FloatAsInt32(m_losCollected[i]));
+		m_losCollected[i] = 0;
 	}
 
 	// recycle resources from last frame
@@ -475,7 +474,7 @@ void CNew3D::RenderFrame(void)
 	m_modelMat.Release();			// would hope we wouldn't need this but no harm in checking
 	m_nodeAttribs.Reset();
 
-	if (m_blockCulling && !m_noWhiteFlash)		// block culling disables 3D rendering
+	if (retro_atomic_load_acquire_int(&m_blockCulling) && !m_noWhiteFlash)		// block culling disables 3D rendering
 	{
 		if (m_aaTarget) {
 			glBindFramebuffer(GL_FRAMEBUFFER, m_aaTarget);		// if we have an AA target draw to it instead of the default back buffer
@@ -1245,7 +1244,7 @@ void CNew3D::RenderViewport(UINT32 addr)
 		vp->lightingParams[4] = (float)((vpnode[0x24] >> 8) & 0xFF) * (float)(1.0 / 255.0);	// ambient intensity
 		vp->lightingParams[5] = 0.0f;	// reserved
 
-		vp->sunClamp = m_sunClamp;
+		vp->sunClamp = retro_atomic_load_acquire_int(&m_sunClamp) != 0;
 		vp->intensityClamp = (m_step == 0x10);		// just step 1.0 ?
 		vp->hardwareStep = m_step;
 
@@ -1794,20 +1793,17 @@ void CNew3D::TranslateTexture(unsigned& x, unsigned& y, int width, int height, i
 
 void CNew3D::SetSunClamp(bool enable)
 {
-	m_sunClamp = enable;
+	retro_atomic_store_release_int(&m_sunClamp, enable);
 }
 
 void CNew3D::SetBlockCulling(bool enable)
 {
-	m_blockCulling = enable;
+	retro_atomic_store_release_int(&m_blockCulling, enable);
 }
 
 float CNew3D::GetLosValue(int layer)
 {
-	// we always write to the 'back' buffer, and the software reads from the front
-	// then they get swapped
-	std::lock_guard<std::mutex> guard(m_losMutex);
-	return m_losFront->value[layer];
+	return Util::Uint32AsFloat((UINT32)retro_atomic_load_acquire_int(&m_losVisible[layer]));
 }
 
 void CNew3D::TranslateLosPosition(int inX, int inY, int& outX, int& outY) const
@@ -1848,7 +1844,7 @@ void CNew3D::CollectLosResults()
 			auto zValP = reinterpret_cast<unsigned char*>(&zVal);
 			if (stencilVal == 0) zValP[0] |= 1;
 			else                 zValP[0] &= 0xFE;
-			m_losBack->value[i] = zVal;
+			m_losCollected[i] = zVal;
 			glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
 		}
 		glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
@@ -1881,7 +1877,7 @@ bool CNew3D::ProcessLos(int priority)
 					auto zValP = reinterpret_cast<unsigned char*>(&zVal);
 					if (stencilVal == 0) zValP[0] |= 1;
 					else                 zValP[0] &= 0xFE;
-					m_losBack->value[priority] = zVal;
+					m_losCollected[priority] = zVal;
 				}
 
 				return true;

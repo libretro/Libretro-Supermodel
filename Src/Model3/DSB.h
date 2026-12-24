@@ -32,6 +32,7 @@
 #ifndef INCLUDED_DSB_H
 #define INCLUDED_DSB_H
 
+#include <retro_atomic.h>
 #include "Types.h"
 #include "CPU/Bus.h"
 #include "CPU/68K/68K.h"
@@ -218,9 +219,9 @@ private:
 	UINT8		*ram;			// Z80 RAM
 
 	// Command FIFO
-	UINT8	fifo[FIFO_STACK_SIZE];
+	retro_atomic_int_t	fifo[FIFO_STACK_SIZE];
 	int		fifoIdxR;		// read position
-	int		fifoIdxW;		// write position
+	retro_atomic_int_t	fifoIdxW;	// write position, belongs to the main board's thread
 
 	// MPEG playback variables
 	int		mpegStart;
@@ -306,9 +307,9 @@ private:
 	UINT8		*ram;			// 68K RAM
 
 	// Command FIFO
-	UINT8	fifo[FIFO_STACK_SIZE];
+	retro_atomic_int_t	fifo[FIFO_STACK_SIZE];
 	int		fifoIdxR;		// read position
-	int		fifoIdxW;		// write position
+	retro_atomic_int_t	fifoIdxW;	// write position, belongs to the main board's thread
 
 	// Registers
 	int 	cmdLatch;

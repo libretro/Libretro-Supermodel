@@ -1,15 +1,13 @@
 #include "LibretroNetBoard.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cstring>
 #include <iterator>
-#include <mutex>
 #include <set>
-#include <thread>
 #include <utility>
 
 #include "Supermodel.h"
+#include "board_thread.h"
 
 namespace
 {
@@ -18,7 +16,9 @@ constexpr uint8_t kPacketHello = 1;
 constexpr uint8_t kPacketFrame = 2;
 constexpr uint8_t kPacketHelloRequest = 3;
 constexpr size_t kPacketHeaderSize = 18;
-constexpr auto kFrameWaitTimeout = std::chrono::milliseconds(250);
+// Waiting for a peer's frame is bounded by the number of polls
+constexpr unsigned kFrameWaitPolls = 250;
+constexpr int64_t kFrameWaitPollUs = 1000;
 
 struct QueuedPacket
 {
@@ -26,9 +26,10 @@ struct QueuedPacket
   uint16_t sender = 0;
 };
 
+// The frontend makes its netpacket calls from the thread that runs the core,
+// and the board only uses the session there, so nothing here needs guarding.
 struct NetpacketSession
 {
-  std::mutex mutex;
   bool interfaceSupported = false;
   bool active = false;
   uint16_t localId = 0;
@@ -44,30 +45,22 @@ NetpacketSession g_session;
 
 void SessionLog(enum retro_log_level level, const char *message)
 {
-  retro_log_printf_t logger = nullptr;
-  {
-    std::lock_guard<std::mutex> lock(g_session.mutex);
-    logger = g_session.log;
-  }
-  if (logger)
-    logger(level, "[Supermodel] [NetBoard] %s\n", message);
+  if (g_session.log)
+    g_session.log(level, "[Supermodel] [NetBoard] %s\n", message);
 }
 
 void RETRO_CALLCONV NetpacketStart(uint16_t clientId,
                                    retro_netpacket_send_t send,
                                    retro_netpacket_poll_receive_t pollReceive)
 {
-  {
-    std::lock_guard<std::mutex> lock(g_session.mutex);
-    g_session.active = true;
-    g_session.localId = clientId;
-    g_session.send = send;
-    g_session.pollReceive = pollReceive;
-    g_session.clients.clear();
-    g_session.packets.clear();
-    if (clientId != 0)
-      g_session.clients.insert(0);
-  }
+  g_session.active = true;
+  g_session.localId = clientId;
+  g_session.send = send;
+  g_session.pollReceive = pollReceive;
+  g_session.clients.clear();
+  g_session.packets.clear();
+  if (clientId != 0)
+    g_session.clients.insert(0);
   SessionLog(RETRO_LOG_INFO,
              clientId == 0 ? "Netpacket host session started"
                            : "Netpacket client session started");
@@ -84,21 +77,17 @@ void RETRO_CALLCONV NetpacketReceive(const void *data, size_t size,
   packet.bytes.resize(size);
   std::memcpy(packet.bytes.data(), data, size);
 
-  std::lock_guard<std::mutex> lock(g_session.mutex);
   if (g_session.active && g_session.expectedCabinets >= 2)
     g_session.packets.emplace_back(std::move(packet));
 }
 
 void RETRO_CALLCONV NetpacketStop()
 {
-  {
-    std::lock_guard<std::mutex> lock(g_session.mutex);
-    g_session.active = false;
-    g_session.send = nullptr;
-    g_session.pollReceive = nullptr;
-    g_session.clients.clear();
-    g_session.packets.clear();
-  }
+  g_session.active = false;
+  g_session.send = nullptr;
+  g_session.pollReceive = nullptr;
+  g_session.clients.clear();
+  g_session.packets.clear();
   SessionLog(RETRO_LOG_INFO, "Netpacket session stopped");
 }
 
@@ -107,16 +96,13 @@ bool RETRO_CALLCONV NetpacketConnected(uint16_t clientId)
   bool accepted = false;
   unsigned connectedCabinets = 1;
   unsigned expectedCabinets = 2;
-  {
-    std::lock_guard<std::mutex> lock(g_session.mutex);
-    expectedCabinets = g_session.expectedCabinets;
-    // Lobby ownership is independent of the current emulated topology.
-    accepted = g_session.active && g_session.localId == 0 && clientId != 0 &&
-               (g_session.clients.count(clientId) != 0 || g_session.clients.size() < 16);
-    if (accepted)
-      g_session.clients.insert(clientId);
-    connectedCabinets = static_cast<unsigned>(g_session.clients.size() + 1);
-  }
+  expectedCabinets = g_session.expectedCabinets;
+  // Lobby ownership is independent of the current emulated topology.
+  accepted = g_session.active && g_session.localId == 0 && clientId != 0 &&
+             (g_session.clients.count(clientId) != 0 || g_session.clients.size() < 16);
+  if (accepted)
+    g_session.clients.insert(clientId);
+  connectedCabinets = static_cast<unsigned>(g_session.clients.size() + 1);
   const std::string message = accepted
     ? "Slave client " + std::to_string(clientId) + " connected (" +
       std::to_string(connectedCabinets) + "/" +
@@ -130,34 +116,27 @@ bool RETRO_CALLCONV NetpacketConnected(uint16_t clientId)
 
 void RETRO_CALLCONV NetpacketDisconnected(uint16_t clientId)
 {
-  {
-    std::lock_guard<std::mutex> lock(g_session.mutex);
-    g_session.clients.erase(clientId);
-  }
+  g_session.clients.erase(clientId);
   SessionLog(RETRO_LOG_WARN, "Slave client disconnected");
 }
 
 bool SessionInterfaceSupported()
 {
-  std::lock_guard<std::mutex> lock(g_session.mutex);
   return g_session.interfaceSupported;
 }
 
 bool SessionActive()
 {
-  std::lock_guard<std::mutex> lock(g_session.mutex);
   return g_session.active;
 }
 
 uint16_t SessionLocalId()
 {
-  std::lock_guard<std::mutex> lock(g_session.mutex);
   return g_session.localId;
 }
 
 void SessionSetExpectedCabinets(unsigned cabinets)
 {
-  std::lock_guard<std::mutex> lock(g_session.mutex);
   g_session.expectedCabinets = std::max(1u, std::min(17u, cabinets));
   // A new machine must not consume old frame/handshake data. Keep the
   // frontend's session, callbacks and connected clients intact.
@@ -167,7 +146,6 @@ void SessionSetExpectedCabinets(unsigned cabinets)
 std::vector<QueuedPacket> TakePackets()
 {
   std::vector<QueuedPacket> packets;
-  std::lock_guard<std::mutex> lock(g_session.mutex);
   packets.swap(g_session.packets);
   return packets;
 }
@@ -175,11 +153,8 @@ std::vector<QueuedPacket> TakePackets()
 void PollPackets()
 {
   retro_netpacket_poll_receive_t pollReceive = nullptr;
-  {
-    std::lock_guard<std::mutex> lock(g_session.mutex);
-    if (g_session.active)
-      pollReceive = g_session.pollReceive;
-  }
+  if (g_session.active)
+    pollReceive = g_session.pollReceive;
   if (pollReceive)
     pollReceive();
 }
@@ -187,11 +162,8 @@ void PollPackets()
 bool SendPacket(const std::vector<uint8_t> &packet, uint16_t peer)
 {
   retro_netpacket_send_t send = nullptr;
-  {
-    std::lock_guard<std::mutex> lock(g_session.mutex);
-    if (g_session.active)
-      send = g_session.send;
-  }
+  if (g_session.active)
+    send = g_session.send;
   if (!send)
     return false;
 
@@ -263,17 +235,13 @@ bool CLibretroNetBoard::RegisterNetpacketInterface(
   const bool supported = environment &&
     environment(RETRO_ENVIRONMENT_SET_NETPACKET_INTERFACE,
                 const_cast<retro_netpacket_callback *>(&callbacks));
-  {
-    std::lock_guard<std::mutex> lock(g_session.mutex);
-    g_session.interfaceSupported = supported;
-    g_session.log = logger;
-  }
+  g_session.interfaceSupported = supported;
+  g_session.log = logger;
   return supported;
 }
 
 void CLibretroNetBoard::ShutdownNetpacketInterface()
 {
-  std::lock_guard<std::mutex> lock(g_session.mutex);
   g_session.active = false;
   g_session.send = nullptr;
   g_session.pollReceive = nullptr;
@@ -700,8 +668,7 @@ void CLibretroNetBoard::ExchangeFrame()
     InfoLog("Libretro NetBoard sent first data frame; waiting for %u peers",
             m_expectedCabinets - 1);
 
-  const auto deadline = std::chrono::steady_clock::now() + kFrameWaitTimeout;
-  do
+  for (unsigned poll = 0; poll < kFrameWaitPolls && SessionActive(); ++poll)
   {
     PollPackets();
     DrainPackets();
@@ -747,9 +714,8 @@ void CLibretroNetBoard::ExchangeFrame()
         InfoLog("Libretro NetBoard first data-frame exchange completed");
       return;
     }
-    std::this_thread::yield();
+    board_thread_pause(kFrameWaitPollUs);
   }
-  while (SessionActive() && std::chrono::steady_clock::now() < deadline);
 
   EnterError("Timed out waiting for the linked-cabinet peer frame");
 }

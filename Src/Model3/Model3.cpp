@@ -229,6 +229,7 @@
 #ifdef NET_BOARD
 #include "OSD/libretro/LibretroNetBoard.h"
 #endif // NET_BOARD
+#include <features/features_cpu.h>
 #include "OSD/Audio.h"
 #include "OSD/Video.h"
 #include "Util/Format.h"
@@ -1921,6 +1922,7 @@ void CModel3::SaveState(CBlockFile *SaveState)
   DriveBoard->SaveState(SaveState);
   m_cryptoDevice.SaveState(SaveState);
   m_jtag.SaveState(SaveState);
+  RTC.SaveState(SaveState);
 }
 
 void CModel3::LoadState(CBlockFile *SaveState)
@@ -1960,6 +1962,7 @@ void CModel3::LoadState(CBlockFile *SaveState)
   DriveBoard->LoadState(SaveState);
   m_cryptoDevice.LoadState(SaveState);
   m_jtag.LoadState(SaveState);
+  RTC.LoadState(SaveState);
 }
 
 void CModel3::SaveNVRAM(CBlockFile *NVRAM)
@@ -1992,31 +1995,27 @@ void CModel3::ClearNVRAM(void)
   EEPROM.Clear();
 }
 
-// Frame timings are only shown by the timing overlay, no need to read the clock without it
-static UINT32 TimingTicks(void)
+// Frame timings are counted in CPU cycles, or the closest thing to them, and only for the timing overlay
+static UINT64 TimingTicks(void)
 {
-  return g_options.timing_overlay ? CThread::GetTicks() : 0;
+  return g_options.timing_overlay ? (UINT64)cpu_features_get_perf_counter() : 0;
 }
 
 void CModel3::RunFrame(bool skipRender)
 {
-  UINT32 start = TimingTicks();
+  UINT64 start = TimingTicks();
 
-  // See if currently running multi-threaded
-  if (m_multiThreaded)
+  // Falls back to a single thread if the board threads cannot be started
+  if (m_multiThreaded && StartThreads())
   {
-    // If so, check all threads are up and running
-    if (!StartThreads())
-      goto ThreadError;
-
     // Pass skip hint to PPC thread before waking it
     m_skipRender = skipRender;
 
-    // Wake threads for PPC main board (if multi-threading GPU), sound board (if sync'd) and drive board (if attached) so they can process a frame
-    if ((m_gpuMultiThreaded       && !ppcBrdThreadSync->Post()) ||
-        (syncSndBrdThread         && !sndBrdThreadSync->Post()) ||
-        (DriveBoard->IsAttached()  && !drvBrdThreadSync->Post()))
-      goto ThreadError;
+    // Wake threads for PPC main board (if multi-threading GPU) and drive board (if attached) so they can process a frame
+    if (m_gpuMultiThreaded)
+      board_thread_post(&m_ppcBoardThread);
+    if (DriveBoard->IsAttached())
+      board_thread_post(&m_driveBoardThread);
 
     // If not multi-threading GPU, then run PPC main board for a frame and sync GPUs now in this thread
     if (!m_gpuMultiThreaded)
@@ -2030,25 +2029,9 @@ void CModel3::RunFrame(bool skipRender)
     if (!skipRender)
       RenderFrame();
 
-    // Enter notify wait critical section
-    if (!notifyLock->Lock())
-      goto ThreadError;
-
-    // Wait for PPC main board, sound board and drive board threads to finish their work (if they are running and haven't finished already)
-    while ((m_gpuMultiThreaded      && !ppcBrdThreadDone) ||
-           (syncSndBrdThread        && !sndBrdThreadDone) ||
-           (DriveBoard->IsAttached() && !drvBrdThreadDone))
-    {
-      if (!notifySync->Wait(notifyLock))
-        goto ThreadError;
-    }
-    ppcBrdThreadDone = false;
-    sndBrdThreadDone = false;
-    drvBrdThreadDone = false;
-
-    // Leave notify wait critical section
-    if (!notifyLock->Unlock())
-      goto ThreadError;
+    // Wait for PPC main board and drive board threads to finish their work (if they are running and haven't finished already)
+    board_thread_wait(&m_ppcBoardThread);
+    board_thread_wait(&m_driveBoardThread);
 
     // If multi-threading GPU, then sync GPUs last (only if rendering this frame)
     if (m_gpuMultiThreaded && !skipRender)
@@ -2080,11 +2063,6 @@ void CModel3::RunFrame(bool skipRender)
   timings.frameTicks = TimingTicks() - start;
   // Frame counter
   timings.frameId++;
-  return;
-
-ThreadError:
-  ErrorLog("Threading error in CModel3::RunFrame: %s\nSwitching back to single-threaded mode.\n", CThread::GetLastError());
-  m_multiThreaded = false;
 }
 
 static unsigned GetCPUClockFrequencyInHz(const Game &game, Util::Config::Node &config)
@@ -2108,7 +2086,9 @@ static unsigned GetCPUClockFrequencyInHz(const Game &game, Util::Config::Node &c
 
 void CModel3::RunMainBoardFrame(bool skipRender)
 {
-	UINT32 start = TimingTicks();
+	UINT64 start = TimingTicks();
+
+  RTC.RunFrame();
 
 	/* 
    * Compute display timings. Refresh rate is 57.524160 Hz and we assume frame timing is the same as System 24:
@@ -2214,7 +2194,7 @@ void CModel3::RunMainBoardFrame(bool skipRender)
 
 void CModel3::SyncGPUs(void)
 {
-  UINT32 start = TimingTicks();
+  UINT64 start = TimingTicks();
 
   timings.syncSize = GPU.SyncSnapshots() + TileGen.SyncSnapshots();
   gpusReady = true;
@@ -2224,7 +2204,7 @@ void CModel3::SyncGPUs(void)
 
 void CModel3::RenderFrame(void)
 {
-  UINT32 start = TimingTicks();
+  UINT64 start = TimingTicks();
 
   // Call OSD video callbacks
   if (BeginFrameVideo() && gpusReady)
@@ -2253,15 +2233,15 @@ bool CModel3::RunSoundBoardFrame(void)
   // the SCSP and DSB paths in a partially updated state.
   if (!m_config["EmulateSound"].ValueAs<bool>())
     return false;
-  UINT32 start = TimingTicks();
+  UINT64 start = TimingTicks();
   bool bufferFull = SoundBoard.RunFrame();
-  timings.sndTicks = TimingTicks() - start;
+  retro_atomic_store_release_size(&m_soundTicks, (size_t)(TimingTicks() - start));
   return bufferFull;
 }
 
 void CModel3::RunDriveBoardFrame(void)
 {
-  UINT32 start = TimingTicks();
+  UINT64 start = TimingTicks();
   DriveBoard->RunFrame();
   timings.drvTicks = TimingTicks() - start;
 }
@@ -2278,77 +2258,26 @@ bool CModel3::StartThreads(void)
   if (startedThreads)
     return true;
 
-  // Create synchronization objects
-  if (m_gpuMultiThreaded)
-  {
-    ppcBrdThreadSync = CThread::CreateSemaphore(0);
-    if (ppcBrdThreadSync == NULL)
-      goto ThreadError;
-  }
-  sndBrdThreadSync = CThread::CreateSemaphore(0);
-  if (sndBrdThreadSync == NULL)
-    goto ThreadError;
-  sndBrdNotifyLock = CThread::CreateMutex();
-  if (sndBrdNotifyLock == NULL)
-    goto ThreadError;
-  sndBrdNotifySync = CThread::CreateCondVar();
-  if (sndBrdNotifySync == NULL)
-    goto ThreadError;
-  if (DriveBoard->IsAttached())
-  {
-    drvBrdThreadSync = CThread::CreateSemaphore(0);
-    if (drvBrdThreadSync == NULL)
-      goto ThreadError;
-  }
-  notifyLock = CThread::CreateMutex();
-  if (notifyLock == NULL)
-    goto ThreadError;
-  notifySync = CThread::CreateCondVar();
-  if (notifySync == NULL)
-    goto ThreadError;
+  retro_atomic_int_init(&pauseThreads, 0);
 
-  // Reset thread flags
-  pauseThreads = false;
-  stopThreads = false;
-
-  // Create PPC main board thread, if multi-threading GPU
-  if (m_gpuMultiThreaded)
+  // Create PPC main board thread if multi-threading GPU, sound board thread, and drive board thread if one is attached
+  if ((m_gpuMultiThreaded && !board_thread_start(&m_ppcBoardThread, RunMainBoardThread, this)) ||
+      !board_thread_start(&m_soundBoardThread, RunSoundBoardThread, this) ||
+      (DriveBoard->IsAttached() && !board_thread_start(&m_driveBoardThread, RunDriveBoardThread, this)))
   {
-    ppcBrdThread = CThread::CreateThread("MainBoard", StartMainBoardThread, this);
-    if (ppcBrdThread == NULL)
-      goto ThreadError;
+    ErrorLog("Unable to start the board threads. Switching back to single-threaded mode.\n");
+    board_thread_stop(&m_ppcBoardThread);
+    board_thread_stop(&m_soundBoardThread);
+    board_thread_stop(&m_driveBoardThread);
+    m_multiThreaded = false;
+    return false;
   }
 
-  // Create sound board thread (sync'd or unsync'd)
-  if (syncSndBrdThread)
-    sndBrdThread = CThread::CreateThread("SoundBoardSync", StartSoundBoardThreadSyncd, this);
-  else
-    sndBrdThread = CThread::CreateThread("SoundBoardNoSync", StartSoundBoardThread, this);
-  if (sndBrdThread == NULL)
-    goto ThreadError;
-
-  // Create drive board thread, if drive board is attached
-  if (DriveBoard->IsAttached())
-  {
-    drvBrdThread = CThread::CreateThread("DriveBoard", StartDriveBoardThread, this);
-    if (drvBrdThread == NULL)
-      goto ThreadError;
-  }
-
-  // Set audio callback if sound board thread is unsync'd
-  if (!syncSndBrdThread)
-  {
-    SetAudioCallback(AudioCallback, this);
-  }
+  // The sound board refills the audio buffer whenever some of it has been played
+  SetAudioCallback(AudioCallback, this);
 
   startedThreads = true;
   return true;
-
-ThreadError:
-  ErrorLog("Unable to create threads and/or synchronization objects: %s\nSwitching back to single-threaded mode.\n", CThread::GetLastError());
-  DeleteThreadObjects();
-  m_multiThreaded = false;
-  return false;
 }
 
 bool CModel3::PauseThreads(void)
@@ -2356,504 +2285,66 @@ bool CModel3::PauseThreads(void)
   if (!startedThreads)
     return true;
 
-  // Enter notify critical section
-  if (!notifyLock->Lock())
-    goto ThreadError;
-
-  // Let threads know that they should pause and wait for all of them to do so
-  pauseThreads = true;
-  while (ppcBrdThreadRunning || sndBrdThreadRunning || drvBrdThreadRunning)
-  {
-    if (!notifySync->Wait(notifyLock))
-      goto ThreadError;
-  }
-
-  // Leave notify critical section
-  if (!notifyLock->Unlock())
-    goto ThreadError;
+  // The sound board stops after its current frame, the others are done with everything they were given
+  retro_atomic_store_release_int(&pauseThreads, 1);
+  board_thread_wait(&m_ppcBoardThread);
+  board_thread_wait(&m_soundBoardThread);
+  board_thread_wait(&m_driveBoardThread);
   return true;
-
-ThreadError:
-  ErrorLog("Threading error in CModel3::PauseThreads: %s\nSwitching back to single-threaded mode.\n", CThread::GetLastError());
-  m_multiThreaded = false;
-  return false;
 }
 
 bool CModel3::ResumeThreads(void)
 {
-  if (!startedThreads)
-    return true;
-
-  // Enter notify critical section
-  if (!notifyLock->Lock())
-    goto ThreadError;
-
-  // Let all threads know that they can continue running
-  pauseThreads = false;
-
-  // Leave notify critical section
-  if (!notifyLock->Unlock())
-    goto ThreadError;
+  if (startedThreads)
+    retro_atomic_store_release_int(&pauseThreads, 0);
   return true;
-
-ThreadError:
-  ErrorLog("Threading error in CModel3::ResumeThreads: %s\nSwitching back to single-threaded mode.\n", CThread::GetLastError());
-  m_multiThreaded = false;
-  return false;
 }
 
-bool CModel3::StopThreads(void)
+void CModel3::StopThreads(void)
 {
   if (!startedThreads)
-    return true;
+    return;
 
-  // If sound board thread is unsync'd then remove audio callback
-  if (!syncSndBrdThread)
-    SetAudioCallback(NULL, NULL);
-
-  // Enter notify critical section
-  if (!notifyLock->Lock())
-    goto ThreadError;
-
-  // Let threads know that they should pause and wait for all of them to do so
-  pauseThreads = true;
-  while (ppcBrdThreadRunning || sndBrdThreadRunning || drvBrdThreadRunning)
-  {
-    if (!notifySync->Wait(notifyLock))
-      goto ThreadError;
-  }
-
-  // Now let threads know that they should exit
-  stopThreads = true;
-
-  // Leave notify critical section
-  if (!notifyLock->Unlock())
-    goto ThreadError;
-
-  // Resume each thread in turn and wait for them to exit
-  if (ppcBrdThread != NULL)
-  {
-    if (ppcBrdThreadSync->Post())
-      ppcBrdThread->Wait();
-  }
-  if (sndBrdThread != NULL)
-  {
-    if (syncSndBrdThread)
-    {
-      if (sndBrdThreadSync->Post())
-        sndBrdThread->Wait();
-    }
-    else
-    {
-      if (WakeSoundBoardThread())
-        sndBrdThread->Wait();
-    }
-  }
-  if (drvBrdThread != NULL)
-  {
-    if (drvBrdThreadSync->Post())
-      drvBrdThread->Wait();
-  }
-
-  // Delete all thread and synchronization objects
-  DeleteThreadObjects();
+  SetAudioCallback(NULL, NULL);
+  PauseThreads();
+  board_thread_stop(&m_ppcBoardThread);
+  board_thread_stop(&m_soundBoardThread);
+  board_thread_stop(&m_driveBoardThread);
   startedThreads = false;
-  return true;
-
-ThreadError:
-  ErrorLog("Threading error in CModel3::StopThreads: %s\nSwitching back to single-threaded mode.\n", CThread::GetLastError());
-  m_multiThreaded = false;
-  return false;
-}
-
-void CModel3::DeleteThreadObjects(void)
-{
-  // Delete PPC main board, sound board and drive board threads
-  if (ppcBrdThread != NULL)
-  {
-    delete ppcBrdThread;
-    ppcBrdThread = NULL;
-  }
-  if (sndBrdThread != NULL)
-  {
-    delete sndBrdThread;
-    sndBrdThread = NULL;
-  }
-  if (drvBrdThread != NULL)
-  {
-    delete drvBrdThread;
-    drvBrdThread = NULL;
-  }
-
-
-  // Delete synchronization objects
-  if (ppcBrdThreadSync != NULL)
-  {
-    delete ppcBrdThreadSync;
-    ppcBrdThreadSync = NULL;
-  }
-  if (sndBrdThreadSync != NULL)
-  {
-    delete sndBrdThreadSync;
-    sndBrdThreadSync = NULL;
-  }
-  if (drvBrdThreadSync != NULL)
-  {
-    delete drvBrdThreadSync;
-    drvBrdThreadSync = NULL;
-  }
-
-
-  if (sndBrdNotifyLock != NULL)
-  {
-    delete sndBrdNotifyLock;
-    sndBrdNotifyLock = NULL;
-  }
-  if (sndBrdNotifySync != NULL)
-  {
-    delete sndBrdNotifySync;
-    sndBrdNotifySync = NULL;
-  }
-  if (notifyLock != NULL)
-  {
-    delete notifyLock;
-    notifyLock = NULL;
-  }
-  if (notifySync != NULL)
-  {
-    delete notifySync;
-    notifySync = NULL;
-  }
 }
 
 FrameTimings CModel3::GetTimings(void)
 {
-  return timings;
+  FrameTimings t = timings;
+  t.sndTicks = retro_atomic_load_acquire_size(&m_soundTicks);
+  return t;
 }
 
-int CModel3::StartMainBoardThread(void *data)
+void CModel3::RunMainBoardThread(void *data)
 {
-  // Call method on CModel3 to run PPC main board thread
   CModel3 *model3 = (CModel3*)data;
-  return model3->RunMainBoardThread();
+  model3->RunMainBoardFrame(model3->m_skipRender);
 }
 
-int CModel3::StartSoundBoardThread(void *data)
+void CModel3::RunSoundBoardThread(void *data)
 {
-  // Call method on CModel3 to run sound board thread (unsync'd)
+  // Keep processing frames until pausing or audio buffer is full
   CModel3 *model3 = (CModel3*)data;
-  return model3->RunSoundBoardThread();
+  while (!retro_atomic_load_acquire_int(&model3->pauseThreads) && !model3->RunSoundBoardFrame())
+    ;
 }
 
-int CModel3::StartSoundBoardThreadSyncd(void *data)
+void CModel3::RunDriveBoardThread(void *data)
 {
-  // Call method on CModel3 to run sound board thread (sync'd)
   CModel3 *model3 = (CModel3*)data;
-  return model3->RunSoundBoardThreadSyncd();
-}
-
-int CModel3::StartDriveBoardThread(void *data)
-{
-  // Call method on CModel3 to run drive board thread
-  CModel3 *model3 = (CModel3*)data;
-  return model3->RunDriveBoardThread();
-}
-
-int CModel3::RunMainBoardThread(void)
-{
-  for (;;)
-  {
-    bool wait = true;
-    bool exit = false;
-    while (wait && !exit)
-    {
-      // Wait on PPC main board thread semaphore
-      if (!ppcBrdThreadSync->Wait())
-        goto ThreadError;
-
-      // Enter notify critical section
-      if (!notifyLock->Lock())
-        goto ThreadError;
-
-      // Check threads are not being stopped or paused
-      if (stopThreads)
-        exit = true;
-      else if (!pauseThreads)
-      {
-        wait = false;
-        ppcBrdThreadRunning = true;
-      }
-
-      // Leave notify critical section
-      if (!notifyLock->Unlock())
-        goto ThreadError;
-    }
-    if (exit)
-      return 0;
-
-    // Process a single frame for PPC main board
-    RunMainBoardFrame(m_skipRender);
-
-    // Enter notify critical section
-    if (!notifyLock->Lock())
-      goto ThreadError;
-
-    // Let other threads know processing has finished
-    ppcBrdThreadRunning = false;
-    ppcBrdThreadDone = true;
-    if (!notifySync->SignalAll())
-      goto ThreadError;
-
-    // Leave notify critical section
-    if (!notifyLock->Unlock())
-      goto ThreadError;
-  }
-
-ThreadError:
-  ErrorLog("Threading error in RunMainBoardThread: %s\nSwitching back to single-threaded mode.\n", CThread::GetLastError());
-  m_multiThreaded = false;
-  return 1;
+  model3->RunDriveBoardFrame();
 }
 
 void CModel3::AudioCallback(void *data)
 {
-  // Call method on CModel3 to wake sound board thread
+  // Wake sound board thread
   CModel3 *model3 = (CModel3*)data;
-  model3->WakeSoundBoardThread();
-}
-
-bool CModel3::WakeSoundBoardThread(void)
-{
-  // Enter sound board notify critical section
-  bool wake;
-  if (!sndBrdNotifyLock->Lock())
-    goto ThreadError;
-
-  // Enter main notify critical section
-  if (!notifyLock->Lock())
-    goto ThreadError;
-
-  // See if sound board thread is currently running
-  wake = !sndBrdThreadRunning;
-
-  // Leave main notify critical section
-  if (!notifyLock->Unlock())
-    goto ThreadError;
-
-  // Only send wake notification to sound board thread if it was not running
-  if (wake)
-  {
-    // Signal to sound board thread that it should start processing again
-    sndBrdWakeNotify = true;
-    if (!sndBrdNotifySync->Signal())
-      goto ThreadError;
-  }
-
-  // Leave sound board notify critical section
-  if (!sndBrdNotifyLock->Unlock())
-    goto ThreadError;
-  return wake;
-
-ThreadError:
-  ErrorLog("Threading error in WakeSoundBoardThread: %s\nSwitching back to single-threaded mode.\n", CThread::GetLastError());
-  m_multiThreaded = false;
-  return false;
-}
-
-int CModel3::RunSoundBoardThread(void)
-{
-  for (;;)
-  {
-    bool wait = true;
-    bool exit = false;
-    while (wait && !exit)
-    {
-      // Enter sound board notify critical section
-      if (!sndBrdNotifyLock->Lock())
-        goto ThreadError;
-
-      // Wait for notification from audio callback
-      while (!sndBrdWakeNotify)
-      {
-        if (!sndBrdNotifySync->Wait(sndBrdNotifyLock))
-          goto ThreadError;
-      }
-      sndBrdWakeNotify = false;
-
-      // Enter main notify critical section
-      if (!notifyLock->Lock())
-        goto ThreadError;
-
-      // Check threads are not being stopped or paused
-      if (stopThreads)
-        exit = true;
-      else if (!pauseThreads)
-      {
-        wait = false;
-        sndBrdThreadRunning = true;
-      }
-
-      // Leave main notify critical section
-      if (!notifyLock->Unlock())
-        goto ThreadError;
-
-      // Leave sound board notify critical section
-      if (!sndBrdNotifyLock->Unlock())
-        goto ThreadError;
-    }
-    if (exit)
-      return 0;
-
-    // Keep processing frames until pausing or audio buffer is full
-    while (true)
-    {
-      // Enter main notify critical section
-      bool paused;
-      if (!notifyLock->Lock())
-        goto ThreadError;
-
-      paused = pauseThreads;
-
-      // Leave main notify critical section
-      if (!notifyLock->Unlock())
-        goto ThreadError;
-
-      if (paused || RunSoundBoardFrame())
-        break;
-      //printf("Rerunning sound board\n");
-    }
-
-    // Enter main notify critical section
-    if (!notifyLock->Lock())
-      goto ThreadError;
-
-    // Let other threads know processing has finished
-    sndBrdThreadRunning = false;
-    sndBrdThreadDone = true;
-    if (!notifySync->SignalAll())
-      goto ThreadError;
-
-    // Leave main notify critical section
-    if (!notifyLock->Unlock())
-      goto ThreadError;
-  }
-
-ThreadError:
-  ErrorLog("Threading error in RunSoundBoardThread: %s\nSwitching back to single-threaded mode.\n", CThread::GetLastError());
-  m_multiThreaded = false;
-  return 1;
-}
-
-int CModel3::RunSoundBoardThreadSyncd(void)
-{
-  for (;;)
-  {
-    bool wait = true;
-    bool exit = false;
-    while (wait && !exit)
-    {
-      // Wait on sound board thread semaphore
-      if (!sndBrdThreadSync->Wait())
-        goto ThreadError;
-
-      // Enter notify critical section
-      if (!notifyLock->Lock())
-        goto ThreadError;
-
-      // Check threads are not being stopped or paused
-      if (stopThreads)
-        exit = true;
-      else if (!pauseThreads)
-      {
-        wait = false;
-        sndBrdThreadRunning = true;
-      }
-
-      // Leave notify critical section
-      if (!notifyLock->Unlock())
-        goto ThreadError;
-    }
-    if (exit)
-      return 0;
-
-    // Process a single frame for sound board
-    RunSoundBoardFrame();
-
-    // Enter notify critical section
-    if (!notifyLock->Lock())
-      goto ThreadError;
-
-    // Let other threads know processing has finished
-    sndBrdThreadRunning = false;
-    sndBrdThreadDone = true;
-    if (!notifySync->SignalAll())
-      goto ThreadError;
-
-    // Leave notify critical section
-    if (!notifyLock->Unlock())
-      goto ThreadError;
-  }
-
-ThreadError:
-  ErrorLog("Threading error in RunSoundBoardThreadSyncd: %s\nSwitching back to single-threaded mode.\n", CThread::GetLastError());
-  m_multiThreaded = false;
-  return 1;
-}
-
-int CModel3::RunDriveBoardThread(void)
-{
-  for (;;)
-  {
-    bool wait = true;
-    bool exit = false;
-    while (wait && !exit)
-    {
-      // Wait on drive board thread semaphore
-      if (!drvBrdThreadSync->Wait())
-        goto ThreadError;
-
-      // Enter notify critical section
-      if (!notifyLock->Lock())
-        goto ThreadError;
-
-      // Check threads are not being stopped or paused
-      if (stopThreads)
-        exit = true;
-      else if (!pauseThreads)
-      {
-        wait = false;
-        drvBrdThreadRunning = true;
-      }
-
-      // Leave notify critical section
-      if (!notifyLock->Unlock())
-        goto ThreadError;
-    }
-    if (exit)
-      return 0;
-
-    // Process a single frame for drive board
-    RunDriveBoardFrame();
-
-    // Enter notify critical section
-    if (!notifyLock->Lock())
-      goto ThreadError;
-
-    // Let other threads know processing has finished
-    drvBrdThreadRunning = false;
-    drvBrdThreadDone = true;
-    if (!notifySync->SignalAll())
-      goto ThreadError;
-
-    // Leave notify critical section
-    if (!notifyLock->Unlock())
-      goto ThreadError;
-  }
-
-ThreadError:
-  ErrorLog("Threading error in RunDriveBoardThread: %s\nSwitching back to single-threaded mode.\n", CThread::GetLastError());
-  m_multiThreaded = false;
-  return 1;
+  board_thread_post(&model3->m_soundBoardThread);
 }
 
 void CModel3::Reset(void)
@@ -2901,7 +2392,7 @@ void CModel3::Reset(void)
   timings.syncSize = 0;
   timings.syncTicks = 0;
   timings.renderTicks = 0;
-  timings.sndTicks = 0;
+  retro_atomic_store_release_size(&m_soundTicks, 0);
   timings.drvTicks = 0;
 #ifdef NET_BOARD
   timings.netTicks = 0;
@@ -2912,6 +2403,9 @@ void CModel3::Reset(void)
 #endif
   timings.frameTicks = 0;
   timings.frameId = 0;
+
+  // The clock of the emulated machine advances with its frames
+  RTC.SetFrameRate(m_config["RefreshRate"].ValueAs<float>());
   
   DebugLog("Model 3 reset\n");
 }
@@ -3272,7 +2766,6 @@ CModel3::CModel3(Util::Config::Node &config)
   : m_config(config),
     m_multiThreaded(config["MultiThreaded"].ValueAs<bool>()),
     m_gpuMultiThreaded(config["GPUMultiThreaded"].ValueAs<bool>()),
-    sndBrdWakeNotify(false),
     TileGen(config),
     GPU(config),
     SoundBoard(config),
@@ -3309,26 +2802,8 @@ CModel3::CModel3(Util::Config::Node &config)
   securityPtr = 0;
 
   startedThreads = false;
-  pauseThreads = false;
-  stopThreads = false;
-  ppcBrdThread = NULL;
-  sndBrdThread = NULL;
-  drvBrdThread = NULL;
-
-  ppcBrdThreadRunning = false;
-  ppcBrdThreadDone = false;
-  sndBrdThreadRunning = false;
-  sndBrdThreadDone = false;
-  drvBrdThreadRunning = false;
-  drvBrdThreadDone = false;
-
-  syncSndBrdThread = false;
-  ppcBrdThreadSync = NULL;
-  sndBrdThreadSync = NULL;
-  drvBrdThreadSync = NULL;
-
-  notifyLock = NULL;
-  notifySync = NULL;
+  m_skipRender = false;
+  retro_atomic_int_init(&pauseThreads, 0);
 
   m_stepping = 0;
   inputBank = 0;
@@ -3343,9 +2818,8 @@ CModel3::CModel3(Util::Config::Node &config)
   cromBankReg = 0;
   memset(PPCFetchRegions, 0, sizeof(PPCFetchRegions));
   gpusReady = false;
-  sndBrdNotifyLock = nullptr;
-  sndBrdNotifySync = nullptr;
   memset(&timings, 0, sizeof(FrameTimings));
+  retro_atomic_size_init(&m_soundTicks, 0);
 
   DebugLog("Built Model 3\n");
 }

@@ -328,6 +328,7 @@ void CDSB1::IOWrite8(UINT32 addr, UINT8 data)
 UINT8 CDSB1::IORead8(UINT32 addr)
 {
 	int	progress;
+	int	idxW;
 
 	switch ((addr&0xFF))
 	{
@@ -348,14 +349,15 @@ UINT8 CDSB1::IORead8(UINT32 addr)
 
 	case 0xF0:	// Latch
 		UINT8 d;
-		d = fifo[fifoIdxR];	// retrieve next command byte
-		if (fifoIdxR != fifoIdxW)	// if these are equal, nothing has been written yet (don't advance)
+		idxW = retro_atomic_load_acquire_int(&fifoIdxW);
+		d = (UINT8)retro_atomic_load_relaxed_int(&fifo[fifoIdxR]);	// retrieve next command byte
+		if (fifoIdxR != idxW)	// if these are equal, nothing has been written yet (don't advance)
 		{
 			fifoIdxR++;
 			fifoIdxR &= FIFO_STACK_SIZE_MASK;
 		}
 
-		if (fifoIdxR == fifoIdxW)	// FIFO empty?
+		if (fifoIdxR == idxW)	// FIFO empty?
 			status &= ~2;			// yes, indicate no commands left
 		else
 			status |= 2;
@@ -390,13 +392,14 @@ void CDSB1::SendCommand(UINT8 data)
 	 * up with the other CPUs and must process all commands it has received
 	 * over the course of a frame at once.
 	 */
-	fifo[fifoIdxW++] = data;
-	fifoIdxW &= FIFO_STACK_SIZE_MASK;
+	const int idxW = retro_atomic_load_relaxed_int(&fifoIdxW);
+	retro_atomic_store_relaxed_int(&fifo[idxW], data);
+	retro_atomic_store_release_int(&fifoIdxW, (idxW + 1) & FIFO_STACK_SIZE_MASK);
 	//printf("Write FIFO: %02X\n", data);
 
 	// Have we caught up to the read pointer?
 #ifdef DEBUG
-	if (fifoIdxW == fifoIdxR)
+	if (retro_atomic_load_relaxed_int(&fifoIdxW) == fifoIdxR)
 		printf("DSB1 FIFO overflow!\n");
 #endif
 }
@@ -414,7 +417,7 @@ void CDSB1::RunFrame(float *audioL, float *audioR)
 
 	int		cycles;
 	// While FIFO not empty, fire interrupts, run for up to one frame
-	for (cycles = (4000000/60); (cycles > 0) && (fifoIdxR != fifoIdxW);  )
+	for (cycles = (4000000/60); (cycles > 0) && (fifoIdxR != retro_atomic_load_acquire_int(&fifoIdxW));  )
 	{
 		Z80.SetINT(true);	// fire an IRQ to indicate pending command
 		//printf("Z80 INT fired\n");
@@ -440,8 +443,10 @@ void CDSB1::Reset(void)
 	Resampler.Reset();
 	retainedSamples = 0;
 
-	memset(fifo, 0, sizeof(fifo));
-	fifoIdxW = fifoIdxR = 0;
+	for (int i = 0; i < FIFO_STACK_SIZE; i++)
+		retro_atomic_store_relaxed_int(&fifo[i], 0);
+	fifoIdxR = 0;
+	retro_atomic_store_release_int(&fifoIdxW, 0);
 
 	status = 1;
 	mpegState = 0;	// why doesn't RB ever init this?
@@ -475,9 +480,13 @@ void CDSB1::SaveState(CBlockFile *StateFile)
 
 	// MPEG board state
 	StateFile->Write(ram, 0x8000);
-	StateFile->Write(fifo, sizeof(fifo));
+	UINT8 commands[FIFO_STACK_SIZE];
+	for (int i = 0; i < FIFO_STACK_SIZE; i++)
+		commands[i] = (UINT8)retro_atomic_load_relaxed_int(&fifo[i]);
+	StateFile->Write(commands, sizeof(commands));
 	StateFile->Write(&fifoIdxR, sizeof(fifoIdxR));
-	StateFile->Write(&fifoIdxW, sizeof(fifoIdxW));
+	const int idxW = retro_atomic_load_acquire_int(&fifoIdxW);
+	StateFile->Write(&idxW, sizeof(idxW));
 	StateFile->Write(&mpegStart, sizeof(mpegStart));
 	StateFile->Write(&mpegEnd, sizeof(mpegEnd));
 	StateFile->Write(&mpegState, sizeof(mpegState));
@@ -511,9 +520,14 @@ void CDSB1::LoadState(CBlockFile *StateFile)
 	StateFile->Read(&usingLoopStart, sizeof(usingLoopStart));
 	StateFile->Read(&usingLoopEnd, sizeof(usingLoopEnd));
 	StateFile->Read(ram, 0x8000);
-	StateFile->Read(fifo, sizeof(fifo));
+	UINT8 commands[FIFO_STACK_SIZE] = {};
+	StateFile->Read(commands, sizeof(commands));
+	for (int i = 0; i < FIFO_STACK_SIZE; i++)
+		retro_atomic_store_relaxed_int(&fifo[i], commands[i]);
 	StateFile->Read(&fifoIdxR, sizeof(fifoIdxR));
-	StateFile->Read(&fifoIdxW, sizeof(fifoIdxW));
+	int idxW = 0;
+	StateFile->Read(&idxW, sizeof(idxW));
+	retro_atomic_store_release_int(&fifoIdxW, idxW & FIFO_STACK_SIZE_MASK);
 	StateFile->Read(&mpegStart, sizeof(mpegStart));
 	StateFile->Read(&mpegEnd, sizeof(mpegEnd));
 	StateFile->Read(&mpegState, sizeof(mpegState));
@@ -953,13 +967,14 @@ void CDSB2::SendCommand(UINT8 data)
 	 * up with the other CPUs and must process all commands it has received
 	 * over the course of a frame at once.
 	 */
-	fifo[fifoIdxW++] = data;
-	fifoIdxW &= FIFO_STACK_SIZE_MASK;
+	const int idxW = retro_atomic_load_relaxed_int(&fifoIdxW);
+	retro_atomic_store_relaxed_int(&fifo[idxW], data);
+	retro_atomic_store_release_int(&fifoIdxW, (idxW + 1) & FIFO_STACK_SIZE_MASK);
 	//printf("Write FIFO: %02X\n", data);
 
 	// Have we caught up to the read pointer?
 #ifdef DEBUG
-	if (fifoIdxW == fifoIdxR)
+	if (retro_atomic_load_relaxed_int(&fifoIdxW) == fifoIdxR)
 		printf("DSB2 FIFO overflow!\n");
 #endif
 }
@@ -980,9 +995,9 @@ void CDSB2::RunFrame(float *audioL, float *audioR)
   //printf("DSB2 run frame PC=%06X\n", M68KGetPC());
 
   // While FIFO not empty...
-  while (fifoIdxR != fifoIdxW)
+  while (fifoIdxR != retro_atomic_load_acquire_int(&fifoIdxW))
   {
-    cmdLatch = fifo[fifoIdxR];	// retrieve next command byte
+    cmdLatch = (UINT8)retro_atomic_load_relaxed_int(&fifo[fifoIdxR]);	// retrieve next command byte
     fifoIdxR++;
     fifoIdxR &= FIFO_STACK_SIZE_MASK;
 
@@ -1052,8 +1067,10 @@ void CDSB2::Reset(void)
 	Resampler.Reset();
 	retainedSamples = 0;
 
-	memset(fifo, 0, sizeof(fifo));
-	fifoIdxW = fifoIdxR = 0;
+	for (int i = 0; i < FIFO_STACK_SIZE; i++)
+		retro_atomic_store_relaxed_int(&fifo[i], 0);
+	fifoIdxR = 0;
+	retro_atomic_store_release_int(&fifoIdxW, 0);
 
 	mpegState = ST_IDLE;
 	mpegStart = 0;
@@ -1097,9 +1114,13 @@ void CDSB2::SaveState(CBlockFile *StateFile)
 
 	// MPEG board state
 	StateFile->Write(ram, 0x20000);
-	StateFile->Write(fifo, sizeof(fifo));
+	UINT8 commands[FIFO_STACK_SIZE];
+	for (int i = 0; i < FIFO_STACK_SIZE; i++)
+		commands[i] = (UINT8)retro_atomic_load_relaxed_int(&fifo[i]);
+	StateFile->Write(commands, sizeof(commands));
 	StateFile->Write(&fifoIdxR, sizeof(fifoIdxR));
-	StateFile->Write(&fifoIdxW, sizeof(fifoIdxW));
+	const int idxW = retro_atomic_load_acquire_int(&fifoIdxW);
+	StateFile->Write(&idxW, sizeof(idxW));
 	StateFile->Write(&cmdLatch, sizeof(cmdLatch));
 	StateFile->Write(&mpegState, sizeof(mpegState));
 	StateFile->Write(&mpegStart, sizeof(mpegStart));
@@ -1139,9 +1160,14 @@ void CDSB2::LoadState(CBlockFile *StateFile)
 	StateFile->Read(&usingLoopEnd, sizeof(usingLoopEnd));
 
 	StateFile->Read(ram, 0x20000);
-	StateFile->Read(fifo, sizeof(fifo));
+	UINT8 commands[FIFO_STACK_SIZE] = {};
+	StateFile->Read(commands, sizeof(commands));
+	for (int i = 0; i < FIFO_STACK_SIZE; i++)
+		retro_atomic_store_relaxed_int(&fifo[i], commands[i]);
 	StateFile->Read(&fifoIdxR, sizeof(fifoIdxR));
-	StateFile->Read(&fifoIdxW, sizeof(fifoIdxW));
+	int idxW = 0;
+	StateFile->Read(&idxW, sizeof(idxW));
+	retro_atomic_store_release_int(&fifoIdxW, idxW & FIFO_STACK_SIZE_MASK);
 	StateFile->Read(&cmdLatch, sizeof(cmdLatch));
 	StateFile->Read(&mpegState, sizeof(mpegState));
 	StateFile->Read(&mpegStart, sizeof(mpegStart));
@@ -1243,8 +1269,10 @@ CDSB2::CDSB2(const Util::Config::Node &config)
 
 	retainedSamples = 0;
 
-	memset(fifo, 0, sizeof(fifo));
-	fifoIdxW = fifoIdxR = 0;
+	for (int i = 0; i < FIFO_STACK_SIZE; i++)
+		retro_atomic_store_relaxed_int(&fifo[i], 0);
+	fifoIdxR = 0;
+	retro_atomic_store_release_int(&fifoIdxW, 0);
 	volume[0] = 0xFF;	// set to max volume in case we miss the volume commands
 	volume[1] = 0xFF;
 	stereo = StereoMode::Stereo;

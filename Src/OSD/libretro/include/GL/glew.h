@@ -24,11 +24,8 @@
 #ifdef _WIN32
 /* windows.h (included by the glsym chain above) pollutes the namespace with
    macros that shadow C++ class method names used in Supermodel.  Undef the
-   known offenders so that CThread::CreateSemaphore etc. resolve correctly. */
+   known offenders. */
 #undef interface
-#undef CreateSemaphore
-#undef CreateMutex
-#undef CreateThread
 #undef DeleteFile
 #undef GetMessage
 #undef LoadImage

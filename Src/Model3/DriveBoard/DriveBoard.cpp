@@ -134,11 +134,8 @@ void CDriveBoard::LoadState(CBlockFile* SaveState)
             SaveState->Read(&m_allowInterrupts, sizeof(m_allowInterrupts));
             SaveState->Read(&m_dataSent, sizeof(m_dataSent));
             SaveState->Read(&m_dataReceived, sizeof(m_dataReceived));
-            {
-              std::lock_guard<std::mutex> lock(m_commandMutex);
-              m_commands.clear();
-              m_lastCommand = m_dataSent;
-            }
+            m_commandsRead = retro_atomic_load_acquire_int(&m_commandsWritten);
+            m_lastCommand = m_dataSent;
             SaveState->Read(&m_nmiTimerVal, sizeof(m_nmiTimerVal));
 
             // Restore counter/timer state before the CPU state.
@@ -255,12 +252,11 @@ UINT8 CDriveBoard::Read(void)
 
 void CDriveBoard::Write(UINT8 data)
 {
-  std::lock_guard<std::mutex> lock(m_commandMutex);
   if (data != m_lastCommand)
   {
-    if (m_commands.size() >= 16)
-      m_commands.pop_front();
-    m_commands.push_back(data);
+    const unsigned written = (unsigned)retro_atomic_load_relaxed_int(&m_commandsWritten);
+    retro_atomic_store_relaxed_int(&m_commands[written % COMMAND_RING_SIZE], data);
+    retro_atomic_store_release_int(&m_commandsWritten, (int)(written + 1));
     m_lastCommand = data;
   }
 }
@@ -335,13 +331,14 @@ void CDriveBoard::RunFrame(void)
   }
 
   // The next command the main board wrote, shown to the Z80 for this whole frame
+  const unsigned written = (unsigned)retro_atomic_load_acquire_int(&m_commandsWritten);
+  if (written != (unsigned)m_commandsRead)
   {
-    std::lock_guard<std::mutex> lock(m_commandMutex);
-    if (!m_commands.empty())
-    {
-      m_dataSent = m_commands.front();
-      m_commands.pop_front();
-    }
+    // Only the most recent ones count if the main board got too far ahead
+    if (written - (unsigned)m_commandsRead > MAX_PENDING_COMMANDS)
+      m_commandsRead = (int)(written - MAX_PENDING_COMMANDS);
+    m_dataSent = (UINT8)retro_atomic_load_relaxed_int(&m_commands[(unsigned)m_commandsRead % COMMAND_RING_SIZE]);
+    m_commandsRead = (int)((unsigned)m_commandsRead + 1);
   }
 
   int frameCycles = GetFrameCycles();
@@ -434,11 +431,8 @@ void CDriveBoard::Reset()
     m_allowNMIInterrupts = false;
     m_dataSent = 0;
     m_dataReceived = 0;
-    {
-      std::lock_guard<std::mutex> lock(m_commandMutex);
-      m_commands.clear();
-      m_lastCommand = 0;
-    }
+    m_commandsRead = retro_atomic_load_acquire_int(&m_commandsWritten);
+    m_lastCommand = 0;
     m_z80.Reset();        // always reset to provide a valid Z80 state
     m_z80CTC.Reset();
 

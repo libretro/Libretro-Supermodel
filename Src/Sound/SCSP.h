@@ -42,17 +42,12 @@ UINT32 SCSP_r32(UINT32 addr);
 void SCSP_SetCB(int (*Run68k)(int cycles),void (*Int68k)(int irq));
 void SCSP_Update();
 void SCSP_MidiIn(UINT8);
-void SCSP_MidiOutW(UINT8);
-UINT8 SCSP_MidiOutFill();
-UINT8 SCSP_MidiInFill();
 void SCSP_CpuRunScanline();
-UINT8 SCSP_MidiOutR();
 
 /*
  * SCSP_Init(n):
  *
- * Initializes the SCSPs, allocates internal memory, and creates a mutex for 
- * MIDI FIFO access. Call SCSP_SetCB() and SCSP_SetBuffers() before calling
+ * Initializes the SCSPs, and allocates internal memory. Call SCSP_SetCB() and SCSP_SetBuffers() before calling
  * this.
  *
  * Parameters:

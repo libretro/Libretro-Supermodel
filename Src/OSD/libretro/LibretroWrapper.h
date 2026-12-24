@@ -54,8 +54,8 @@ public:
     }
     // Native timing was selected but Single Thread emulation forced 60 Hz.
     bool NativeTimingUnavailable() const { return m_nativeTimingUnavailable; }
-    float GetLastEngineMs() const { return lastEngineMs; }
-    float GetLastAudioSubmitMs() const { return lastAudioSubmitMs; }
+    uint64_t GetLastEngineTicks() const { return lastEngineTicks; }
+    uint64_t GetLastAudioSubmitTicks() const { return lastAudioSubmitTicks; }
     std::shared_ptr<CInputSystem> getInputSystem() const { return m_inputSystem; }
     retro_hw_render_callback getHwRender() const { return hw_render; }
     static const std::string& GetGameXMLPath() { return s_gameXMLFilePath; }
@@ -127,8 +127,8 @@ private:
     char baseTitleStr[128];
     char titleStr[128];
     UpscaleMode upscaleMode;
-    float       lastEngineMs = 0.0f;       // RunFrame/RenderFrame time of the last frame
-    float       lastAudioSubmitMs = 0.0f;  // time spent handing that frame's audio over
+    uint64_t       lastEngineTicks = 0;       // RunFrame/RenderFrame time of the last frame
+    uint64_t       lastAudioSubmitTicks = 0;  // time spent handing that frame's audio over
     uint64_t perfCountPerFrame;
     uint64_t nextTime;
 

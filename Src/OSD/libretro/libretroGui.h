@@ -6,17 +6,18 @@
 // In-game timing overlay: drawn over the finished frame before it is submitted.
 void Libretro_InitOverlay(const char* glslVersion);
 void Libretro_ShutdownOverlay();
+// Averages, in percent of the time from one frame to the next
 struct LibretroFrontendTimings
 {
-    float engineMs = 0.0f;
-    float audioSubmitMs = 0.0f;
-    float overlayMs = 0.0f;
-    float otherMs = 0.0f;
-    float coreMs = 0.0f;
-    float presentMs = 0.0f;
-    float retroRunMs = 0.0f;
-    float worstRetroRunMs = 0.0f;
-    float actualFps = 0.0f;
+    uint64_t frameIntervalTicks = 0;
+    float engine = 0.0f;
+    float audioSubmit = 0.0f;
+    float overlay = 0.0f;
+    float other = 0.0f;
+    float core = 0.0f;
+    float present = 0.0f;
+    float retroRun = 0.0f;
+    float worstRetroRun = 0.0f;
 };
 
 void Libretro_DrawTimingOverlay(const FrameTimings& t,

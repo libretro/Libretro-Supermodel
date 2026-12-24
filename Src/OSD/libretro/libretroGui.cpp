@@ -56,38 +56,40 @@ void Libretro_DrawTimingOverlay(const FrameTimings& t,
         ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoMove |
         ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus);
 
-    // Colour-code each row: green < threshold, yellow < 2×, red >= 2×
-    auto coloured = [](UINT32 ms, UINT32 warn, UINT32 crit) {
-        if      (ms >= crit) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1,0.3f,0.3f,1));
-        else if (ms >= warn) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1,1,0,1));
-        else                 ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.4f,1,0.4f,1));
+    // Everything is relative to the time from one frame to the next, 100% is
+    // all of it. Colour-code each row: green < warn, yellow < crit, red >= crit
+    const auto row = [](const char* name, float percent, float warn, float crit) {
+        const ImVec4 colour = percent >= crit ? ImVec4(1,0.3f,0.3f,1)
+                            : percent >= warn ? ImVec4(1,1,0,1)
+                                              : ImVec4(0.4f,1,0.4f,1);
+        ImGui::TextColored(colour, "%s: %5.1f %%", name, percent);
     };
+    const double scale = frontend.frameIntervalTicks ? 100.0 / (double)frontend.frameIntervalTicks : 0.0;
 
-    ImGui::Text("Frame  timing (ms)");
+    ImGui::Text("Last frame (%% of a frame)");
     ImGui::Separator();
 
-    coloured(t.ppcTicks,    20, 34); ImGui::Text("PPC    : %3u ms", t.ppcTicks);    ImGui::PopStyleColor();
-    coloured(t.renderTicks, 20, 34); ImGui::Text("Render : %3u ms", t.renderTicks); ImGui::PopStyleColor();
-    coloured((UINT32)gpuMs, 20, 34); ImGui::Text("GPU    : %5.1f ms", gpuMs);       ImGui::PopStyleColor();
-    coloured(t.syncTicks,    2,  5); ImGui::Text("Sync   : %3u ms", t.syncTicks);   ImGui::PopStyleColor();
-    coloured(t.sndTicks,    10, 20); ImGui::Text("Sound  : %3u ms", t.sndTicks);    ImGui::PopStyleColor();
-    coloured(t.frameTicks,  20, 34); ImGui::Text("Total  : %3u ms", t.frameTicks);  ImGui::PopStyleColor();
+    row("PPC    ", (float)(t.ppcTicks * scale),    75.0f, 100.0f);
+    row("Render ", (float)(t.renderTicks * scale), 75.0f, 100.0f);
+    ImGui::Text("GPU    : %5.1f ms", gpuMs);   // from the GPU's own timer
+    row("Sync   ", (float)(t.syncTicks * scale),   10.0f, 30.0f);
+    row("Sound  ", (float)(t.sndTicks * scale),    60.0f, 100.0f);
+    row("Total  ", (float)(t.frameTicks * scale),  75.0f, 100.0f);
 
     ImGui::Separator();
     ImGui::Text("61-frame averages");
-    ImGui::Text("Engine       : %5.1f ms", frontend.engineMs);
-    ImGui::Text("Audio/pacing : %5.1f ms", frontend.audioSubmitMs);
-    ImGui::Text("Overlay      : %5.1f ms", frontend.overlayMs);
-    ImGui::Text("Other        : %5.1f ms", frontend.otherMs);
-    ImGui::Text("Core         : %5.1f ms", frontend.coreMs);
-    ImGui::Text("Present      : %5.1f ms", frontend.presentMs);
-    ImGui::Text("retro_run    : %5.1f ms", frontend.retroRunMs);
-    ImGui::Text("Worst        : %5.1f ms", frontend.worstRetroRunMs);
-    ImGui::Text("Actual       : %5.1f FPS", frontend.actualFps);
-    ImGui::Text("Engine cap   : %5.1f FPS",
-                frontend.engineMs > 0.0f ? 1000.0f / frontend.engineMs : 0.0f);
-    ImGui::Text("Callback cap : %5.1f FPS",
-                frontend.retroRunMs > 0.0f ? 1000.0f / frontend.retroRunMs : 0.0f);
+    ImGui::Text("Engine       : %5.1f %%", frontend.engine);
+    ImGui::Text("Audio/pacing : %5.1f %%", frontend.audioSubmit);
+    ImGui::Text("Overlay      : %5.1f %%", frontend.overlay);
+    ImGui::Text("Other        : %5.1f %%", frontend.other);
+    ImGui::Text("Core         : %5.1f %%", frontend.core);
+    ImGui::Text("Present      : %5.1f %%", frontend.present);
+    ImGui::Text("retro_run    : %5.1f %%", frontend.retroRun);
+    ImGui::Text("Worst        : %5.1f %%", frontend.worstRetroRun);
+    ImGui::Text("Engine cap   : %5.2fx speed",
+                frontend.engine > 0.0f ? 100.0f / frontend.engine : 0.0f);
+    ImGui::Text("Callback cap : %5.2fx speed",
+                frontend.retroRun > 0.0f ? 100.0f / frontend.retroRun : 0.0f);
 
     ImGui::End();
     ImGui::Render();

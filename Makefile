@@ -99,7 +99,8 @@ SOURCES_C := $(CORE_DIR)/Src/Pkgs/unzip.c \
              $(LIBRETRO_COMM_DIR)/features/features_cpu.c \
              $(LIBRETRO_COMM_DIR)/queues/retro_spsc.c \
              $(LIBRETRO_COMM_DIR)/rthreads/rthreads.c \
-             $(LIBRETRO_COMM_DIR)/rthreads/retro_eventcount.c
+             $(LIBRETRO_COMM_DIR)/rthreads/retro_eventcount.c \
+             $(CORE_DIR)/Src/OSD/libretro/board_thread.c
 
 # Add libretro-common glsym for non-Android
 ifeq (,$(findstring android,$(platform)))
@@ -179,7 +180,6 @@ SOURCES_CXX := $(CORE_DIR)/Src/CPU/PowerPC/PPCDisasm.cpp \
                $(CORE_DIR)/Src/Pkgs/tinyxml2.cpp \
                $(CORE_DIR)/Src/ROMSet.cpp \
                $(CORE_DIR)/Src/OSD/libretro/libretroAudio.cpp \
-               $(CORE_DIR)/Src/OSD/libretro/libretroThread.cpp \
                $(CORE_DIR)/Src/OSD/libretro/libretroCrosshair.cpp \
                $(CORE_DIR)/Src/OSD/libretro/libretroGui.cpp \
                $(CORE_DIR)/Src/OSD/libretro/LibretroBlockFileMemory.cpp \

@@ -30,7 +30,7 @@
 
 #include <unordered_map>
 #include <deque>
-#include <atomic>
+#include <retro_atomic.h>
 #include <GL/glew.h>
 #include "Types.h"
 #include "Graphics/IRender3D.h"
@@ -44,7 +44,6 @@
 #include "R3DScrollFog.h"
 #include "PolyHeader.h"
 #include "R3DFrameBuffers.h"
-#include <mutex>
 #include "TextureBank.h"
 
 namespace New3D {
@@ -297,8 +296,8 @@ private:
 	GLenum m_primType;
 
 	// GPU configuration
-	std::atomic_bool m_sunClamp;
-	std::atomic_bool m_blockCulling;
+	retro_atomic_int_t m_sunClamp;
+	retro_atomic_int_t m_blockCulling;
 	bool m_noWhiteFlash;
 
 	// Stepping
@@ -330,14 +329,10 @@ private:
 	NodeAttributes	m_nodeAttribs;
 	Mat4			m_modelMat;				// current modelview matrix
 
-	struct LOS
-	{
-		float value[4] = { 0,0,0,0 };		// line of sight value for each priority layer
-	} m_los[2];
-
-	LOS* m_losFront = &m_los[0];			// we need to double buffer this because 3d works in separate thread
-	LOS* m_losBack = &m_los[1];
-	std::mutex m_losMutex;
+	// Line of sight value for each priority layer, as the bits of a float. The 3D is rendered in one thread,
+	// which collects the results of a frame, and the CPU, which sees those of the previous one, is in another.
+	float m_losCollected[4] = { 0,0,0,0 };
+	retro_atomic_int_t m_losVisible[4];
 
 	Vertex			m_prev[4];				// these are class variables because sega bass fishing starts meshes with shared vertices from the previous one
 	UINT16			m_prevTexCoords[4][2];	// basically relying on undefined behavour

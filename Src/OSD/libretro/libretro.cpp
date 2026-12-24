@@ -1,7 +1,6 @@
 #include <compat/msvc.h>
 #include <math.h>
-#include <chrono>
-#include <rthreads/rthreads.h>
+#include <features/features_cpu.h>
 #include <streams/file_stream.h>
 #include <file/file_path.h>
 #include <string/stdstring.h>
@@ -697,16 +696,17 @@ static bool g_context_ready = false;
 // Rolling frontend-side timings. CModel3's FrameTimings stop before the shader
 // chain, frontend presentation and VSync wait.
 static LibretroFrontendTimings s_frontendTimings;
-static std::chrono::steady_clock::time_point s_previousFrameStart;
+static uint64_t s_previousFrameStart = 0;
 static bool  s_havePreviousFrameStart = false;
-static float s_accFrameInterval = 0.0f;
+static uint64_t s_accFrameInterval = 0;
 static unsigned s_frameIntervals = 0;
 
-// The clock is only read while the timing overlay is on.
-static std::chrono::steady_clock::time_point timing_now(bool enabled)
+// The CPU's performance counter, only read while the timing overlay is on.
+// Everything is shown relative to the time from one frame to the next, so
+// its rate does not matter.
+static uint64_t timing_now(bool enabled)
 {
-   return enabled ? std::chrono::steady_clock::now()
-                  : std::chrono::steady_clock::time_point();
+   return enabled ? (uint64_t)cpu_features_get_perf_counter() : 0;
 }
 
 // --- Driving analog output ranges ---
@@ -1486,8 +1486,7 @@ void retro_run(void)
    const auto t_frame_start = timing_now(timing);
    if (timing && s_havePreviousFrameStart)
    {
-      s_accFrameInterval += std::chrono::duration<float, std::milli>(
-          t_frame_start - s_previousFrameStart).count();
+      s_accFrameInterval += t_frame_start - s_previousFrameStart;
       ++s_frameIntervals;
    }
    s_previousFrameStart = t_frame_start;
@@ -1855,63 +1854,56 @@ void retro_run(void)
       if (!timing)
          return;
 
-      auto ms = [](auto a, auto b) {
-         return std::chrono::duration<float, std::milli>(b - a).count();
-      };
-
       // Average over the period, never a single sample: with frameskip the render
       // runs on 1 frame in N, and any fixed sampling period that shares a factor
       // with N always lands on the same phase of the cycle and lies to you.
       // renderTicks is also stale on skipped frames (Model3 only writes it when it
       // actually renders), so it is averaged over rendered frames only.
-      static float    acc_run = 0.0f, acc_emu = 0.0f, acc_present = 0.0f, max_run = 0.0f;
-      static float    acc_engine = 0.0f, acc_audio = 0.0f, acc_overlay = 0.0f;
-      static unsigned acc_ppc = 0, acc_render = 0, rendered = 0, log_frames = 0;
+      static uint64_t acc_run = 0, acc_emu = 0, acc_present = 0, max_run = 0;
+      static uint64_t acc_engine = 0, acc_audio = 0, acc_overlay = 0;
+      static uint64_t acc_ppc = 0, acc_render = 0;
+      static unsigned rendered = 0, log_frames = 0;
 
-      const float emu     = ms(t_frame_start, t_post);
-      const float present = ms(t_post, t_end);
+      const uint64_t emu     = t_post - t_frame_start;
+      const uint64_t present = t_end - t_post;
 
       acc_emu     += emu;
       acc_present += present;
       acc_run     += emu + present;
-      acc_engine  += wrapper.GetLastEngineMs();
-      acc_audio   += wrapper.GetLastAudioSubmitMs();
-      acc_overlay += ms(t_overlay_start, t_overlay_end);
+      acc_engine  += wrapper.GetLastEngineTicks();
+      acc_audio   += wrapper.GetLastAudioSubmitTicks();
+      acc_overlay += t_overlay_end - t_overlay_start;
       if (emu + present > max_run) max_run = emu + present;
       acc_ppc += t.ppcTicks;
       if (!skipRender) { acc_render += t.renderTicks; rendered++; }
 
       if (++log_frames >= 61) {   // 61: coprime with every frameskip cycle (1..4)
-         const float n = (float)log_frames;
          LibretroFrontendTimings &ft = s_frontendTimings;
-         ft.engineMs        = acc_engine / n;
-         ft.audioSubmitMs   = acc_audio / n;
-         ft.overlayMs       = acc_overlay / n;
-         ft.coreMs          = acc_emu / n;
-         ft.otherMs         = std::max(0.0f, ft.coreMs - ft.engineMs
-                                             - ft.audioSubmitMs - ft.overlayMs);
-         ft.presentMs       = acc_present / n;
-         ft.retroRunMs      = acc_run / n;
-         ft.worstRetroRunMs = max_run;
-         ft.actualFps       = s_frameIntervals && s_accFrameInterval > 0.0f
-                                 ? 1000.0f / (s_accFrameInterval / (float)s_frameIntervals)
-                                 : 0.0f;
-         s_accFrameInterval = 0.0f;
+         const double interval = s_frameIntervals ? (double)s_accFrameInterval / s_frameIntervals : 0.0;
+         const double scale = interval > 0.0 ? 100.0 / (interval * log_frames) : 0.0;
+         ft.frameIntervalTicks = (uint64_t)interval;
+         ft.engine        = (float)(acc_engine * scale);
+         ft.audioSubmit   = (float)(acc_audio * scale);
+         ft.overlay       = (float)(acc_overlay * scale);
+         ft.core          = (float)(acc_emu * scale);
+         ft.other         = std::max(0.0f, ft.core - ft.engine - ft.audioSubmit - ft.overlay);
+         ft.present       = (float)(acc_present * scale);
+         ft.retroRun      = (float)(acc_run * scale);
+         ft.worstRetroRun = (float)(max_run * scale * log_frames);
+         s_accFrameInterval = 0;
          s_frameIntervals = 0;
          log_cb(RETRO_LOG_INFO,
-                   "[Timing] avg over %u frames | PPC:%4.1f  Render:%4.1f (%u drawn)  "
-                   "engine:%5.1f  audio:%4.1f  overlay:%4.1f  other:%4.1f  "
-                   "core:%5.1f  present:%5.1f  retro_run:%5.1f  worst:%5.1f ms  "
-                   "actual:%5.1f FPS\n",
+                   "[Timing] %% of a frame, avg over %u | PPC:%5.1f  Render:%5.1f (%u drawn)  "
+                   "engine:%5.1f  audio:%5.1f  overlay:%5.1f  other:%5.1f  "
+                   "core:%5.1f  present:%5.1f  retro_run:%5.1f  worst:%5.1f\n",
                    log_frames,
-                   acc_ppc / n,
-                   rendered ? acc_render / (float)rendered : 0.0f, rendered,
-                   ft.engineMs, ft.audioSubmitMs, ft.overlayMs, ft.otherMs,
-                   ft.coreMs, ft.presentMs, ft.retroRunMs, ft.worstRetroRunMs,
-                   ft.actualFps);
+                   acc_ppc * scale,
+                   rendered ? acc_render * scale * log_frames / rendered : 0.0, rendered,
+                   ft.engine, ft.audioSubmit, ft.overlay, ft.other,
+                   ft.core, ft.present, ft.retroRun, ft.worstRetroRun);
          log_frames = 0; rendered = 0;
-         acc_run = acc_emu = acc_present = max_run = 0.0f;
-         acc_engine = acc_audio = acc_overlay = 0.0f;
+         acc_run = acc_emu = acc_present = max_run = 0;
+         acc_engine = acc_audio = acc_overlay = 0;
          acc_ppc = acc_render = 0;
       }
    }
