@@ -51,31 +51,12 @@ void Mat4::Copy(const float in[16], float out[16])
 
 void Mat4::Translate(float x, float y, float z) 
 {
-	//==========
-	float m[16];
-	//==========
+	float *m = currentMatrix;
 
-	m[0] = 1.f;
-	m[1] = 0.f;
-	m[2] = 0.f;
-	m[3] = 0.f;
-
-	m[4] = 0.f;
-	m[5] = 1.f;
-	m[6] = 0.f;
-	m[7] = 0.f;
-
-	m[8] = 0.f;
-	m[9] = 0.f;
-	m[10] = 1.f;
-	m[11] = 0.f;
-
-	m[12] = x;
-	m[13] = y;
-	m[14] = z;
-	m[15] = 1.f;
-
-	Mat4::MultiMatrices(currentMatrix, m, currentMatrix);
+	// the other columns are multiplied by identity
+	for (int i = 0; i < 4; i++) {
+		m[12 + i] = m[i] * x + m[4 + i] * y + m[8 + i] * z + m[12 + i];
+	}
 }
 
 void Mat4::Scale(float x, float y, float z) 
@@ -306,17 +287,12 @@ void Mat4::MultTransposeMatrix(const float *m)
 
 void Mat4::PushMatrix()
 {
-	//==============
-	Mat4Container m;
-	//==============
-
 	if (m_vMat4.size() > 128) {
 		return;	// check for overflow
 	}
 
-	Mat4::Copy(currentMatrix, m.mat);
-
-	m_vMat4.push_back(m);
+	m_vMat4.emplace_back();
+	Mat4::Copy(currentMatrix, m_vMat4.back().mat);
 }
 
 void Mat4::PopMatrix()

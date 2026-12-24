@@ -42,6 +42,22 @@ void VBO::UpdateDynamic(GLintptr offset, GLsizeiptr size, const GLvoid* data)
 	}
 }
 
+void* VBO::MapDynamic(GLintptr offset, GLsizeiptr size)
+{
+	// unsynchronized for the same reason as UpdateDynamic. Only the bytes reported to
+	// UnmapDynamic are flushed, so the range can be larger than what gets written.
+	return glMapBufferRange(m_target, offset, size,
+	    GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_UNSYNCHRONIZED_BIT | GL_MAP_FLUSH_EXPLICIT_BIT);
+}
+
+void VBO::UnmapDynamic(GLsizeiptr written)
+{
+	if (written > 0) {
+		glFlushMappedBufferRange(m_target, 0, written);
+	}
+	glUnmapBuffer(m_target);
+}
+
 bool VBO::AppendData(GLsizeiptr size, const GLvoid* data)
 {
 	if (size == 0 || !data) {

@@ -54,35 +54,6 @@ bool PolyHeader::NextPoly()
 	return true;
 }
 
-int	PolyHeader::NumPolysTotal()
-{
-	UINT32* start = header;	// save start address
-	int count = 1;
-
-	while (NextPoly()) {
-		count++;
-	}
-
-	header = start;			// restore start address
-
-	return count;
-}
-
-int	PolyHeader::NumTrianglesTotal()
-{
-	UINT32* start = header;	// save start address
-
-	int count = (NumVerts() == 4) ? 2 : 1;
-
-	while (NextPoly()) {
-		count += (NumVerts() == 4) ? 2 : 1;
-	}
-
-	header = start;			// restore start address
-
-	return count;
-}
-
 //
 //  header 0
 //

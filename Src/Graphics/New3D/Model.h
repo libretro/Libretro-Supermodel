@@ -169,7 +169,7 @@ struct SortingMesh : public Mesh		// This struct temporarily holds the model dat
 
 struct Model
 {
-	std::shared_ptr<std::vector<Mesh>> meshes;	// this reason why this is a shared ptr to an array, is that multiple models might use the same meshes
+	std::vector<Mesh>* meshes = nullptr;	// borrowed: owned by the rom map or the dynamic mesh pool, multiple models might use the same meshes
 
 	//which memory are we in
 	bool dynamic = true;

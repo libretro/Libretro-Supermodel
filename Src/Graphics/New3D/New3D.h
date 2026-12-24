@@ -29,6 +29,7 @@
 #define INCLUDED_NEW3D_H
 
 #include <unordered_map>
+#include <deque>
 #include <atomic>
 #include <GL/glew.h>
 #include "Types.h"
@@ -47,6 +48,49 @@
 #include "TextureBank.h"
 
 namespace New3D {
+
+// Storage for the per-model material lookup, rewound for every model. The heap is only
+// used by models with more materials than fit here.
+struct SortArena
+{
+	size_t used = 0;
+	alignas(16) unsigned char data[16 * 1024];
+};
+
+template <typename T>
+struct SortAllocator
+{
+	typedef T value_type;
+
+	SortArena* arena;
+
+	explicit SortAllocator(SortArena* a) : arena(a) {}
+	template <typename U> SortAllocator(const SortAllocator<U>& o) : arena(o.arena) {}
+
+	T* allocate(size_t n)
+	{
+		const size_t bytes = (n * sizeof(T) + 15) & ~(size_t)15;
+
+		if (bytes <= sizeof(arena->data) - arena->used) {
+			T* p = (T*)(arena->data + arena->used);
+			arena->used += bytes;
+			return p;
+		}
+		return (T*)::operator new(n * sizeof(T));
+	}
+
+	void deallocate(T* p, size_t)
+	{
+		const unsigned char* c = (const unsigned char*)p;
+
+		if (c < arena->data || c >= arena->data + sizeof(arena->data)) {
+			::operator delete(p);
+		}
+	}
+
+	template <typename U> bool operator==(const SortAllocator<U>& o) const { return arena == o.arena; }
+	template <typename U> bool operator!=(const SortAllocator<U>& o) const { return arena != o.arena; }
+};
 
 class CNew3D final : public IRender3D
 {
@@ -214,6 +258,9 @@ private:
 	int	GetTexFormat(int originalFormat, bool contour) const;
 	void SetMeshValues(SortingMesh *currentMesh, PolyHeader &ph);
 	void CacheModel(Model *m, const UINT32 *data);
+	void MapRamVerts();
+	int  AddRamVerts(const FVertex* verts, int count);		// returns the vbo index of the first vertex, or -1 if the slot is full
+	void FlushRamVerts();
 	void CopyVertexData(const R3DPoly& r3dPoly, std::vector<FVertex>& vertexArray);
 	void GetCoordinates(int width, int height, UINT16 uIn, UINT16 vIn, float uvScale, float& uOut, float& vOut) const;
 
@@ -288,9 +335,18 @@ private:
 	UINT16			m_prevTexCoords[4][2];	// basically relying on undefined behavour
 
 	std::vector<Node>	 m_nodes;				// this represents the entire render frame
-	std::vector<FVertex> m_polyBufferRam;		// dynamic polys
-	std::vector<FVertex> m_polyBufferRom;		// rom polys
-	std::unordered_map<UINT32, std::shared_ptr<std::vector<Mesh>>> m_romMap;	// a hash table for all the ROM models. The meshes don't have model matrices or tex offsets yet
+	std::vector<std::vector<Model>> m_modelPool;	// model arrays of past frames, reused by the next nodes
+	std::vector<FVertex> m_polyBufferRam;		// dynamic polys that did not fit in the mapped range
+	std::vector<FVertex> m_polyBufferRom;		// rom polys that are not in the vbo yet
+	std::unordered_map<UINT32, std::vector<Mesh>> m_romMap;	// a hash table for all the ROM models. The meshes don't have model matrices or tex offsets yet
+	bool m_romOverflow = false;				// rom vertex memory is full, start again next frame
+	std::deque<std::vector<Mesh>> m_dynMeshes;	// meshes of this frame's dynamic models
+	size_t m_dynMeshCount = 0;
+	std::vector<SortingMesh> m_sortMeshes;		// CacheModel() scratch, keeps its vertex storage
+	SortArena m_sortArena;
+	FVertex* m_ramMap = nullptr;				// mapped part of the current ram slot, only valid while the scene is built
+	int m_ramMapVerts = 0;						// size of the mapped part
+	int m_ramVerts = 0;							// dynamic vertices this frame, mapped part first and then m_polyBufferRam
 	TextureBank			m_textureBank[2];
 
 	GLuint m_losPBO[4];

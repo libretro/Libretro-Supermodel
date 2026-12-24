@@ -86,8 +86,6 @@ public:
 
 	UINT32*	StartOfData();
 	bool	NextPoly();
-	int		NumPolysTotal();		// could be quads or triangles
-	int		NumTrianglesTotal();
 
 	//header 0
 	bool	SpecularEnabled();

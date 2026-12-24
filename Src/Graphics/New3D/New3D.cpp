@@ -455,9 +455,23 @@ void CNew3D::RenderFrame(void)
 		}
 	}
 
-	// release any resources from last frame
+	// recycle resources from last frame
+	// memory will grow during the object life time, that's fine, no need to shrink to fit
 	m_polyBufferRam.clear();		// clear dynamic model memory buffer
-	m_nodes.clear();				// memory will grow during the object life time, that's fine, no need to shrink to fit
+	for (auto& n : m_nodes) {
+		n.models.clear();
+		m_modelPool.push_back(std::move(n.models));
+	}
+	m_nodes.clear();
+	m_dynMeshCount = 0;
+
+	if (m_romOverflow) {
+		m_polyBufferRom.clear();
+		m_romMap.clear();
+		m_vbo.Reset();
+		m_romOverflow = false;
+	}
+
 	m_modelMat.Release();			// would hope we wouldn't need this but no harm in checking
 	m_nodeAttribs.Reset();
 
@@ -479,31 +493,22 @@ void CNew3D::RenderFrame(void)
 	}
 
 	m_ramSlot = 1 - m_ramSlot;   // toggle slot BEFORE RenderViewport so vboOffset uses the same slot as the upload
-	RenderViewport(0x800000);						// build model structure (vboOffset computed with current m_ramSlot)
-
 	m_vbo.Bind(true);
-	int ramBase   = (MAX_ROM_VERTS + m_ramSlot * MAX_RAM_VERTS) * (int)sizeof(FVertex);
-	int ramVerts  = std::min((int)m_polyBufferRam.size(), MAX_RAM_VERTS);  // guard: never exceed slot capacity
-	m_vbo.UpdateDynamic(ramBase, ramVerts * sizeof(FVertex), m_polyBufferRam.data());
+	MapRamVerts();
+	RenderViewport(0x800000);						// build model structure (vboOffset computed with current m_ramSlot)
+	FlushRamVerts();
 
 	if (!m_polyBufferRom.empty()) {
 
-		// sync rom memory with vbo
-		int romBytes	= (int)(m_polyBufferRom.size() * sizeof(FVertex));
-		int vboBytes	= m_vbo.GetSize();
-		int size		= romBytes - vboBytes;
-
-		if (size) {
-			//check we haven't blown up the memory buffers
-			//we will lose rom models for 1 frame if this happens, not the end of the world, as probably won't ever happen anyway
-			if (m_polyBufferRom.size() >= MAX_ROM_VERTS) {
-				m_polyBufferRom.clear();
-				m_romMap.clear();
-				m_vbo.Reset();
-			}
-			else {
-				m_vbo.AppendData(size, &m_polyBufferRom[vboBytes / sizeof(FVertex)]);
-			}
+		//check we haven't blown up the memory buffers
+		//we will lose rom models for 1 frame if this happens, not the end of the world, as probably won't ever happen anyway
+		//the meshes are still referenced by this frame's models, so they are dropped at the start of the next one
+		if (m_vbo.GetSize() / sizeof(FVertex) + m_polyBufferRom.size() >= MAX_ROM_VERTS) {
+			m_romOverflow = true;
+		}
+		else {
+			m_vbo.AppendData(m_polyBufferRom.size() * sizeof(FVertex), m_polyBufferRom.data());
+			m_polyBufferRom.clear();
 		}
 	}
 
@@ -622,6 +627,55 @@ const UINT32* CNew3D::ModelMemoryEnd(const UINT32* data) const
 	return m_polyRAM + 0x100000;			// polygon RAM: 1M words
 }
 
+// The scene is built straight into the vbo. The mapped range follows the vertex count of
+// the last frames; whatever exceeds it goes through m_polyBufferRam.
+void CNew3D::MapRamVerts()
+{
+	const int wanted = m_ramVerts + m_ramVerts / 2;
+
+	if (wanted > m_ramMapVerts || wanted < m_ramMapVerts / 4) {
+		m_ramMapVerts = wanted;
+	}
+	m_ramMapVerts	= std::clamp(m_ramMapVerts, 4096, MAX_RAM_VERTS);
+	m_ramVerts		= 0;
+	m_ramMap		= (FVertex*)m_vbo.MapDynamic((GLintptr)(MAX_ROM_VERTS + m_ramSlot * MAX_RAM_VERTS) * sizeof(FVertex), (GLsizeiptr)m_ramMapVerts * sizeof(FVertex));
+}
+
+int CNew3D::AddRamVerts(const FVertex* verts, int count)
+{
+	const int first = m_ramVerts;
+
+	if (count > MAX_RAM_VERTS - first) {
+		return -1;
+	}
+
+	// once something has been staged the rest has to follow it, to stay contiguous
+	if (count && m_ramMap && m_polyBufferRam.empty() && count <= m_ramMapVerts - first) {
+		memcpy((void*)(m_ramMap + first), verts, count * sizeof(FVertex));
+	}
+	else {
+		m_polyBufferRam.insert(m_polyBufferRam.end(), verts, verts + count);
+	}
+
+	m_ramVerts += count;
+	return MAX_ROM_VERTS + m_ramSlot * MAX_RAM_VERTS + first;
+}
+
+void CNew3D::FlushRamVerts()
+{
+	const int staged = (int)m_polyBufferRam.size();
+	const int mapped = m_ramVerts - staged;
+
+	if (m_ramMap) {
+		m_vbo.UnmapDynamic((GLsizeiptr)mapped * sizeof(FVertex));
+		m_ramMap = nullptr;
+	}
+
+	if (staged) {
+		m_vbo.UpdateDynamic((GLintptr)(MAX_ROM_VERTS + m_ramSlot * MAX_RAM_VERTS + mapped) * sizeof(FVertex), (GLsizeiptr)staged * sizeof(FVertex), m_polyBufferRam.data());
+	}
+}
+
 bool CNew3D::DrawModel(UINT32 modelAddr)
 {
 	bool cached = false;
@@ -634,24 +688,30 @@ bool CNew3D::DrawModel(UINT32 modelAddr)
 	// get the last model in the array
 	Model* const m = &m_nodes.back().models.back();
 
-	if (IsVROMModel(modelAddr) && !IsDynamicModel((UINT32*)modelAddress)) {
+	if (IsVROMModel(modelAddr)) {
 
-		// try to find meshes in the rom cache
+		// try to find meshes in the rom cache, only static models are ever stored there
+		// (map elements don't move, so they can be referenced directly)
 
-		m->meshes = m_romMap[modelAddr];	// will create an entry with a null pointer if empty
+		auto it = m_romMap.find(modelAddr);
 
-		if (m->meshes) {
-			cached = true;
+		if (it != m_romMap.end()) {
+			m->meshes	= &it->second;
+			m->dynamic	= false;
+			cached		= true;
 		}
-		else {
-			m->meshes = std::make_shared<std::vector<Mesh>>();
-			m_romMap[modelAddr] = m->meshes;		// store meshes in our rom map here
+		else if (!IsDynamicModel((UINT32*)modelAddress)) {
+			m->meshes	= &m_romMap[modelAddr];		// store meshes in our rom map here
+			m->dynamic	= false;
 		}
-
-		m->dynamic = false;
 	}
-	else {
-		m->meshes = std::make_shared<std::vector<Mesh>>();
+
+	if (m->dynamic) {
+		if (m_dynMeshCount == m_dynMeshes.size()) {
+			m_dynMeshes.emplace_back();
+		}
+		m->meshes = &m_dynMeshes[m_dynMeshCount++];
+		m->meshes->clear();
 	}
 
 	// copy current model matrix
@@ -1127,7 +1187,13 @@ void CNew3D::RenderViewport(UINT32 addr)
 	{
 		// create node object 
 		m_nodes.emplace_back(Node());
-		m_nodes.back().models.reserve(2048);				// create space for models
+		if (m_modelPool.empty()) {
+			m_nodes.back().models.reserve(2048);			// create space for models
+		}
+		else {
+			m_nodes.back().models = std::move(m_modelPool.back());
+			m_modelPool.pop_back();
+		}
 
 		// get pointer to its viewport
 		Viewport* vp = &m_nodes.back().viewport;
@@ -1414,7 +1480,11 @@ void CNew3D::CacheModel(Model *m, const UINT32 *data)
 	UINT64			lastHash	= -1;
 	SortingMesh*	currentMesh = nullptr;
 	
-	std::unordered_map<UINT64, SortingMesh> sMap;
+	// material hash -> index in m_sortMeshes. Its iteration order is the order the meshes are drawn in.
+	typedef SortAllocator<std::pair<const UINT64, unsigned>> MapAllocator;
+	m_sortArena.used = 0;
+	std::unordered_map<UINT64, unsigned, std::hash<UINT64>, std::equal_to<UINT64>, MapAllocator> sMap{ MapAllocator(&m_sortArena) };
+	unsigned		numSortMeshes = 0;
 
 	ph = data; 
 	ph.SetEnd(ModelMemoryEnd(data));
@@ -1422,7 +1492,6 @@ void CNew3D::CacheModel(Model *m, const UINT32 *data)
 		return;
 	}
 
-	int numTriangles = ph.NumTrianglesTotal();
 
 	// Cache all polygons
 	do {
@@ -1439,18 +1508,23 @@ void CNew3D::CacheModel(Model *m, const UINT32 *data)
 
 		if (hash != lastHash) {
 
-			if (sMap.count(hash) == 0) {
+			const auto entry = sMap.insert({ hash, numSortMeshes });
 
-				currentMesh = &sMap.insert({hash, SortingMesh()}).first->second;
+			if (entry.second) {
 
-				//make space for our vertices
-				currentMesh->verts.reserve(numTriangles * 3);
+				if (numSortMeshes == m_sortMeshes.size()) {
+					m_sortMeshes.emplace_back();
+				}
+
+				currentMesh = &m_sortMeshes[numSortMeshes++];
+				currentMesh->verts.clear();
 
 				//set mesh values
+				static_cast<Mesh&>(*currentMesh) = Mesh();
 				SetMeshValues(currentMesh, ph);
 			}
 			else
-				currentMesh = &sMap[hash];
+				currentMesh = &m_sortMeshes[entry.first->second];
 		}
 
 		// Obtain basic polygon parameters
@@ -1592,7 +1666,7 @@ void CNew3D::CacheModel(Model *m, const UINT32 *data)
 		}
 		
 		// Copy current vertices into previous vertex array
-		for (int i = 0; i < 4; i++) {
+		for (int i = 0; i < p.number; i++) {
 			m_prev[i] = p.v[i];
 			m_prevTexCoords[i][0] = texCoords[i][0];
 			m_prevTexCoords[i][1] = texCoords[i][1];
@@ -1605,29 +1679,27 @@ void CNew3D::CacheModel(Model *m, const UINT32 *data)
 	// we know how many meshes we have to reserve appropriate space
 	m->meshes->reserve(sMap.size());
 
-	for (auto& it : sMap) {
+	for (const auto& it : sMap) {
+
+		SortingMesh& mesh = m_sortMeshes[it.second];
+
+		// calculate VBO values for current mesh and hand its poly data over
+		mesh.vertexCount = (int)mesh.verts.size();
 
 		if (m->dynamic) {
+			mesh.vboOffset = AddRamVerts(mesh.verts.data(), mesh.vertexCount);
 
-			// calculate VBO values for current mesh
-			it.second.vboOffset		= (int)m_polyBufferRam.size() + MAX_ROM_VERTS + m_ramSlot * MAX_RAM_VERTS;
-			it.second.vertexCount	= (int)it.second.verts.size();
-
-			// copy poly data to main buffer
-			m_polyBufferRam.insert(m_polyBufferRam.end(), it.second.verts.begin(), it.second.verts.end());
+			if (mesh.vboOffset < 0) {
+				continue;		// no room left for dynamic models in this frame
+			}
 		}
 		else {
-			// calculate VBO values for current mesh
-			it.second.vboOffset		= (int)m_polyBufferRom.size();
-			it.second.vertexCount	= (int)it.second.verts.size();
-
-			// copy poly data to main buffer
-			m_polyBufferRom.insert(m_polyBufferRom.end(), it.second.verts.begin(), it.second.verts.end());
+			mesh.vboOffset = m_vbo.GetSize() / (int)sizeof(FVertex) + (int)m_polyBufferRom.size();
+			m_polyBufferRom.insert(m_polyBufferRom.end(), mesh.verts.begin(), mesh.verts.end());
 		}
 
-		//copy the temp mesh into the model structure
-		//this will lose the associated vertex data, which is now copied to the main buffer anyway
-		m->meshes->push_back(it.second);
+		//only the mesh values go into the model structure
+		m->meshes->push_back(mesh);
 	}
 }
 
