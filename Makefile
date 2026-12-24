@@ -293,15 +293,12 @@ ifeq ($(platform),unix)
     LDFLAGS += -shared -fPIC -Wl,--version-script=$(CORE_DIR)/link.T
     CFLAGS += -fPIC
     CXXFLAGS += -fPIC
-    # Legacy3D uses GLU's perspective helper. Unlike desktop OpenGL entry
-    # points supplied by the Libretro frontend, GLU is not guaranteed to be
-    # exported by the frontend process and must be an explicit dependency.
     ifeq ($(GLES),1)
         PLATFORM_DEFINES += -DGL_GLEXT_PROTOTYPES
         PLATFORM_DEFINES += -DGLES -Dgles -DHAVE_OPENGLES=1 -DHAVE_OPENGLES3=1 -DCORE_GLES -D__glext_h_ -D__GLEXT_H_
         LIBS += -ldl -lm -lz -lGLESv2
     else
-        LIBS += -ldl -lm -lz -lGLU
+        LIBS += -ldl -lm -lz -lGL
     endif
     ifeq ($(strip $(CROSS_COMPILE)),)
         INCFLAGS += -I/usr/include
@@ -577,7 +574,7 @@ ifeq ($(platform),win)
     # Static-link MinGW runtimes and zlib so the DLL is self-contained — no
     # libgcc_s_seh-1.dll / libstdc++-6.dll / zlib1.dll required on the user's system.
     LDFLAGS += -static-libgcc -static-libstdc++
-    LIBS += -lm -Wl,-Bstatic -lz -Wl,-Bdynamic -lopengl32 -lglu32 -lgdi32
+    LIBS += -lm -Wl,-Bstatic -lz -Wl,-Bdynamic -lopengl32 -lgdi32
 endif
 
 # ============ Raspberry Pi 64-bit ============

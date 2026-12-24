@@ -41,10 +41,6 @@
 #undef DrawText
 #endif
 
-#if !defined(ANDROID) && !defined(CORE_GLES) && !defined(__APPLE__)
-#include <GL/glu.h>
-#endif
-
 #if defined(CORE_GLES)
 /* Desktop GL → GLES3 compatibility shims for RPi/GLES builds */
 #ifndef GL_LINES_ADJACENCY
