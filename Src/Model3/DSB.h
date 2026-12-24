@@ -96,7 +96,7 @@ private:
  * Abstract base class defining the common interface for both DSB board types.
  */
 
-class CDSB: public IBus
+class CDSB
 {
 public:
 	/*
@@ -195,8 +195,6 @@ public:
 	void	LoadState(blockfile_t *StateFile);
 	Result 	Init(const UINT8 *progROMPtr, const UINT8 *mpegROMPtr);
 
-	// Returns a reference to the Z80 CPU
-	CZ80 *GetZ80(void);
 
 	// Constructor and destructor
 	CDSB1(const Util::Config::Node &config);
@@ -245,7 +243,8 @@ private:
 	UINT8	stereo;
 
 	// Z80 CPU
-	CZ80	Z80;
+	bus_t	bus;
+	z80_t	Z80;
 };
 
 /*
@@ -273,7 +272,6 @@ public:
 	Result 	Init(const UINT8 *progROMPtr, const UINT8 *mpegROMPtr);
 
 	// Returns a reference to the 68K CPU context
-	M68KCtx *GetM68K(void);
 
 	// Constructor and destructor
 	CDSB2(const Util::Config::Node &config);
@@ -325,6 +323,7 @@ private:
 	UINT32	usingMPEGEnd;
 
 	// M68K CPU
+	bus_t	bus;
 	M68KCtx	M68K;
 	static constexpr int k_framePeriod = 11000000/60;
 	static constexpr int k_timerPeriod = 11000000/1000; // 1KHz timer

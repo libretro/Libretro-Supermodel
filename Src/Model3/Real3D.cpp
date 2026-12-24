@@ -653,8 +653,8 @@ void CReal3D::DMACopy(void)
   {
     while (dmaLength != 0)
     {
-      uint32_t data = Bus->Read32(dmaSrc);
-      Bus->Write32(dmaDest, FLIPENDIAN32(data));
+      uint32_t data = bus_read32(Bus, dmaSrc);
+      bus_write32(Bus, dmaDest, FLIPENDIAN32(data));
       dmaSrc += 4;
       dmaDest += 4;
       --dmaLength;
@@ -664,7 +664,7 @@ void CReal3D::DMACopy(void)
   {
     while (dmaLength != 0)
     {
-      Bus->Write32(dmaDest, Bus->Read32(dmaSrc));
+      bus_write32(Bus, dmaDest, bus_read32(Bus, dmaSrc));
       dmaSrc += 4;
       dmaDest += 4;
       --dmaLength;
@@ -1105,7 +1105,7 @@ void CReal3D::SetStepping(int stepping)
   DebugLog("Real3D set to Step %d.%d\n", (step>>4)&0xF, step&0xF);
 }
 
-Result CReal3D::Init(const uint8_t *vromPtr, IBus *BusObjectPtr, irq_t *IRQObjectPtr, unsigned dmaIRQBit)
+Result CReal3D::Init(const uint8_t *vromPtr, const bus_t *BusObjectPtr, irq_t *IRQObjectPtr, unsigned dmaIRQBit)
 {
   uint32_t memSize = (m_gpuMultiThreaded ? MEMORY_POOL_SIZE : MEM_POOL_SIZE_RW);
   float  memSizeMB = (float)memSize/(float)0x100000;

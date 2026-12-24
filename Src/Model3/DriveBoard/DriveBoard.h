@@ -43,7 +43,7 @@
 /*
  * CDriveBoard
  */
-class CDriveBoard : public IBus
+class CDriveBoard
 {
 public:
   /*
@@ -115,13 +115,6 @@ public:
   virtual void SetForceFeedbackStrength(unsigned strength);
 
 
-  /*
-   * GetZ80(void):
-   *
-   * Returns:
-   *    The Z80 object.
-   */
-  virtual CZ80 *GetZ80(void);
 
   /*
    * SaveState(SaveState):
@@ -312,7 +305,8 @@ protected:
 
   const UINT8* m_dummyROM;
 
-  CZ80 m_z80;             // Z80 CPU
+  bus_t m_bus;            // the Z80's
+  z80_t m_z80;            // Z80 CPU
   float m_z80Clock;       // Z80 clock frequency
   bool m_z80NMI;          // Non Masquable Interrupt or Interrupt
   z80ctc_t m_z80CTC;      // Z80 counter/timer circuit

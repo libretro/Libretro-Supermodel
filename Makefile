@@ -79,6 +79,11 @@ SOURCES_C := $(CORE_DIR)/Src/Pkgs/unzip.c \
              $(DEPS_DIR)/ugui/ugui.c \
              $(CORE_DIR)/Src/ugui_tools.c \
              $(CORE_DIR)/Src/BlockFile.c \
+             $(CORE_DIR)/Src/CPU/Bus.c \
+             $(CORE_DIR)/Src/CPU/PowerPC/ppc.c \
+             $(CORE_DIR)/Src/CPU/PowerPC/Jit/JitArm64.c \
+             $(CORE_DIR)/Src/CPU/Z80/Z80.c \
+             $(CORE_DIR)/Src/CPU/68K/68K.c \
              $(CORE_DIR)/Src/Model3/93C46.c \
              $(CORE_DIR)/Src/Model3/JTAG.c \
              $(CORE_DIR)/Src/Model3/IRQ.c \
@@ -122,9 +127,8 @@ else
                  $(LIBRETRO_COMM_DIR)/glsym/rglgen.c
 endif
 
-# C++ Source Files (80 files - verified to exist)
-SOURCES_CXX := $(CORE_DIR)/Src/CPU/PowerPC/PPCDisasm.cpp \
-               $(CORE_DIR)/Src/Pkgs/imgui/imgui.cpp \
+# C++ Source Files
+SOURCES_CXX := $(CORE_DIR)/Src/Pkgs/imgui/imgui.cpp \
                $(CORE_DIR)/Src/Pkgs/imgui/imgui_draw.cpp \
                $(CORE_DIR)/Src/Pkgs/imgui/imgui_tables.cpp \
                $(CORE_DIR)/Src/Pkgs/imgui/imgui_widgets.cpp \
@@ -153,14 +157,10 @@ SOURCES_CXX := $(CORE_DIR)/Src/CPU/PowerPC/PPCDisasm.cpp \
                $(CORE_DIR)/Src/Graphics/Render2D.cpp \
                $(CORE_DIR)/Src/Model3/TileGen.cpp \
                $(CORE_DIR)/Src/Model3/Model3.cpp \
-               $(CORE_DIR)/Src/CPU/PowerPC/ppc.cpp \
-               $(if $(filter android aarch64 rpi64 linux-aarch64 osx,$(platform)),$(CORE_DIR)/Src/CPU/PowerPC/Jit/JitArm64.cpp,) \
                $(CORE_DIR)/Src/Model3/SoundBoard.cpp \
                $(CORE_DIR)/Src/Sound/SCSP.cpp \
                $(CORE_DIR)/Src/Sound/SCSPDSP.cpp \
-               $(CORE_DIR)/Src/CPU/68K/68K.cpp \
                $(CORE_DIR)/Src/Model3/DSB.cpp \
-               $(CORE_DIR)/Src/CPU/Z80/Z80.cpp \
                $(CORE_DIR)/Src/Model3/DriveBoard/DriveBoard.cpp \
                $(CORE_DIR)/Src/Model3/DriveBoard/WheelBoard.cpp \
                $(CORE_DIR)/Src/Model3/DriveBoard/JoystickBoard.cpp \
@@ -772,10 +772,10 @@ $(TARGET): $(OBJECTS)
 	@echo "Build complete: $@"
 
 # Special handling for ppc.o: strip -ffast-math to avoid FENV_ACCESS pragma conflicts
-# ppc_ops.c contains #pragma STDC FENV_ACCESS ON which requires precise FP semantics
+# ppc.c has #pragma STDC FENV_ACCESS ON which requires precise FP semantics
 # For Android DEBUG builds, also ensure -fPIC is applied to prevent relocation errors
-$(CORE_DIR)/Src/CPU/PowerPC/ppc.o: CXXFLAGS := $(filter-out -ffast-math -funsafe-math-optimizations,$(CXXFLAGS))
-$(CORE_DIR)/Src/CPU/PowerPC/ppc.o: CXXFLAGS += -Wno-unused-parameter
+$(CORE_DIR)/Src/CPU/PowerPC/ppc.o: CFLAGS := $(filter-out -ffast-math -funsafe-math-optimizations,$(CFLAGS))
+$(CORE_DIR)/Src/CPU/PowerPC/ppc.o: CFLAGS += -Wno-unused-parameter
 
 # Both 3D renderers explicitly sanitize NaN/Inf fog values used by Star Wars
 # Trilogy. -ffinite-math-only (part of -ffast-math) removes those checks, so
@@ -785,7 +785,7 @@ IEEE_FP_RENDERER_OBJECTS := $(CORE_DIR)/Src/Graphics/New3D/New3D.o \
 $(IEEE_FP_RENDERER_OBJECTS): CXXFLAGS += -fno-finite-math-only
 ifeq ($(platform),android)
   ifeq ($(DEBUG),1)
-    $(CORE_DIR)/Src/CPU/PowerPC/ppc.o: CXXFLAGS += -fPIC
+    $(CORE_DIR)/Src/CPU/PowerPC/ppc.o: CFLAGS += -fPIC
   endif
 endif
 

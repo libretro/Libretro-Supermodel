@@ -73,13 +73,10 @@ struct FrameTimings
  *
  * A complete Model 3 system.
  *
- * Inherits IBus in order to pass the address space handlers to devices that
- * may need them (CPU, DMA, etc.)
- *
  * NOTE: Currently NOT re-entrant due to a non-OOP PowerPC core. Do NOT create
  * create more than one CModel3 object!
  */
-class CModel3: public IEmulator, public IBus
+class CModel3: public IEmulator
 {
 public:
   // IEmulator interface
@@ -105,7 +102,7 @@ public:
   static UINT32 ReadPCIConfigSpace(void *object, unsigned device, unsigned reg, unsigned bits, unsigned offset);
   static void WritePCIConfigSpace(void *object, unsigned device, unsigned reg, unsigned bits, unsigned offset, UINT32 data);
 
-  // IBus interface
+  // Bus handlers
   UINT8 Read8(UINT32 addr);
   UINT16 Read16(UINT32 addr);
   UINT32 Read32(UINT32 addr);
@@ -195,10 +192,6 @@ private:
   void      WriteInputs(unsigned reg, UINT8 data);
   static UINT16 ReadSecurityRAM(void *object, UINT32 addr);
 
-  static UINT8 BusRead8(void *object, UINT32 addr);
-  static UINT32 BusRead32(void *object, UINT32 addr);
-  static void BusWrite8(void *object, UINT32 addr, UINT8 data);
-  static void BusWrite32(void *object, UINT32 addr, UINT32 data);
   UINT32    ReadSecurity(unsigned reg);
   void      WriteSecurity(unsigned reg, UINT32 data);
   void      SetCROMBank(unsigned idx);

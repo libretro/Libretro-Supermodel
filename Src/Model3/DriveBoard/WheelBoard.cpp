@@ -379,14 +379,14 @@ UINT8 CWheelBoard::IORead8(UINT32 portNum)
         adcVal = ReadADCChannel4();
         break;
       default:
-        DebugLog("Unhandled Z80 input on ADC port %u (at PC = %04X)\n", portNum, m_z80.GetPC());
+        DebugLog("Unhandled Z80 input on ADC port %u (at PC = %04X)\n", portNum, m_z80.pc);
         return 0xFF;
       }
       return (adcVal >> m_adcPortBit) & 0x01;
     }
     else
     {
-      DebugLog("Unhandled Z80 input on ADC port %u (at PC = %04X)\n", portNum, m_z80.GetPC());
+      DebugLog("Unhandled Z80 input on ADC port %u (at PC = %04X)\n", portNum, m_z80.pc);
       return 0xFF;
     }
   case 0x28: // PPC command
@@ -399,7 +399,7 @@ UINT8 CWheelBoard::IORead8(UINT32 portNum)
     //     1 1 = encoder error 3 - encoder error, reinitializes board
     return 0x00;
   default:
-    DebugLog("Unhandled Z80 input on port %u (at PC = %04X)\n", portNum, m_z80.GetPC());
+    DebugLog("Unhandled Z80 input on port %u (at PC = %04X)\n", portNum, m_z80.pc);
     return 0xFF;
   }
 }
@@ -449,7 +449,7 @@ void CWheelBoard::IOWrite8(UINT32 portNum, UINT8 data)
     m_port46Out = data;
     return;
   default:
-    DebugLog("Unhandled Z80 output on port %u (at PC = %04X)\n", portNum, m_z80.GetPC());
+    DebugLog("Unhandled Z80 output on port %u (at PC = %04X)\n", portNum, m_z80.pc);
     return;
   }
 }

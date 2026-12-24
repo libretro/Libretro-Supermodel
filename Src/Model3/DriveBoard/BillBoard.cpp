@@ -119,7 +119,7 @@ UINT8 CBillBoard::IORead8(UINT32 portNum)
     // 0xf0 or 0x0f = no more test lamp
     return 0xff;
   default:
-    DebugLog("Unhandled Z80 input on port %u (at PC = %04X)\n", portNum, m_z80.GetPC());
+    DebugLog("Unhandled Z80 input on port %u (at PC = %04X)\n", portNum, m_z80.pc);
     return 0xff;
   }
 }
@@ -169,7 +169,7 @@ void CBillBoard::IOWrite8(UINT32 portNum, UINT8 data)
       m_initialized = true;
     return;
   default:
-    DebugLog("Unhandled Z80 output on port %u (at PC = %04X)\n", portNum, m_z80.GetPC());
+    DebugLog("Unhandled Z80 output on port %u (at PC = %04X)\n", portNum, m_z80.pc);
     break;
   }
 }

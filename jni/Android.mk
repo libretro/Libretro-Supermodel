@@ -36,6 +36,11 @@ SOURCES_C := \
     $(DEPS_DIR)/ugui/ugui.c \
     $(CORE_DIR)/Src/ugui_tools.c \
     $(CORE_DIR)/Src/BlockFile.c \
+    $(CORE_DIR)/Src/CPU/Bus.c \
+    $(CORE_DIR)/Src/CPU/PowerPC/ppc.c \
+    $(CORE_DIR)/Src/CPU/PowerPC/Jit/JitArm64.c \
+    $(CORE_DIR)/Src/CPU/Z80/Z80.c \
+    $(CORE_DIR)/Src/CPU/68K/68K.c \
     $(CORE_DIR)/Src/Model3/93C46.c \
     $(CORE_DIR)/Src/Model3/JTAG.c \
     $(CORE_DIR)/Src/Model3/IRQ.c \
@@ -74,7 +79,6 @@ SOURCES_C := \
     $(COMM_DIR)/glsym/glsym_es3.c
 
 SOURCES_CXX := \
-    $(CORE_DIR)/Src/CPU/PowerPC/PPCDisasm.cpp \
     $(CORE_DIR)/Src/Pkgs/imgui/imgui.cpp \
     $(CORE_DIR)/Src/Pkgs/imgui/imgui_draw.cpp \
     $(CORE_DIR)/Src/Pkgs/imgui/imgui_tables.cpp \
@@ -100,13 +104,10 @@ SOURCES_CXX := \
     $(CORE_DIR)/Src/Graphics/Render2D.cpp \
     $(CORE_DIR)/Src/Model3/TileGen.cpp \
     $(CORE_DIR)/Src/Model3/Model3.cpp \
-    $(CORE_DIR)/Src/CPU/PowerPC/ppc.cpp \
     $(CORE_DIR)/Src/Model3/SoundBoard.cpp \
     $(CORE_DIR)/Src/Sound/SCSP.cpp \
     $(CORE_DIR)/Src/Sound/SCSPDSP.cpp \
-    $(CORE_DIR)/Src/CPU/68K/68K.cpp \
     $(CORE_DIR)/Src/Model3/DSB.cpp \
-    $(CORE_DIR)/Src/CPU/Z80/Z80.cpp \
     $(CORE_DIR)/Src/Model3/DriveBoard/DriveBoard.cpp \
     $(CORE_DIR)/Src/Model3/DriveBoard/WheelBoard.cpp \
     $(CORE_DIR)/Src/Model3/DriveBoard/JoystickBoard.cpp \
@@ -149,7 +150,6 @@ LOCAL_LDLIBS   := -lGLESv3 -llog -lz
 
 # arm64-v8a: JIT dynarec + NEON
 ifeq ($(TARGET_ARCH_ABI),arm64-v8a)
-    LOCAL_SRC_FILES += $(CORE_DIR)/Src/CPU/PowerPC/Jit/JitArm64.cpp
     LOCAL_CFLAGS   += -DHAVE_PPC_JIT -DHAVE_NEON -D__ARM_NEON__
     LOCAL_CXXFLAGS += -DHAVE_PPC_JIT -DHAVE_NEON -D__ARM_NEON__
 endif

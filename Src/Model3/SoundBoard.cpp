@@ -421,15 +421,10 @@ void CSoundBoard::Reset(void)
 	UpdateROMBanks();
 	M68KSetContext(&M68K);
 	M68KReset();
-	//printf("SBrd PC=%06X\n", M68KGetPC());
 	M68KGetContext(&M68K);
 	if (NULL != DSB)
 		DSB->Reset();
 	DebugLog("Sound Board Reset\n");
-	//printf("PC=%06X\n", M68KGetPC());
-	//M68KSetContext(&M68K);
-	//M68KGetContext(&M68K);
-	//printf("PC=%06X\n", M68KGetPC());
 }
 
 void CSoundBoard::SaveState(blockfile_t *SaveState)
@@ -481,6 +476,13 @@ void CSoundBoard::AttachDSB(CDSB *DSBPtr)
 }
 
 
+BUS_CLASS_READ(CSoundBoard, SoundRead8, UINT8, CSoundBoard::Read8)
+BUS_CLASS_READ(CSoundBoard, SoundRead16, UINT16, CSoundBoard::Read16)
+BUS_CLASS_READ(CSoundBoard, SoundRead32, UINT32, CSoundBoard::Read32)
+BUS_CLASS_WRITE(CSoundBoard, SoundWrite8, UINT8, CSoundBoard::Write8)
+BUS_CLASS_WRITE(CSoundBoard, SoundWrite16, UINT16, CSoundBoard::Write16)
+BUS_CLASS_WRITE(CSoundBoard, SoundWrite32, UINT32, CSoundBoard::Write32)
+
 Result CSoundBoard::Init(const UINT8 *soundROMPtr, const UINT8 *sampleROMPtr)
 {
 	float	memSizeMB = (float)MEMORY_POOL_SIZE/(float)0x100000;
@@ -506,10 +508,14 @@ Result CSoundBoard::Init(const UINT8 *soundROMPtr, const UINT8 *sampleROMPtr)
 	audioRR = (float*)&memoryPool[OFFSET_AUDIO_REARRIGHT];
 
 	// Initialize 68K core
-	M68KSetContext(&M68K);
-	M68KInit();
-	M68KAttachBus(this);
-	M68KSetIRQCallback(IRQAck);
+	bus_init(&bus, this);
+	bus.read8 = SoundRead8;
+	bus.read16 = SoundRead16;
+	bus.read32 = SoundRead32;
+	bus.write8 = SoundWrite8;
+	bus.write16 = SoundWrite16;
+	bus.write32 = SoundWrite32;
+	M68KInit(&bus, IRQAck);
 	M68KGetContext(&M68K);
 		
 	// Initialize SCSPs
@@ -528,11 +534,6 @@ Result CSoundBoard::Init(const UINT8 *soundROMPtr, const UINT8 *sampleROMPtr)
 #endif
 
 	return Result::OKAY;
-}
-
-M68KCtx *CSoundBoard::GetM68K(void)
-{
-	return &M68K;
 }
 
 CDSB *CSoundBoard::GetDSB(void)

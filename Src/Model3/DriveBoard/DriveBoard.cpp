@@ -96,7 +96,7 @@ void CDriveBoard::SaveState(blockfile_t* SaveState)
             z80ctc_save_state(&m_z80CTC, SaveState);
 
             // Save CPU state
-            m_z80.SaveState(SaveState, "DriveBoard Z80");
+            z80_save_state(&m_z80, SaveState, "DriveBoard Z80");
         }
     }
 }
@@ -142,8 +142,8 @@ void CDriveBoard::LoadState(blockfile_t* SaveState)
             z80ctc_load_state(&m_z80CTC, SaveState);
 
             // Load CPU state
-            // TODO: we should have a way to check whether this succeeds... make CZ80::LoadState() return a bool
-            m_z80.LoadState(SaveState, "DriveBoard Z80");
+            // TODO: we should have a way to check whether this succeeds... make z80_load_state() return a bool
+            z80_load_state(&m_z80, SaveState, "DriveBoard Z80");
         }
     }
 
@@ -220,11 +220,6 @@ void CDriveBoard::SetForceFeedbackStrength(unsigned strength)
   m_dip1 = (m_dip1 & 0xE3) | (((~(strength - 1)) & 7) << 2);
 }
 
-CZ80* CDriveBoard::GetZ80(void)
-{
-  return &m_z80;
-}
-
 void CDriveBoard::AttachInputs(CInputs* inputs, unsigned gameInputFlags)
 {
   m_inputs = inputs;
@@ -270,7 +265,7 @@ UINT8 CDriveBoard::Read8(UINT32 addr)
     return m_ram[(addr - 0xE000) & 0x1FFF];
   else
   {
-    //DebugLog("Unhandled Z80 read of %08X (at PC = %04X)\n", addr, m_z80.GetPC());
+    //DebugLog("Unhandled Z80 read of %08X (at PC = %04X)\n", addr, m_z80.pc);
     return 0xFF;
   }
 }
@@ -281,7 +276,7 @@ void CDriveBoard::Write8(UINT32 addr, UINT8 data)
     m_ram[(addr - 0xE000) & 0x1FFF] = data;
 #ifdef DEBUG
   else
-    DebugLog("Unhandled Z80 write to %08X (at PC = %04X)\n", addr, m_z80.GetPC());
+    DebugLog("Unhandled Z80 write to %08X (at PC = %04X)\n", addr, m_z80.pc);
 #endif
 }
 
@@ -347,18 +342,18 @@ void CDriveBoard::RunFrame(void)
   {
     if (m_allowNMIInterrupts)
     {
-      const int cycles = m_z80.Run(std::min(frameCycles, m_nmiTimerVal));
+      const int cycles = z80_run(&m_z80, std::min(frameCycles, m_nmiTimerVal));
       frameCycles -= cycles;
       m_nmiTimerVal -= cycles;
     }
     else
     {
-      frameCycles -= m_z80.Run(frameCycles);
+      frameCycles -= z80_run(&m_z80, frameCycles);
     }
 
     if (m_allowNMIInterrupts && m_nmiTimerVal <= 0)
     {
-      m_z80.TriggerNMI();
+      z80_trigger_nmi(&m_z80);
 
       const unsigned frequency = static_cast<unsigned>(m_z80Clock * 1000000.0f);
       m_nmiTimerVal = static_cast<int>(frequency / std::max(z80ctc_frequency(&m_z80CTC, 1, frequency), 1u));
@@ -366,9 +361,15 @@ void CDriveBoard::RunFrame(void)
 
     // The billboard uses the regular interrupt line once per frame.
     if (m_allowInterrupts)
-      m_z80.SetINT(true);
+      z80_set_int(&m_z80, true);
   }
 }
+
+// The handlers of the board that is derived from this one
+BUS_CLASS_READ(CDriveBoard, DriveRead8, UINT8, Read8)
+BUS_CLASS_READ(CDriveBoard, DriveIORead8, UINT8, IORead8)
+BUS_CLASS_WRITE(CDriveBoard, DriveWrite8, UINT8, Write8)
+BUS_CLASS_WRITE(CDriveBoard, DriveIOWrite8, UINT8, IOWrite8)
 
 Result CDriveBoard::Init(const UINT8* romPtr)
 {
@@ -391,7 +392,12 @@ Result CDriveBoard::Init(const UINT8* romPtr)
     memset(m_ram, 0, RAM_SIZE);
 
     // Initialize Z80
-    m_z80.Init(this, NULL);
+    bus_init(&m_bus, this);
+    m_bus.read8 = DriveRead8;
+    m_bus.write8 = DriveWrite8;
+    m_bus.io_read8 = DriveIORead8;
+    m_bus.io_write8 = DriveIOWrite8;
+    z80_init(&m_z80, &m_bus, NULL);
 
     // We are attached
     m_attached = true;
@@ -433,7 +439,7 @@ void CDriveBoard::Reset()
     m_dataReceived = 0;
     m_commandsRead = retro_atomic_load_acquire_int(&m_commandsWritten);
     m_lastCommand = 0;
-    m_z80.Reset();        // always reset to provide a valid Z80 state
+    z80_reset(&m_z80);        // always reset to provide a valid Z80 state
     z80ctc_reset(&m_z80CTC);
 
     // Configure options (cannot be done in Init() because command line settings weren't yet parsed)

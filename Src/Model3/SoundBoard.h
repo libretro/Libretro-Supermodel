@@ -37,7 +37,7 @@
  *
  * Model 3 sound board (68K CPU + 2 x SCSP).
  */
-class CSoundBoard: public IBus
+class CSoundBoard
 {
 public:
 	/*
@@ -130,15 +130,6 @@ public:
 	 */
 	void AttachDSB(CDSB *DSBPtr);
 	
-	/*
-	 * GetMS68K(void):
-	 *
-	 * Returns a reference to the 68K CPU of the sound board.
-	 *
-	 * Returns:
-	 *		A pointer to the M68K context.
-	 */
-	M68KCtx *GetM68K(void);
 
 	/*
 	 * GetDSB(void):
@@ -189,6 +180,7 @@ private:
 	CDSB		*DSB;
 	
 	// 68K context
+	bus_t		bus;
 	M68KCtx		M68K;
 	
 	// Sound board memory

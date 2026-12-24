@@ -26,7 +26,7 @@
  * save state management. It is used internally by m68kcpu.h. 
  */
  
-#include "Types.h"	// Supermodel types
+#include "Types.h"	/* Supermodel types */
 
 typedef struct
 {
@@ -71,8 +71,8 @@ typedef struct
 	UINT32 cyc_movem_l;
 	UINT32 cyc_shift;
 	UINT32 cyc_reset;
-	UINT8* cyc_instruction;
-	UINT8* cyc_exception;
+	const UINT8* cyc_instruction;
+	const UINT8* cyc_exception;
 
 	/* Callbacks to host */
 	int  (*int_ack_callback)(int int_line);           /* Interrupt Acknowledge */

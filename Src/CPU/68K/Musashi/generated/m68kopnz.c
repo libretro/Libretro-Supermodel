@@ -7607,7 +7607,7 @@ void m68k_op_trapt_16(void)
 {
 	if(CPU_TYPE_IS_EC020_PLUS(CPU_TYPE))
 	{
-		REG_PC += 2; // JFF else stackframe & return addresses are incorrect
+		REG_PC += 2; /* JFF else stackframe & return addresses are incorrect */
 		m68ki_exception_trap(EXCEPTION_TRAPV);	/* HJB 990403 */
 		return;
 	}
@@ -7619,7 +7619,7 @@ void m68k_op_trapt_32(void)
 {
 	if(CPU_TYPE_IS_EC020_PLUS(CPU_TYPE))
 	{
-		REG_PC += 4; // JFF else stackframe & return addresses are incorrect
+		REG_PC += 4; /* JFF else stackframe & return addresses are incorrect */
 		m68ki_exception_trap(EXCEPTION_TRAPV);	/* HJB 990403 */
 		return;
 	}

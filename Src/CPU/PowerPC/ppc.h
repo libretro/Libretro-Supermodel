@@ -29,6 +29,7 @@
 #define INCLUDED_PPC_H
 
 #include "BlockFile.h"
+#include "CPU/Bus.h"
 #include "Types.h"
 #include "ppc_regs.h"
 
@@ -343,51 +344,24 @@ typedef struct {
 ******************************************************************************/
 
 #ifdef __cplusplus
-class IBus;
-extern void ppc_attach_bus(IBus *BusPtr);		/* must be called first! */
-
 extern "C" {
 #endif
 
-extern UINT32 ppc_get_pc(void);
-extern void ppc_set_irq_line(int irqline);
-extern int ppc_execute(int cycles);
+extern void ppc_attach_bus(const bus_t *bus);			/* must be called first! */
+extern void ppc_set_ram_ptr(UINT8 *ram_base);			/* the 8 MB at address 0, which are accessed directly */
+extern void ppc_init(const PPC_CONFIG *config);			/* must be called after these */
+extern void ppc_set_fetch(PPC_FETCH_REGION *fetch);
 extern void ppc_reset(void);
-extern void ppc_shutdown(void);
-extern void ppc_init(const PPC_CONFIG *config);		/* must be called second! */
-extern void ppc_set_fetch(PPC_FETCH_REGION * fetch);
-extern UINT64 ppc_total_cycles(void);
+extern int ppc_execute(int cycles);
+extern void ppc_set_irq_line(int irqline);
 extern int ppc_get_cycles_per_sec(void);
 extern int ppc_get_bus_freq_multipler(void);
-extern int ppc_get_timer_ratio(void);
 extern void ppc_set_timer_ratio(int ratio);
 extern void ppc_set_jit_enabled(bool enabled);
-
-/* These have been added to support the new Supermodel */
-extern void ppc_set_ram_ptr(UINT8 *ram_base);			/* set RAM base for JIT inline fast-path */
-
-/* JIT support (exposed for use by JitArm64.cpp) */
-extern PPC_REGS *ppc_get_state(void);
-extern UINT32    ppc_read_opcode_at(UINT32 pc);
-extern void      ppc_dispatch_opcode(UINT32 opcode);
-extern void      ppc_check_interrupts_jit(void);
+extern UINT32 ppc_get_pc(void);
+extern UINT32 ppc_get_lr(void);
 extern void ppc_save_state(blockfile_t *file);
 extern void ppc_load_state(blockfile_t *file);
-extern UINT32 ppc_get_gpr(unsigned num);
-extern double ppc_get_fpr(unsigned num);
-extern UINT32 ppc_get_lr(void);
-extern UINT32 ppc_read_spr(unsigned spr);
-extern UINT32 ppc_read_sr(unsigned num);
-
-extern void ppc_break(void);
-extern void ppc_set_pc(UINT32 pc);
-extern UINT8 ppc_get_cr(unsigned num);
-extern void ppc_set_cr(unsigned num, UINT8 val);
-extern void ppc_set_gpr(unsigned num, UINT32 val);
-extern void ppc_set_fpr(unsigned num, double val);
-extern void ppc_write_spr(unsigned spr, UINT32 val);
-extern void ppc_write_sr(unsigned num, UINT32 val);
-extern UINT32 ppc_read_msr(void);
 
 #ifdef __cplusplus
 }

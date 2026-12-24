@@ -418,7 +418,7 @@ public:
    *    OKAY if successful otherwise FAIL (not enough memory). Prints own
    *    errors.
    */
-  Result Init(const uint8_t *vromPtr, IBus *BusObjectPtr, irq_t *IRQObjectPtr, unsigned dmaIRQBit);
+  Result Init(const uint8_t *vromPtr, const bus_t *BusObjectPtr, irq_t *IRQObjectPtr, unsigned dmaIRQBit);
    
   /*
    * CReal3D(config):
@@ -523,7 +523,7 @@ private:
   std::vector<QueuedUploadTextures> queuedUploadTexturesRO;  // Read-only copy of queue
   
   // Big endian bus object for DMA memory access
-  IBus  *Bus;
+  const bus_t *Bus;
   
   // IRQ handling
   irq_t    *IRQ;   // IRQ controller

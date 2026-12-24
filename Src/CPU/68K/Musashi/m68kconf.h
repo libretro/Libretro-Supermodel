@@ -82,7 +82,7 @@
  * and m68k_read_pcrelative_xx() for PC-relative addressing.
  * If off, all read requests from the CPU will be redirected to m68k_read_xx()
  */
-#define M68K_SEPARATE_READS         OPT_ON	// fixes Supermodel compilation on MacOS
+#define M68K_SEPARATE_READS         OPT_ON	/* fixes Supermodel compilation on MacOS */
 
 /* If ON, the CPU will call m68k_write_32_pd() when it executes move.l with a
  * predecrement destination EA mode instead of m68k_write_32().
@@ -192,38 +192,23 @@
 
 
 
-/* Set to your compiler's static inline keyword to enable it, or
- * set it to blank to disable it.
- * If you define INLINE in the makefile, it will override this value.
- * NOTE: not enabling inline functions will SEVERELY slow down emulation.
- */
-#ifdef INLINE
-#undef INLINE
-#endif
-#define INLINE static inline
-
-
 /******************************************************************************
  Supermodel Interface
 ******************************************************************************/
 
-// Supermodel 68K interface (these functions defined in CPU/68K.cpp)
-//#ifndef FASTCALL (this doesn't work for now (needs to be added to the prototypes in m68k.h for m68k_read_memory*)
-	#undef FASTCALL
-	#define FASTCALL
-//#endif
+/* Supermodel 68K interface (these functions defined in CPU/68K.c) */
 
 extern int M68KIRQCallback(int nIRQ);
 
-unsigned int FASTCALL M68KFetch8(unsigned int a);
-unsigned int FASTCALL M68KFetch16(unsigned int a);
-unsigned int FASTCALL M68KFetch32(unsigned int a);
-unsigned int FASTCALL M68KRead8(unsigned int a);
-unsigned int FASTCALL M68KRead16(unsigned int a);
-unsigned int FASTCALL M68KRead32(unsigned int a);
-void FASTCALL M68KWrite8(unsigned int a, unsigned int d);
-void FASTCALL M68KWrite16(unsigned int a, unsigned int d);
-void FASTCALL M68KWrite32(unsigned int a, unsigned int d);
+unsigned int M68KFetch8(unsigned int a);
+unsigned int M68KFetch16(unsigned int a);
+unsigned int M68KFetch32(unsigned int a);
+unsigned int M68KRead8(unsigned int a);
+unsigned int M68KRead16(unsigned int a);
+unsigned int M68KRead32(unsigned int a);
+void M68KWrite8(unsigned int a, unsigned int d);
+void M68KWrite16(unsigned int a, unsigned int d);
+void M68KWrite32(unsigned int a, unsigned int d);
 
 /* Read data relative to the PC */
 #define m68k_read_pcrelative_8(address) M68KFetch8(address)

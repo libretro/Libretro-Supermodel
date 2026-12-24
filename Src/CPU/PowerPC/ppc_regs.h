@@ -3,7 +3,7 @@
 #include "Types.h"
 
 /* --------------------------------------------------------------------------- */
-/* Types shared between the interpreter (ppc.cpp) and the JIT (Jit/JitArm64.cpp) */
+/* Types shared between the interpreter (ppc.c) and the JIT (Jit/JitArm64.c)     */
 /* --------------------------------------------------------------------------- */
 
 typedef union {

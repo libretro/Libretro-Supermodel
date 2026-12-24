@@ -9734,7 +9734,7 @@ void m68k_op_chk2cmp2_8_pcdi(void)
 		if(!BIT_F(word2))
 			compare = (INT32)(INT8)compare;
 
-		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  // JFF: | => ||
+		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  /* JFF: | => || */
 
 		FLAG_C = (lower_bound <= upper_bound ? compare < lower_bound || compare > upper_bound : compare > upper_bound || compare < lower_bound) << 8;
 
@@ -9758,7 +9758,7 @@ void m68k_op_chk2cmp2_8_pcix(void)
 
 		if(!BIT_F(word2))
 			compare = (INT32)(INT8)compare;
-		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  // JFF: | => ||, faster operation short circuits
+		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  /* JFF: | => ||, faster operation short circuits */
 
 		FLAG_C = (lower_bound <= upper_bound ? compare < lower_bound || compare > upper_bound : compare > upper_bound || compare < lower_bound) << 8;
 
@@ -9783,7 +9783,7 @@ void m68k_op_chk2cmp2_8_ai(void)
 		if(!BIT_F(word2))
 			compare = (INT32)(INT8)compare;
 
-		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  // JFF: | => ||
+		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  /* JFF: | => || */
 
 		FLAG_C = (lower_bound <= upper_bound ? compare < lower_bound || compare > upper_bound : compare > upper_bound || compare < lower_bound) << 8;
 
@@ -9808,7 +9808,7 @@ void m68k_op_chk2cmp2_8_di(void)
 		if(!BIT_F(word2))
 			compare = (INT32)(INT8)compare;
 
-		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  // JFF: | => ||
+		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  /* JFF: | => || */
 
 		FLAG_C = (lower_bound <= upper_bound ? compare < lower_bound || compare > upper_bound : compare > upper_bound || compare < lower_bound) << 8;
 
@@ -9833,7 +9833,7 @@ void m68k_op_chk2cmp2_8_ix(void)
 		if(!BIT_F(word2))
 			compare = (INT32)(INT8)compare;
 
-		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  // JFF: | => ||
+		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  /* JFF: | => || */
 
 		FLAG_C = (lower_bound <= upper_bound ? compare < lower_bound || compare > upper_bound : compare > upper_bound || compare < lower_bound) << 8;
 
@@ -9858,7 +9858,7 @@ void m68k_op_chk2cmp2_8_aw(void)
 		if(!BIT_F(word2))
 			compare = (INT32)(INT8)compare;
 
-		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  // JFF: | => ||
+		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  /* JFF: | => || */
 
 		FLAG_C = (lower_bound <= upper_bound ? compare < lower_bound || compare > upper_bound : compare > upper_bound || compare < lower_bound) << 8;
 
@@ -9883,7 +9883,7 @@ void m68k_op_chk2cmp2_8_al(void)
 		if(!BIT_F(word2))
 			compare = (INT32)(INT8)compare;
 
-		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  // JFF: | => ||
+		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  /* JFF: | => || */
 
 		FLAG_C = (lower_bound <= upper_bound ? compare < lower_bound || compare > upper_bound : compare > upper_bound || compare < lower_bound) << 8;
 
@@ -9907,7 +9907,7 @@ void m68k_op_chk2cmp2_16_pcdi(void)
 
 		if(!BIT_F(word2))
 			compare = (INT32)(INT16)compare;
-		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  // JFF: | => ||
+		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  /* JFF: | => || */
 
 		FLAG_C = (lower_bound <= upper_bound ? compare < lower_bound || compare > upper_bound : compare > upper_bound || compare < lower_bound) << 8;
 
@@ -9931,7 +9931,7 @@ void m68k_op_chk2cmp2_16_pcix(void)
 
 		if(!BIT_F(word2))
 			compare = (INT32)(INT16)compare;
-		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  // JFF: | => ||
+		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  /* JFF: | => || */
 
 		FLAG_C = (lower_bound <= upper_bound ? compare < lower_bound || compare > upper_bound : compare > upper_bound || compare < lower_bound) << 8;
 
@@ -9955,7 +9955,7 @@ void m68k_op_chk2cmp2_16_ai(void)
 
 		if(!BIT_F(word2))
 			compare = (INT32)(INT16)compare;
-		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  // JFF: | => ||
+		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  /* JFF: | => || */
 
 		FLAG_C = (lower_bound <= upper_bound ? compare < lower_bound || compare > upper_bound : compare > upper_bound || compare < lower_bound) << 8;
 
@@ -9979,7 +9979,7 @@ void m68k_op_chk2cmp2_16_di(void)
 
 		if(!BIT_F(word2))
 			compare = (INT32)(INT16)compare;
-		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  // JFF: | => ||
+		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  /* JFF: | => || */
 
 		FLAG_C = (lower_bound <= upper_bound ? compare < lower_bound || compare > upper_bound : compare > upper_bound || compare < lower_bound) << 8;
 
@@ -10003,7 +10003,7 @@ void m68k_op_chk2cmp2_16_ix(void)
 
 		if(!BIT_F(word2))
 			compare = (INT32)(INT16)compare;
-		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  // JFF: | => ||
+		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  /* JFF: | => || */
 
 		FLAG_C = (lower_bound <= upper_bound ? compare < lower_bound || compare > upper_bound : compare > upper_bound || compare < lower_bound) << 8;
 
@@ -10027,7 +10027,7 @@ void m68k_op_chk2cmp2_16_aw(void)
 
 		if(!BIT_F(word2))
 			compare = (INT32)(INT16)compare;
-		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  // JFF: | => ||
+		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  /* JFF: | => || */
 
 		FLAG_C = (lower_bound <= upper_bound ? compare < lower_bound || compare > upper_bound : compare > upper_bound || compare < lower_bound) << 8;
 
@@ -10051,7 +10051,7 @@ void m68k_op_chk2cmp2_16_al(void)
 
 		if(!BIT_F(word2))
 			compare = (INT32)(INT16)compare;
-		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  // JFF: | => ||
+		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  /* JFF: | => || */
 
 		FLAG_C = (lower_bound <= upper_bound ? compare < lower_bound || compare > upper_bound : compare > upper_bound || compare < lower_bound) << 8;
 
@@ -10073,7 +10073,7 @@ void m68k_op_chk2cmp2_32_pcdi(void)
 		sint lower_bound = m68ki_read_pcrel_32(ea);
 		sint upper_bound = m68ki_read_pcrel_32(ea + 4);
 
-		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  // JFF: | => ||
+		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  /* JFF: | => || */
 
 		FLAG_C = (lower_bound <= upper_bound ? compare < lower_bound || compare > upper_bound : compare > upper_bound || compare < lower_bound) << 8;
 
@@ -10095,7 +10095,7 @@ void m68k_op_chk2cmp2_32_pcix(void)
 		sint lower_bound = m68ki_read_32(ea);
 		sint upper_bound = m68ki_read_32(ea + 4);
 
-		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  // JFF: | => ||
+		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  /* JFF: | => || */
 
 		FLAG_C = (lower_bound <= upper_bound ? compare < lower_bound || compare > upper_bound : compare > upper_bound || compare < lower_bound) << 8;
 
@@ -10112,13 +10112,13 @@ void m68k_op_chk2cmp2_32_ai(void)
 	if(CPU_TYPE_IS_EC020_PLUS(CPU_TYPE))
 	{
 		uint word2 = OPER_I_16();
-		// JFF changed the logic. chk2/cmp2 uses signed values, not unsigned
+		/* JFF changed the logic. chk2/cmp2 uses signed values, not unsigned */
 		sint compare = REG_DA[(word2 >> 12) & 15];
 		uint ea = EA_AY_AI_32();
 		sint lower_bound = m68ki_read_32(ea);
 		sint upper_bound = m68ki_read_32(ea + 4);
 
-		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  // JFF: | => ||
+		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  /* JFF: | => || */
 
 		FLAG_C = (lower_bound <= upper_bound ? compare < lower_bound || compare > upper_bound : compare > upper_bound || compare < lower_bound) << 8;
 
@@ -10135,13 +10135,13 @@ void m68k_op_chk2cmp2_32_di(void)
 	if(CPU_TYPE_IS_EC020_PLUS(CPU_TYPE))
 	{
 		uint word2 = OPER_I_16();
-		// JFF changed the logic. chk2/cmp2 uses signed values, not unsigned
+		/* JFF changed the logic. chk2/cmp2 uses signed values, not unsigned */
 		sint compare = REG_DA[(word2 >> 12) & 15];
 		uint ea = EA_AY_DI_32();
 		sint lower_bound = m68ki_read_32(ea);
 		sint upper_bound = m68ki_read_32(ea + 4);
 
-		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  // JFF: | => ||
+		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  /* JFF: | => || */
 
 		FLAG_C = (lower_bound <= upper_bound ? compare < lower_bound || compare > upper_bound : compare > upper_bound || compare < lower_bound) << 8;
 
@@ -10158,13 +10158,13 @@ void m68k_op_chk2cmp2_32_ix(void)
 	if(CPU_TYPE_IS_EC020_PLUS(CPU_TYPE))
 	{
 		uint word2 = OPER_I_16();
-		// JFF changed the logic. chk2/cmp2 uses signed values, not unsigned
+		/* JFF changed the logic. chk2/cmp2 uses signed values, not unsigned */
 		sint compare = REG_DA[(word2 >> 12) & 15];
 		uint ea = EA_AY_IX_32();
 		sint lower_bound = m68ki_read_32(ea);
 		sint upper_bound = m68ki_read_32(ea + 4);
 
-		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  // JFF: | => ||
+		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  /* JFF: | => || */
 
 		FLAG_C = (lower_bound <= upper_bound ? compare < lower_bound || compare > upper_bound : compare > upper_bound || compare < lower_bound) << 8;
 
@@ -10181,13 +10181,13 @@ void m68k_op_chk2cmp2_32_aw(void)
 	if(CPU_TYPE_IS_EC020_PLUS(CPU_TYPE))
 	{
 		uint word2 = OPER_I_16();
-		// JFF changed the logic. chk2/cmp2 uses signed values, not unsigned
+		/* JFF changed the logic. chk2/cmp2 uses signed values, not unsigned */
 		sint compare = REG_DA[(word2 >> 12) & 15];
 		uint ea = EA_AW_32();
 		sint lower_bound = m68ki_read_32(ea);
 		sint upper_bound = m68ki_read_32(ea + 4);
 
-		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  // JFF: | => ||
+		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  /* JFF: | => || */
 
 		FLAG_C = (lower_bound <= upper_bound ? compare < lower_bound || compare > upper_bound : compare > upper_bound || compare < lower_bound) << 8;
 
@@ -10204,13 +10204,13 @@ void m68k_op_chk2cmp2_32_al(void)
 	if(CPU_TYPE_IS_EC020_PLUS(CPU_TYPE))
 	{
 		uint word2 = OPER_I_16();
-		// JFF changed the logic. chk2/cmp2 uses signed values, not unsigned
+		/* JFF changed the logic. chk2/cmp2 uses signed values, not unsigned */
 		sint compare = REG_DA[(word2 >> 12) & 15];
 		uint ea = EA_AL_32();
 		sint lower_bound = m68ki_read_32(ea);
 		sint upper_bound = m68ki_read_32(ea + 4);
 
-		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  // JFF: | => ||
+		FLAG_Z = !((upper_bound==compare) || (lower_bound==compare));  /* JFF: | => || */
 
 		FLAG_C = (lower_bound <= upper_bound ? compare < lower_bound || compare > upper_bound : compare > upper_bound || compare < lower_bound) << 8;
 
@@ -11886,7 +11886,7 @@ void m68k_op_cptrapcc_32(void)
 		M68K_DO_LOG((M68K_LOG_FILEHANDLE "%s at %08x: called unimplemented instruction %04x (%s)\n",
 					 m68ki_cpu_names[CPU_TYPE], ADDRESS_68K(REG_PC - 2), REG_IR,
 					 m68k_disassemble_quick(ADDRESS_68K(REG_PC - 2))));
-		// JFF: unsupported, but at least if the trap doesn't occur, app should still work, so at least PC increase is correct
+		/* JFF: unsupported, but at least if the trap doesn't occur, app should still work, so at least PC increase is correct */
 		REG_PC += 4;  
 		return;
 	}

@@ -818,31 +818,6 @@ void CModel3::WriteSecurity(unsigned reg, UINT32 data)
 
 
 /******************************************************************************
- Bus handlers for the units that are C
-******************************************************************************/
-
-UINT8 CModel3::BusRead8(void *object, UINT32 addr)
-{
-  return ((CModel3 *)object)->CModel3::Read8(addr);
-}
-
-UINT32 CModel3::BusRead32(void *object, UINT32 addr)
-{
-  return ((CModel3 *)object)->CModel3::Read32(addr);
-}
-
-void CModel3::BusWrite8(void *object, UINT32 addr, UINT8 data)
-{
-  ((CModel3 *)object)->CModel3::Write8(addr, data);
-}
-
-void CModel3::BusWrite32(void *object, UINT32 addr, UINT32 data)
-{
-  ((CModel3 *)object)->CModel3::Write32(addr, data);
-}
-
-
-/******************************************************************************
  PCI Devices
 
  Unknown PCI devices are handled here.
@@ -2524,7 +2499,7 @@ Result CModel3::LoadGame(const Game &game, const ROMSet &rom_set)
 
   // Initialize CPU
   ppc_init(&ppc_config);
-  ppc_attach_bus(this);
+  ppc_attach_bus(&m_bus);
   ppc_set_ram_ptr(ram);  // JIT inline RAM fast-path
   PPCFetchRegions[0].start = 0;
   PPCFetchRegions[0].end = 0x007FFFFF;
@@ -2710,6 +2685,15 @@ constexpr static int NETBUFFER_OFFSET	= DRIVEROM_OFFSET + DRIVEROM_SIZE;
 constexpr static int NETRAM_OFFSET		= NETBUFFER_OFFSET + NETBUFFER_SIZE;
 
 // Model 3 initialization. Some initialization is deferred until ROMs are loaded in LoadROMSet()
+BUS_CLASS_READ(CModel3, BusRead8, UINT8, CModel3::Read8)
+BUS_CLASS_READ(CModel3, BusRead16, UINT16, CModel3::Read16)
+BUS_CLASS_READ(CModel3, BusRead32, UINT32, CModel3::Read32)
+BUS_CLASS_READ(CModel3, BusRead64, UINT64, CModel3::Read64)
+BUS_CLASS_WRITE(CModel3, BusWrite8, UINT8, CModel3::Write8)
+BUS_CLASS_WRITE(CModel3, BusWrite16, UINT16, CModel3::Write16)
+BUS_CLASS_WRITE(CModel3, BusWrite32, UINT32, CModel3::Write32)
+BUS_CLASS_WRITE(CModel3, BusWrite64, UINT64, CModel3::Write64)
+
 Result CModel3::Init(void)
 {
   constexpr float memSizeMB = (float)MEM_POOL_SIZE / (float)0x100000;
@@ -2737,11 +2721,15 @@ Result CModel3::Init(void)
   SetCROMBank(0xFF);
 
   // Initialize other devices (PowerPC, DSB, and security board initialized after ROMs loaded)
-  m_bus.object = this;
+  bus_init(&m_bus, this);
   m_bus.read8 = BusRead8;
+  m_bus.read16 = BusRead16;
   m_bus.read32 = BusRead32;
+  m_bus.read64 = BusRead64;
   m_bus.write8 = BusWrite8;
+  m_bus.write16 = BusWrite16;
   m_bus.write32 = BusWrite32;
+  m_bus.write64 = BusWrite64;
   irq_reset(&IRQ);
   pci_bus_init(&PCIBus);
   mpc10x_init(&PCIBridge, &PCIBus);
@@ -2752,7 +2740,7 @@ Result CModel3::Init(void)
   crypto_init(&m_cryptoDevice, 0, this, ReadSecurityRAM);
   if (Result::OKAY != TileGen.Init(&IRQ))
     return Result::FAIL;
-  if (Result::OKAY != GPU.Init(vrom,this,&IRQ,0x100)) // same for Real3D DMA interrupt
+  if (Result::OKAY != GPU.Init(vrom,&m_bus,&IRQ,0x100)) // same for Real3D DMA interrupt
     return Result::FAIL;
   if (Result::OKAY != SoundBoard.Init(soundROM,sampleROM))
     return Result::FAIL;

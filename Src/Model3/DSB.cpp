@@ -362,7 +362,7 @@ UINT8 CDSB1::IORead8(UINT32 addr)
 		else
 			status |= 2;
 
-		Z80.SetINT(false);	// clear IRQ
+		z80_set_int(&Z80, false);	// clear IRQ
 		//printf("Z80: INT cleared, read from FIFO\n");
 		return d;
 
@@ -379,7 +379,7 @@ UINT8 CDSB1::IORead8(UINT32 addr)
 	return 0;
 }
 
-static int Z80IRQCallback(CZ80 *Z80)
+static int Z80IRQCallback(z80_t *Z80)
 {
 	return 0x38;
 }
@@ -419,13 +419,13 @@ void CDSB1::RunFrame(float *audioL, float *audioR)
 	// While FIFO not empty, fire interrupts, run for up to one frame
 	for (cycles = (4000000/60); (cycles > 0) && (fifoIdxR != retro_atomic_load_acquire_int(&fifoIdxW));  )
 	{
-		Z80.SetINT(true);	// fire an IRQ to indicate pending command
+		z80_set_int(&Z80, true);	// fire an IRQ to indicate pending command
 		//printf("Z80 INT fired\n");
-		cycles -= Z80.Run(500);
+		cycles -= z80_run(&Z80, 500);
 	}
 
 	// Run remaining cycles
-	Z80.Run(cycles);
+	z80_run(&Z80, cycles);
 
 	//printf("VOLUME=%02X STEREO=%02X\n", volume, stereo);
 
@@ -458,7 +458,7 @@ void CDSB1::Reset(void)
 	usingMPEGEnd = 0;
 
 	// Even if DSB emulation is disabled, must reset to establish valid Z80 state
-	Z80.Reset();
+	z80_reset(&Z80);
 	DebugLog("DSB1 Reset\n");
 }
 
@@ -502,7 +502,7 @@ void CDSB1::SaveState(blockfile_t *StateFile)
 	blockfile_write(StateFile, &stereo, sizeof(stereo));
 
 	// Z80 CPU state
-	Z80.SaveState(StateFile, "DSB1 Z80");
+	z80_save_state(&Z80, StateFile, "DSB1 Z80");
 }
 
 void CDSB1::LoadState(blockfile_t *StateFile)
@@ -542,7 +542,7 @@ void CDSB1::LoadState(blockfile_t *StateFile)
 	blockfile_read(StateFile, &volume, sizeof(volume));
 	blockfile_read(StateFile, &stereo, sizeof(stereo));
 
-	Z80.LoadState(StateFile, "DSB1 Z80");
+	z80_load_state(&Z80, StateFile, "DSB1 Z80");
 
 	// Restart MPEG audio at the appropriate position
 	if (isPlaying)
@@ -566,6 +566,11 @@ void CDSB1::LoadState(blockfile_t *StateFile)
 #define DSB1_OFFSET_MPEG_RIGHT	0x8644	// 1604 bytes right MPEG buffer
 #define DSB1_MEMORY_POOL_SIZE	(0x8000 + 0x644 + 0x644)
 
+BUS_CLASS_READ(CDSB1, DSB1Read8, UINT8, CDSB1::Read8)
+BUS_CLASS_READ(CDSB1, DSB1IORead8, UINT8, CDSB1::IORead8)
+BUS_CLASS_WRITE(CDSB1, DSB1Write8, UINT8, CDSB1::Write8)
+BUS_CLASS_WRITE(CDSB1, DSB1IOWrite8, UINT8, CDSB1::IOWrite8)
+
 Result CDSB1::Init(const UINT8 *progROMPtr, const UINT8 *mpegROMPtr)
 {
 	float	memSizeMB = (float)DSB1_MEMORY_POOL_SIZE/(float)0x100000;
@@ -586,16 +591,16 @@ Result CDSB1::Init(const UINT8 *progROMPtr, const UINT8 *mpegROMPtr)
 	mpegR = (INT16 *) &memoryPool[DSB1_OFFSET_MPEG_RIGHT];
 
 	// Initialize Z80 CPU
-	Z80.Init(this, Z80IRQCallback);
+	bus_init(&bus, this);
+	bus.read8 = DSB1Read8;
+	bus.write8 = DSB1Write8;
+	bus.io_read8 = DSB1IORead8;
+	bus.io_write8 = DSB1IOWrite8;
+	z80_init(&Z80, &bus, Z80IRQCallback);
 
 	retainedSamples = 0;
 
 	return Result::OKAY;
-}
-
-CZ80 *CDSB1::GetZ80(void)
-{
-	return &Z80;
 }
 
 CDSB1::CDSB1(const Util::Config::Node &config)
@@ -996,7 +1001,6 @@ void CDSB2::RunFrame(float *audioL, float *audioR)
   }
 
   M68KSetContext(&M68K);
-  //printf("DSB2 run frame PC=%06X\n", M68KGetPC());
 
   // While FIFO not empty...
   while (fifoIdxR != retro_atomic_load_acquire_int(&fifoIdxW))
@@ -1091,7 +1095,6 @@ void CDSB2::Reset(void)
 	// Even if DSB emulation is disabled, must reset to establish valid Z80 state
 	M68KSetContext(&M68K);
 	M68KReset();
-	//printf("DSB2 PC=%06X\n", M68KGetPC());
 	M68KGetContext(&M68K);
 
 	m_cyclesElapsedThisFrame = 0;
@@ -1142,7 +1145,6 @@ void CDSB2::SaveState(blockfile_t *StateFile)
 	M68KSaveState(StateFile, "DSB2 68K");
 
 	//DEBUG
-	//printf("DSB2 PC=%06X\n", M68KGetPC());
 	//printf("mpegStart=%X, mpegEnd=%X\n", mpegStart, mpegEnd);
 	//printf("usingMPEGStart=%X, usingMPEGEnd=%X\n", usingMPEGStart, usingMPEGEnd);
 	//printf("usingLoopStart=%X, usingLoopEnd=%X\n", usingLoopStart, usingLoopEnd);
@@ -1209,7 +1211,6 @@ void CDSB2::LoadState(blockfile_t *StateFile)
 	}
 
 	//DEBUG
-	//printf("DSB2 PC=%06X\n", M68KGetPC());
 	//printf("mpegStart=%X, mpegEnd=%X\n", mpegStart, mpegEnd);
 	//printf("usingMPEGStart=%X, usingMPEGEnd=%X\n", usingMPEGStart, usingMPEGEnd);
 	//printf("usingLoopStart=%X, usingLoopEnd=%X\n", usingLoopStart, usingLoopEnd);
@@ -1221,6 +1222,13 @@ void CDSB2::LoadState(blockfile_t *StateFile)
 #define DSB2_OFFSET_MPEG_LEFT	0x20000	// 1604 bytes (48 KHz max., 1/60th second, 2 extra = 2*(48000/60+2)) left MPEG buffer
 #define DSB2_OFFSET_MPEG_RIGHT	0x20644	// 1604 bytes right MPEG buffer
 #define DSB2_MEMORY_POOL_SIZE	(0x20000 + 0x644 + 0x644)
+
+BUS_CLASS_READ(CDSB2, DSB2Read8, UINT8, CDSB2::Read8)
+BUS_CLASS_READ(CDSB2, DSB2Read16, UINT16, CDSB2::Read16)
+BUS_CLASS_READ(CDSB2, DSB2Read32, UINT32, CDSB2::Read32)
+BUS_CLASS_WRITE(CDSB2, DSB2Write8, UINT8, CDSB2::Write8)
+BUS_CLASS_WRITE(CDSB2, DSB2Write16, UINT16, CDSB2::Write16)
+BUS_CLASS_WRITE(CDSB2, DSB2Write32, UINT32, CDSB2::Write32)
 
 Result CDSB2::Init(const UINT8 *progROMPtr, const UINT8 *mpegROMPtr)
 {
@@ -1242,20 +1250,19 @@ Result CDSB2::Init(const UINT8 *progROMPtr, const UINT8 *mpegROMPtr)
 	mpegR = (INT16 *) &memoryPool[DSB2_OFFSET_MPEG_RIGHT];
 
 	// Initialize 68K CPU
-	M68KSetContext(&M68K);
-	M68KInit();
-	M68KAttachBus(this);
-	M68KSetIRQCallback(NULL);	// use default behavior (autovector, clear interrupt)
+	bus_init(&bus, this);
+	bus.read8 = DSB2Read8;
+	bus.read16 = DSB2Read16;
+	bus.read32 = DSB2Read32;
+	bus.write8 = DSB2Write8;
+	bus.write16 = DSB2Write16;
+	bus.write32 = DSB2Write32;
+	M68KInit(&bus, NULL);	// autovectored, and clears the interrupt
 	M68KGetContext(&M68K);
 
 	retainedSamples = 0;
 
 	return Result::OKAY;
-}
-
-M68KCtx *CDSB2::GetM68K(void)
-{
-	return &M68K;
 }
 
 CDSB2::CDSB2(const Util::Config::Node &config)
