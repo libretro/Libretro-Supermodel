@@ -33,6 +33,20 @@
 
 //#define DYNDSP
 
+// One microprogram step (MPRO), decoded
+struct _SCSPDSP_STEP
+{
+	UINT32 Flags;
+	UINT8 TRA;
+	UINT8 TWA;
+	UINT8 IRA;	// index in the input array selected by Flags
+	UINT8 IWA;
+	UINT8 COEF;
+	UINT8 MASA;
+	UINT8 EWA;
+	UINT8 SHIFT;
+};
+
 //the DSP Context
 struct _SCSPDSP
 {
@@ -60,6 +74,12 @@ struct _SCSPDSP
 	
 	bool Stopped;
 	int LastStep;
+
+	// MPRO up to LastStep, rebuilt by the next SCSPDSP_Step() when not valid
+	_SCSPDSP_STEP Steps[128];
+	int NumSteps;		// steps to run
+	bool StepsAbort;	// an invalid input selection follows, it ends the sample early
+	bool StepsValid;	// has to be cleared when MPRO or LastStep change
 #ifdef DYNDSP
 	INT32 ACC;	//26 bit
 	INT32 SHIFTED;	//24 bit

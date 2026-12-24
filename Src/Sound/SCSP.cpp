@@ -1026,6 +1026,9 @@ void SCSP_w8(unsigned int addr,unsigned char val)
 		SCSP->RINGBUF[(addr-0x600)/2]=val;
 	else
 	{
+#ifdef USEDSP
+		SCSP->DSP.StepsValid = false;	// the program may be written
+#endif
 		if (legacySound == true) {
 #ifdef USEDSP
 			//DSP
@@ -1093,6 +1096,9 @@ void SCSP_w16(unsigned int addr,unsigned short val)
 		SCSP->RINGBUF[(addr - 0x600) / 2] = val;
 	else
 	{
+#ifdef USEDSP
+		SCSP->DSP.StepsValid = false;	// the program may be written
+#endif
 		if (legacySound == true) {
 #ifdef USEDSP
 			// ElSemi's legacy DSP. For now we will need this for Fighting Vipers 2.
@@ -1160,6 +1166,7 @@ void SCSP_w32(unsigned int addr,unsigned int val)
 	else
 	{
 #ifdef USEDSP
+		SCSP->DSP.StepsValid = false;	// the program may be written
 		//DSP
 		rotl(val, 16);
 			if(addr<0x780)	//COEF
@@ -2117,6 +2124,7 @@ void SCSP_LoadState(CBlockFile *StateFile)
 		StateFile->Read(SCSPs[i].DSP.EFREG, sizeof(SCSPs[i].DSP.EFREG));
 		StateFile->Read(&(SCSPs[i].DSP.Stopped), sizeof(SCSPs[i].DSP.Stopped));
 		StateFile->Read(&(SCSPs[i].DSP.LastStep), sizeof(SCSPs[i].DSP.LastStep));
+		SCSPs[i].DSP.StepsValid = false;
 	}
 }
 
