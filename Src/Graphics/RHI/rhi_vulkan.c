@@ -324,6 +324,15 @@ static void vk_image_free(vk_image_t *im)
    im->memory = VK_NULL_HANDLE;
 }
 
+/* Waits for everything on the device. No queue may be submitted to in the
+ * meantime. */
+static void vk_idle(void)
+{
+   vk.iface->lock_queue(vk.iface->handle);
+   vk.f.DeviceWaitIdle(vk.device);
+   vk.iface->unlock_queue(vk.iface->handle);
+}
+
 static bool vk_image_make(vk_image_t *im, VkFormat format, uint32_t size, unsigned levels, unsigned layers,
       VkImageCreateFlags flags, VkImageUsageFlags usage, VkImageAspectFlags aspect)
 {
@@ -1402,7 +1411,7 @@ static void vulkan_ui_texture(unsigned slot, unsigned width, unsigned height, co
       return;
    }
    /* these come while the renderer is set up */
-   vk.f.DeviceWaitIdle(vk.device);
+   vk_idle();
    vk_image_free(&vk.ui[slot]);
    vk.ui[slot] = image;
    vk_set_write(SET_UI + slot, 1, image.view, vk.linear);
@@ -1459,7 +1468,7 @@ static bool vk_output_make(vk_output_t *o)
    if (o->size == vk.config.output_size)
       return true;
    /* what was handed over before may still be shown or drawn into */
-   vk.f.DeviceWaitIdle(vk.device);
+   vk_idle();
    if (o->framebuffer)
       vk.f.DestroyFramebuffer(vk.device, o->framebuffer, NULL);
    o->framebuffer = VK_NULL_HANDLE;
@@ -1963,7 +1972,7 @@ static bool vulkan_configure(const rhi_config_t *config)
    unsigned i;
 
    /* uploads may have been recorded, with nothing of the targets in them */
-   vk.f.DeviceWaitIdle(vk.device);
+   vk_idle();
    vk_targets_free();
    vk.config = *config;
    for (i = 0; i < 3; i++)
@@ -2019,7 +2028,7 @@ static void vulkan_destroy(void)
 
    if (vk.device)
    {
-      vk.f.DeviceWaitIdle(vk.device);
+      vk_idle();
       vk_targets_free();
       for (i = 0; i < MAX_FRAMES; i++)
       {
