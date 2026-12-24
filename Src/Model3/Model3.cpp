@@ -2961,7 +2961,7 @@ Result CModel3::LoadGame(const Game &game, const ROMSet &rom_set)
    */
   if (rom_set.get_rom("vrom").size <= 32*0x100000)
   {
-    rom_set.get_rom("vrom").CopyTo(&vrom[0], 32*100000);
+    rom_set.get_rom("vrom").CopyTo(&vrom[0], 32*0x100000);
     rom_set.get_rom("vrom").CopyTo(&vrom[32*0x100000], 32*0x100000);
   }
   else
