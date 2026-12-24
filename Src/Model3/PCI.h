@@ -18,18 +18,17 @@
  ** You should have received a copy of the GNU General Public License along
  ** with Supermodel.  If not, see <http://www.gnu.org/licenses/>.
  **/
- 
+
 /*
  * PCI.h
- * 
- * Header file for PCI bus and device emulation. Defines the IPCIDevice and
- * CPCIBus classes.
+ *
+ * The PCI bus, as far as configuration space goes: it passes accesses on to the
+ * devices attached to it.
  *
  * References
  * ----------
- * 1. "MPC106 PCI/Bridge/Memory Controller User's Manual" (MPC106UM/D Rev.1) 
- *    Sec.7.4.5 describes the PCI configuration space header, which IPCIDevice-
- *    derived classes are supposed to implement.
+ * 1. "MPC106 PCI/Bridge/Memory Controller User's Manual" (MPC106UM/D Rev.1)
+ *    Sec.7.4.5 describes the PCI configuration space header.
  */
 
 #ifndef INCLUDED_PCI_H
@@ -37,153 +36,44 @@
 
 #include "Types.h"
 
-#include <vector>
+#ifdef __cplusplus
+extern "C" {
+#endif
 
-/*
- * IPCIDevice:
- *
- * An abstract base class for PCI devices. Devices can inherit this class to 
- * provide PCI configuration space access handlers.
- */
-class IPCIDevice
+#define PCI_MAX_DEVICES 4
+
+/* Handlers of a device's configuration space.
+ *    device   its number, as one object may be several
+ *    reg      register, a multiple of 4
+ *    bits     width of the access: 8, 16 or 32
+ *    offset   byte within the register, aligned to the width
+ * Data is big endian and as wide as the access. */
+typedef UINT32 (*pci_read_t)(void *object, unsigned device, unsigned reg, unsigned bits, unsigned offset);
+typedef void (*pci_write_t)(void *object, unsigned device, unsigned reg, unsigned bits, unsigned offset, UINT32 data);
+
+typedef struct pci_device
 {
-public:
-	/*
-	 * ReadPCIConfigSpace(reg, bits, offset):
-	 *
-	 * Reads a PCI configuration space register. Returns data in big endian
-	 * form (little endian devices must byte reverse it).
-	 *
-	 * Parameters:
-	 *		device	The device number. This is system-specific and ought to be
-	 *				ignored in most cases (devices ought to know what they 
-	 *				are) but is provided in case multiple devices are handled
-	 *				by the same object.
-	 *		reg		Register number (32-bit offset).
-	 *		bits	Width of access (8, 16, or 32 only).
-	 *		offset	Byte offset within register, aligned to bit width of
-	 *				access. For bytes, can be 0, 1, 2, or 3, but for 16-bit
-	 *				words can only be 0 or 2. Offsets are relative to the base
-	 *				of the 32-bit aligned register address, so register must be
-	 *				ANDed with ~3 first by caller.
-	 *
-	 * Returns:
-	 *		Register data. Bit width will be the same as specified by 'bits'.
-	 */
-	virtual UINT32 ReadPCIConfigSpace(unsigned device, unsigned reg, unsigned bits, unsigned offset) const = 0;
-	
-	/*
-	 * WritePCIConfigSpace(reg, bits, offset, data):
-	 *
-	 * Writes to a PCI configuration space register.
-	 *
-	 * Parameters:
-	 *		device	Device number.
-	 *		reg		Register number (32-bit offset).
-	 *		bits	Width of access (8, 16, or 32 only).
-	 *		offset	Byte offset within register, aligned to bit width of 
-	 *				access.
-	 *		data	Data. Interpreted according to specified bit width.
-	 */
-	virtual void WritePCIConfigSpace(unsigned device, unsigned reg, unsigned bits, unsigned offset, UINT32 data) = 0;
-};
+   void *object;
+   pci_read_t read;
+   pci_write_t write;
+   unsigned device;
+} pci_device_t;
 
-/*
- * CPCIBus:
- *
- * A PCI bus. Dispatches commands to various attached devices. Because PCI
- * configuration space access is not a critical or frequently-used function,
- * dedicated 8-, 16-, and 32-bit handlers are not provided. Rather, the access
- * size is passed to the handler to respond accordingly.
- */
-class CPCIBus
+typedef struct pci_bus
 {
-public:
+   pci_device_t devices[PCI_MAX_DEVICES];
+   unsigned count;
+} pci_bus_t;
 
-	/*
-	 * ReadConfigSpace(device, reg, bits, offset):
-	 *
-	 * Reads a PCI configuration space register belonging to a particular 
-	 * device.
-	 *
-	 * Parameters:
-	 *		device	PCI device ID.
-	 *		reg		Register number.
-	 *		bits	Width of access (8, 16, or 32 only).
-	 *		offset	Byte offset within register, aligned to bit width of 
-	 *				access. Offsets are relative to the base of the 32-bit 
-	 *				aligned register address, so register must be ANDed with ~3
-	 *				first by caller.
-	 *
-	 * Returns:
-	 *		Register data. Bit width will be the same as specified by 'bits'.
-	 */
-	UINT32 ReadConfigSpace(unsigned device, unsigned reg, unsigned bits, unsigned offset) const;
+void pci_bus_init(pci_bus_t *bus);
+void pci_bus_attach(pci_bus_t *bus, unsigned device, void *object, pci_read_t read, pci_write_t write);
 
-	/*
-	 * WriteConfigSpace(device, reg, bits, offset, data):
-	 *
-	 * Writes a PCI configuration space register.
-	 *
-	 * Parameters:
-	 *		device	PCI device ID.
-	 *		reg		Register number.
-	 *		bits	Width of access (8, 16, or 32 only).
-	 *		offset	Byte offset within register, aligned to bit width of 
-	 *				access.
-	 *		data	Data being written. Interpreted according to bit width.
-	 */
-	void WriteConfigSpace(unsigned device, unsigned reg, unsigned bits, unsigned offset, UINT32 data);
+/* 0 where there is no device */
+UINT32 pci_bus_read(const pci_bus_t *bus, unsigned device, unsigned reg, unsigned bits, unsigned offset);
+void pci_bus_write(const pci_bus_t *bus, unsigned device, unsigned reg, unsigned bits, unsigned offset, UINT32 data);
 
-	/*
-	 * Reset(void):
-	 *
-	 * Resets the PCI bus emulation. Does not reset or access any devices 
-	 * attached to the PCI bus. These must be reset manually.
-	 */
-	void Reset(void);
+#ifdef __cplusplus
+}
+#endif
 
-	/*
-	 * AttachDevice(device, DeviceObjectPtr):
-	 *
-	 * Attaches a device to the PCI bus. This means it is added to a list of 
-	 * devices to scan when handling PCI configuration space requests.
-	 *
-	 * Parameters:
-	 *		device				PCI ID of the device being attached.
-	 *		DeviceObjectPtr		Pointer to the device object.
-	 */
-	void AttachDevice(unsigned device, IPCIDevice *DeviceObjectPtr);
-
-	/*
-	 * Init(void):
-	 *
-	 * One-time initialization of the context. Must be called prior to all
-	 * other members.
-	 */
-	void Init(void);
-
-	/*
-	 * CPCIBus(void):
-	 * ~CPCIBus(void):
-	 *
-	 * Constructor and destructor.
-	 */
-	CPCIBus(void);
-	~CPCIBus(void);
-
-private:
-
-	// Map device IDs to objects
-	struct DeviceObjectLink
-	{
-		unsigned	device;
-		IPCIDevice	*DeviceObject;
-	};
-
-	// An array of device objects
-	std::vector<struct DeviceObjectLink> DeviceVector;
-};
-
-
-#endif	// INCLUDED_PCI_H
+#endif  /* INCLUDED_PCI_H */

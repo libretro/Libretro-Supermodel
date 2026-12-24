@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "Supermodel.h"
+#include "Util/NewConfig.h"
 #include "board_thread.h"
 
 namespace

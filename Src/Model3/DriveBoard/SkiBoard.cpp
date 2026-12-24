@@ -52,7 +52,7 @@ void CSkiBoard::SetForceFeedbackStrength(unsigned strength)
 
 }
 
-void CSkiBoard::LoadState(CBlockFile *SaveState)
+void CSkiBoard::LoadState(blockfile_t *SaveState)
 {
   CDriveBoard::LoadState(SaveState);
 

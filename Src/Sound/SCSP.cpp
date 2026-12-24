@@ -1827,9 +1827,9 @@ unsigned int SCSP_Slave_r32(unsigned int addr)
  Supermodel Interface Functions
 ******************************************************************************/
 
-void SCSP_SaveState(CBlockFile *StateFile)
+void SCSP_SaveState(blockfile_t *StateFile)
 {
-	StateFile->NewBlock("SCSP x 2", __FILE__);
+	blockfile_new_block(StateFile, "SCSP x 2", "Src/Sound/SCSP.cpp");
 
 	/*
 	 * Save global variables.
@@ -1845,34 +1845,34 @@ void SCSP_SaveState(CBlockFile *StateFile)
 	 * 	- ARTABLE, DRTABLE
 	 *	- RBUFDST
 	 */
-	StateFile->Write(&IrqTimA, sizeof(IrqTimA));
-	StateFile->Write(&IrqTimBC, sizeof(IrqTimBC));
-	StateFile->Write(&IrqMidi, sizeof(IrqMidi));
-	StateFile->Write(MidiOutStack, sizeof(MidiOutStack));
-	StateFile->Write(&MidiOutW, sizeof(MidiOutW));
-	StateFile->Write(&MidiOutR, sizeof(MidiOutR));
+	blockfile_write(StateFile, &IrqTimA, sizeof(IrqTimA));
+	blockfile_write(StateFile, &IrqTimBC, sizeof(IrqTimBC));
+	blockfile_write(StateFile, &IrqMidi, sizeof(IrqMidi));
+	blockfile_write(StateFile, MidiOutStack, sizeof(MidiOutStack));
+	blockfile_write(StateFile, &MidiOutW, sizeof(MidiOutW));
+	blockfile_write(StateFile, &MidiOutR, sizeof(MidiOutR));
 	BYTE midiStack[MIDI_STACK_SIZE];
 	for (int i = 0; i < MIDI_STACK_SIZE; ++i)
 		midiStack[i] = (BYTE)retro_atomic_load_relaxed_int(&MidiStack[i]);
-	StateFile->Write(midiStack, sizeof(midiStack));
-	StateFile->Write(&MidiOutFill, sizeof(MidiOutFill));
+	blockfile_write(StateFile, midiStack, sizeof(midiStack));
+	blockfile_write(StateFile, &MidiOutFill, sizeof(MidiOutFill));
 	const BYTE midiW = (BYTE)retro_atomic_load_acquire_int(&MidiW);
 	const BYTE midiInFill = (BYTE)(midiW - MidiR - MidiInUnderruns);
-	StateFile->Write(&midiInFill, sizeof(midiInFill));
-	StateFile->Write(&midiW, sizeof(midiW));
-	StateFile->Write(&MidiR, sizeof(MidiR));
-	StateFile->Write(TimPris, sizeof(TimPris));
-	StateFile->Write(TimCnt, sizeof(TimCnt));
+	blockfile_write(StateFile, &midiInFill, sizeof(midiInFill));
+	blockfile_write(StateFile, &midiW, sizeof(midiW));
+	blockfile_write(StateFile, &MidiR, sizeof(MidiR));
+	blockfile_write(StateFile, TimPris, sizeof(TimPris));
+	blockfile_write(StateFile, TimCnt, sizeof(TimCnt));
 
 	// Save both SCSP states
 	for (int i = 0; i < 2; i++)
 	{
-		StateFile->Write(SCSPs[i].datab, sizeof(SCSPs[i].datab));
-		StateFile->Write(&(SCSPs[i].BUFPTR), sizeof(SCSPs[i].BUFPTR));
-		StateFile->Write(&(SCSPs[i].Master), sizeof(SCSPs[i].Master));
+		blockfile_write(StateFile, SCSPs[i].datab, sizeof(SCSPs[i].datab));
+		blockfile_write(StateFile, &(SCSPs[i].BUFPTR), sizeof(SCSPs[i].BUFPTR));
+		blockfile_write(StateFile, &(SCSPs[i].Master), sizeof(SCSPs[i].Master));
 #if FM_DELAY
-		StateFile->Write(&(SCSPs[i].DELAYBUF), sizeof(SCSPs[i].DELAYBUF));
-		StateFile->Write(&(SCSPs[i].DELAYPTR), sizeof(SCSPs[i].DELAYPTR));
+		blockfile_write(StateFile, &(SCSPs[i].DELAYBUF), sizeof(SCSPs[i].DELAYBUF));
+		blockfile_write(StateFile, &(SCSPs[i].DELAYPTR), sizeof(SCSPs[i].DELAYPTR));
 #endif
 
 		// Save each slot
@@ -1881,96 +1881,96 @@ void SCSP_SaveState(CBlockFile *StateFile)
 			UINT64	baseOffset;
 			UINT8	egState;
 
-			StateFile->Write(SCSPs[i].Slots[j].datab, sizeof(SCSPs[i].Slots[j].datab));
-			StateFile->Write(&(SCSPs[i].Slots[j].active), sizeof(SCSPs[i].Slots[j].active));
+			blockfile_write(StateFile, SCSPs[i].Slots[j].datab, sizeof(SCSPs[i].Slots[j].datab));
+			blockfile_write(StateFile, &(SCSPs[i].Slots[j].active), sizeof(SCSPs[i].Slots[j].active));
 			baseOffset = SCSPs[i].Slots[j].base ? (UINT64) (SCSPs[i].Slots[j].base - SCSPs[i].SCSPRAM) : 0;	// no base until the slot is first started
-			StateFile->Write(&baseOffset, sizeof(baseOffset));
-			StateFile->Write(&(SCSPs[i].Slots[j].cur_addr), sizeof(SCSPs[i].Slots[j].cur_addr));
-			StateFile->Write(&(SCSPs[i].Slots[j].nxt_addr), sizeof(SCSPs[i].Slots[j].nxt_addr));
-			StateFile->Write(&(SCSPs[i].Slots[j].step), sizeof(SCSPs[i].Slots[j].step));
-			StateFile->Write(&(SCSPs[i].Slots[j].Back), sizeof(SCSPs[i].Slots[j].Back));
-			StateFile->Write(&(SCSPs[i].Slots[j].slot), sizeof(SCSPs[i].Slots[j].slot));
-			StateFile->Write(&(SCSPs[i].Slots[j].Prev), sizeof(SCSPs[i].Slots[j].Prev));
+			blockfile_write(StateFile, &baseOffset, sizeof(baseOffset));
+			blockfile_write(StateFile, &(SCSPs[i].Slots[j].cur_addr), sizeof(SCSPs[i].Slots[j].cur_addr));
+			blockfile_write(StateFile, &(SCSPs[i].Slots[j].nxt_addr), sizeof(SCSPs[i].Slots[j].nxt_addr));
+			blockfile_write(StateFile, &(SCSPs[i].Slots[j].step), sizeof(SCSPs[i].Slots[j].step));
+			blockfile_write(StateFile, &(SCSPs[i].Slots[j].Back), sizeof(SCSPs[i].Slots[j].Back));
+			blockfile_write(StateFile, &(SCSPs[i].Slots[j].slot), sizeof(SCSPs[i].Slots[j].slot));
+			blockfile_write(StateFile, &(SCSPs[i].Slots[j].Prev), sizeof(SCSPs[i].Slots[j].Prev));
 
 			// EG
-			StateFile->Write(&(SCSPs[i].Slots[j].EG.volume), sizeof(SCSPs[i].Slots[j].EG.volume));
+			blockfile_write(StateFile, &(SCSPs[i].Slots[j].EG.volume), sizeof(SCSPs[i].Slots[j].EG.volume));
 			egState = SCSPs[i].Slots[j].EG.state;
-			StateFile->Write(&egState, sizeof(egState));
-			StateFile->Write(&(SCSPs[i].Slots[j].EG.step), sizeof(SCSPs[i].Slots[j].EG.step));
-			StateFile->Write(&(SCSPs[i].Slots[j].EG.AR), sizeof(SCSPs[i].Slots[j].EG.AR));
-			StateFile->Write(&(SCSPs[i].Slots[j].EG.D1R), sizeof(SCSPs[i].Slots[j].EG.D1R));
-			StateFile->Write(&(SCSPs[i].Slots[j].EG.D2R), sizeof(SCSPs[i].Slots[j].EG.D2R));
-			StateFile->Write(&(SCSPs[i].Slots[j].EG.RR), sizeof(SCSPs[i].Slots[j].EG.RR));
-			StateFile->Write(&(SCSPs[i].Slots[j].EG.DL), sizeof(SCSPs[i].Slots[j].EG.DL));
-			StateFile->Write(&(SCSPs[i].Slots[j].EG.EGHOLD), sizeof(SCSPs[i].Slots[j].EG.EGHOLD));
-			StateFile->Write(&(SCSPs[i].Slots[j].EG.LPLINK), sizeof(SCSPs[i].Slots[j].EG.LPLINK));
+			blockfile_write(StateFile, &egState, sizeof(egState));
+			blockfile_write(StateFile, &(SCSPs[i].Slots[j].EG.step), sizeof(SCSPs[i].Slots[j].EG.step));
+			blockfile_write(StateFile, &(SCSPs[i].Slots[j].EG.AR), sizeof(SCSPs[i].Slots[j].EG.AR));
+			blockfile_write(StateFile, &(SCSPs[i].Slots[j].EG.D1R), sizeof(SCSPs[i].Slots[j].EG.D1R));
+			blockfile_write(StateFile, &(SCSPs[i].Slots[j].EG.D2R), sizeof(SCSPs[i].Slots[j].EG.D2R));
+			blockfile_write(StateFile, &(SCSPs[i].Slots[j].EG.RR), sizeof(SCSPs[i].Slots[j].EG.RR));
+			blockfile_write(StateFile, &(SCSPs[i].Slots[j].EG.DL), sizeof(SCSPs[i].Slots[j].EG.DL));
+			blockfile_write(StateFile, &(SCSPs[i].Slots[j].EG.EGHOLD), sizeof(SCSPs[i].Slots[j].EG.EGHOLD));
+			blockfile_write(StateFile, &(SCSPs[i].Slots[j].EG.LPLINK), sizeof(SCSPs[i].Slots[j].EG.LPLINK));
 
 			// PLFO
-			StateFile->Write(&(SCSPs[i].Slots[j].PLFO.phase), sizeof(SCSPs[i].Slots[j].PLFO.phase));
-			StateFile->Write(&(SCSPs[i].Slots[j].PLFO.phase_step), sizeof(SCSPs[i].Slots[j].PLFO.phase_step));
+			blockfile_write(StateFile, &(SCSPs[i].Slots[j].PLFO.phase), sizeof(SCSPs[i].Slots[j].PLFO.phase));
+			blockfile_write(StateFile, &(SCSPs[i].Slots[j].PLFO.phase_step), sizeof(SCSPs[i].Slots[j].PLFO.phase_step));
 
 			// ALFO
-			StateFile->Write(&(SCSPs[i].Slots[j].ALFO.phase), sizeof(SCSPs[i].Slots[j].ALFO.phase));
-			StateFile->Write(&(SCSPs[i].Slots[j].ALFO.phase_step), sizeof(SCSPs[i].Slots[j].ALFO.phase_step));
+			blockfile_write(StateFile, &(SCSPs[i].Slots[j].ALFO.phase), sizeof(SCSPs[i].Slots[j].ALFO.phase));
+			blockfile_write(StateFile, &(SCSPs[i].Slots[j].ALFO.phase_step), sizeof(SCSPs[i].Slots[j].ALFO.phase_step));
 
 			//when loading, make sure to compute lfo
 		}
 
 		// DSP
-		StateFile->Write(&(SCSPs[i].DSP.RBP), sizeof(SCSPs[i].DSP.RBP));
-		StateFile->Write(&(SCSPs[i].DSP.RBL), sizeof(SCSPs[i].DSP.RBL));
-		StateFile->Write(SCSPs[i].DSP.COEF, sizeof(SCSPs[i].DSP.COEF));
-		StateFile->Write(SCSPs[i].DSP.MADRS, sizeof(SCSPs[i].DSP.MADRS));
-		StateFile->Write(SCSPs[i].DSP.MPRO, sizeof(SCSPs[i].DSP.MPRO));
-		StateFile->Write(SCSPs[i].DSP.TEMP, sizeof(SCSPs[i].DSP.TEMP));
-		StateFile->Write(SCSPs[i].DSP.MEMS, sizeof(SCSPs[i].DSP.MEMS));
-		StateFile->Write(&(SCSPs[i].DSP.DEC), sizeof(SCSPs[i].DSP.DEC));
-		StateFile->Write(SCSPs[i].DSP.MIXS, sizeof(SCSPs[i].DSP.MIXS));
-		StateFile->Write(SCSPs[i].DSP.EXTS, sizeof(SCSPs[i].DSP.EXTS));
-		StateFile->Write(SCSPs[i].DSP.EFREG, sizeof(SCSPs[i].DSP.EFREG));
-		StateFile->Write(&(SCSPs[i].DSP.Stopped), sizeof(SCSPs[i].DSP.Stopped));
-		StateFile->Write(&(SCSPs[i].DSP.LastStep), sizeof(SCSPs[i].DSP.LastStep));
+		blockfile_write(StateFile, &(SCSPs[i].DSP.RBP), sizeof(SCSPs[i].DSP.RBP));
+		blockfile_write(StateFile, &(SCSPs[i].DSP.RBL), sizeof(SCSPs[i].DSP.RBL));
+		blockfile_write(StateFile, SCSPs[i].DSP.COEF, sizeof(SCSPs[i].DSP.COEF));
+		blockfile_write(StateFile, SCSPs[i].DSP.MADRS, sizeof(SCSPs[i].DSP.MADRS));
+		blockfile_write(StateFile, SCSPs[i].DSP.MPRO, sizeof(SCSPs[i].DSP.MPRO));
+		blockfile_write(StateFile, SCSPs[i].DSP.TEMP, sizeof(SCSPs[i].DSP.TEMP));
+		blockfile_write(StateFile, SCSPs[i].DSP.MEMS, sizeof(SCSPs[i].DSP.MEMS));
+		blockfile_write(StateFile, &(SCSPs[i].DSP.DEC), sizeof(SCSPs[i].DSP.DEC));
+		blockfile_write(StateFile, SCSPs[i].DSP.MIXS, sizeof(SCSPs[i].DSP.MIXS));
+		blockfile_write(StateFile, SCSPs[i].DSP.EXTS, sizeof(SCSPs[i].DSP.EXTS));
+		blockfile_write(StateFile, SCSPs[i].DSP.EFREG, sizeof(SCSPs[i].DSP.EFREG));
+		blockfile_write(StateFile, &(SCSPs[i].DSP.Stopped), sizeof(SCSPs[i].DSP.Stopped));
+		blockfile_write(StateFile, &(SCSPs[i].DSP.LastStep), sizeof(SCSPs[i].DSP.LastStep));
 	}
 }
 
-void SCSP_LoadState(CBlockFile *StateFile)
+void SCSP_LoadState(blockfile_t *StateFile)
 {
-	if (Result::OKAY != StateFile->FindBlock("SCSP x 2"))
+	if (!blockfile_find_block(StateFile, "SCSP x 2"))
 	{
 		ErrorLog("Unable to load SCSP state. Save state file is corrupt.");
 		return;
 	}
 
 	// Load global variables
-	StateFile->Read(&IrqTimA, sizeof(IrqTimA));
-	StateFile->Read(&IrqTimBC, sizeof(IrqTimBC));
-	StateFile->Read(&IrqMidi, sizeof(IrqMidi));
-	StateFile->Read(MidiOutStack, sizeof(MidiOutStack));
-	StateFile->Read(&MidiOutW, sizeof(MidiOutW));
-	StateFile->Read(&MidiOutR, sizeof(MidiOutR));
+	blockfile_read(StateFile, &IrqTimA, sizeof(IrqTimA));
+	blockfile_read(StateFile, &IrqTimBC, sizeof(IrqTimBC));
+	blockfile_read(StateFile, &IrqMidi, sizeof(IrqMidi));
+	blockfile_read(StateFile, MidiOutStack, sizeof(MidiOutStack));
+	blockfile_read(StateFile, &MidiOutW, sizeof(MidiOutW));
+	blockfile_read(StateFile, &MidiOutR, sizeof(MidiOutR));
 	BYTE midiStack[MIDI_STACK_SIZE] = {};
-	StateFile->Read(midiStack, sizeof(midiStack));
+	blockfile_read(StateFile, midiStack, sizeof(midiStack));
 	for (int i = 0; i < MIDI_STACK_SIZE; ++i)
 		retro_atomic_store_relaxed_int(&MidiStack[i], midiStack[i]);
-	StateFile->Read(&MidiOutFill, sizeof(MidiOutFill));
+	blockfile_read(StateFile, &MidiOutFill, sizeof(MidiOutFill));
 	BYTE midiW = 0, midiInFill = 0;
-	StateFile->Read(&midiInFill, sizeof(midiInFill));
-	StateFile->Read(&midiW, sizeof(midiW));
-	StateFile->Read(&MidiR, sizeof(MidiR));
+	blockfile_read(StateFile, &midiInFill, sizeof(midiInFill));
+	blockfile_read(StateFile, &midiW, sizeof(midiW));
+	blockfile_read(StateFile, &MidiR, sizeof(MidiR));
 	MidiInUnderruns = (BYTE)(midiW - MidiR - midiInFill);
 	retro_atomic_store_release_int(&MidiW, midiW);
-	StateFile->Read(TimPris, sizeof(TimPris));
-	StateFile->Read(TimCnt, sizeof(TimCnt));
+	blockfile_read(StateFile, TimPris, sizeof(TimPris));
+	blockfile_read(StateFile, TimCnt, sizeof(TimCnt));
 
 	// Load both SCSP states
 	for (int i = 0; i < 2; i++)
 	{
-		StateFile->Read(SCSPs[i].datab, sizeof(SCSPs[i].datab));
-		StateFile->Read(&(SCSPs[i].BUFPTR), sizeof(SCSPs[i].BUFPTR));
-		StateFile->Read(&(SCSPs[i].Master), sizeof(SCSPs[i].Master));
+		blockfile_read(StateFile, SCSPs[i].datab, sizeof(SCSPs[i].datab));
+		blockfile_read(StateFile, &(SCSPs[i].BUFPTR), sizeof(SCSPs[i].BUFPTR));
+		blockfile_read(StateFile, &(SCSPs[i].Master), sizeof(SCSPs[i].Master));
 #if FM_DELAY
-		StateFile->Read(&(SCSPs[i].DELAYBUF), sizeof(SCSPs[i].DELAYBUF));
-		StateFile->Read(&(SCSPs[i].DELAYPTR), sizeof(SCSPs[i].DELAYPTR));
+		blockfile_read(StateFile, &(SCSPs[i].DELAYBUF), sizeof(SCSPs[i].DELAYBUF));
+		blockfile_read(StateFile, &(SCSPs[i].DELAYPTR), sizeof(SCSPs[i].DELAYPTR));
 #endif
 
 		// Load each slot
@@ -1979,56 +1979,56 @@ void SCSP_LoadState(CBlockFile *StateFile)
 			UINT64	baseOffset;
 			UINT8	egState;
 
-			StateFile->Read(SCSPs[i].Slots[j].datab, sizeof(SCSPs[i].Slots[j].datab));
-			StateFile->Read(&(SCSPs[i].Slots[j].active), sizeof(SCSPs[i].Slots[j].active));
-			StateFile->Read(&baseOffset, sizeof(baseOffset));
+			blockfile_read(StateFile, SCSPs[i].Slots[j].datab, sizeof(SCSPs[i].Slots[j].datab));
+			blockfile_read(StateFile, &(SCSPs[i].Slots[j].active), sizeof(SCSPs[i].Slots[j].active));
+			blockfile_read(StateFile, &baseOffset, sizeof(baseOffset));
 			SCSPs[i].Slots[j].base = &(SCSPs[i].SCSPRAM[baseOffset&0xFFFFF]);	// clamp to 1 MB
-			StateFile->Read(&(SCSPs[i].Slots[j].cur_addr), sizeof(SCSPs[i].Slots[j].cur_addr));
-			StateFile->Read(&(SCSPs[i].Slots[j].nxt_addr), sizeof(SCSPs[i].Slots[j].nxt_addr));
-			StateFile->Read(&(SCSPs[i].Slots[j].step), sizeof(SCSPs[i].Slots[j].step));
-			StateFile->Read(&(SCSPs[i].Slots[j].Back), sizeof(SCSPs[i].Slots[j].Back));
-			StateFile->Read(&(SCSPs[i].Slots[j].slot), sizeof(SCSPs[i].Slots[j].slot));
-			StateFile->Read(&(SCSPs[i].Slots[j].Prev), sizeof(SCSPs[i].Slots[j].Prev));
+			blockfile_read(StateFile, &(SCSPs[i].Slots[j].cur_addr), sizeof(SCSPs[i].Slots[j].cur_addr));
+			blockfile_read(StateFile, &(SCSPs[i].Slots[j].nxt_addr), sizeof(SCSPs[i].Slots[j].nxt_addr));
+			blockfile_read(StateFile, &(SCSPs[i].Slots[j].step), sizeof(SCSPs[i].Slots[j].step));
+			blockfile_read(StateFile, &(SCSPs[i].Slots[j].Back), sizeof(SCSPs[i].Slots[j].Back));
+			blockfile_read(StateFile, &(SCSPs[i].Slots[j].slot), sizeof(SCSPs[i].Slots[j].slot));
+			blockfile_read(StateFile, &(SCSPs[i].Slots[j].Prev), sizeof(SCSPs[i].Slots[j].Prev));
 
 			// EG
-			StateFile->Read(&(SCSPs[i].Slots[j].EG.volume), sizeof(SCSPs[i].Slots[j].EG.volume));
-			StateFile->Read(&egState, sizeof(egState));
+			blockfile_read(StateFile, &(SCSPs[i].Slots[j].EG.volume), sizeof(SCSPs[i].Slots[j].EG.volume));
+			blockfile_read(StateFile, &egState, sizeof(egState));
 			SCSPs[i].Slots[j].EG.state = (_STATE) egState;
-			StateFile->Read(&(SCSPs[i].Slots[j].EG.step), sizeof(SCSPs[i].Slots[j].EG.step));
-			StateFile->Read(&(SCSPs[i].Slots[j].EG.AR), sizeof(SCSPs[i].Slots[j].EG.AR));
-			StateFile->Read(&(SCSPs[i].Slots[j].EG.D1R), sizeof(SCSPs[i].Slots[j].EG.D1R));
-			StateFile->Read(&(SCSPs[i].Slots[j].EG.D2R), sizeof(SCSPs[i].Slots[j].EG.D2R));
-			StateFile->Read(&(SCSPs[i].Slots[j].EG.RR), sizeof(SCSPs[i].Slots[j].EG.RR));
-			StateFile->Read(&(SCSPs[i].Slots[j].EG.DL), sizeof(SCSPs[i].Slots[j].EG.DL));
-			StateFile->Read(&(SCSPs[i].Slots[j].EG.EGHOLD), sizeof(SCSPs[i].Slots[j].EG.EGHOLD));
-			StateFile->Read(&(SCSPs[i].Slots[j].EG.LPLINK), sizeof(SCSPs[i].Slots[j].EG.LPLINK));
+			blockfile_read(StateFile, &(SCSPs[i].Slots[j].EG.step), sizeof(SCSPs[i].Slots[j].EG.step));
+			blockfile_read(StateFile, &(SCSPs[i].Slots[j].EG.AR), sizeof(SCSPs[i].Slots[j].EG.AR));
+			blockfile_read(StateFile, &(SCSPs[i].Slots[j].EG.D1R), sizeof(SCSPs[i].Slots[j].EG.D1R));
+			blockfile_read(StateFile, &(SCSPs[i].Slots[j].EG.D2R), sizeof(SCSPs[i].Slots[j].EG.D2R));
+			blockfile_read(StateFile, &(SCSPs[i].Slots[j].EG.RR), sizeof(SCSPs[i].Slots[j].EG.RR));
+			blockfile_read(StateFile, &(SCSPs[i].Slots[j].EG.DL), sizeof(SCSPs[i].Slots[j].EG.DL));
+			blockfile_read(StateFile, &(SCSPs[i].Slots[j].EG.EGHOLD), sizeof(SCSPs[i].Slots[j].EG.EGHOLD));
+			blockfile_read(StateFile, &(SCSPs[i].Slots[j].EG.LPLINK), sizeof(SCSPs[i].Slots[j].EG.LPLINK));
 
 			// PLFO
-			StateFile->Read(&(SCSPs[i].Slots[j].PLFO.phase), sizeof(SCSPs[i].Slots[j].PLFO.phase));
-			StateFile->Read(&(SCSPs[i].Slots[j].PLFO.phase_step), sizeof(SCSPs[i].Slots[j].PLFO.phase_step));
+			blockfile_read(StateFile, &(SCSPs[i].Slots[j].PLFO.phase), sizeof(SCSPs[i].Slots[j].PLFO.phase));
+			blockfile_read(StateFile, &(SCSPs[i].Slots[j].PLFO.phase_step), sizeof(SCSPs[i].Slots[j].PLFO.phase_step));
 
 			// ALFO
-			StateFile->Read(&(SCSPs[i].Slots[j].ALFO.phase), sizeof(SCSPs[i].Slots[j].ALFO.phase));
-			StateFile->Read(&(SCSPs[i].Slots[j].ALFO.phase_step), sizeof(SCSPs[i].Slots[j].ALFO.phase_step));
+			blockfile_read(StateFile, &(SCSPs[i].Slots[j].ALFO.phase), sizeof(SCSPs[i].Slots[j].ALFO.phase));
+			blockfile_read(StateFile, &(SCSPs[i].Slots[j].ALFO.phase_step), sizeof(SCSPs[i].Slots[j].ALFO.phase_step));
 
 			// Recompute LFOs
 			Compute_LFO(&(SCSPs[i].Slots[j]));
 		}
 
 		// DSP
-		StateFile->Read(&(SCSPs[i].DSP.RBP), sizeof(SCSPs[i].DSP.RBP));
-		StateFile->Read(&(SCSPs[i].DSP.RBL), sizeof(SCSPs[i].DSP.RBL));
-		StateFile->Read(SCSPs[i].DSP.COEF, sizeof(SCSPs[i].DSP.COEF));
-		StateFile->Read(SCSPs[i].DSP.MADRS, sizeof(SCSPs[i].DSP.MADRS));
-		StateFile->Read(SCSPs[i].DSP.MPRO, sizeof(SCSPs[i].DSP.MPRO));
-		StateFile->Read(SCSPs[i].DSP.TEMP, sizeof(SCSPs[i].DSP.TEMP));
-		StateFile->Read(SCSPs[i].DSP.MEMS, sizeof(SCSPs[i].DSP.MEMS));
-		StateFile->Read(&(SCSPs[i].DSP.DEC), sizeof(SCSPs[i].DSP.DEC));
-		StateFile->Read(SCSPs[i].DSP.MIXS, sizeof(SCSPs[i].DSP.MIXS));
-		StateFile->Read(SCSPs[i].DSP.EXTS, sizeof(SCSPs[i].DSP.EXTS));
-		StateFile->Read(SCSPs[i].DSP.EFREG, sizeof(SCSPs[i].DSP.EFREG));
-		StateFile->Read(&(SCSPs[i].DSP.Stopped), sizeof(SCSPs[i].DSP.Stopped));
-		StateFile->Read(&(SCSPs[i].DSP.LastStep), sizeof(SCSPs[i].DSP.LastStep));
+		blockfile_read(StateFile, &(SCSPs[i].DSP.RBP), sizeof(SCSPs[i].DSP.RBP));
+		blockfile_read(StateFile, &(SCSPs[i].DSP.RBL), sizeof(SCSPs[i].DSP.RBL));
+		blockfile_read(StateFile, SCSPs[i].DSP.COEF, sizeof(SCSPs[i].DSP.COEF));
+		blockfile_read(StateFile, SCSPs[i].DSP.MADRS, sizeof(SCSPs[i].DSP.MADRS));
+		blockfile_read(StateFile, SCSPs[i].DSP.MPRO, sizeof(SCSPs[i].DSP.MPRO));
+		blockfile_read(StateFile, SCSPs[i].DSP.TEMP, sizeof(SCSPs[i].DSP.TEMP));
+		blockfile_read(StateFile, SCSPs[i].DSP.MEMS, sizeof(SCSPs[i].DSP.MEMS));
+		blockfile_read(StateFile, &(SCSPs[i].DSP.DEC), sizeof(SCSPs[i].DSP.DEC));
+		blockfile_read(StateFile, SCSPs[i].DSP.MIXS, sizeof(SCSPs[i].DSP.MIXS));
+		blockfile_read(StateFile, SCSPs[i].DSP.EXTS, sizeof(SCSPs[i].DSP.EXTS));
+		blockfile_read(StateFile, SCSPs[i].DSP.EFREG, sizeof(SCSPs[i].DSP.EFREG));
+		blockfile_read(StateFile, &(SCSPs[i].DSP.Stopped), sizeof(SCSPs[i].DSP.Stopped));
+		blockfile_read(StateFile, &(SCSPs[i].DSP.LastStep), sizeof(SCSPs[i].DSP.LastStep));
 		SCSPs[i].DSP.StepsValid = false;
 	}
 }

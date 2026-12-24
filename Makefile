@@ -78,6 +78,17 @@ SOURCES_C := $(CORE_DIR)/Src/Pkgs/unzip.c \
              $(CORE_DIR)/Src/CPU/68K/Musashi/generated/m68kopnz.c \
              $(DEPS_DIR)/ugui/ugui.c \
              $(CORE_DIR)/Src/ugui_tools.c \
+             $(CORE_DIR)/Src/BlockFile.c \
+             $(CORE_DIR)/Src/Model3/93C46.c \
+             $(CORE_DIR)/Src/Model3/JTAG.c \
+             $(CORE_DIR)/Src/Model3/IRQ.c \
+             $(CORE_DIR)/Src/Model3/53C810.c \
+             $(CORE_DIR)/Src/Model3/PCI.c \
+             $(CORE_DIR)/Src/Model3/RTC72421.c \
+             $(CORE_DIR)/Src/Model3/DriveBoard/Z80CTC.c \
+             $(CORE_DIR)/Src/Model3/MPC10x.c \
+             $(CORE_DIR)/Src/Model3/Crypto.c \
+             $(CORE_DIR)/Src/OSD/Logger.c \
              $(CORE_DIR)/Src/Graphics/RHI/rhi.c \
              $(LIBRETRO_COMM_DIR)/streams/file_stream.c \
              $(LIBRETRO_COMM_DIR)/streams/file_stream_transforms.c \
@@ -113,10 +124,6 @@ endif
 
 # C++ Source Files (80 files - verified to exist)
 SOURCES_CXX := $(CORE_DIR)/Src/CPU/PowerPC/PPCDisasm.cpp \
-               $(CORE_DIR)/Src/BlockFile.cpp \
-               $(CORE_DIR)/Src/Model3/93C46.cpp \
-               $(CORE_DIR)/Src/Util/BitRegister.cpp \
-               $(CORE_DIR)/Src/Model3/JTAG.cpp \
                $(CORE_DIR)/Src/Pkgs/imgui/imgui.cpp \
                $(CORE_DIR)/Src/Pkgs/imgui/imgui_draw.cpp \
                $(CORE_DIR)/Src/Pkgs/imgui/imgui_tables.cpp \
@@ -154,17 +161,11 @@ SOURCES_CXX := $(CORE_DIR)/Src/CPU/PowerPC/PPCDisasm.cpp \
                $(CORE_DIR)/Src/CPU/68K/68K.cpp \
                $(CORE_DIR)/Src/Model3/DSB.cpp \
                $(CORE_DIR)/Src/CPU/Z80/Z80.cpp \
-               $(CORE_DIR)/Src/Model3/IRQ.cpp \
-               $(CORE_DIR)/Src/Model3/53C810.cpp \
-               $(CORE_DIR)/Src/Model3/PCI.cpp \
-               $(CORE_DIR)/Src/Model3/RTC72421.cpp \
                $(CORE_DIR)/Src/Model3/DriveBoard/DriveBoard.cpp \
                $(CORE_DIR)/Src/Model3/DriveBoard/WheelBoard.cpp \
                $(CORE_DIR)/Src/Model3/DriveBoard/JoystickBoard.cpp \
                $(CORE_DIR)/Src/Model3/DriveBoard/SkiBoard.cpp \
                $(CORE_DIR)/Src/Model3/DriveBoard/BillBoard.cpp \
-               $(CORE_DIR)/Src/Model3/DriveBoard/Z80CTC.cpp \
-               $(CORE_DIR)/Src/Model3/MPC10x.cpp \
                $(CORE_DIR)/Src/Inputs/Input.cpp \
                $(CORE_DIR)/Src/Inputs/Inputs.cpp \
                $(CORE_DIR)/Src/Inputs/InputSource.cpp \
@@ -173,8 +174,6 @@ SOURCES_CXX := $(CORE_DIR)/Src/CPU/PowerPC/PPCDisasm.cpp \
                $(CORE_DIR)/Src/Inputs/MultiInputSource.cpp \
                $(CORE_DIR)/Src/OSD/Outputs.cpp \
                $(CORE_DIR)/Src/Sound/MPEG/MpegAudio.cpp \
-               $(CORE_DIR)/Src/Model3/Crypto.cpp \
-               $(CORE_DIR)/Src/OSD/Logger.cpp \
                $(CORE_DIR)/Src/Util/Format.cpp \
                $(CORE_DIR)/Src/Util/NewConfig.cpp \
                $(CORE_DIR)/Src/Util/ByteSwap.cpp \
@@ -185,7 +184,6 @@ SOURCES_CXX := $(CORE_DIR)/Src/CPU/PowerPC/PPCDisasm.cpp \
                $(CORE_DIR)/Src/OSD/libretro/libretroAudio.cpp \
                $(CORE_DIR)/Src/OSD/libretro/libretroCrosshair.cpp \
                $(CORE_DIR)/Src/OSD/libretro/libretroGui.cpp \
-               $(CORE_DIR)/Src/OSD/libretro/LibretroBlockFileMemory.cpp \
                $(CORE_DIR)/Src/OSD/libretro/CLibretroInputSystem.cpp \
                $(CORE_DIR)/Src/OSD/libretro/CLibretroOutputSystem.cpp \
                $(CORE_DIR)/Src/OSD/libretro/LibretroNetBoard.cpp \

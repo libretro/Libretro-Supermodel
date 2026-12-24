@@ -79,16 +79,16 @@ struct FrameTimings
  * NOTE: Currently NOT re-entrant due to a non-OOP PowerPC core. Do NOT create
  * create more than one CModel3 object!
  */
-class CModel3: public IEmulator, public IBus, public IPCIDevice
+class CModel3: public IEmulator, public IBus
 {
 public:
   // IEmulator interface
   bool PauseThreads(void);
   bool ResumeThreads(void);
-  void SaveState(CBlockFile *SaveState);
-  void LoadState(CBlockFile *SaveState);
-  void SaveNVRAM(CBlockFile *NVRAM);
-  void LoadNVRAM(CBlockFile *NVRAM);
+  void SaveState(blockfile_t *SaveState);
+  void LoadState(blockfile_t *SaveState);
+  void SaveNVRAM(blockfile_t *NVRAM);
+  void LoadNVRAM(blockfile_t *NVRAM);
   void ClearNVRAM(void);
   void RunFrame(bool skipRender = false);
   void RenderFrame(void);
@@ -101,9 +101,9 @@ public:
   // For Scripting tweaks
   Util::Config::Node& GetConfig() { return this->m_config; }
 
-  // IPCIDevice interface
-  UINT32 ReadPCIConfigSpace(unsigned device, unsigned reg, unsigned bits, unsigned offset) const;
-  void WritePCIConfigSpace(unsigned device, unsigned reg, unsigned bits, unsigned offset, UINT32 data);
+  // PCI configuration space handlers
+  static UINT32 ReadPCIConfigSpace(void *object, unsigned device, unsigned reg, unsigned bits, unsigned offset);
+  static void WritePCIConfigSpace(void *object, unsigned device, unsigned reg, unsigned bits, unsigned offset, UINT32 data);
 
   // IBus interface
   UINT8 Read8(UINT32 addr);
@@ -193,7 +193,12 @@ private:
   // Private member functions
   UINT8     ReadInputs(unsigned reg);
   void      WriteInputs(unsigned reg, UINT8 data);
-  uint16_t  ReadSecurityRAM(uint32_t addr);
+  static UINT16 ReadSecurityRAM(void *object, UINT32 addr);
+
+  static UINT8 BusRead8(void *object, UINT32 addr);
+  static UINT32 BusRead32(void *object, UINT32 addr);
+  static void BusWrite8(void *object, UINT32 addr, UINT8 data);
+  static void BusWrite32(void *object, UINT32 addr, UINT32 data);
   UINT32    ReadSecurity(unsigned reg);
   void      WriteSecurity(unsigned reg, UINT32 data);
   void      SetCROMBank(unsigned idx);
@@ -280,19 +285,20 @@ private:
   retro_atomic_size_t m_soundTicks;  // written by the sound board thread, which is not in step with the frame
 
   // Other devices
-  CIRQ        IRQ;            // Model 3 IRQ controller
-  CMPC10x     PCIBridge;      // MPC10x PCI/bridge/memory controller
-  CPCIBus     PCIBus;         // Model 3's PCI bus
-  C53C810     SCSI;           // NCR 53C810 SCSI controller
-  CRTC72421   RTC;            // Epson RTC-72421 real-time clock
-  C93C46      EEPROM;         // 93C46 EEPROM
+  bus_t       m_bus;          // this machine's address space
+  irq_t       IRQ;            // Model 3 IRQ controller
+  mpc10x_t    PCIBridge;      // MPC10x PCI/bridge/memory controller
+  pci_bus_t   PCIBus;         // Model 3's PCI bus
+  scsi_t      SCSI;           // NCR 53C810 SCSI controller
+  rtc_t       RTC;            // Epson RTC-72421 real-time clock
+  eeprom_t    EEPROM;         // 93C46 EEPROM
   CTileGen    TileGen;        // Sega 2D tile generator
   CReal3D     GPU;            // Real3D graphics hardware
   CSoundBoard SoundBoard;     // Sound board
   CDSB        *DSB;           // Digital Sound Board (type determined dynamically at load time)
   CDriveBoard *DriveBoard;    // Drive board
-  CCrypto     m_cryptoDevice; // Encryption device
-  CJTAG       m_jtag;         // JTAG interface
+  crypto_t    m_cryptoDevice; // Encryption device
+  jtag_t      m_jtag;         // JTAG interface
   SuperAA     *m_superAA;
 #ifdef NET_BOARD
   INetBoard   *NetBoard;      // Net board

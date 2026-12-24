@@ -138,7 +138,7 @@ public:
    *    name      Name of block to create (e.g. "Main Z80"), to facilitate
    *              multiple Z80 states in the same file.
    */
-  void SaveState(CBlockFile *StateFile, const char *name);
+  void SaveState(blockfile_t *StateFile, const char *name);
 
   /*
    * LoadState(StateFile, name):
@@ -149,7 +149,7 @@ public:
    *    StateFile Block file.
    *    name      Name of block to load.
    */
-  void LoadState(CBlockFile *StateFile, const char *name);
+  void LoadState(blockfile_t *StateFile, const char *name);
 
   /*
    * Init(BusPtr, INTF):

@@ -276,7 +276,7 @@ UINT8 CModel3::ReadInputs(unsigned reg)
     {
       data &= ~(Inputs->service[1]->value<<6);  // Service B
       data &= ~(Inputs->test[1]->value<<7);     // Test B
-      data = (data&0xDF)|(EEPROM.Read()<<5);    // bank 1 contains EEPROM data bit
+      data = (data&0xDF)|(eeprom_read(&EEPROM)<<5);    // bank 1 contains EEPROM data bit
     }
 
     if ((m_game.inputs & Game::INPUT_SKI))
@@ -662,7 +662,7 @@ void CModel3::WriteInputs(unsigned reg, UINT8 data)
   switch (reg&0x3F)
   {
   case 0:
-    EEPROM.Write((data>>6)&1,(data>>7)&1,(data>>5)&1);
+    eeprom_write(&EEPROM, (data>>6)&1,(data>>7)&1,(data>>5)&1);
     inputBank = data;
     break;
 
@@ -762,10 +762,10 @@ void CModel3::WriteInputs(unsigned reg, UINT8 data)
  seems to help avoid this.
 ******************************************************************************/
 
-uint16_t CModel3::ReadSecurityRAM(uint32_t addr)
+UINT16 CModel3::ReadSecurityRAM(void *object, UINT32 addr)
 {
   if (addr < 0x8000)
-    return (*(uint32_t *) &securityRAM[addr * 4]) >> 16;
+    return (*(UINT32 *) &((CModel3 *)object)->securityRAM[addr * 4]) >> 16;
   return 0;
 }
 
@@ -783,8 +783,7 @@ UINT32 CModel3::ReadSecurity(unsigned reg)
     }
     else
     {
-      uint8_t *base_ptr;
-      return m_cryptoDevice.Decrypt(&base_ptr) << 16;
+      return crypto_decrypt(&m_cryptoDevice) << 16;
     }
   default:
     DebugLog("Security read: reg=%X\n", reg);
@@ -800,15 +799,15 @@ void CModel3::WriteSecurity(unsigned reg, UINT32 data)
   {
   case 0x10:
   case 0x14:
-    m_cryptoDevice.SetAddressLow(0);
-    m_cryptoDevice.SetAddressHigh(0);
+    crypto_set_address_low(&m_cryptoDevice, 0);
+    crypto_set_address_high(&m_cryptoDevice, 0);
     m_securityFirstRead = true;
     break;
   case 0x18:
   {
     uint16_t subKey = data >> 16;
     subKey = ((subKey & 0xFF00) >> 8) | ((subKey & 0x00FF) << 8);
-    m_cryptoDevice.SetSubKey(subKey);
+    crypto_set_subkey(&m_cryptoDevice, subKey);
     break;
   }
   default:
@@ -819,12 +818,37 @@ void CModel3::WriteSecurity(unsigned reg, UINT32 data)
 
 
 /******************************************************************************
+ Bus handlers for the units that are C
+******************************************************************************/
+
+UINT8 CModel3::BusRead8(void *object, UINT32 addr)
+{
+  return ((CModel3 *)object)->CModel3::Read8(addr);
+}
+
+UINT32 CModel3::BusRead32(void *object, UINT32 addr)
+{
+  return ((CModel3 *)object)->CModel3::Read32(addr);
+}
+
+void CModel3::BusWrite8(void *object, UINT32 addr, UINT8 data)
+{
+  ((CModel3 *)object)->CModel3::Write8(addr, data);
+}
+
+void CModel3::BusWrite32(void *object, UINT32 addr, UINT32 data)
+{
+  ((CModel3 *)object)->CModel3::Write32(addr, data);
+}
+
+
+/******************************************************************************
  PCI Devices
 
  Unknown PCI devices are handled here.
 ******************************************************************************/
 
-UINT32 CModel3::ReadPCIConfigSpace(unsigned device, unsigned reg, unsigned bits, unsigned /* offset */) const
+UINT32 CModel3::ReadPCIConfigSpace(void * /* object */, unsigned device, unsigned reg, unsigned bits, unsigned /* offset */)
 {
   if ((bits==8) || (bits==16))
   {
@@ -851,7 +875,7 @@ UINT32 CModel3::ReadPCIConfigSpace(unsigned device, unsigned reg, unsigned bits,
   return 0;
 }
 
-void CModel3::WritePCIConfigSpace(unsigned device, unsigned reg, unsigned bits, unsigned /* offset */, UINT32 data)
+void CModel3::WritePCIConfigSpace(void * /* object */, unsigned device, unsigned reg, unsigned bits, unsigned /* offset */, UINT32 data)
 {
   DebugLog("Model 3: PCI %d-bit write request for device=%d, reg=%02X, data=%08X\n", bits, device, reg, data);
 }
@@ -861,7 +885,7 @@ void CModel3::WritePCIConfigSpace(unsigned device, unsigned reg, unsigned bits, 
  Model 3 System Registers
 
  NOTE: Different modules that generate IRQs, like the tilegen, Real3D, and
- SCSP, should each call IRQ.Assert() on their own.
+ SCSP, should each call irq_assert(&IRQ, ) on their own.
 ******************************************************************************/
 
 // Set the CROM bank index (active low logic)
@@ -880,14 +904,14 @@ UINT8 CModel3::ReadSystemRegister(unsigned reg) const
   case 0x08:  // CROM bank
     return cromBankReg;
   case 0x14:  // IRQ enable
-    return IRQ.ReadIRQEnable();
+    return irq_read_enable(&IRQ);
   case 0x18:  // IRQ pending
-    return IRQ.ReadIRQState();
+    return irq_read_state(&IRQ);
   case 0x1C:  // unknown (apparently expects some or all bits set)
     //DebugLog("System register %02X read\n", reg);
     return 0xFF;
   case 0x10:  // JTAG Test Access Port
-    return m_jtag.Read() << 5;
+    return jtag_read(&m_jtag) << 5;
   default:
     //DebugLog("System register %02X read\n", reg);
     break;
@@ -904,11 +928,11 @@ void CModel3::WriteSystemRegister(unsigned reg, UINT8 data)
     SetCROMBank(data);
     break;
   case 0x14:  // IRQ enable
-    IRQ.WriteIRQEnable(data);
+    irq_write_enable(&IRQ, data);
     DebugLog("IRQ ENABLE=%02X\n", data);
     break;
   case 0x18:  // IRQ acknowledge
-    IRQ.Deassert(data);
+    irq_deassert(&IRQ, data);
     DebugLog("IRQ ACK? %02X=%02X\n", reg, data);
     break;
   case 0x0C:  // JTAG Test Access Port
@@ -917,7 +941,7 @@ void CModel3::WriteSystemRegister(unsigned reg, UINT8 data)
     uint8_t tms = (data >> 2) & 1;
     uint8_t tdi = (data >> 5) & 1;
     uint8_t trst = (data >> 7) & 1; // not sure about this one (trst not required to exist by JTAG spec)
-    m_jtag.Write(tck, tms, tdi, trst);
+    jtag_write(&m_jtag, tck, tms, tdi, trst);
     break;
   }
   case 0x0D:
@@ -999,7 +1023,7 @@ UINT8 CModel3::Read8(UINT32 addr)
       if ((addr & 3) == 1)  // battery voltage test
         return 0x03;
       else if ((addr & 3) == 0)
-        return RTC.ReadRegister((addr >> 2) & 0xF);
+        return rtc_read(&RTC, (addr >> 2) & 0xF);
       return 0;
 
     // Unknown
@@ -1022,7 +1046,7 @@ UINT8 CModel3::Read8(UINT32 addr)
   // 53C810 SCSI
   case 0xC0:  // only on Step 1.x
 #ifndef NET_BOARD
-    if (m_stepping > 0x15 || SCSI.GetBaseAddress() != 0xC0)
+    if (m_stepping > 0x15 || SCSI.base_address != 0xC0)
     {
       //printf("Model3 : Read8 %x\n", addr);
       break;
@@ -1054,11 +1078,11 @@ UINT8 CModel3::Read8(UINT32 addr)
       break;
     }
   }
-  else if (m_stepping > 0x15 || SCSI.GetBaseAddress() != 0xC0) break;
+  else if (m_stepping > 0x15 || SCSI.base_address != 0xC0) break;
 #endif
   case 0xF9:
   case 0xC1:
-    return SCSI.ReadRegister(addr&0xFF);
+    return scsi_read(&SCSI, addr&0xFF);
 
   // Unknown
   default:
@@ -1115,8 +1139,8 @@ UINT16 CModel3::Read16(UINT32 addr)
 
     // MPC105
     case 0xC0:  // F0C00CF8
-      if (PCIBridge.GetModel() == 0x105)
-        return PCIBridge.ReadPCIConfigData(16,addr&3);
+      if (PCIBridge.model == 0x105)
+        return mpc10x_read_data(&PCIBridge, 16,addr&3);
       break;
 
     // MPC106
@@ -1136,8 +1160,8 @@ UINT16 CModel3::Read16(UINT32 addr)
     case 0xED:
     case 0xEE:
     case 0xEF:
-      if (PCIBridge.GetModel() == 0x106)
-        return PCIBridge.ReadPCIConfigData(16,addr&3);
+      if (PCIBridge.model == 0x106)
+        return mpc10x_read_data(&PCIBridge, 16,addr&3);
       break;
 
     // Unknown
@@ -1258,8 +1282,8 @@ UINT32 CModel3::Read32(UINT32 addr)
 
     // MPC105
     case 0xC0:  // F0C00CF8
-      if (PCIBridge.GetModel() == 0x105)
-        return PCIBridge.ReadPCIConfigData(32,0);
+      if (PCIBridge.model == 0x105)
+        return mpc10x_read_data(&PCIBridge, 32,0);
       break;
 
     // MPC106
@@ -1279,13 +1303,13 @@ UINT32 CModel3::Read32(UINT32 addr)
     case 0xED:
     case 0xEE:
     case 0xEF:
-      if (PCIBridge.GetModel() == 0x106)
-        return PCIBridge.ReadPCIConfigData(32,0);
+      if (PCIBridge.model == 0x106)
+        return mpc10x_read_data(&PCIBridge, 32,0);
       break;
 
     // RTC
     case 0x14:
-      data = (RTC.ReadRegister((addr>>2)&0xF) << 24);
+      data = (rtc_read(&RTC, (addr>>2)&0xF) << 24);
       data |= 0x00030000; // set these bits to pass battery voltage test
       return data;
 
@@ -1325,7 +1349,7 @@ UINT32 CModel3::Read32(UINT32 addr)
   // 53C810 SCSI
   case 0xC0:  // only on Step 1.x
 #ifndef NET_BOARD
-    if (m_stepping > 0x15 || SCSI.GetBaseAddress() != 0xC0) // check for Step 1.x
+    if (m_stepping > 0x15 || SCSI.base_address != 0xC0) // check for Step 1.x
       break;
 #endif
 #ifdef NET_BOARD
@@ -1360,14 +1384,14 @@ UINT32 CModel3::Read32(UINT32 addr)
       }
 
     }
-    else if (m_stepping > 0x15 || SCSI.GetBaseAddress() != 0xC0) break;
+    else if (m_stepping > 0x15 || SCSI.base_address != 0xC0) break;
 #endif
   case 0xF9:
   case 0xC1:
-    data =  (SCSI.ReadRegister((addr+0)&0xFF) << 24);
-    data |= (SCSI.ReadRegister((addr+1)&0xFF) << 16);
-    data |= (SCSI.ReadRegister((addr+2)&0xFF) << 8);
-    data |= (SCSI.ReadRegister((addr+3)&0xFF) << 0);
+    data =  (scsi_read(&SCSI, (addr+0)&0xFF) << 24);
+    data |= (scsi_read(&SCSI, (addr+1)&0xFF) << 16);
+    data |= (scsi_read(&SCSI, (addr+2)&0xFF) << 8);
+    data |= (scsi_read(&SCSI, (addr+3)&0xFF) << 0);
     return data;
 
   // Unknown
@@ -1435,13 +1459,13 @@ void CModel3::Write8(UINT32 addr, UINT8 data)
       if ((addr & 0xF) == 0)      // MIDI data port
       {
         SoundBoard.WriteMIDIPort(data);
-        IRQ.Deassert(0x40);
+        irq_deassert(&IRQ, 0x40);
       }
       else if ((addr & 0xF) == 4) // MIDI control port
       {
         midiCtrlPort = data;
         if ((data & 0x20) == 0)
-          IRQ.Deassert(0x40);
+          irq_deassert(&IRQ, 0x40);
       }
       break;
 
@@ -1456,10 +1480,8 @@ void CModel3::Write8(UINT32 addr, UINT8 data)
       WriteSystemRegister(addr&0x3F,data);
       break;
 
-    // RTC
+    // RTC (writes are not emulated)
     case 0x14:
-      if ((addr&3)==0)
-        RTC.WriteRegister((addr>>2)&0xF,data);
       break;
 
     // Unknown
@@ -1483,14 +1505,14 @@ void CModel3::Write8(UINT32 addr, UINT8 data)
 
   // MPC105
   case 0xF8:
-    if (PCIBridge.GetModel() == 0x105)
-      PCIBridge.WriteRegister(addr&0xFF,data);
+    if (PCIBridge.model == 0x105)
+      mpc10x_write_register(&PCIBridge, addr&0xFF,data);
     break;
 
   // 53C810 SCSI
   case 0xC0:  // only on Step 1.x
 #ifndef NET_BOARD
-    if (m_stepping > 0x15 || SCSI.GetBaseAddress() != 0xC0)
+    if (m_stepping > 0x15 || SCSI.base_address != 0xC0)
       goto Unknown8;
 #endif
 #ifdef NET_BOARD
@@ -1525,11 +1547,11 @@ void CModel3::Write8(UINT32 addr, UINT8 data)
 
       break;
     }
-    else if (m_stepping > 0x15 || SCSI.GetBaseAddress() != 0xC0) break;
+    else if (m_stepping > 0x15 || SCSI.base_address != 0xC0) break;
 #endif
   case 0xF9:
   case 0xC1:
-    SCSI.WriteRegister(addr&0xFF,data);
+    scsi_write(&SCSI, addr&0xFF,data);
     break;
 
   // Unknown:
@@ -1581,8 +1603,8 @@ void CModel3::Write16(UINT32 addr, UINT16 data)
 
     // MPC105
     case 0xC0:  // F0C00CF8
-      if (PCIBridge.GetModel() == 0x105)
-        PCIBridge.WritePCIConfigData(16,addr&2,data);
+      if (PCIBridge.model == 0x105)
+        mpc10x_write_data(&PCIBridge, 16,addr&2,data);
       break;
 
     // Unknown
@@ -1605,11 +1627,11 @@ void CModel3::Write16(UINT32 addr, UINT16 data)
 
   // MPC105
   case 0xF8:
-    if (PCIBridge.GetModel() == 0x105)
+    if (PCIBridge.model == 0x105)
     {
       // Write in big endian order, like a real PowerPC
-      PCIBridge.WriteRegister((addr&0xFF)+0,data>>8);
-      PCIBridge.WriteRegister((addr&0xFF)+1,data&0xFF);
+      mpc10x_write_register(&PCIBridge, (addr&0xFF)+0,data>>8);
+      mpc10x_write_register(&PCIBridge, (addr&0xFF)+1,data&0xFF);
     }
     break;
 
@@ -1726,8 +1748,8 @@ void CModel3::Write32(UINT32 addr, UINT32 data)
 
     // MPC105
     case 0x80:  // F0800CF8
-      if (PCIBridge.GetModel() == 0x105)
-        PCIBridge.WritePCIConfigAddress(data);
+      if (PCIBridge.model == 0x105)
+        mpc10x_write_address(&PCIBridge, data);
       break;
 
     // MPC105/106
@@ -1747,12 +1769,12 @@ void CModel3::Write32(UINT32 addr, UINT32 data)
     case 0xCD: case 0xDD: case 0xED:
     case 0xCE: case 0xDE: case 0xEE:
     case 0xCF: case 0xDF: case 0xEF:
-      if ((PCIBridge.GetModel() == 0x105) && (addr>=0xF0C00CF8) && (addr<0xF0C00D00))    // MPC105
-        PCIBridge.WritePCIConfigData(32,0,data);
-      else if ((PCIBridge.GetModel() == 0x106) && (addr>=0xFEC00000) && (addr<0xFEE00000)) // MPC106
-        PCIBridge.WritePCIConfigAddress(data);
-      else if ((PCIBridge.GetModel() == 0x106) && (addr>=0xFEE00000) && (addr<0xFEF00000)) // MPC106
-        PCIBridge.WritePCIConfigData(32,0,data);
+      if ((PCIBridge.model == 0x105) && (addr>=0xF0C00CF8) && (addr<0xF0C00D00))    // MPC105
+        mpc10x_write_data(&PCIBridge, 32,0,data);
+      else if ((PCIBridge.model == 0x106) && (addr>=0xFEC00000) && (addr<0xFEE00000)) // MPC106
+        mpc10x_write_address(&PCIBridge, data);
+      else if ((PCIBridge.model == 0x106) && (addr>=0xFEE00000) && (addr<0xFEF00000)) // MPC106
+        mpc10x_write_data(&PCIBridge, 32,0,data);
       break;
 
     // System registers
@@ -1763,9 +1785,8 @@ void CModel3::Write32(UINT32 addr, UINT32 data)
       WriteSystemRegister((addr&0x3F)+3,(data>>0)&0xFF);
       break;
 
-    // RTC
+    // RTC (writes are not emulated)
     case 0x14:
-      RTC.WriteRegister((addr>>2)&0xF,data);
       break;
 
     // Security board RAM
@@ -1810,20 +1831,20 @@ void CModel3::Write32(UINT32 addr, UINT32 data)
 
   // MPC105
   case 0xF8:  // F8FFF000-F8FFF0FF
-    if (PCIBridge.GetModel() == 0x105)
+    if (PCIBridge.model == 0x105)
     {
       // Write in big endian order, like a real PowerPC
-      PCIBridge.WriteRegister((addr&0xFF)+0,(data>>24)&0xFF);
-      PCIBridge.WriteRegister((addr&0xFF)+1,(data>>16)&0xFF);
-      PCIBridge.WriteRegister((addr&0xFF)+2,(data>>8)&0xFF);
-      PCIBridge.WriteRegister((addr&0xFF)+3,data&0xFF);
+      mpc10x_write_register(&PCIBridge, (addr&0xFF)+0,(data>>24)&0xFF);
+      mpc10x_write_register(&PCIBridge, (addr&0xFF)+1,(data>>16)&0xFF);
+      mpc10x_write_register(&PCIBridge, (addr&0xFF)+2,(data>>8)&0xFF);
+      mpc10x_write_register(&PCIBridge, (addr&0xFF)+3,data&0xFF);
     }
     break;
 
   // 53C810 SCSI
   case 0xC0:  // step 1.x only
 #ifndef NET_BOARD
-    if (m_stepping > 0x15 || SCSI.GetBaseAddress() != 0xC0)
+    if (m_stepping > 0x15 || SCSI.base_address != 0xC0)
       goto Unknown32;
 #endif
 #ifdef NET_BOARD
@@ -1858,14 +1879,14 @@ void CModel3::Write32(UINT32 addr, UINT32 data)
 
       break;
     }
-    else if (m_stepping > 0x15 || SCSI.GetBaseAddress() != 0xC0) break;
+    else if (m_stepping > 0x15 || SCSI.base_address != 0xC0) break;
 #endif
   case 0xF9:
   case 0xC1:
-    SCSI.WriteRegister((addr&0xFF)+0,(data>>24)&0xFF);
-    SCSI.WriteRegister((addr&0xFF)+1,(data>>16)&0xFF);
-    SCSI.WriteRegister((addr&0xFF)+2,(data>>8)&0xFF);
-    SCSI.WriteRegister((addr&0xFF)+3,data&0xFF);
+    scsi_write(&SCSI, (addr&0xFF)+0,(data>>24)&0xFF);
+    scsi_write(&SCSI, (addr&0xFF)+1,(data>>16)&0xFF);
+    scsi_write(&SCSI, (addr&0xFF)+2,(data>>8)&0xFF);
+    scsi_write(&SCSI, (addr&0xFF)+3,data&0xFF);
     break;
 
   // Unknown
@@ -1892,107 +1913,107 @@ void CModel3::Write64(UINT32 addr, UINT64 data)
  Emulation and Interface Functions
 ******************************************************************************/
 
-void CModel3::SaveState(CBlockFile *SaveState)
+void CModel3::SaveState(blockfile_t *SaveState)
 {
   // Write Model 3 state
-  SaveState->NewBlock("Model 3", __FILE__);
-  SaveState->Write(&inputBank, sizeof(inputBank));
-  SaveState->Write(&serialFIFO1, sizeof(serialFIFO1));
-  SaveState->Write(&serialFIFO2, sizeof(serialFIFO2));
-  SaveState->Write(&gunReg, sizeof(gunReg));
-  SaveState->Write(&adcChannel, sizeof(adcChannel));
-  SaveState->Write(&cromBankReg, sizeof(cromBankReg));
-  SaveState->Write(&securityPtr, sizeof(securityPtr));
-  SaveState->Write(ram, 0x800000);
-  SaveState->Write(backupRAM, 0x20000);
-  SaveState->Write(securityRAM, 0x20000);
-  SaveState->Write(&midiCtrlPort, sizeof(midiCtrlPort));
+  blockfile_new_block(SaveState, "Model 3", "Src/Model3/Model3.cpp");
+  blockfile_write(SaveState, &inputBank, sizeof(inputBank));
+  blockfile_write(SaveState, &serialFIFO1, sizeof(serialFIFO1));
+  blockfile_write(SaveState, &serialFIFO2, sizeof(serialFIFO2));
+  blockfile_write(SaveState, &gunReg, sizeof(gunReg));
+  blockfile_write(SaveState, &adcChannel, sizeof(adcChannel));
+  blockfile_write(SaveState, &cromBankReg, sizeof(cromBankReg));
+  blockfile_write(SaveState, &securityPtr, sizeof(securityPtr));
+  blockfile_write(SaveState, ram, 0x800000);
+  blockfile_write(SaveState, backupRAM, 0x20000);
+  blockfile_write(SaveState, securityRAM, 0x20000);
+  blockfile_write(SaveState, &midiCtrlPort, sizeof(midiCtrlPort));
   int32_t securityFirstRead = m_securityFirstRead;
-  SaveState->Write(&securityFirstRead, sizeof(securityFirstRead));
+  blockfile_write(SaveState, &securityFirstRead, sizeof(securityFirstRead));
 
   // All devices...
   ppc_save_state(SaveState);
-  IRQ.SaveState(SaveState);
-  PCIBridge.SaveState(SaveState);
-  SCSI.SaveState(SaveState);
-  EEPROM.SaveState(SaveState);
+  irq_save_state(&IRQ, SaveState);
+  mpc10x_save_state(&PCIBridge, SaveState);
+  scsi_save_state(&SCSI, SaveState);
+  eeprom_save_state(&EEPROM, SaveState);
   TileGen.SaveState(SaveState);
   GPU.SaveState(SaveState);
   SoundBoard.SaveState(SaveState);  // also saves DSB state
   DriveBoard->SaveState(SaveState);
-  m_cryptoDevice.SaveState(SaveState);
-  m_jtag.SaveState(SaveState);
-  RTC.SaveState(SaveState);
+  crypto_save_state(&m_cryptoDevice, SaveState);
+  jtag_save_state(&m_jtag, SaveState);
+  rtc_save_state(&RTC, SaveState);
 }
 
-void CModel3::LoadState(CBlockFile *SaveState)
+void CModel3::LoadState(blockfile_t *SaveState)
 {
   // Load Model 3 state
-  if (Result::OKAY != SaveState->FindBlock("Model 3"))
+  if (!blockfile_find_block(SaveState, "Model 3"))
   {
     ErrorLog("Unable to load Model 3 core state. Save state file is corrupt.");
     return;
   }
 
-  SaveState->Read(&inputBank, sizeof(inputBank));
-  SaveState->Read(&serialFIFO1, sizeof(serialFIFO1));
-  SaveState->Read(&serialFIFO2, sizeof(serialFIFO2));
-  SaveState->Read(&gunReg, sizeof(gunReg));
-  SaveState->Read(&adcChannel, sizeof(adcChannel));
-  SaveState->Read(&cromBankReg, sizeof(cromBankReg));
+  blockfile_read(SaveState, &inputBank, sizeof(inputBank));
+  blockfile_read(SaveState, &serialFIFO1, sizeof(serialFIFO1));
+  blockfile_read(SaveState, &serialFIFO2, sizeof(serialFIFO2));
+  blockfile_read(SaveState, &gunReg, sizeof(gunReg));
+  blockfile_read(SaveState, &adcChannel, sizeof(adcChannel));
+  blockfile_read(SaveState, &cromBankReg, sizeof(cromBankReg));
   SetCROMBank(cromBankReg); // update CROM bank
-  SaveState->Read(&securityPtr, sizeof(securityPtr));
-  SaveState->Read(ram, 0x800000);
-  SaveState->Read(backupRAM, 0x20000);
-  SaveState->Read(securityRAM, 0x20000);
-  SaveState->Read(&midiCtrlPort, sizeof(midiCtrlPort));
+  blockfile_read(SaveState, &securityPtr, sizeof(securityPtr));
+  blockfile_read(SaveState, ram, 0x800000);
+  blockfile_read(SaveState, backupRAM, 0x20000);
+  blockfile_read(SaveState, securityRAM, 0x20000);
+  blockfile_read(SaveState, &midiCtrlPort, sizeof(midiCtrlPort));
   int32_t securityFirstRead;
-  SaveState->Read(&securityFirstRead, sizeof(securityFirstRead));
+  blockfile_read(SaveState, &securityFirstRead, sizeof(securityFirstRead));
   m_securityFirstRead = securityFirstRead != 0;
 
   // All devices...
   GPU.LoadState(SaveState);
   TileGen.LoadState(SaveState);
-  EEPROM.LoadState(SaveState);
-  SCSI.LoadState(SaveState);
-  PCIBridge.LoadState(SaveState);
-  IRQ.LoadState(SaveState);
+  eeprom_load_state(&EEPROM, SaveState);
+  scsi_load_state(&SCSI, SaveState);
+  mpc10x_load_state(&PCIBridge, SaveState);
+  irq_load_state(&IRQ, SaveState);
   ppc_load_state(SaveState);
   SoundBoard.LoadState(SaveState);
   DriveBoard->LoadState(SaveState);
-  m_cryptoDevice.LoadState(SaveState);
-  m_jtag.LoadState(SaveState);
-  RTC.LoadState(SaveState);
+  crypto_load_state(&m_cryptoDevice, SaveState);
+  jtag_load_state(&m_jtag, SaveState);
+  rtc_load_state(&RTC, SaveState);
 }
 
-void CModel3::SaveNVRAM(CBlockFile *NVRAM)
+void CModel3::SaveNVRAM(blockfile_t *NVRAM)
 {
   // Load EEPROM
-  EEPROM.SaveState(NVRAM);
+  eeprom_save_state(&EEPROM, NVRAM);
 
   // Save backup RAM
-  NVRAM->NewBlock("Backup RAM", __FILE__);
-  NVRAM->Write(backupRAM, 0x20000);
+  blockfile_new_block(NVRAM, "Backup RAM", "Src/Model3/Model3.cpp");
+  blockfile_write(NVRAM, backupRAM, 0x20000);
 }
 
-void CModel3::LoadNVRAM(CBlockFile *NVRAM)
+void CModel3::LoadNVRAM(blockfile_t *NVRAM)
 {
   // Load EEPROM
-  EEPROM.LoadState(NVRAM);
+  eeprom_load_state(&EEPROM, NVRAM);
 
   // Load backup RAM
-  if (Result::OKAY != NVRAM->FindBlock("Backup RAM"))
+  if (!blockfile_find_block(NVRAM, "Backup RAM"))
   {
     ErrorLog("Unable to load Model 3 backup RAM. NVRAM file is corrupt.");
     return;
   }
-  NVRAM->Read(backupRAM, 0x20000);
+  blockfile_read(NVRAM, backupRAM, 0x20000);
 }
 
 void CModel3::ClearNVRAM(void)
 {
   memset(backupRAM, 0, 0x20000);
-  EEPROM.Clear();
+  eeprom_clear(&EEPROM);
 }
 
 // Frame timings are counted in CPU cycles, or the closest thing to them, and only for the timing overlay
@@ -2088,7 +2109,7 @@ void CModel3::RunMainBoardFrame(bool skipRender)
 {
 	UINT64 start = TimingTicks();
 
-  RTC.RunFrame();
+  rtc_run_frame(&RTC);
 
 	/* 
    * Compute display timings. Refresh rate is 57.524160 Hz and we assume frame timing is the same as System 24:
@@ -2125,7 +2146,7 @@ void CModel3::RunMainBoardFrame(bool skipRender)
 		// keep running cycles until IRQ2 is acknowledged
 		// Ski Champ can hang if we check the MIDI control port too early
 		// and miss MIDI interrupts pending before the next IRQ2
-		while (IRQ.ReadIRQEnable() & 0x2 && IRQ.ReadIRQState() & 0x2 && vBlankCycles > 1000)
+		while (irq_read_enable(&IRQ) & 0x2 && irq_read_state(&IRQ) & 0x2 && vBlankCycles > 1000)
 		{
 			ppc_execute(1000);
             vBlankCycles -= 1000;
@@ -2141,17 +2162,17 @@ void CModel3::RunMainBoardFrame(bool skipRender)
 		* by writing 0x37 and will disable/enable interrupts to control command
 		* output.
 		*/
-		//printf("\t-- BEGIN (Ctrl=%02X, IRQEn=%02X, IRQPend=%02X) --\n", midiCtrlPort, IRQ.ReadIRQEnable()&0x40, IRQ.ReadIRQState());
+		//printf("\t-- BEGIN (Ctrl=%02X, IRQEn=%02X, IRQPend=%02X) --\n", midiCtrlPort, irq_read_enable(&IRQ)&0x40, irq_read_state(&IRQ));
 		int irqCount = 0;
 		while ((midiCtrlPort & 0x20))
 			//while (midiCtrlPort == 0x27)  // 27 triggers IRQ sequence, 06 stops it
 		{
 			// Don't waste time firing MIDI interrupts if game has disabled them
-			if ((IRQ.ReadIRQEnable() & 0x40) == 0)
+			if ((irq_read_enable(&IRQ) & 0x40) == 0)
 				break;
 
 			// Process MIDI interrupt
-			IRQ.Assert(0x40);
+			irq_assert(&IRQ, 0x40);
 			ppc_execute(1000); // give PowerPC time to acknowledge IR
             vBlankCycles -= 1000;
 
@@ -2164,7 +2185,7 @@ void CModel3::RunMainBoardFrame(bool skipRender)
 
         ppc_execute(vBlankCycles);
 
-		IRQ.Assert(0x0D);
+		irq_assert(&IRQ, 0x0D);
 
 		// End VBlank
 		GPU.EndVBlank();
@@ -2181,7 +2202,7 @@ void CModel3::RunMainBoardFrame(bool skipRender)
         }
 
         if (i == 383) {
-            IRQ.Assert(0x02);       // irq2 is asserted at the start of the last line on system24 (as apposed to the end). Lost world won't work without this, the game soft locks. We assume the same here
+            irq_assert(&IRQ, 0x02);       // irq2 is asserted at the start of the last line on system24 (as apposed to the end). Lost world won't work without this, the game soft locks. We assume the same here
         }
 
         if (!skipRender)
@@ -2370,21 +2391,19 @@ void CModel3::Reset(void)
 
   // Reset all devices
   ppc_reset();
-  IRQ.Reset();
-  PCIBridge.Reset();
-  PCIBus.Reset();
-  SCSI.Reset();
-  RTC.Reset();
-  EEPROM.Reset();
+  irq_reset(&IRQ);
+  mpc10x_reset(&PCIBridge);
+  scsi_reset(&SCSI);
+  eeprom_reset(&EEPROM);
   TileGen.Reset();
   GPU.Reset();
   SoundBoard.Reset();
-  m_jtag.Reset();
+  jtag_reset(&m_jtag);
 
   if (DriveBoard->IsAttached())
     DriveBoard->Reset();
 
-  m_cryptoDevice.Reset();
+  crypto_reset(&m_cryptoDevice);
 
   gpusReady = false;
 
@@ -2405,7 +2424,7 @@ void CModel3::Reset(void)
   timings.frameId = 0;
 
   // The clock of the emulated machine advances with its frames
-  RTC.SetFrameRate(m_config["RefreshRate"].ValueAs<float>());
+  rtc_set_frame_rate(&RTC, m_config["RefreshRate"].ValueAs<float>());
   
   DebugLog("Model 3 reset\n");
 }
@@ -2481,21 +2500,21 @@ Result CModel3::LoadGame(const Game &game, const ROMSet &rom_set)
     ppc_config.pvr = PPC_MODEL_603R;  // 166 MHz
     ppc_config.bus_frequency = BUS_FREQUENCY_66MHZ;
     ppc_config.bus_frequency_multiplier = 0x25; // 2.5X multiplier
-    PCIBridge.SetModel(0x106);        // MPC106
+    mpc10x_set_model(&PCIBridge, 0x106);        // MPC106
   }
   else if (game.stepping == "1.5")
   {
     ppc_config.pvr = PPC_MODEL_603E;  // 100 MHz
     ppc_config.bus_frequency = BUS_FREQUENCY_66MHZ;
     ppc_config.bus_frequency_multiplier = 0x15; // 1.5X multiplier
-    PCIBridge.SetModel(0x105);        // MPC105
+    mpc10x_set_model(&PCIBridge, 0x105);        // MPC105
   }
   else if (game.stepping == "1.0")
   {
     ppc_config.pvr = PPC_MODEL_603R;  // 66 MHz
     ppc_config.bus_frequency = BUS_FREQUENCY_66MHZ;
     ppc_config.bus_frequency_multiplier = 0x10; // 1X multiplier
-    PCIBridge.SetModel(0x105);        // MPC105
+    mpc10x_set_model(&PCIBridge, 0x105);        // MPC105
   }
   else
   {
@@ -2521,7 +2540,7 @@ Result CModel3::LoadGame(const Game &game, const ROMSet &rom_set)
   // Initialize Real3D
   m_stepping = ((game.stepping[0] - '0') << 4) | (game.stepping[2] - '0');
   GPU.SetStepping(m_stepping);
-  m_jtag.SetStepping(m_stepping);
+  jtag_set_stepping(&m_jtag, m_stepping);
 
   // MPEG board (if present)
   if (rom_set.get_rom("mpeg_program").size)
@@ -2582,7 +2601,7 @@ Result CModel3::LoadGame(const Game &game, const ROMSet &rom_set)
   }
 
   // Security board encryption device
-  m_cryptoDevice.Init(game.encryption_key, std::bind(&CModel3::ReadSecurityRAM, this, std::placeholders::_1));
+  crypto_init(&m_cryptoDevice, game.encryption_key, this, ReadSecurityRAM);
 
   // Print game information
   std::set<std::string> extra_hw;
@@ -2718,12 +2737,19 @@ Result CModel3::Init(void)
   SetCROMBank(0xFF);
 
   // Initialize other devices (PowerPC, DSB, and security board initialized after ROMs loaded)
-  IRQ.Init();
-  PCIBridge.Init();
-  PCIBus.Init();
-  SCSI.Init(this,&IRQ,0x100); // SCSI is actually a non-maskable interrupt, so we give it a bit number outside of 8-bit range
-  RTC.Init();
-  EEPROM.Init();
+  m_bus.object = this;
+  m_bus.read8 = BusRead8;
+  m_bus.read32 = BusRead32;
+  m_bus.write8 = BusWrite8;
+  m_bus.write32 = BusWrite32;
+  irq_reset(&IRQ);
+  pci_bus_init(&PCIBus);
+  mpc10x_init(&PCIBridge, &PCIBus);
+  scsi_init(&SCSI, &m_bus, &IRQ, 0x100);  // SCSI is actually a non-maskable interrupt, so we give it a bit number outside of 8-bit range
+  rtc_init(&RTC);
+  eeprom_init(&EEPROM);
+  jtag_init(&m_jtag, &GPU, CReal3D::WriteJTAGModeword);
+  crypto_init(&m_cryptoDevice, 0, this, ReadSecurityRAM);
   if (Result::OKAY != TileGen.Init(&IRQ))
     return Result::FAIL;
   if (Result::OKAY != GPU.Init(vrom,this,&IRQ,0x100)) // same for Real3D DMA interrupt
@@ -2731,10 +2757,9 @@ Result CModel3::Init(void)
   if (Result::OKAY != SoundBoard.Init(soundROM,sampleROM))
     return Result::FAIL;
 
-  PCIBridge.AttachPCIBus(&PCIBus);
-  PCIBus.AttachDevice(13,&GPU);
-  PCIBus.AttachDevice(14,&SCSI);
-  PCIBus.AttachDevice(16,this);
+  pci_bus_attach(&PCIBus, 13, &GPU, CReal3D::ReadPCIConfigSpace, CReal3D::WritePCIConfigSpace);
+  pci_bus_attach(&PCIBus, 14, &SCSI, scsi_pci_read, scsi_pci_write);
+  pci_bus_attach(&PCIBus, 16, this, ReadPCIConfigSpace, WritePCIConfigSpace);
 
 #ifdef NET_BOARD
   NetBoard = new CLibretroNetBoard(m_config);
@@ -2769,7 +2794,6 @@ CModel3::CModel3(Util::Config::Node &config)
     TileGen(config),
     GPU(config),
     SoundBoard(config),
-    m_jtag(GPU),
     m_superAA(nullptr)
 {
   // Initialize pointers so dtor can know whether to free them

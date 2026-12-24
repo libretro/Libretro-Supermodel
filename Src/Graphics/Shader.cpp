@@ -46,6 +46,7 @@
 #include <cstdio>
 #include "OSD/libretro/gl_api.h"
 #include "Supermodel.h"
+#include <string>
 
 
 // Load a source file. Pointer returned must be freed by caller. Returns NULL if failed.

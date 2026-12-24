@@ -38,7 +38,7 @@
 	enum Result { OKAY, FAIL };
 #endif
 
-// Types
+/* Types */
 typedef unsigned long long	UINT64;
 typedef signed long long	INT64;
 typedef unsigned int		UINT32;
@@ -51,4 +51,4 @@ typedef float				FLOAT32;
 typedef double				FLOAT64;
 
 
-#endif	// INCLUDED_TYPES_H
+#endif	/* INCLUDED_TYPES_H */

@@ -18,106 +18,52 @@
  ** You should have received a copy of the GNU General Public License along
  ** with Supermodel.  If not, see <http://www.gnu.org/licenses/>.
  **/
- 
+
 /*
  * RTC72421.h
- * 
- * Header file defining the CRTC72421 class: RTC-72421 real-time clock.
+ *
+ * Epson RTC-72421 real-time clock. It is set to the host's local time once,
+ * when the machine is created, and then runs on emulated time. Writes to it are
+ * not emulated.
  */
 
 #ifndef INCLUDED_RTC72421_H
 #define INCLUDED_RTC72421_H
 
-#include <ctime>
-#include "Types.h"
 #include "BlockFile.h"
+#include "Types.h"
 
-/*
- * CRTC72421:
- *
- * Epson RTC-72421 real-time clock. It is set to the host's local time once,
- * when the machine is created, and then runs on emulated time.
- */
-class CRTC72421
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct rtc
 {
-public:
-	/*
-	 * ReadRegister(unsigned reg):
-	 *
-	 * Reads data from one of the RTC registers.
-	 *
-	 * Parameters:
-	 *		reg		Register number (0-15).
-	 *
-	 * Returns:
-	 *		Data in the lower nibble.
-	 */
-	UINT8 ReadRegister(unsigned reg);
-	
-	/*
-	 * WriteRegister(unsigned reg, UINT8 data):
-	 *
-	 * Writes data to one of the RTC registers.
-	 *
-	 * Parameters:
-	 *		reg		Register number (0-15).
-	 *		data	Data to write.
-	 */
-	void WriteRegister(unsigned reg, UINT8 data);
-	 
-	/*
-	 * SetFrameRate(framesPerSecond):
-	 *
-	 * Sets how many frames make up a second.
-	 */
-	void SetFrameRate(float framesPerSecond);
+   INT32 second, minute, hour;
+   INT32 day;                   /* 1 to 31 */
+   INT32 month;                 /* 0 to 11 */
+   INT32 year;                  /* since 1900 */
+   INT32 weekday;               /* 0 is Sunday */
+   UINT32 fraction;             /* millionths of a frame since the last full second */
+   UINT32 frame_rate;           /* in millionths of a frame per second */
+} rtc_t;
 
-	/*
-	 * RunFrame(void):
-	 *
-	 * Advances the clock by one frame.
-	 */
-	void RunFrame(void);
+/* Reads the host's clock. Sixty frames make a second. */
+void rtc_init(rtc_t *rtc);
+void rtc_set_frame_rate(rtc_t *rtc, float frames_per_second);
 
-	/*
-	 * SaveState(SaveState):
-	 * LoadState(SaveState):
-	 *
-	 * Save and restore the time. States without it leave the clock alone.
-	 */
-	void SaveState(CBlockFile *SaveState);
-	void LoadState(CBlockFile *SaveState);
+/* Advances the clock by one frame */
+void rtc_run_frame(rtc_t *rtc);
 
-	/*
-	 * Reset(void):
-	 *
-	 * Does nothing. Provided for compability with other device objects. The
-	 * RTC is battery-backed and always available.
-	 */
-	void Reset(void);
-	
-	/*
-	 * Init(void):
-	 *
-	 * One-time initialization of the context. Must be called prior to all
-	 * other members.
-	 */
-	void Init(void);
-	 
-	/*
-	 * CRTC72421(void):
-	 * ~CRTC72421(void):
-	 *
-	 * Constructor and destructor.
-	 */
-	CRTC72421(void);
-	~CRTC72421(void);
+/* One of the 16 registers: a decimal digit in the lower nibble */
+UINT8 rtc_read(const rtc_t *rtc, unsigned reg);
 
-private:
-	struct tm m_time;
-	UINT32 m_frameRate;	// in millionths of a frame per second
-	UINT32 m_fraction;	// millionths of a frame since the last full second
-};
+/* States without the time leave the clock alone */
+void rtc_save_state(const rtc_t *rtc, blockfile_t *file);
+void rtc_load_state(rtc_t *rtc, blockfile_t *file);
 
+#ifdef __cplusplus
+}
+#endif
 
-#endif	// INCLUDED_RTC72421_H
+#endif  /* INCLUDED_RTC72421_H */

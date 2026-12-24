@@ -70,7 +70,7 @@ public:
    * Parameters:
    *    SaveState Block file to save state information to.
    */
-  void SaveState(CBlockFile *SaveState);
+  void SaveState(blockfile_t *SaveState);
 
   /*
    * LoadState(SaveState):
@@ -80,7 +80,7 @@ public:
    * Parameters:
    *    SaveState Block file to load save state information from.
    */
-  void LoadState(CBlockFile *SaveState);
+  void LoadState(blockfile_t *SaveState);
 
   /*
    * Reset(void):

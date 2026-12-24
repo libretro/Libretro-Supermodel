@@ -54,12 +54,12 @@ void CJoyBoard::Get7SegDisplays(UINT8 &seg1Digit1, UINT8 &seg1Digit2, UINT8 &seg
   seg2Digit2 = m_seg2Digit2;
 }
 
-void CJoyBoard::SaveState(CBlockFile *SaveState)
+void CJoyBoard::SaveState(blockfile_t *SaveState)
 {
   CDriveBoard::SaveState(SaveState);
 
-  SaveState->NewBlock("JoystickBoard", __FILE__);
-  SaveState->Write(&m_simulated, sizeof(m_simulated));
+  blockfile_new_block(SaveState, "JoystickBoard", "Src/Model3/DriveBoard/JoystickBoard.cpp");
+  blockfile_write(SaveState, &m_simulated, sizeof(m_simulated));
   if (m_simulated)
   {
     // TODO - save board simulation state
@@ -67,21 +67,21 @@ void CJoyBoard::SaveState(CBlockFile *SaveState)
   else
   {
     // Save DIP switches and digit displays
-    SaveState->Write(&m_dip1, sizeof(m_dip1));
-    SaveState->Write(&m_dip2, sizeof(m_dip2));
+    blockfile_write(SaveState, &m_dip1, sizeof(m_dip1));
+    blockfile_write(SaveState, &m_dip2, sizeof(m_dip2));
 
-    SaveState->Write(&m_adcPortRead, sizeof(m_adcPortRead));
-    SaveState->Write(&m_adcPortBit, sizeof(m_adcPortBit));
-    SaveState->Write(&m_uncenterVal1, sizeof(m_uncenterVal1));
-    SaveState->Write(&m_uncenterVal2, sizeof(m_uncenterVal2));
+    blockfile_write(SaveState, &m_adcPortRead, sizeof(m_adcPortRead));
+    blockfile_write(SaveState, &m_adcPortBit, sizeof(m_adcPortBit));
+    blockfile_write(SaveState, &m_uncenterVal1, sizeof(m_uncenterVal1));
+    blockfile_write(SaveState, &m_uncenterVal2, sizeof(m_uncenterVal2));
   }
 }
 
-void CJoyBoard::LoadState(CBlockFile *SaveState)
+void CJoyBoard::LoadState(blockfile_t *SaveState)
 {
   CDriveBoard::LoadState(SaveState);
 
-  if (SaveState->FindBlock("JoystickBoard") != Result::OKAY)
+  if (!blockfile_find_block(SaveState, "JoystickBoard"))
   {
     ErrorLog("Unable to load joystick drive board state. Save state file is corrupt.");
     Disable();
@@ -89,7 +89,7 @@ void CJoyBoard::LoadState(CBlockFile *SaveState)
   }
 
   bool wasSimulated;
-  SaveState->Read(&wasSimulated, sizeof(wasSimulated));
+  blockfile_read(SaveState, &wasSimulated, sizeof(wasSimulated));
   if (wasSimulated)
   {
     // Simulation has never existed
@@ -100,13 +100,13 @@ void CJoyBoard::LoadState(CBlockFile *SaveState)
   else
   {
     // Load DIP switches and digit displays
-    SaveState->Read(&m_dip1, sizeof(m_dip1));
-    SaveState->Read(&m_dip2, sizeof(m_dip2));
+    blockfile_read(SaveState, &m_dip1, sizeof(m_dip1));
+    blockfile_read(SaveState, &m_dip2, sizeof(m_dip2));
 
-    SaveState->Read(&m_adcPortRead, sizeof(m_adcPortRead));
-    SaveState->Read(&m_adcPortBit, sizeof(m_adcPortBit));
-    SaveState->Read(&m_uncenterVal1, sizeof(m_uncenterVal1));
-    SaveState->Read(&m_uncenterVal2, sizeof(m_uncenterVal2));
+    blockfile_read(SaveState, &m_adcPortRead, sizeof(m_adcPortRead));
+    blockfile_read(SaveState, &m_adcPortBit, sizeof(m_adcPortBit));
+    blockfile_read(SaveState, &m_uncenterVal1, sizeof(m_uncenterVal1));
+    blockfile_read(SaveState, &m_uncenterVal2, sizeof(m_uncenterVal2));
   }
 }
 

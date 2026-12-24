@@ -462,85 +462,85 @@ void CDSB1::Reset(void)
 	DebugLog("DSB1 Reset\n");
 }
 
-void CDSB1::SaveState(CBlockFile *StateFile)
+void CDSB1::SaveState(blockfile_t *StateFile)
 {
 	UINT32	playOffset, endOffset;
 	UINT8	isPlaying;
 
-	StateFile->NewBlock("DSB1", __FILE__);
+	blockfile_new_block(StateFile, "DSB1", "Src/Model3/DSB.cpp");
 
 	// MPEG playback state
 	isPlaying	= (UINT8)MpegDec::IsLoaded();
 	playOffset	= (UINT32)MpegDec::GetPosition();
 	endOffset	= 0;
 
-	StateFile->Write(&isPlaying, sizeof(isPlaying));
-	StateFile->Write(&playOffset, sizeof(playOffset));
-	StateFile->Write(&endOffset, sizeof(endOffset));
-	StateFile->Write(&usingMPEGStart, sizeof(usingMPEGStart));
-	StateFile->Write(&usingMPEGEnd, sizeof(usingMPEGEnd));
-	StateFile->Write(&usingLoopStart, sizeof(usingLoopStart));
-	StateFile->Write(&usingLoopEnd, sizeof(usingLoopEnd));
+	blockfile_write(StateFile, &isPlaying, sizeof(isPlaying));
+	blockfile_write(StateFile, &playOffset, sizeof(playOffset));
+	blockfile_write(StateFile, &endOffset, sizeof(endOffset));
+	blockfile_write(StateFile, &usingMPEGStart, sizeof(usingMPEGStart));
+	blockfile_write(StateFile, &usingMPEGEnd, sizeof(usingMPEGEnd));
+	blockfile_write(StateFile, &usingLoopStart, sizeof(usingLoopStart));
+	blockfile_write(StateFile, &usingLoopEnd, sizeof(usingLoopEnd));
 
 	// MPEG board state
-	StateFile->Write(ram, 0x8000);
+	blockfile_write(StateFile, ram, 0x8000);
 	UINT8 commands[FIFO_STACK_SIZE];
 	for (int i = 0; i < FIFO_STACK_SIZE; i++)
 		commands[i] = (UINT8)retro_atomic_load_relaxed_int(&fifo[i]);
-	StateFile->Write(commands, sizeof(commands));
-	StateFile->Write(&fifoIdxR, sizeof(fifoIdxR));
+	blockfile_write(StateFile, commands, sizeof(commands));
+	blockfile_write(StateFile, &fifoIdxR, sizeof(fifoIdxR));
 	const int idxW = retro_atomic_load_acquire_int(&fifoIdxW);
-	StateFile->Write(&idxW, sizeof(idxW));
-	StateFile->Write(&mpegStart, sizeof(mpegStart));
-	StateFile->Write(&mpegEnd, sizeof(mpegEnd));
-	StateFile->Write(&mpegState, sizeof(mpegState));
-	StateFile->Write(&loopStart, sizeof(loopStart));
-	StateFile->Write(&loopEnd, sizeof(loopEnd));
-	StateFile->Write(&status, sizeof(status));
-	StateFile->Write(&cmdLatch, sizeof(cmdLatch));
-	StateFile->Write(&volume, sizeof(volume));
-	StateFile->Write(&stereo, sizeof(stereo));
+	blockfile_write(StateFile, &idxW, sizeof(idxW));
+	blockfile_write(StateFile, &mpegStart, sizeof(mpegStart));
+	blockfile_write(StateFile, &mpegEnd, sizeof(mpegEnd));
+	blockfile_write(StateFile, &mpegState, sizeof(mpegState));
+	blockfile_write(StateFile, &loopStart, sizeof(loopStart));
+	blockfile_write(StateFile, &loopEnd, sizeof(loopEnd));
+	blockfile_write(StateFile, &status, sizeof(status));
+	blockfile_write(StateFile, &cmdLatch, sizeof(cmdLatch));
+	blockfile_write(StateFile, &volume, sizeof(volume));
+	blockfile_write(StateFile, &stereo, sizeof(stereo));
 
 	// Z80 CPU state
 	Z80.SaveState(StateFile, "DSB1 Z80");
 }
 
-void CDSB1::LoadState(CBlockFile *StateFile)
+void CDSB1::LoadState(blockfile_t *StateFile)
 {
 	UINT32	playOffset, endOffset;
 	UINT8	isPlaying;
 
-	if (Result::OKAY != StateFile->FindBlock("DSB1"))
+	if (!blockfile_find_block(StateFile, "DSB1"))
 	{
 		ErrorLog("Unable to load Digital Sound Board state. Save state file is corrupt.");
 		return;
 	}
 
-	StateFile->Read(&isPlaying, sizeof(isPlaying));
-	StateFile->Read(&playOffset, sizeof(playOffset));
-	StateFile->Read(&endOffset, sizeof(endOffset));
-	StateFile->Read(&usingMPEGStart, sizeof(usingMPEGStart));
-	StateFile->Read(&usingMPEGEnd, sizeof(usingMPEGEnd));
-	StateFile->Read(&usingLoopStart, sizeof(usingLoopStart));
-	StateFile->Read(&usingLoopEnd, sizeof(usingLoopEnd));
-	StateFile->Read(ram, 0x8000);
+	blockfile_read(StateFile, &isPlaying, sizeof(isPlaying));
+	blockfile_read(StateFile, &playOffset, sizeof(playOffset));
+	blockfile_read(StateFile, &endOffset, sizeof(endOffset));
+	blockfile_read(StateFile, &usingMPEGStart, sizeof(usingMPEGStart));
+	blockfile_read(StateFile, &usingMPEGEnd, sizeof(usingMPEGEnd));
+	blockfile_read(StateFile, &usingLoopStart, sizeof(usingLoopStart));
+	blockfile_read(StateFile, &usingLoopEnd, sizeof(usingLoopEnd));
+	blockfile_read(StateFile, ram, 0x8000);
 	UINT8 commands[FIFO_STACK_SIZE] = {};
-	StateFile->Read(commands, sizeof(commands));
+	blockfile_read(StateFile, commands, sizeof(commands));
 	for (int i = 0; i < FIFO_STACK_SIZE; i++)
 		retro_atomic_store_relaxed_int(&fifo[i], commands[i]);
-	StateFile->Read(&fifoIdxR, sizeof(fifoIdxR));
+	blockfile_read(StateFile, &fifoIdxR, sizeof(fifoIdxR));
 	int idxW = 0;
-	StateFile->Read(&idxW, sizeof(idxW));
+	blockfile_read(StateFile, &idxW, sizeof(idxW));
 	retro_atomic_store_release_int(&fifoIdxW, idxW & FIFO_STACK_SIZE_MASK);
-	StateFile->Read(&mpegStart, sizeof(mpegStart));
-	StateFile->Read(&mpegEnd, sizeof(mpegEnd));
-	StateFile->Read(&mpegState, sizeof(mpegState));
-	StateFile->Read(&loopStart, sizeof(loopStart));
-	StateFile->Read(&loopEnd, sizeof(loopEnd));
-	StateFile->Read(&status, sizeof(status));
-	StateFile->Read(&cmdLatch, sizeof(cmdLatch));
-	StateFile->Read(&volume, sizeof(volume));
-	StateFile->Read(&stereo, sizeof(stereo));
+	blockfile_read(StateFile, &mpegStart, sizeof(mpegStart));
+	blockfile_read(StateFile, &mpegEnd, sizeof(mpegEnd));
+	blockfile_read(StateFile, &mpegState, sizeof(mpegState));
+	blockfile_read(StateFile, &loopStart, sizeof(loopStart));
+	blockfile_read(StateFile, &loopEnd, sizeof(loopEnd));
+	blockfile_read(StateFile, &status, sizeof(status));
+	blockfile_read(StateFile, &cmdLatch, sizeof(cmdLatch));
+	blockfile_read(StateFile, &volume, sizeof(volume));
+	blockfile_read(StateFile, &stereo, sizeof(stereo));
 
 	Z80.LoadState(StateFile, "DSB1 Z80");
 
@@ -1100,42 +1100,42 @@ void CDSB2::Reset(void)
 	DebugLog("DSB2 Reset\n");
 }
 
-void CDSB2::SaveState(CBlockFile *StateFile)
+void CDSB2::SaveState(blockfile_t *StateFile)
 {
 	UINT32	playOffset, endOffset;
 	UINT8	isPlaying;
 
-	StateFile->NewBlock("DSB2", __FILE__);
+	blockfile_new_block(StateFile, "DSB2", "Src/Model3/DSB.cpp");
 
 	// MPEG playback state
 	isPlaying	= (UINT8)MpegDec::IsLoaded();
 	playOffset	= (UINT32)MpegDec::GetPosition();
 	endOffset	= 0;
 
-	StateFile->Write(&isPlaying, sizeof(isPlaying));
-	StateFile->Write(&playOffset, sizeof(playOffset));
-	StateFile->Write(&endOffset, sizeof(endOffset));
-	StateFile->Write(&usingMPEGStart, sizeof(usingMPEGStart));
-	StateFile->Write(&usingMPEGEnd, sizeof(usingMPEGEnd));
-	StateFile->Write(&usingLoopStart, sizeof(usingLoopStart));
-	StateFile->Write(&usingLoopEnd, sizeof(usingLoopEnd));
+	blockfile_write(StateFile, &isPlaying, sizeof(isPlaying));
+	blockfile_write(StateFile, &playOffset, sizeof(playOffset));
+	blockfile_write(StateFile, &endOffset, sizeof(endOffset));
+	blockfile_write(StateFile, &usingMPEGStart, sizeof(usingMPEGStart));
+	blockfile_write(StateFile, &usingMPEGEnd, sizeof(usingMPEGEnd));
+	blockfile_write(StateFile, &usingLoopStart, sizeof(usingLoopStart));
+	blockfile_write(StateFile, &usingLoopEnd, sizeof(usingLoopEnd));
 
 	// MPEG board state
-	StateFile->Write(ram, 0x20000);
+	blockfile_write(StateFile, ram, 0x20000);
 	UINT8 commands[FIFO_STACK_SIZE];
 	for (int i = 0; i < FIFO_STACK_SIZE; i++)
 		commands[i] = (UINT8)retro_atomic_load_relaxed_int(&fifo[i]);
-	StateFile->Write(commands, sizeof(commands));
-	StateFile->Write(&fifoIdxR, sizeof(fifoIdxR));
+	blockfile_write(StateFile, commands, sizeof(commands));
+	blockfile_write(StateFile, &fifoIdxR, sizeof(fifoIdxR));
 	const int idxW = retro_atomic_load_acquire_int(&fifoIdxW);
-	StateFile->Write(&idxW, sizeof(idxW));
-	StateFile->Write(&cmdLatch, sizeof(cmdLatch));
-	StateFile->Write(&mpegState, sizeof(mpegState));
-	StateFile->Write(&mpegStart, sizeof(mpegStart));
-	StateFile->Write(&mpegEnd, sizeof(mpegEnd));
-	StateFile->Write(&playing, sizeof(playing));
-	StateFile->Write(volume, sizeof(volume));
-	StateFile->Write(&stereo, sizeof(stereo));
+	blockfile_write(StateFile, &idxW, sizeof(idxW));
+	blockfile_write(StateFile, &cmdLatch, sizeof(cmdLatch));
+	blockfile_write(StateFile, &mpegState, sizeof(mpegState));
+	blockfile_write(StateFile, &mpegStart, sizeof(mpegStart));
+	blockfile_write(StateFile, &mpegEnd, sizeof(mpegEnd));
+	blockfile_write(StateFile, &playing, sizeof(playing));
+	blockfile_write(StateFile, volume, sizeof(volume));
+	blockfile_write(StateFile, &stereo, sizeof(stereo));
 
 	// 68K CPU state
 	M68KSetContext(&M68K);
@@ -1148,41 +1148,41 @@ void CDSB2::SaveState(CBlockFile *StateFile)
 	//printf("usingLoopStart=%X, usingLoopEnd=%X\n", usingLoopStart, usingLoopEnd);
 }
 
-void CDSB2::LoadState(CBlockFile *StateFile)
+void CDSB2::LoadState(blockfile_t *StateFile)
 {
 	UINT32	playOffset, endOffset;
 	UINT8	isPlaying;
 
-	if (Result::OKAY != StateFile->FindBlock("DSB2"))
+	if (!blockfile_find_block(StateFile, "DSB2"))
 	{
 		ErrorLog("Unable to load Digital Sound Board state. Save state file is corrupt.");
 		return;
 	}
 
-	StateFile->Read(&isPlaying, sizeof(isPlaying));
-	StateFile->Read(&playOffset, sizeof(playOffset));
-	StateFile->Read(&endOffset, sizeof(endOffset));
-	StateFile->Read(&usingMPEGStart, sizeof(usingMPEGStart));
-	StateFile->Read(&usingMPEGEnd, sizeof(usingMPEGEnd));
-	StateFile->Read(&usingLoopStart, sizeof(usingLoopStart));
-	StateFile->Read(&usingLoopEnd, sizeof(usingLoopEnd));
+	blockfile_read(StateFile, &isPlaying, sizeof(isPlaying));
+	blockfile_read(StateFile, &playOffset, sizeof(playOffset));
+	blockfile_read(StateFile, &endOffset, sizeof(endOffset));
+	blockfile_read(StateFile, &usingMPEGStart, sizeof(usingMPEGStart));
+	blockfile_read(StateFile, &usingMPEGEnd, sizeof(usingMPEGEnd));
+	blockfile_read(StateFile, &usingLoopStart, sizeof(usingLoopStart));
+	blockfile_read(StateFile, &usingLoopEnd, sizeof(usingLoopEnd));
 
-	StateFile->Read(ram, 0x20000);
+	blockfile_read(StateFile, ram, 0x20000);
 	UINT8 commands[FIFO_STACK_SIZE] = {};
-	StateFile->Read(commands, sizeof(commands));
+	blockfile_read(StateFile, commands, sizeof(commands));
 	for (int i = 0; i < FIFO_STACK_SIZE; i++)
 		retro_atomic_store_relaxed_int(&fifo[i], commands[i]);
-	StateFile->Read(&fifoIdxR, sizeof(fifoIdxR));
+	blockfile_read(StateFile, &fifoIdxR, sizeof(fifoIdxR));
 	int idxW = 0;
-	StateFile->Read(&idxW, sizeof(idxW));
+	blockfile_read(StateFile, &idxW, sizeof(idxW));
 	retro_atomic_store_release_int(&fifoIdxW, idxW & FIFO_STACK_SIZE_MASK);
-	StateFile->Read(&cmdLatch, sizeof(cmdLatch));
-	StateFile->Read(&mpegState, sizeof(mpegState));
-	StateFile->Read(&mpegStart, sizeof(mpegStart));
-	StateFile->Read(&mpegEnd, sizeof(mpegEnd));
-	StateFile->Read(&playing, sizeof(playing));
-	StateFile->Read(volume, sizeof(volume));
-	StateFile->Read(&stereo, sizeof(stereo));
+	blockfile_read(StateFile, &cmdLatch, sizeof(cmdLatch));
+	blockfile_read(StateFile, &mpegState, sizeof(mpegState));
+	blockfile_read(StateFile, &mpegStart, sizeof(mpegStart));
+	blockfile_read(StateFile, &mpegEnd, sizeof(mpegEnd));
+	blockfile_read(StateFile, &playing, sizeof(playing));
+	blockfile_read(StateFile, volume, sizeof(volume));
+	blockfile_read(StateFile, &stereo, sizeof(stereo));
 
 	M68KSetContext(&M68K);
 	M68KLoadState(StateFile, "DSB2 68K");

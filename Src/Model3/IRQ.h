@@ -18,11 +18,11 @@
  ** You should have received a copy of the GNU General Public License along
  ** with Supermodel.  If not, see <http://www.gnu.org/licenses/>.
  **/
- 
+
 /*
  * IRQ.h
- * 
- * Header file defining the CIRQ class: Model 3 IRQ controller.
+ *
+ * Model 3 IRQ controller.
  */
 
 #ifndef INCLUDED_IRQ_H
@@ -31,120 +31,37 @@
 #include "BlockFile.h"
 #include "Types.h"
 
-/*
- * CIRQ:
- *
- * Model 3 IRQ controller.
- */
-class CIRQ
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Eight IRQs can be masked. The bits above them stand for interrupts that
+ * cannot, and which the machine does not see in the state register. */
+#define IRQ_MASKABLE 0xFFu
+
+typedef struct irq
 {
-public:
-	/*
-	 * SaveState(SaveState):
-	 *
-	 * Saves an image of the current device state.
-	 *
-	 * Parameters:
-	 *		SaveState	Block file to save state information to.
-	 */
-	void SaveState(CBlockFile *SaveState);
+   unsigned enable;             /* 1 = enabled */
+   unsigned state;              /* 1 = pending */
+} irq_t;
 
-	/*
-	 * LoadState(SaveState):
-	 *
-	 * Loads and a state image.
-	 *
-	 * Parameters:
-	 *		SaveState	Block file to load state information from.
-	 */
-	void LoadState(CBlockFile *SaveState);
-	
-	/*
-	 * Assert(irqBits):
-	 *
-	 * Assert IRQ(s). Also asserts the CPU IRQ line (unless no IRQs are 
-	 * actually asserted). The IRQ controller only tracks 8 state bits but for
-	 * non-maskable interrupts, higher bits (bits 9 and above) can be used.
-	 * They will be tracked internally but not visible when external hardware
-	 * tries reading the IRQ state.
-	 *
-	 * Parameters:
-	 *		irqBits		IRQ bits corresponding to the IRQ state register (1
-	 *					indicates assertion, 0 does nothing).
-	 */
-	void Assert(unsigned irqBits);
+/* Disables everything and drops what is pending */
+void irq_reset(irq_t *irq);
 
-	/*
-	 * Deassert(irqBits):
-	 *
-	 * Deasserts the specified IRQs and, if there are no pending IRQs left,
-	 * deasserts the CPU IRQ line.
-	 *
-	 * Parameters:
-	 *		irqBits		IRQ bits corresponding to the IRQ state register (1
-	 *					indicates deassertion, 0 does nothing).
-	 */
-	void Deassert(unsigned irqBits);
+/* Raise and drop the IRQs whose bits are set, and the CPU's IRQ line with them */
+void irq_assert(irq_t *irq, unsigned bits);
+void irq_deassert(irq_t *irq, unsigned bits);
 
-	/*
-	 * ReadIRQEnable(void):
-	 *
-	 * Returns:
-	 *		The 8-bit IRQ enable register.
-	 */
-	UINT8 ReadIRQEnable(void) const;
-	
-	/*
-	 * WriteIRQEnable(data):
-	 *
-	 * Write to the IRQ enable register. A 1 indicates the IRQ is enabled. Only
-	 * the first 8 IRQs can be masked.
-	 *
-	 * Parameters:
-	 *		data	IRQ enable bits (8 bits).
-	 */
-	void WriteIRQEnable(UINT8 data);
+/* The 8-bit registers */
+#define irq_read_enable(irq)        ((UINT8)(irq)->enable)
+#define irq_read_state(irq)         ((UINT8)(irq)->state)
+#define irq_write_enable(irq, bits) ((irq)->enable = (UINT8)(bits))
 
-	/*
-	 * ReadIRQState(void):
-	 *
-	 * Accesses the IRQ state register. Set bits indicate pending IRQs. Only
-	 * the low 8 bits are returned. Any IRQs occupying bits above this are 
-	 * effectively invisible and non-maskable.
-	 *
-	 * Returns:
-	 *		The 8-bit IRQ state register.
-	 */
-	UINT8 ReadIRQState(void) const;
+void irq_save_state(const irq_t *irq, blockfile_t *file);
+void irq_load_state(irq_t *irq, blockfile_t *file);
 
-	/*
-	 * Reset(void):
-	 *
-	 * Resets the IRQ controller. All IRQs are disabled.
-	 */
-	void Reset(void);
+#ifdef __cplusplus
+}
+#endif
 
-	/*
-	 * Init(void):
-	 *
-	 * One-time initialization of the context. Must be called prior to all
-	 * other members.
-	 */
-	void Init(void);
-
-	/*
-	 * CIRQ(void):
-	 * ~CIRQ(void):
-	 *
-	 * Constructor and destructor.
-	 */
-	CIRQ(void);
-	~CIRQ(void);
-
-private:
-	unsigned	irqEnable;	// 8 bits, 1=enabled, 0=disabled
-	unsigned	irqState;	// bits correspond to irqEnable, 1=pending, 0=not pending
-};
-
-
-#endif	// INCLUDED_IRQ_H
+#endif  /* INCLUDED_IRQ_H */

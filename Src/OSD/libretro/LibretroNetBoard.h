@@ -24,8 +24,8 @@ public:
                                          retro_log_printf_t logger);
   static void ShutdownNetpacketInterface();
 
-  void SaveState(CBlockFile *) override {}
-  void LoadState(CBlockFile *) override {}
+  void SaveState(blockfile_t *) override {}
+  void LoadState(blockfile_t *) override {}
   void RunFrame() override;
   void Reset() override;
 

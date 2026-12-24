@@ -28,7 +28,7 @@
 #ifndef INCLUDED_IEMULATOR_H
 #define INCLUDED_IEMULATOR_H
 
-class CBlockFile;
+#include "BlockFile.h"
 struct Game;
 struct ROMSet;
 class CRender2D;
@@ -54,7 +54,7 @@ public:
    * Parameters:
    *    SaveState   Block file to save state information to.
    */
-  virtual void SaveState(CBlockFile *SaveState) = 0;
+  virtual void SaveState(blockfile_t *SaveState) = 0;
 
   /*
    * LoadState(SaveState):
@@ -68,7 +68,7 @@ public:
    * Parameters:
    *    SaveState   Block file to load state information from.
    */
-  virtual void LoadState(CBlockFile *SaveState) = 0;
+  virtual void LoadState(blockfile_t *SaveState) = 0;
   
   /*
    * SaveNVRAM(NVRAM):
@@ -78,7 +78,7 @@ public:
    * Parameters:
    *    NVRAM   Block file to save NVRAM to.
    */
-  virtual void SaveNVRAM(CBlockFile *NVRAM) = 0;
+  virtual void SaveNVRAM(blockfile_t *NVRAM) = 0;
 
   /*
    * LoadNVRAM(NVRAM):
@@ -88,7 +88,7 @@ public:
    * Parameters:
    *    NVRAM   Block file to load NVRAM state from.
    */
-  virtual void LoadNVRAM(CBlockFile *NVRAM) = 0;
+  virtual void LoadNVRAM(blockfile_t *NVRAM) = 0;
   
   /*
    * ClearNVRAM(void):

@@ -155,7 +155,7 @@ extern UINT32 M68KGetPC(void);
  *		name		Name of block to create (e.g. "Main 68K"), to facilitate
  *					multiple 68K states in the same file.
  */
-extern void M68KSaveState(CBlockFile *StateFile, const char *name);
+extern void M68KSaveState(blockfile_t *StateFile, const char *name);
 
 /*
  * M68KLoadState(StateFile, name):
@@ -166,7 +166,7 @@ extern void M68KSaveState(CBlockFile *StateFile, const char *name);
  *		StateFile	Block file.
  *		name		Name of block to load.
  */
-extern void M68KLoadState(CBlockFile *StateFile, const char *name);
+extern void M68KLoadState(blockfile_t *StateFile, const char *name);
 
 /*
  * M68KSetIRQ(irqLevel):

@@ -63,7 +63,7 @@ struct QueuedUploadTextures
  * rasterization and matrix transformations are carried out by the graphics
  * engine.
  */
-class CReal3D: public IPCIDevice
+class CReal3D
 {
 public:
   /*
@@ -91,7 +91,7 @@ public:
    * Parameters:
    *    SaveState   Block file to save state information to.
    */
-  void SaveState(CBlockFile *SaveState);
+  void SaveState(blockfile_t *SaveState);
 
   /*
    * LoadState(SaveState):
@@ -101,7 +101,7 @@ public:
    * Parameters:
    *    SaveState   Block file to load state information from.
    */
-  void LoadState(CBlockFile *SaveState);
+  void LoadState(blockfile_t *SaveState);
 
   /*
    * BeginVBlank(void):
@@ -298,7 +298,7 @@ public:
   *    device   Name of the Real3D ASIC whose modeword is being accessed.
   *    data     Data written.
   */
-  void WriteJTAGModeword(CASIC::Name device, uint32_t data);
+  static void WriteJTAGModeword(void *object, enum jtag_asic device, UINT32 data);
 
   /*
    * ReadRegister(reg):
@@ -330,7 +330,7 @@ public:
    * Returns:
    *    Register data.
    */
-  uint32_t ReadPCIConfigSpace(unsigned device, unsigned reg, unsigned bits, unsigned offset) const;
+  static UINT32 ReadPCIConfigSpace(void *object, unsigned device, unsigned reg, unsigned bits, unsigned offset);
 
   /*
    * WritePCIConfigSpace(device, reg, bits, offset, data):
@@ -347,7 +347,7 @@ public:
    *            register number.
    *    data    Data.
    */
-  void WritePCIConfigSpace(unsigned device, unsigned reg, unsigned bits, unsigned offset, uint32_t data);
+  static void WritePCIConfigSpace(void *object, unsigned device, unsigned reg, unsigned bits, unsigned offset, UINT32 data);
 
   /*
    * TilegenDrawFrame(flags):
@@ -418,7 +418,7 @@ public:
    *    OKAY if successful otherwise FAIL (not enough memory). Prints own
    *    errors.
    */
-  Result Init(const uint8_t *vromPtr, IBus *BusObjectPtr, CIRQ *IRQObjectPtr, unsigned dmaIRQBit);
+  Result Init(const uint8_t *vromPtr, IBus *BusObjectPtr, irq_t *IRQObjectPtr, unsigned dmaIRQBit);
    
   /*
    * CReal3D(config):
@@ -526,7 +526,7 @@ private:
   IBus  *Bus;
   
   // IRQ handling
-  CIRQ    *IRQ;   // IRQ controller
+  irq_t    *IRQ;   // IRQ controller
   uint32_t  dmaIRQ; // IRQ bit to use when calling IRQ handler
   
   // DMA device

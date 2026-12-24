@@ -68,16 +68,16 @@
  Save States
 ******************************************************************************/
 
-void CTileGen::SaveState(CBlockFile *SaveState)
+void CTileGen::SaveState(blockfile_t *SaveState)
 {
-	SaveState->NewBlock("Tile Generator", __FILE__);
-	SaveState->Write(m_vram, 0x120000); // Don't write out palette, read-only snapshots or dirty page arrays, just VRAM
-	SaveState->Write(m_regs, sizeof(m_regs));
+	blockfile_new_block(SaveState, "Tile Generator", "Src/Model3/TileGen.cpp");
+	blockfile_write(SaveState, m_vram, 0x120000); // Don't write out palette, read-only snapshots or dirty page arrays, just VRAM
+	blockfile_write(SaveState, m_regs, sizeof(m_regs));
 }
 
-void CTileGen::LoadState(CBlockFile *SaveState)
+void CTileGen::LoadState(blockfile_t *SaveState)
 {
-	if (Result::OKAY != SaveState->FindBlock("Tile Generator"))
+	if (!blockfile_find_block(SaveState, "Tile Generator"))
 	{
 		ErrorLog("Unable to load tile generator state. Save state file is corrupt.");
 		return;
@@ -87,10 +87,10 @@ void CTileGen::LoadState(CBlockFile *SaveState)
 	for (int i = 0; i < 0x120000; i += 4)
 	{
 		UINT32 data;
-		SaveState->Read(&data, sizeof(data));
+		blockfile_read(SaveState, &data, sizeof(data));
 		WriteRAM32(i, data);
 	}	
-	SaveState->Read(m_regs, sizeof(m_regs));
+	blockfile_read(SaveState, m_regs, sizeof(m_regs));
 
 	m_colourOffsetRegs[0].Update(m_regs[0x40 / 4]);
 	RecomputePalettes(0);	// layer 0 & 1
@@ -269,9 +269,9 @@ void CTileGen::WriteRegister(unsigned reg, UINT32 data)
 		}
 		break;
 	case 0x10:	// IRQ acknowledge
-		IRQ->Deassert(data&0xFF);
+		irq_deassert(IRQ, data&0xFF);
 		// MAME believes only lower 4 bits should be cleared
-		//IRQ->Deassert(data & 0x0F);
+		//irq_deassert(IRQ, data & 0x0F);
 		break;
 	default:
 		DebugLog("Tile Generator reg %02X = %08X\n", reg, data);
@@ -307,7 +307,7 @@ void CTileGen::AttachRenderer(CRender2D *Render2DPtr)
 	DebugLog("Tile Generator attached a Render2D object\n");
 }
 
-Result CTileGen::Init(CIRQ *IRQObjectPtr)
+Result CTileGen::Init(irq_t *IRQObjectPtr)
 {
 	unsigned memSize   = (m_gpuMultiThreaded ? MEMORY_POOL_SIZE : MEM_POOL_SIZE_RW);
 	float	 memSizeMB = (float)memSize/(float)0x100000;

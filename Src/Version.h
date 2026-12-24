@@ -32,4 +32,4 @@
 #define SUPERMODEL_VERSION	"0.3a-WIP"
 #endif
 
-#endif	// INCLUDED_VERSION_H
+#endif	/* INCLUDED_VERSION_H */

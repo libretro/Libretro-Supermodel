@@ -133,7 +133,7 @@ public:
 	 * Parameters:
 	 *		SaveState	Block file to save state information to.
 	 */
-	virtual void SaveState(CBlockFile *SaveState) = 0;
+	virtual void SaveState(blockfile_t *SaveState) = 0;
 
 	/*
 	 * LoadState(SaveState):
@@ -143,7 +143,7 @@ public:
 	 * Parameters:
 	 *		SaveState	Block file to load state information from.
 	 */
-	virtual void LoadState(CBlockFile *SaveState) = 0;
+	virtual void LoadState(blockfile_t *SaveState) = 0;
 
 	/*
 	 * Init(progROMPtr, mpegROMPtr):
@@ -191,8 +191,8 @@ public:
 	void 	SendCommand(UINT8 data);
 	void 	RunFrame(float *audioL, float *audioR);
 	void 	Reset(void);
-	void	SaveState(CBlockFile *StateFile);
-	void	LoadState(CBlockFile *StateFile);
+	void	SaveState(blockfile_t *StateFile);
+	void	LoadState(blockfile_t *StateFile);
 	Result 	Init(const UINT8 *progROMPtr, const UINT8 *mpegROMPtr);
 
 	// Returns a reference to the Z80 CPU
@@ -268,8 +268,8 @@ public:
 	void 	SendCommand(UINT8 data);
 	void 	RunFrame(float *audioL, float *audioR);
 	void 	Reset(void);
-	void	SaveState(CBlockFile *StateFile);
-	void	LoadState(CBlockFile *StateFile);
+	void	SaveState(blockfile_t *StateFile);
+	void	LoadState(blockfile_t *StateFile);
 	Result 	Init(const UINT8 *progROMPtr, const UINT8 *mpegROMPtr);
 
 	// Returns a reference to the 68K CPU context

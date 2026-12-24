@@ -131,7 +131,7 @@ public:
    * Parameters:
    *    SaveState Block file to save state information to.
    */
-  virtual void SaveState(CBlockFile *SaveState);
+  virtual void SaveState(blockfile_t *SaveState);
 
   /*
    * LoadState(SaveState):
@@ -141,7 +141,7 @@ public:
    * Parameters:
    *    SaveState Block file to load save state information from.
    */
-  virtual void LoadState(CBlockFile *SaveState);
+  virtual void LoadState(blockfile_t *SaveState);
 
   /*
    * Init(romPtr):
@@ -315,7 +315,7 @@ protected:
   CZ80 m_z80;             // Z80 CPU
   float m_z80Clock;       // Z80 clock frequency
   bool m_z80NMI;          // Non Masquable Interrupt or Interrupt
-  Z80CTC m_z80CTC;        // Z80 counter/timer circuit
+  z80ctc_t m_z80CTC;      // Z80 counter/timer circuit
   int m_nmiTimerVal;      // Cycles remaining until the next CTC-driven NMI
 
   CInputs* m_inputs;

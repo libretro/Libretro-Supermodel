@@ -106,9 +106,9 @@ UINT32 M68KGetPC(void)
 	return m68k_get_reg(NULL, M68K_REG_PC);
 }
 
-void M68KSaveState(CBlockFile *StateFile, const char *name)
+void M68KSaveState(blockfile_t *StateFile, const char *name)
 {
-	StateFile->NewBlock(name, __FILE__);
+	blockfile_new_block(StateFile, name, "Src/CPU/68K/68K.cpp");
 
 	/*
 	 * Rather than writing the context directly, the get/set register
@@ -160,12 +160,12 @@ void M68KSaveState(CBlockFile *StateFile, const char *name)
 	data[32] = m68k_get_reg(NULL, M68K_REG_PPC);
 	data[33] = m68k_get_reg(NULL, M68K_REG_IR);
 
-	StateFile->Write(data, sizeof(data));
+	blockfile_write(StateFile, data, sizeof(data));
 }
 
-void M68KLoadState(CBlockFile *StateFile, const char *name)
+void M68KLoadState(blockfile_t *StateFile, const char *name)
 {
-	if (Result::OKAY != StateFile->FindBlock(name))
+	if (!blockfile_find_block(StateFile, name))
 	{
 		ErrorLog("Unable to load 68K state. Save state file is corrupt.");
 		return;
@@ -174,7 +174,7 @@ void M68KLoadState(CBlockFile *StateFile, const char *name)
 	UINT32			data[34];
 	m68ki_cpu_core	Ctx;
 
-	StateFile->Read(data, sizeof(data));
+	blockfile_read(StateFile, data, sizeof(data));
 
 	// These must be set first, to ensure another contexts' IRQs aren't active when PC is changed
 	m68k_get_context(&Ctx);

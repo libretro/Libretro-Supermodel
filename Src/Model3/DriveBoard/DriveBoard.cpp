@@ -64,17 +64,17 @@
 
 static_assert(sizeof(bool) == 1, "bools must be copied to uint8_t"); // Save state code relies on this -- we must fix this so that bools are copied to uint8_t explicitly
 
-void CDriveBoard::SaveState(CBlockFile* SaveState)
+void CDriveBoard::SaveState(blockfile_t* SaveState)
 {
-    SaveState->NewBlock("DriveBoard.2", __FILE__);
+    blockfile_new_block(SaveState, "DriveBoard.2", "Src/Model3/DriveBoard/DriveBoard.cpp");
 
     // Check board is attached and enabled
     bool enabled = !IsDisabled();
-    SaveState->Write(&enabled, sizeof(enabled));
+    blockfile_write(SaveState, &enabled, sizeof(enabled));
     if (enabled)
     {
         // Check if simulated
-        SaveState->Write(&m_simulated, sizeof(m_simulated));
+        blockfile_write(SaveState, &m_simulated, sizeof(m_simulated));
         if (m_simulated)
         {
             // TODO - save board simulation state
@@ -82,18 +82,18 @@ void CDriveBoard::SaveState(CBlockFile* SaveState)
         else
         {
             // Save RAM state
-            SaveState->Write(m_ram, RAM_SIZE);
+            blockfile_write(SaveState, m_ram, RAM_SIZE);
 
             // Save interrupt and input/output state
-            SaveState->Write(&m_initialized, sizeof(m_initialized));
-            SaveState->Write(&m_allowNMIInterrupts, sizeof(m_allowNMIInterrupts));
-            SaveState->Write(&m_allowInterrupts, sizeof(m_allowInterrupts));
-            SaveState->Write(&m_dataSent, sizeof(m_dataSent));
-            SaveState->Write(&m_dataReceived, sizeof(m_dataReceived));
-            SaveState->Write(&m_nmiTimerVal, sizeof(m_nmiTimerVal));
+            blockfile_write(SaveState, &m_initialized, sizeof(m_initialized));
+            blockfile_write(SaveState, &m_allowNMIInterrupts, sizeof(m_allowNMIInterrupts));
+            blockfile_write(SaveState, &m_allowInterrupts, sizeof(m_allowInterrupts));
+            blockfile_write(SaveState, &m_dataSent, sizeof(m_dataSent));
+            blockfile_write(SaveState, &m_dataReceived, sizeof(m_dataReceived));
+            blockfile_write(SaveState, &m_nmiTimerVal, sizeof(m_nmiTimerVal));
 
             // Save counter/timer state before the CPU state.
-            m_z80CTC.SaveState(SaveState);
+            z80ctc_save_state(&m_z80CTC, SaveState);
 
             // Save CPU state
             m_z80.SaveState(SaveState, "DriveBoard Z80");
@@ -101,9 +101,9 @@ void CDriveBoard::SaveState(CBlockFile* SaveState)
     }
 }
 
-void CDriveBoard::LoadState(CBlockFile* SaveState)
+void CDriveBoard::LoadState(blockfile_t* SaveState)
 {
-    if (SaveState->FindBlock("DriveBoard.2") != Result::OKAY)
+    if (!blockfile_find_block(SaveState, "DriveBoard.2"))
     {
         ErrorLog("Unable to load base drive board state. Save state file is corrupt.");
         Disable();
@@ -114,11 +114,11 @@ void CDriveBoard::LoadState(CBlockFile* SaveState)
     bool isEnabled = !IsDisabled();
     bool wasEnabled = false;
     bool wasSimulated = false;
-    SaveState->Read(&wasEnabled, sizeof(wasEnabled));
+    blockfile_read(SaveState, &wasEnabled, sizeof(wasEnabled));
     if (wasEnabled)
     {
         // Simulated?
-        SaveState->Read(&wasSimulated, sizeof(wasSimulated));
+        blockfile_read(SaveState, &wasSimulated, sizeof(wasSimulated));
         if (wasSimulated)
         {
             // Derived classes may have simulation state (e.g., SkiBoard)
@@ -126,20 +126,20 @@ void CDriveBoard::LoadState(CBlockFile* SaveState)
         else
         {
             // Load RAM state
-            SaveState->Read(m_ram, RAM_SIZE);
+            blockfile_read(SaveState, m_ram, RAM_SIZE);
 
             // Load interrupt and input/output state
-            SaveState->Read(&m_initialized, sizeof(m_initialized));
-            SaveState->Read(&m_allowNMIInterrupts, sizeof(m_allowNMIInterrupts));
-            SaveState->Read(&m_allowInterrupts, sizeof(m_allowInterrupts));
-            SaveState->Read(&m_dataSent, sizeof(m_dataSent));
-            SaveState->Read(&m_dataReceived, sizeof(m_dataReceived));
+            blockfile_read(SaveState, &m_initialized, sizeof(m_initialized));
+            blockfile_read(SaveState, &m_allowNMIInterrupts, sizeof(m_allowNMIInterrupts));
+            blockfile_read(SaveState, &m_allowInterrupts, sizeof(m_allowInterrupts));
+            blockfile_read(SaveState, &m_dataSent, sizeof(m_dataSent));
+            blockfile_read(SaveState, &m_dataReceived, sizeof(m_dataReceived));
             m_commandsRead = retro_atomic_load_acquire_int(&m_commandsWritten);
             m_lastCommand = m_dataSent;
-            SaveState->Read(&m_nmiTimerVal, sizeof(m_nmiTimerVal));
+            blockfile_read(SaveState, &m_nmiTimerVal, sizeof(m_nmiTimerVal));
 
             // Restore counter/timer state before the CPU state.
-            m_z80CTC.LoadState(SaveState);
+            z80ctc_load_state(&m_z80CTC, SaveState);
 
             // Load CPU state
             // TODO: we should have a way to check whether this succeeds... make CZ80::LoadState() return a bool
@@ -300,14 +300,14 @@ void CDriveBoard::IOWrite8(UINT32 portNum, UINT8 data)
   case 0x13: // CTC channel 3
   {
     const unsigned channel = portNum & 3;
-    m_z80CTC.Write(channel, data);
+    z80ctc_write(&m_z80CTC, channel, data);
 
     if (channel == 1)
     {
-      if (m_z80CTC.TimerRunning(channel))
+      if (z80ctc_running(&m_z80CTC, channel))
       {
         const unsigned frequency = static_cast<unsigned>(m_z80Clock * 1000000.0f);
-        m_nmiTimerVal = static_cast<int>(frequency / m_z80CTC.CalcFrequency(channel, frequency));
+        m_nmiTimerVal = static_cast<int>(frequency / std::max(z80ctc_frequency(&m_z80CTC, channel, frequency), 1u));
         m_allowNMIInterrupts = true;
       }
       else
@@ -361,7 +361,7 @@ void CDriveBoard::RunFrame(void)
       m_z80.TriggerNMI();
 
       const unsigned frequency = static_cast<unsigned>(m_z80Clock * 1000000.0f);
-      m_nmiTimerVal = static_cast<int>(frequency / m_z80CTC.CalcFrequency(1, frequency));
+      m_nmiTimerVal = static_cast<int>(frequency / std::max(z80ctc_frequency(&m_z80CTC, 1, frequency), 1u));
     }
 
     // The billboard uses the regular interrupt line once per frame.
@@ -434,7 +434,7 @@ void CDriveBoard::Reset()
     m_commandsRead = retro_atomic_load_acquire_int(&m_commandsWritten);
     m_lastCommand = 0;
     m_z80.Reset();        // always reset to provide a valid Z80 state
-    m_z80CTC.Reset();
+    z80ctc_reset(&m_z80CTC);
 
     // Configure options (cannot be done in Init() because command line settings weren't yet parsed)
     SetForceFeedbackStrength(m_config["ForceFeedbackStrength"].ValueAsDefault<unsigned>(5));

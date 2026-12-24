@@ -3783,34 +3783,34 @@ void CZ80::Reset(void)
   nmiTrigger  = false;
 }
 
-void CZ80::SaveState(CBlockFile *StateFile, const char *name)
+void CZ80::SaveState(blockfile_t *StateFile, const char *name)
 {
-  StateFile->NewBlock(name, __FILE__);
+  blockfile_new_block(StateFile, name, "Src/CPU/Z80/Z80.cpp");
   
   for (int i = 0; i < 2; i++)
   {
-    StateFile->Write(&regs[i].bc, sizeof(regs[i].bc));
-    StateFile->Write(&regs[i].de, sizeof(regs[i].de));
-    StateFile->Write(&regs[i].hl, sizeof(regs[i].hl));
+    blockfile_write(StateFile, &regs[i].bc, sizeof(regs[i].bc));
+    blockfile_write(StateFile, &regs[i].de, sizeof(regs[i].de));
+    blockfile_write(StateFile, &regs[i].hl, sizeof(regs[i].hl));
   }
   
-  StateFile->Write(af, sizeof(af));
-  StateFile->Write(&ir, sizeof(ir));
-  StateFile->Write(&ix, sizeof(ix));
-  StateFile->Write(&iy, sizeof(iy));
-  StateFile->Write(&sp, sizeof(sp));
-  StateFile->Write(&pc, sizeof(pc));
-  StateFile->Write(&iff, sizeof(iff));
-  StateFile->Write(&im, sizeof(im));
-  StateFile->Write(&regs_sel, sizeof(regs_sel));
-  StateFile->Write(&af_sel, sizeof(af_sel));
-  StateFile->Write(&nmiTrigger, sizeof(nmiTrigger));
-  StateFile->Write(&intLine, sizeof(intLine));
+  blockfile_write(StateFile, af, sizeof(af));
+  blockfile_write(StateFile, &ir, sizeof(ir));
+  blockfile_write(StateFile, &ix, sizeof(ix));
+  blockfile_write(StateFile, &iy, sizeof(iy));
+  blockfile_write(StateFile, &sp, sizeof(sp));
+  blockfile_write(StateFile, &pc, sizeof(pc));
+  blockfile_write(StateFile, &iff, sizeof(iff));
+  blockfile_write(StateFile, &im, sizeof(im));
+  blockfile_write(StateFile, &regs_sel, sizeof(regs_sel));
+  blockfile_write(StateFile, &af_sel, sizeof(af_sel));
+  blockfile_write(StateFile, &nmiTrigger, sizeof(nmiTrigger));
+  blockfile_write(StateFile, &intLine, sizeof(intLine));
 }
 
-void CZ80::LoadState(CBlockFile *StateFile, const char *name)
+void CZ80::LoadState(blockfile_t *StateFile, const char *name)
 {
-  if (Result::OKAY != StateFile->FindBlock(name))
+  if (!blockfile_find_block(StateFile, name))
   {
     ErrorLog("Unable to load Z80 state. Save state file is corrupt.");
     return;
@@ -3818,23 +3818,23 @@ void CZ80::LoadState(CBlockFile *StateFile, const char *name)
   
   for (int i = 0; i < 2; i++)
   {
-    StateFile->Read(&regs[i].bc, sizeof(regs[i].bc));
-    StateFile->Read(&regs[i].de, sizeof(regs[i].de));
-    StateFile->Read(&regs[i].hl, sizeof(regs[i].hl));
+    blockfile_read(StateFile, &regs[i].bc, sizeof(regs[i].bc));
+    blockfile_read(StateFile, &regs[i].de, sizeof(regs[i].de));
+    blockfile_read(StateFile, &regs[i].hl, sizeof(regs[i].hl));
   }
   
-  StateFile->Read(af, sizeof(af));
-  StateFile->Read(&ir, sizeof(ir));
-  StateFile->Read(&ix, sizeof(ix));
-  StateFile->Read(&iy, sizeof(iy));
-  StateFile->Read(&sp, sizeof(sp));
-  StateFile->Read(&pc, sizeof(pc));
-  StateFile->Read(&iff, sizeof(iff));
-  StateFile->Read(&im, sizeof(im));
-  StateFile->Read(&regs_sel, sizeof(regs_sel));
-  StateFile->Read(&af_sel, sizeof(af_sel));
-  StateFile->Read(&nmiTrigger, sizeof(nmiTrigger));
-  StateFile->Read(&intLine, sizeof(intLine));
+  blockfile_read(StateFile, af, sizeof(af));
+  blockfile_read(StateFile, &ir, sizeof(ir));
+  blockfile_read(StateFile, &ix, sizeof(ix));
+  blockfile_read(StateFile, &iy, sizeof(iy));
+  blockfile_read(StateFile, &sp, sizeof(sp));
+  blockfile_read(StateFile, &pc, sizeof(pc));
+  blockfile_read(StateFile, &iff, sizeof(iff));
+  blockfile_read(StateFile, &im, sizeof(im));
+  blockfile_read(StateFile, &regs_sel, sizeof(regs_sel));
+  blockfile_read(StateFile, &af_sel, sizeof(af_sel));
+  blockfile_read(StateFile, &nmiTrigger, sizeof(nmiTrigger));
+  blockfile_read(StateFile, &intLine, sizeof(intLine));
 }
 
 void CZ80::Init(IBus *BusPtr, int (*INTF)(CZ80 *Z80))

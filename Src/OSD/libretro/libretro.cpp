@@ -16,7 +16,7 @@
 #include <Inputs/Inputs.h>
 #include "libretro_cbs.h"
 #include "Game.h"
-#include "LibretroBlockFileMemory.h"
+#include "BlockFile.h"
 #include "InitialNvramTemplates.h"
 #include "LibretroNvramSettings.h"
 #include "LibretroWrapper.h"
@@ -787,25 +787,27 @@ static void serialize_nvram(void)
       return;
 
    memset(g_nvram_buffer, 0, sizeof(g_nvram_buffer));
-   CBlockFileMemory memFile(g_nvram_buffer, NVRAM_BUFFER_SIZE);
-   memFile.NewBlock(NVRAM_HEADER_BLOCK, "Supermodel Version " SUPERMODEL_VERSION);
-   memFile.Write(&NVRAM_FILE_VERSION, sizeof(NVRAM_FILE_VERSION));
-   memFile.Write(wrapper.getGame().name);
-   wrapper.getEmulator()->SaveNVRAM(&memFile);
-   memFile.Finish();
+   blockfile_t file;
+   blockfile_open_write(&file, g_nvram_buffer, NVRAM_BUFFER_SIZE);
+   blockfile_new_block(&file, NVRAM_HEADER_BLOCK, "Supermodel Version " SUPERMODEL_VERSION);
+   blockfile_write(&file, &NVRAM_FILE_VERSION, sizeof(NVRAM_FILE_VERSION));
+   blockfile_write_string(&file, wrapper.getGame().name.c_str());
+   wrapper.getEmulator()->SaveNVRAM(&file);
+   blockfile_finish(&file);
 }
 
 static bool unserialize_nvram(const char* source, bool allow_legacy_layout)
 {
-   CBlockFileMemory memFile(g_nvram_buffer, NVRAM_BUFFER_SIZE);
+   blockfile_t file;
+   blockfile_open_read(&file, g_nvram_buffer, NVRAM_BUFFER_SIZE);
 
    // Current .srm files preserve the standalone .nv container. Accept the
    // older Libretro-only layout too, which began directly with the 93C46
    // block, so existing users do not lose their machine settings.
-   if (memFile.FindBlock(NVRAM_HEADER_BLOCK) == Result::OKAY)
+   if (blockfile_find_block(&file, NVRAM_HEADER_BLOCK))
    {
       int32_t fileVersion = -1;
-      if (memFile.Read(&fileVersion, sizeof(fileVersion)) != sizeof(fileVersion) ||
+      if (!blockfile_read(&file, &fileVersion, sizeof(fileVersion)) ||
           fileVersion != NVRAM_FILE_VERSION)
       {
          log_cb(RETRO_LOG_ERROR, "[Supermodel] Incompatible NVRAM format in %s\n", source);
@@ -813,7 +815,7 @@ static bool unserialize_nvram(const char* source, bool allow_legacy_layout)
       }
       log_cb(RETRO_LOG_INFO, "[Supermodel] Standalone-compatible NVRAM container found in %s\n", source);
    }
-   else if (allow_legacy_layout && memFile.FindBlock("93C46") == Result::OKAY)
+   else if (allow_legacy_layout && blockfile_find_block(&file, "93C46"))
    {
       log_cb(RETRO_LOG_INFO, "[Supermodel] Legacy Libretro NVRAM container found in %s\n", source);
    }
@@ -823,7 +825,7 @@ static bool unserialize_nvram(const char* source, bool allow_legacy_layout)
       return false;
    }
 
-   wrapper.getEmulator()->LoadNVRAM(&memFile);
+   wrapper.getEmulator()->LoadNVRAM(&file);
    return true;
 }
 
@@ -846,19 +848,19 @@ static NvramPatchResult apply_nvram_selection(
    // EEPROM device state remain intact. The patcher changes only controlled
    // fields and regenerates the game-specific checksum when required.
    serialize_nvram();
-   CBlockFileMemory reader(g_nvram_buffer, NVRAM_BUFFER_SIZE);
+   blockfile_t reader;
+   blockfile_open_read(&reader, g_nvram_buffer, NVRAM_BUFFER_SIZE);
    uint16_t words[64];
-   if (reader.FindBlock("93C46") != Result::OKAY ||
-       reader.Read(words, sizeof(words)) != sizeof(words))
+   if (!blockfile_find_block(&reader, "93C46") ||
+       !blockfile_read(&reader, words, sizeof(words)))
    {
       log_cb(RETRO_LOG_ERROR,
              "[Supermodel] Unable to read EEPROM for %s\n", source);
       return NvramPatchResult::Error;
    }
    std::vector<uint8_t> backup_ram(0x20000);
-   if (reader.FindBlock("Backup RAM") != Result::OKAY ||
-       reader.Read(backup_ram.data(),
-                   static_cast<uint32_t>(backup_ram.size())) != backup_ram.size())
+   if (!blockfile_find_block(&reader, "Backup RAM") ||
+       !blockfile_read(&reader, backup_ram.data(), backup_ram.size()))
    {
       log_cb(RETRO_LOG_ERROR,
              "[Supermodel] Unable to read Backup RAM for %s\n", source);
@@ -880,14 +882,15 @@ static NvramPatchResult apply_nvram_selection(
    if (result == LibretroNvramSettings::ApplyResult::Unchanged)
       return NvramPatchResult::Unchanged;
 
-   CBlockFileMemory writer(g_nvram_buffer, NVRAM_BUFFER_SIZE);
-   if (writer.FindBlock("93C46") != Result::OKAY)
+   blockfile_t writer;
+   blockfile_open_write(&writer, g_nvram_buffer, NVRAM_BUFFER_SIZE);
+   if (!blockfile_find_block(&writer, "93C46"))
       return NvramPatchResult::Error;
-   writer.Write(words, sizeof(words));
-   if (writer.FindBlock("Backup RAM") != Result::OKAY)
+   blockfile_write(&writer, words, sizeof(words));
+   if (!blockfile_find_block(&writer, "Backup RAM"))
       return NvramPatchResult::Error;
-   writer.Write(backup_ram.data(), static_cast<uint32_t>(backup_ram.size()));
-   if (writer.HasError() || !unserialize_nvram(source, false))
+   blockfile_write(&writer, backup_ram.data(), backup_ram.size());
+   if (writer.error || !unserialize_nvram(source, false))
    {
       log_cb(RETRO_LOG_ERROR,
              "[Supermodel] Unable to apply %s for %s\n",
@@ -961,17 +964,17 @@ static void initialize_new_nvram(void)
    // to validate. Seed only the 64 EEPROM words from this exact ROM set's
    // template; retain the emulator's empty Backup RAM and controller state,
    // then apply the requested fields through the normal patch engine.
-   CBlockFileMemory writer(g_nvram_buffer, NVRAM_BUFFER_SIZE);
-   if (writer.FindBlock("93C46") != Result::OKAY)
+   blockfile_t writer;
+   blockfile_open_write(&writer, g_nvram_buffer, NVRAM_BUFFER_SIZE);
+   if (!blockfile_find_block(&writer, "93C46"))
    {
       log_cb(RETRO_LOG_WARN,
              "[Supermodel] Unable to seed initial EEPROM for %s\n",
              game.name.c_str());
       return;
    }
-   writer.Write(initial->eeprom.data(),
-                static_cast<uint32_t>(sizeof(uint16_t) * initial->eeprom.size()));
-   if (writer.HasError() ||
+   blockfile_write(&writer, initial->eeprom.data(), sizeof(uint16_t) * initial->eeprom.size());
+   if (writer.error ||
        !unserialize_nvram("automatic initial NVRAM seed", false))
    {
       log_cb(RETRO_LOG_WARN,
@@ -1046,10 +1049,11 @@ static void update_star_wars_cabinet_orientation(void)
    // The cabinet type is stored in the 93C46 EEPROM: Genibus header
    // "M3 SEGA SWTA", word 12 bit 0x400 set for Deluxe, clear for Upright.
    serialize_nvram();
-   CBlockFileMemory reader(g_nvram_buffer, NVRAM_BUFFER_SIZE);
+   blockfile_t reader;
+   blockfile_open_read(&reader, g_nvram_buffer, NVRAM_BUFFER_SIZE);
    uint16_t words[64];
-   if (reader.FindBlock("93C46") != Result::OKAY ||
-       reader.Read(words, sizeof(words)) != sizeof(words) ||
+   if (!blockfile_find_block(&reader, "93C46") ||
+       !blockfile_read(&reader, words, sizeof(words)) ||
        words[0] != 0x4d33 || words[1] != 0x5345 || words[2] != 0x4741 ||
        words[3] != 0x5357 || words[4] != 0x5441)
    {
@@ -2011,26 +2015,26 @@ void retro_run(void)
 
 // --- Save States ---
 
-static void write_save_state(CBlockFile& state,
+static void write_save_state(blockfile_t *state,
                              bool includeHeader,
                              bool includeIntegrity)
 {
     if (includeHeader)
     {
-        state.NewBlock(SAVE_STATE_HEADER_BLOCK,
-                       "Supermodel Version " SUPERMODEL_VERSION);
-        state.Write(&SAVE_STATE_FILE_VERSION, sizeof(SAVE_STATE_FILE_VERSION));
-        state.Write(wrapper.getGame().name);
+        blockfile_new_block(state, SAVE_STATE_HEADER_BLOCK,
+                            "Supermodel Version " SUPERMODEL_VERSION);
+        blockfile_write(state, &SAVE_STATE_FILE_VERSION, sizeof(SAVE_STATE_FILE_VERSION));
+        blockfile_write_string(state, wrapper.getGame().name.c_str());
     }
-    wrapper.getEmulator()->SaveState(&state);
+    wrapper.getEmulator()->SaveState(state);
     if (includeIntegrity)
     {
         const uint32_t emptyChecksum = 0;
-        state.NewBlock(SAVE_STATE_INTEGRITY_BLOCK,
-                       "Libretro state truncation and corruption detection");
-        state.Write(&SAVE_STATE_INTEGRITY_VERSION,
-                    sizeof(SAVE_STATE_INTEGRITY_VERSION));
-        state.Write(&emptyChecksum, sizeof(emptyChecksum));
+        blockfile_new_block(state, SAVE_STATE_INTEGRITY_BLOCK,
+                            "Libretro state truncation and corruption detection");
+        blockfile_write(state, &SAVE_STATE_INTEGRITY_VERSION,
+                        sizeof(SAVE_STATE_INTEGRITY_VERSION));
+        blockfile_write(state, &emptyChecksum, sizeof(emptyChecksum));
     }
 }
 
@@ -2041,11 +2045,12 @@ size_t retro_serialize_size(void)
     
     if (wrapper.getEmulator() != nullptr)
     {
-        CBlockFileCounter counter;
+        blockfile_t counter;
+        blockfile_measure(&counter);
         wrapper.PauseMachine();
-        write_save_state(counter, true, true);
+        write_save_state(&counter, true, true);
         wrapper.ResumeMachine();
-        g_cached_serialize_size = counter.GetSize();
+        g_cached_serialize_size = counter.error ? 0 : counter.offset;
     }
     return g_cached_serialize_size;
 }
@@ -2064,25 +2069,24 @@ static bool serialize_state(void* data, size_t size)
         return false;
     }
 
-    CBlockFileMemory mem(data, requiredSize);
-    write_save_state(mem, true, true);
-    if (!mem.Finish() || mem.GetOffset() != requiredSize)
+    blockfile_t mem;
+    blockfile_open_write(&mem, data, requiredSize);
+    write_save_state(&mem, true, true);
+    if (!blockfile_finish(&mem) || mem.offset != requiredSize)
     {
         log_cb(RETRO_LOG_ERROR, "[Supermodel] Failed to serialize complete Save State\n");
         return false;
     }
 
-    CBlockFileMemory integrityLocator(
-        static_cast<const void*>(data), requiredSize);
-    if (integrityLocator.FindBlock(SAVE_STATE_INTEGRITY_BLOCK) != Result::OKAY)
+    blockfile_open_read(&mem, data, requiredSize);
+    if (!blockfile_find_block(&mem, SAVE_STATE_INTEGRITY_BLOCK))
         return false;
     uint32_t integrityVersion = 0;
-    if (integrityLocator.Read(&integrityVersion, sizeof(integrityVersion)) !=
-            sizeof(integrityVersion) ||
+    if (!blockfile_read(&mem, &integrityVersion, sizeof(integrityVersion)) ||
         integrityVersion != SAVE_STATE_INTEGRITY_VERSION)
         return false;
 
-    const size_t checksumOffset = integrityLocator.GetOffset();
+    const size_t checksumOffset = mem.offset;
     if (checksumOffset > std::numeric_limits<uInt>::max())
         return false;
     uLong checksum = crc32(0L, Z_NULL, 0);
@@ -2110,34 +2114,25 @@ static bool unserialize_state(const void* data, size_t size)
     // Preflight the complete block layout before touching emulator state.
     // This prevents a truncated or structurally corrupt buffer from leaving
     // the running machine partially restored.
-    CBlockFileCounter currentLayout;
-    write_save_state(currentLayout, true, true);
-    CBlockFileCounter standaloneLayout;
-    write_save_state(standaloneLayout, true, false);
-    CBlockFileCounter legacyLayout;
-    write_save_state(legacyLayout, false, false);
-
-    CBlockFileMemory mem(data, size);
-    const auto matchesLayout = [&mem](const CBlockFileCounter &counter) {
-        auto layout = counter.GetLayout();
-        if (mem.ValidateLayout(layout))
-            return true;
+    blockfile_t layout;
+    blockfile_t mem;
+    blockfile_open_read(&mem, data, size);
+    bool hasCurrentLayout    = false;
+    bool hasStandaloneLayout = false;
+    bool hasLegacyLayout     = false;
+    for (unsigned i = 0; i < 3 && !hasCurrentLayout && !hasStandaloneLayout && !hasLegacyLayout; i++)
+    {
+        blockfile_measure(&layout);
+        write_save_state(&layout, i < 2, i < 1);
         // The wheel board's servo gain block is new; states saved before it
         // are still complete without it.
-        const auto servo = std::find_if(layout.begin(), layout.end(),
-            [](const LibretroBlockLayout &block) {
-                return block.name == "WheelBoardServo";
-            });
-        if (servo == layout.end())
-            return false;
-        layout.erase(servo);
-        return mem.ValidateLayout(layout);
-    };
-    const bool hasCurrentLayout = matchesLayout(currentLayout);
-    const bool hasStandaloneLayout = !hasCurrentLayout &&
-        matchesLayout(standaloneLayout);
-    const bool hasLegacyLayout = !hasCurrentLayout && !hasStandaloneLayout &&
-        matchesLayout(legacyLayout);
+        const bool matches = blockfile_finish(&layout) &&
+            (blockfile_matches(&mem, &layout, NULL) ||
+             blockfile_matches(&mem, &layout, "WheelBoardServo"));
+        hasCurrentLayout    = matches && i == 0;
+        hasStandaloneLayout = matches && i == 1;
+        hasLegacyLayout     = matches && i == 2;
+    }
     if (!hasCurrentLayout && !hasStandaloneLayout && !hasLegacyLayout)
     {
         log_cb(RETRO_LOG_ERROR,
@@ -2147,16 +2142,14 @@ static bool unserialize_state(const void* data, size_t size)
 
     if (hasCurrentLayout || hasStandaloneLayout)
     {
-        if (mem.FindBlock(SAVE_STATE_HEADER_BLOCK) != Result::OKAY)
+        if (!blockfile_find_block(&mem, SAVE_STATE_HEADER_BLOCK))
             return false;
 
         int32_t fileVersion = -1;
         const std::string& expectedGame = wrapper.getGame().name;
         std::vector<char> storedGame(expectedGame.size() + 1, '\0');
-        if (mem.Read(&fileVersion, sizeof(fileVersion)) != sizeof(fileVersion) ||
-            mem.Read(storedGame.data(), static_cast<uint32_t>(storedGame.size())) !=
-                storedGame.size() ||
-            mem.HasError() ||
+        if (!blockfile_read(&mem, &fileVersion, sizeof(fileVersion)) ||
+            !blockfile_read(&mem, storedGame.data(), storedGame.size()) ||
             fileVersion != SAVE_STATE_FILE_VERSION ||
             storedGame.back() != '\0' ||
             expectedGame != storedGame.data())
@@ -2168,17 +2161,15 @@ static bool unserialize_state(const void* data, size_t size)
 
         if (hasCurrentLayout)
         {
-            if (mem.FindBlock(SAVE_STATE_INTEGRITY_BLOCK) != Result::OKAY)
+            if (!blockfile_find_block(&mem, SAVE_STATE_INTEGRITY_BLOCK))
                 return false;
             uint32_t integrityVersion = 0;
             uint32_t storedChecksum = 0;
-            if (mem.Read(&integrityVersion, sizeof(integrityVersion)) !=
-                    sizeof(integrityVersion) ||
+            if (!blockfile_read(&mem, &integrityVersion, sizeof(integrityVersion)) ||
                 integrityVersion != SAVE_STATE_INTEGRITY_VERSION)
                 return false;
-            const size_t checksumOffset = mem.GetOffset();
-            if (mem.Read(&storedChecksum, sizeof(storedChecksum)) !=
-                    sizeof(storedChecksum))
+            const size_t checksumOffset = mem.offset;
+            if (!blockfile_read(&mem, &storedChecksum, sizeof(storedChecksum)))
                 return false;
             if (checksumOffset > std::numeric_limits<uInt>::max())
                 return false;
@@ -2207,7 +2198,7 @@ static bool unserialize_state(const void* data, size_t size)
     }
 
     wrapper.getEmulator()->LoadState(&mem);
-    if (mem.HasError())
+    if (mem.error)
     {
         log_cb(RETRO_LOG_ERROR, "[Supermodel] Save State data ended unexpectedly while loading\n");
         return false;

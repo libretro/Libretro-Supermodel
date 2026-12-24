@@ -1,7 +1,7 @@
 /**
  ** Supermodel
  ** A Sega Model 3 Arcade Emulator.
- ** Copyright 2011 Bart Trzynadlowski, Nik Henson
+ ** Copyright 2011 Bart Trzynadlowski, Nik Henson 
  **
  ** This file is part of Supermodel.
  **
@@ -18,229 +18,88 @@
  ** You should have received a copy of the GNU General Public License along
  ** with Supermodel.  If not, see <http://www.gnu.org/licenses/>.
  **/
- 
+
 /*
  * BlockFile.h
- * 
- * Header file for block format container file management.
+ *
+ * Save states and NVRAM: a run of named blocks in memory. What a state holds
+ * is written by one function per device, which also serves to measure it.
+ *
+ * A block is
+ *    uint32   its size, all of this included
+ *    uint32   size of the name, terminating 0 included
+ *    uint32   size of the comment, terminating 0 included
+ *    char[]   name
+ *    char[]   comment
+ *    uint8[]  data
  */
 
 #ifndef INCLUDED_BLOCKFILE_H
 #define INCLUDED_BLOCKFILE_H
 
-#include <cstdint>
-#include <string>
-#include <type_traits>
-#include "Types.h"
+#include <stddef.h>
+#include <stdint.h>
+#include <boolean.h>
 
-/*
- * CBlockFile:
- *
- * Block format container file. The file format is a series of consecutive,
- * variable-length blocks referenced by unique name strings. 
- *
- * All strings (comments and names) will be truncated to 1024 bytes, not
- * including the null terminator.
- *
- * Members do not generate any output messages.
- */
-class CBlockFile
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define BLOCKFILE_MAX_BLOCKS 48
+#define BLOCKFILE_MAX_STRING 1025
+
+enum blockfile_mode
 {
-public:  
-  /*
-   * Read(data, numBytes):
-   *
-   * Reads data from the current file position. 
-   *
-   * Parameters:
-   *    data      Buffer to read to.
-   *    numBytes  Number of bytes to read.
-   *
-   * Returns:
-   *    Number of bytes read. If not the same as numBytes, an error
-   *    occurred.
-   */
-  virtual unsigned Read(void *data, uint32_t numBytes);
-  
-  /*
-   * Read(value):
-   *
-   * Reads a bool value from the current file position.
-   *
-   * Parameters:
-   *    value   Bool to read to.
-   *
-   * Returns:
-   *    Number of bytes read. If not 1, an error occurred.
-   */
-  virtual unsigned Read(bool *value);
-  /*
-   * Read(value):
-   *
-   * Reads a bool value from the current file position.
-   */
-  unsigned Read(bool& value);
-
-  /*
-   * Read(value):
-   *
-   * Reads a value from the current file position.
-   *
-   * Parameters:
-   *    value   Variable to read to.
-   *
-   * Returns:
-   *    Number of bytes read
-   */
-  template<typename T>
-  unsigned Read(T& value)
-  {
-      return Read(static_cast<void*>(&value), static_cast<uint32_t>(sizeof(value)));
-  }
-  
-  /*
-   * FindBlock(name):
-   *
-   * Scans the file for a block with the given name string. When it is found,
-   * the file pointer is set to the beginning of the data region.
-   *
-   * Parameters:
-   *    name  Name of block to locate.
-   *
-   * Returns:
-   *    OKAY if found, FAIL if unable to locate.
-   */
-  virtual Result FindBlock(const std::string &name);
-  
-  /*
-   * Write(value):
-   *
-   * Outputs a bool value at the current file pointer position as a byte with
-   * value either 0 or 1. Updates the block header appropriately.
-   *
-   * Parameters:
-   *    value     A boolean value to write.
-   */
-  virtual void Write(bool value);
-
-  /*
-   * Write(data, numBytes):
-   *
-   * Outputs data at the current file pointer position. Updates the block
-   * header appropriately.
-   *
-   * Parameters:
-   *    data      Data to write.
-   *    numBytes  Number of bytes to write.
-   */
-  virtual void Write(const void *data, uint32_t numBytes);
-
-  /*
-   * Write(str):
-   *
-   * Outputs string (including null terminator) at the current file pointer
-   * position. Updates the block header appropriately.
-   *
-   * Parameters:
-   *    str   String to write.
-   */
-  virtual void Write(const std::string &str);
-  /*
-   * Write(value):
-   *
-   * Outputs POD data types, float, double, int etc
-   * position. Updates the block header appropriately.
-   *
-   * Parameters:
-   *    value   Value to write.
-  */
-  template<typename T>
-  void Write(const T& value)
-  {
-    static_assert(std::is_trivially_copyable<T>::value, "Write() only supports POD / trivially copyable types");
-    Write(static_cast<const void*>(&value), static_cast<uint32_t>(sizeof(value)));
-  }
-
-  /*
-   * NewBlock(name, comment):
-   *
-   * Begins a new block. Writes the block header and sets the file pointer to
-   * the beginning of its data area.
-   *
-   * Parameters:
-   *    name      Block name. Must be unique and not NULL.
-   *    comment   Comment string to embed in the block header.
-   */
-  virtual void NewBlock(const std::string &name, const std::string &comment);
-
-  /*
-   * Create(file, headerName, comment):
-   *
-   * Opens a block file for writing and creates the header block. This  
-   * function must be called before attempting to write data. Otherwise, all
-   * write commands will be silently ignored. Read commands will be ignored
-   * and will always return 0's.
-   * 
-   * Parameters:
-   *    file        File path.
-   *    headerName  Block name for header. Must be unique and not NULL.
-   *    comment     Comment string that will be embedded into file header.
-   *
-   * Returns:
-     *    OKAY if successfully opened, otherwise FAIL.
-   */
-  Result Create(const std::string &file, const std::string &headerName, const std::string &comment);
-
-  /*
-   * Load(file):
-   *
-   * Open a block file file for reading.
-   *
-   * Parameters:
-   *    file  File path.
-   *
-   * Returns:
-   *    OKAY if successfully opened and confirmed to be a valid Supermodel
-   *    block file, otherwise FAIL. If the file could not be opened, all 
-   *    subsequent operations will be silently ignored (reads will return
-   *    0's). Write commands will be ignored.
-   */
-  Result Load(const std::string &file);
-
-  /*
-   * Close(void):
-   *
-   * Closes the file.
-   */
-  void Close(void);
-
-  /*
-   * CBlockFile(void):
-   * ~CBlockFile(void):
-   * 
-   * Constructor and destructor.
-   */
-  CBlockFile(void);
-  virtual ~CBlockFile() {}
-
-private:
-  // Helper functions
-  void      ReadString(std::string *str, uint32_t length);
-  unsigned  ReadBytes(void *data, uint32_t numBytes);
-  unsigned  ReadDWord(uint32_t *data);
-  void      UpdateBlockSize(void);
-  void      WriteByte(uint8_t data);
-  void      WriteDWord(uint32_t data);
-  void      WriteBytes(const void *data, uint32_t numBytes);
-  void      WriteBlockHeader(const std::string &name, const std::string &comment);
-
-  // File state data
-  FILE      *fp;
-  int       mode;           // 'r' for read, 'w' for write
-  long int  fileSize;       // size of file in bytes
-  long int  blockStartPos;  // points to beginning of current block (or file) header
-  long int  dataStartPos;   // points to beginning of current block's data section 
+   BLOCKFILE_MEASURE = 0,       /* writes only count */
+   BLOCKFILE_WRITE,             /* and existing blocks can be read and overwritten */
+   BLOCKFILE_READ
 };
 
+typedef struct blockfile_block
+{
+   const char *name;            /* the string blockfile_new_block was given */
+   size_t size;                 /* of the data */
+} blockfile_block_t;
 
-#endif  // INCLUDED_BLOCKFILE_H
+typedef struct blockfile
+{
+   uint8_t *data;
+   size_t offset;               /* the next byte to be read or written */
+   size_t capacity;
+   size_t header;               /* start of the block being written */
+   size_t data_start;           /* and of its data */
+   size_t block_end;            /* end of the block being read */
+   blockfile_block_t blocks[BLOCKFILE_MAX_BLOCKS];
+   unsigned block_count;        /* blocks started, when measuring */
+   enum blockfile_mode mode;
+   bool error;                  /* something did not fit or was not there */
+} blockfile_t;
+
+void blockfile_measure(blockfile_t *file);
+void blockfile_open_write(blockfile_t *file, void *data, size_t size);
+void blockfile_open_read(blockfile_t *file, const void *data, size_t size);
+
+/* Fills in the size of the last block. False if there was an error. */
+bool blockfile_finish(blockfile_t *file);
+
+/* Whether the file consists of exactly the blocks measured in @expected, but
+ * for the one called @without if that is not NULL */
+bool blockfile_matches(const blockfile_t *file, const blockfile_t *expected, const char *without);
+
+void blockfile_new_block(blockfile_t *file, const char *name, const char *comment);
+void blockfile_write(blockfile_t *file, const void *data, size_t size);
+void blockfile_write_string(blockfile_t *file, const char *string);
+
+/* Goes to the data of a block */
+bool blockfile_find_block(blockfile_t *file, const char *name);
+/* Reads within the block. True if all of it was there; @data is left alone
+ * otherwise. */
+bool blockfile_read(blockfile_t *file, void *data, size_t size);
+/* Reads a flag: any byte but 0 is true */
+bool blockfile_read_bool(blockfile_t *file, bool *value);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif  /* INCLUDED_BLOCKFILE_H */

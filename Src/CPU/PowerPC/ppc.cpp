@@ -910,159 +910,159 @@ void ppc_set_ram_ptr(UINT8 *ram_base)	// has to be called before anything is exe
 	ppc.ram_ptr    = ram_base;
 }
 
-void ppc_save_state(CBlockFile *SaveState)
+void ppc_save_state(blockfile_t *SaveState)
 {
-	SaveState->NewBlock("PowerPC", __FILE__);
+	blockfile_new_block(SaveState, "PowerPC", "Src/CPU/PowerPC/ppc.cpp");
 	
 	// Cycle counting
-	SaveState->Write(&ppc.icount, sizeof(ppc.icount));
-	SaveState->Write(&ppc.cur_cycles, sizeof(ppc.cur_cycles));
-	SaveState->Write(&ppc.total_cycles, sizeof(ppc.total_cycles));
+	blockfile_write(SaveState, &ppc.icount, sizeof(ppc.icount));
+	blockfile_write(SaveState, &ppc.cur_cycles, sizeof(ppc.cur_cycles));
+	blockfile_write(SaveState, &ppc.total_cycles, sizeof(ppc.total_cycles));
 	
 	// Registers
-	SaveState->Write(ppc.r, sizeof(ppc.r));
-	SaveState->Write(&ppc.pc, sizeof(ppc.pc));
-	SaveState->Write(&ppc.npc, sizeof(ppc.npc));
-	SaveState->Write(&ppc.lr, sizeof(ppc.lr));
-	SaveState->Write(&ppc.ctr, sizeof(ppc.ctr));
-	SaveState->Write(&ppc.xer, sizeof(ppc.xer));
-	SaveState->Write(&ppc.msr, sizeof(ppc.msr));
-	SaveState->Write(ppc.cr, sizeof(ppc.cr));
-	SaveState->Write(&ppc.pvr, sizeof(ppc.pvr));
-	SaveState->Write(&ppc.srr0, sizeof(ppc.srr0));
-	SaveState->Write(&ppc.srr1, sizeof(ppc.srr1));
-	SaveState->Write(&ppc.srr2, sizeof(ppc.srr2));
-	SaveState->Write(&ppc.srr3, sizeof(ppc.srr3));
-	SaveState->Write(&ppc.hid0, sizeof(ppc.hid0));	
-	SaveState->Write(&ppc.hid1, sizeof(ppc.hid1));
-	SaveState->Write(&ppc.hid2, sizeof(ppc.hid2));
-	SaveState->Write(&ppc.sdr1, sizeof(ppc.sdr1));
-	SaveState->Write(ppc.sprg, sizeof(ppc.sprg));
-	SaveState->Write(&ppc.dsisr, sizeof(ppc.dsisr));
-	SaveState->Write(&ppc.dar, sizeof(ppc.dar));
-	SaveState->Write(&ppc.ear, sizeof(ppc.ear));
-	SaveState->Write(&ppc.dmiss, sizeof(ppc.dmiss));
-	SaveState->Write(&ppc.dcmp, sizeof(ppc.dcmp));
-	SaveState->Write(&ppc.hash1, sizeof(ppc.hash1));
-	SaveState->Write(&ppc.hash2, sizeof(ppc.hash2));
-	SaveState->Write(&ppc.imiss, sizeof(ppc.imiss));
-	SaveState->Write(&ppc.icmp, sizeof(ppc.icmp));
-	SaveState->Write(&ppc.rpa, sizeof(ppc.rpa));
-	SaveState->Write(ppc.ibat, sizeof(ppc.ibat));
-	SaveState->Write(ppc.dbat, sizeof(ppc.dbat));
+	blockfile_write(SaveState, ppc.r, sizeof(ppc.r));
+	blockfile_write(SaveState, &ppc.pc, sizeof(ppc.pc));
+	blockfile_write(SaveState, &ppc.npc, sizeof(ppc.npc));
+	blockfile_write(SaveState, &ppc.lr, sizeof(ppc.lr));
+	blockfile_write(SaveState, &ppc.ctr, sizeof(ppc.ctr));
+	blockfile_write(SaveState, &ppc.xer, sizeof(ppc.xer));
+	blockfile_write(SaveState, &ppc.msr, sizeof(ppc.msr));
+	blockfile_write(SaveState, ppc.cr, sizeof(ppc.cr));
+	blockfile_write(SaveState, &ppc.pvr, sizeof(ppc.pvr));
+	blockfile_write(SaveState, &ppc.srr0, sizeof(ppc.srr0));
+	blockfile_write(SaveState, &ppc.srr1, sizeof(ppc.srr1));
+	blockfile_write(SaveState, &ppc.srr2, sizeof(ppc.srr2));
+	blockfile_write(SaveState, &ppc.srr3, sizeof(ppc.srr3));
+	blockfile_write(SaveState, &ppc.hid0, sizeof(ppc.hid0));	
+	blockfile_write(SaveState, &ppc.hid1, sizeof(ppc.hid1));
+	blockfile_write(SaveState, &ppc.hid2, sizeof(ppc.hid2));
+	blockfile_write(SaveState, &ppc.sdr1, sizeof(ppc.sdr1));
+	blockfile_write(SaveState, ppc.sprg, sizeof(ppc.sprg));
+	blockfile_write(SaveState, &ppc.dsisr, sizeof(ppc.dsisr));
+	blockfile_write(SaveState, &ppc.dar, sizeof(ppc.dar));
+	blockfile_write(SaveState, &ppc.ear, sizeof(ppc.ear));
+	blockfile_write(SaveState, &ppc.dmiss, sizeof(ppc.dmiss));
+	blockfile_write(SaveState, &ppc.dcmp, sizeof(ppc.dcmp));
+	blockfile_write(SaveState, &ppc.hash1, sizeof(ppc.hash1));
+	blockfile_write(SaveState, &ppc.hash2, sizeof(ppc.hash2));
+	blockfile_write(SaveState, &ppc.imiss, sizeof(ppc.imiss));
+	blockfile_write(SaveState, &ppc.icmp, sizeof(ppc.icmp));
+	blockfile_write(SaveState, &ppc.rpa, sizeof(ppc.rpa));
+	blockfile_write(SaveState, ppc.ibat, sizeof(ppc.ibat));
+	blockfile_write(SaveState, ppc.dbat, sizeof(ppc.dbat));
 	
 	// These are probably PPC 4xx registers, but who cares, save 'em anyway!
-	SaveState->Write(&ppc.evpr, sizeof(ppc.evpr));
-	SaveState->Write(&ppc.exier, sizeof(ppc.exier));
-	SaveState->Write(&ppc.exisr, sizeof(ppc.exisr));
-	SaveState->Write(&ppc.bear, sizeof(ppc.bear));
-	SaveState->Write(&ppc.besr, sizeof(ppc.besr));
-	SaveState->Write(&ppc.iocr, sizeof(ppc.iocr));
-	SaveState->Write(ppc.br, sizeof(ppc.br));
-	SaveState->Write(&ppc.iabr, sizeof(ppc.iabr));
-	SaveState->Write(&ppc.esr, sizeof(ppc.esr));
-	SaveState->Write(&ppc.iccr, sizeof(ppc.iccr));
-	SaveState->Write(&ppc.dccr, sizeof(ppc.dccr));
-	SaveState->Write(&ppc.pit, sizeof(ppc.pit));
-	SaveState->Write(&ppc.pit_counter, sizeof(ppc.pit_counter));
-	SaveState->Write(&ppc.pit_int_enable, sizeof(ppc.pit_int_enable));
-	SaveState->Write(&ppc.tsr, sizeof(ppc.tsr));
-	SaveState->Write(&ppc.dbsr, sizeof(ppc.dbsr));
-	SaveState->Write(&ppc.sgr, sizeof(ppc.sgr));
-	SaveState->Write(&ppc.pid, sizeof(ppc.pid));
+	blockfile_write(SaveState, &ppc.evpr, sizeof(ppc.evpr));
+	blockfile_write(SaveState, &ppc.exier, sizeof(ppc.exier));
+	blockfile_write(SaveState, &ppc.exisr, sizeof(ppc.exisr));
+	blockfile_write(SaveState, &ppc.bear, sizeof(ppc.bear));
+	blockfile_write(SaveState, &ppc.besr, sizeof(ppc.besr));
+	blockfile_write(SaveState, &ppc.iocr, sizeof(ppc.iocr));
+	blockfile_write(SaveState, ppc.br, sizeof(ppc.br));
+	blockfile_write(SaveState, &ppc.iabr, sizeof(ppc.iabr));
+	blockfile_write(SaveState, &ppc.esr, sizeof(ppc.esr));
+	blockfile_write(SaveState, &ppc.iccr, sizeof(ppc.iccr));
+	blockfile_write(SaveState, &ppc.dccr, sizeof(ppc.dccr));
+	blockfile_write(SaveState, &ppc.pit, sizeof(ppc.pit));
+	blockfile_write(SaveState, &ppc.pit_counter, sizeof(ppc.pit_counter));
+	blockfile_write(SaveState, &ppc.pit_int_enable, sizeof(ppc.pit_int_enable));
+	blockfile_write(SaveState, &ppc.tsr, sizeof(ppc.tsr));
+	blockfile_write(SaveState, &ppc.dbsr, sizeof(ppc.dbsr));
+	blockfile_write(SaveState, &ppc.sgr, sizeof(ppc.sgr));
+	blockfile_write(SaveState, &ppc.pid, sizeof(ppc.pid));
 	
-	SaveState->Write(&ppc.reserved, sizeof(ppc.reserved));
-	SaveState->Write(&ppc.reserved_address, sizeof(ppc.reserved_address));
-	SaveState->Write(&ppc.external_int, sizeof(ppc.external_int));
+	blockfile_write(SaveState, &ppc.reserved, sizeof(ppc.reserved));
+	blockfile_write(SaveState, &ppc.reserved_address, sizeof(ppc.reserved_address));
+	blockfile_write(SaveState, &ppc.external_int, sizeof(ppc.external_int));
 	
-	SaveState->Write(&ppc.tb, sizeof(ppc.tb));
+	blockfile_write(SaveState, &ppc.tb, sizeof(ppc.tb));
 	
-	SaveState->Write(&ppc.dec, sizeof(ppc.dec));
-	SaveState->Write(&ppc.timer_frac, sizeof(ppc.timer_frac));
-	SaveState->Write(&ppc.fpscr, sizeof(ppc.fpscr));
+	blockfile_write(SaveState, &ppc.dec, sizeof(ppc.dec));
+	blockfile_write(SaveState, &ppc.timer_frac, sizeof(ppc.timer_frac));
+	blockfile_write(SaveState, &ppc.fpscr, sizeof(ppc.fpscr));
 	
-	SaveState->Write(ppc.fpr, sizeof(ppc.fpr));
-	SaveState->Write(ppc.sr, sizeof(ppc.sr));
+	blockfile_write(SaveState, ppc.fpr, sizeof(ppc.fpr));
+	blockfile_write(SaveState, ppc.sr, sizeof(ppc.sr));
 }
 
-void ppc_load_state(CBlockFile *SaveState)
+void ppc_load_state(blockfile_t *SaveState)
 {	
-	if (Result::OKAY != SaveState->FindBlock("PowerPC"))
+	if (!blockfile_find_block(SaveState, "PowerPC"))
 	{
 		ErrorLog("Unable to load PowerPC state. Save state file is corrupt.");
 		return;
 	}
 	
 	// Timer and decrementer
-	SaveState->Read(&ppc.icount, sizeof(ppc.icount));
-	SaveState->Read(&ppc.cur_cycles, sizeof(ppc.cur_cycles));
-	SaveState->Read(&ppc.total_cycles, sizeof(ppc.total_cycles));
+	blockfile_read(SaveState, &ppc.icount, sizeof(ppc.icount));
+	blockfile_read(SaveState, &ppc.cur_cycles, sizeof(ppc.cur_cycles));
+	blockfile_read(SaveState, &ppc.total_cycles, sizeof(ppc.total_cycles));
 	
 	// Registers
-	SaveState->Read(ppc.r, sizeof(ppc.r));
-	SaveState->Read(&ppc.pc, sizeof(ppc.pc));
-	SaveState->Read(&ppc.npc, sizeof(ppc.npc));
+	blockfile_read(SaveState, ppc.r, sizeof(ppc.r));
+	blockfile_read(SaveState, &ppc.pc, sizeof(ppc.pc));
+	blockfile_read(SaveState, &ppc.npc, sizeof(ppc.npc));
 	ppc_change_pc(ppc.npc);
-	SaveState->Read(&ppc.lr, sizeof(ppc.lr));
-	SaveState->Read(&ppc.ctr, sizeof(ppc.ctr));
-	SaveState->Read(&ppc.xer, sizeof(ppc.xer));
+	blockfile_read(SaveState, &ppc.lr, sizeof(ppc.lr));
+	blockfile_read(SaveState, &ppc.ctr, sizeof(ppc.ctr));
+	blockfile_read(SaveState, &ppc.xer, sizeof(ppc.xer));
 	ppc.xer_ca = (ppc.xer >> 29) & 1;
-	SaveState->Read(&ppc.msr, sizeof(ppc.msr));
-	SaveState->Read(ppc.cr, sizeof(ppc.cr));
-	SaveState->Read(&ppc.pvr, sizeof(ppc.pvr));
-	SaveState->Read(&ppc.srr0, sizeof(ppc.srr0));
-	SaveState->Read(&ppc.srr1, sizeof(ppc.srr1));
-	SaveState->Read(&ppc.srr2, sizeof(ppc.srr2));
-	SaveState->Read(&ppc.srr3, sizeof(ppc.srr3));
-	SaveState->Read(&ppc.hid0, sizeof(ppc.hid0));	
-	SaveState->Read(&ppc.hid1, sizeof(ppc.hid1));
-	SaveState->Read(&ppc.hid2, sizeof(ppc.hid2));
-	SaveState->Read(&ppc.sdr1, sizeof(ppc.sdr1));
-	SaveState->Read(ppc.sprg, sizeof(ppc.sprg));
-	SaveState->Read(&ppc.dsisr, sizeof(ppc.dsisr));
-	SaveState->Read(&ppc.dar, sizeof(ppc.dar));
-	SaveState->Read(&ppc.ear, sizeof(ppc.ear));
-	SaveState->Read(&ppc.dmiss, sizeof(ppc.dmiss));
-	SaveState->Read(&ppc.dcmp, sizeof(ppc.dcmp));
-	SaveState->Read(&ppc.hash1, sizeof(ppc.hash1));
-	SaveState->Read(&ppc.hash2, sizeof(ppc.hash2));
-	SaveState->Read(&ppc.imiss, sizeof(ppc.imiss));
-	SaveState->Read(&ppc.icmp, sizeof(ppc.icmp));
-	SaveState->Read(&ppc.rpa, sizeof(ppc.rpa));
-	SaveState->Read(ppc.ibat, sizeof(ppc.ibat));
-	SaveState->Read(ppc.dbat, sizeof(ppc.dbat));
+	blockfile_read(SaveState, &ppc.msr, sizeof(ppc.msr));
+	blockfile_read(SaveState, ppc.cr, sizeof(ppc.cr));
+	blockfile_read(SaveState, &ppc.pvr, sizeof(ppc.pvr));
+	blockfile_read(SaveState, &ppc.srr0, sizeof(ppc.srr0));
+	blockfile_read(SaveState, &ppc.srr1, sizeof(ppc.srr1));
+	blockfile_read(SaveState, &ppc.srr2, sizeof(ppc.srr2));
+	blockfile_read(SaveState, &ppc.srr3, sizeof(ppc.srr3));
+	blockfile_read(SaveState, &ppc.hid0, sizeof(ppc.hid0));	
+	blockfile_read(SaveState, &ppc.hid1, sizeof(ppc.hid1));
+	blockfile_read(SaveState, &ppc.hid2, sizeof(ppc.hid2));
+	blockfile_read(SaveState, &ppc.sdr1, sizeof(ppc.sdr1));
+	blockfile_read(SaveState, ppc.sprg, sizeof(ppc.sprg));
+	blockfile_read(SaveState, &ppc.dsisr, sizeof(ppc.dsisr));
+	blockfile_read(SaveState, &ppc.dar, sizeof(ppc.dar));
+	blockfile_read(SaveState, &ppc.ear, sizeof(ppc.ear));
+	blockfile_read(SaveState, &ppc.dmiss, sizeof(ppc.dmiss));
+	blockfile_read(SaveState, &ppc.dcmp, sizeof(ppc.dcmp));
+	blockfile_read(SaveState, &ppc.hash1, sizeof(ppc.hash1));
+	blockfile_read(SaveState, &ppc.hash2, sizeof(ppc.hash2));
+	blockfile_read(SaveState, &ppc.imiss, sizeof(ppc.imiss));
+	blockfile_read(SaveState, &ppc.icmp, sizeof(ppc.icmp));
+	blockfile_read(SaveState, &ppc.rpa, sizeof(ppc.rpa));
+	blockfile_read(SaveState, ppc.ibat, sizeof(ppc.ibat));
+	blockfile_read(SaveState, ppc.dbat, sizeof(ppc.dbat));
 	
-	SaveState->Read(&ppc.evpr, sizeof(ppc.evpr));
-	SaveState->Read(&ppc.exier, sizeof(ppc.exier));
-	SaveState->Read(&ppc.exisr, sizeof(ppc.exisr));
-	SaveState->Read(&ppc.bear, sizeof(ppc.bear));
-	SaveState->Read(&ppc.besr, sizeof(ppc.besr));
-	SaveState->Read(&ppc.iocr, sizeof(ppc.iocr));
-	SaveState->Read(ppc.br, sizeof(ppc.br));
-	SaveState->Read(&ppc.iabr, sizeof(ppc.iabr));
-	SaveState->Read(&ppc.esr, sizeof(ppc.esr));
-	SaveState->Read(&ppc.iccr, sizeof(ppc.iccr));
-	SaveState->Read(&ppc.dccr, sizeof(ppc.dccr));
-	SaveState->Read(&ppc.pit, sizeof(ppc.pit));
-	SaveState->Read(&ppc.pit_counter, sizeof(ppc.pit_counter));
-	SaveState->Read(&ppc.pit_int_enable, sizeof(ppc.pit_int_enable));
-	SaveState->Read(&ppc.tsr, sizeof(ppc.tsr));
-	SaveState->Read(&ppc.dbsr, sizeof(ppc.dbsr));
-	SaveState->Read(&ppc.sgr, sizeof(ppc.sgr));
-	SaveState->Read(&ppc.pid, sizeof(ppc.pid));
+	blockfile_read(SaveState, &ppc.evpr, sizeof(ppc.evpr));
+	blockfile_read(SaveState, &ppc.exier, sizeof(ppc.exier));
+	blockfile_read(SaveState, &ppc.exisr, sizeof(ppc.exisr));
+	blockfile_read(SaveState, &ppc.bear, sizeof(ppc.bear));
+	blockfile_read(SaveState, &ppc.besr, sizeof(ppc.besr));
+	blockfile_read(SaveState, &ppc.iocr, sizeof(ppc.iocr));
+	blockfile_read(SaveState, ppc.br, sizeof(ppc.br));
+	blockfile_read(SaveState, &ppc.iabr, sizeof(ppc.iabr));
+	blockfile_read(SaveState, &ppc.esr, sizeof(ppc.esr));
+	blockfile_read(SaveState, &ppc.iccr, sizeof(ppc.iccr));
+	blockfile_read(SaveState, &ppc.dccr, sizeof(ppc.dccr));
+	blockfile_read(SaveState, &ppc.pit, sizeof(ppc.pit));
+	blockfile_read(SaveState, &ppc.pit_counter, sizeof(ppc.pit_counter));
+	blockfile_read(SaveState, &ppc.pit_int_enable, sizeof(ppc.pit_int_enable));
+	blockfile_read(SaveState, &ppc.tsr, sizeof(ppc.tsr));
+	blockfile_read(SaveState, &ppc.dbsr, sizeof(ppc.dbsr));
+	blockfile_read(SaveState, &ppc.sgr, sizeof(ppc.sgr));
+	blockfile_read(SaveState, &ppc.pid, sizeof(ppc.pid));
 	
-	SaveState->Read(&ppc.reserved, sizeof(ppc.reserved));
-	SaveState->Read(&ppc.reserved_address, sizeof(ppc.reserved_address));
-	SaveState->Read(&ppc.external_int, sizeof(ppc.external_int));
+	blockfile_read(SaveState, &ppc.reserved, sizeof(ppc.reserved));
+	blockfile_read(SaveState, &ppc.reserved_address, sizeof(ppc.reserved_address));
+	blockfile_read(SaveState, &ppc.external_int, sizeof(ppc.external_int));
 	
-	SaveState->Read(&ppc.tb, sizeof(ppc.tb));
+	blockfile_read(SaveState, &ppc.tb, sizeof(ppc.tb));
 	
-	SaveState->Read(&ppc.dec, sizeof(ppc.dec));
-	SaveState->Read(&ppc.timer_frac, sizeof(ppc.timer_frac));
-	SaveState->Read(&ppc.fpscr, sizeof(ppc.fpscr));
+	blockfile_read(SaveState, &ppc.dec, sizeof(ppc.dec));
+	blockfile_read(SaveState, &ppc.timer_frac, sizeof(ppc.timer_frac));
+	blockfile_read(SaveState, &ppc.fpscr, sizeof(ppc.fpscr));
 	
-	SaveState->Read(ppc.fpr, sizeof(ppc.fpr));
-	SaveState->Read(ppc.sr, sizeof(ppc.sr));
+	blockfile_read(SaveState, ppc.fpr, sizeof(ppc.fpr));
+	blockfile_read(SaveState, ppc.sr, sizeof(ppc.sr));
 }
 
 UINT32 ppc_get_gpr(unsigned num)

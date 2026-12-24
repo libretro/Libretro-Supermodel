@@ -48,12 +48,12 @@ void CWheelBoard::Get7SegDisplays(UINT8 &seg1Digit1, UINT8 &seg1Digit2, UINT8 &s
   seg2Digit2 = m_seg2Digit2;
 }
 
-void CWheelBoard::SaveState(CBlockFile *SaveState)
+void CWheelBoard::SaveState(blockfile_t *SaveState)
 {
   CDriveBoard::SaveState(SaveState);
 
-  SaveState->NewBlock("WheelBoard", __FILE__);
-  SaveState->Write(&m_simulated, sizeof(m_simulated));
+  blockfile_new_block(SaveState, "WheelBoard", "Src/Model3/DriveBoard/WheelBoard.cpp");
+  blockfile_write(SaveState, &m_simulated, sizeof(m_simulated));
   if (m_simulated)
   {
     // TODO - save board simulation state
@@ -61,23 +61,23 @@ void CWheelBoard::SaveState(CBlockFile *SaveState)
   else
   {
     // Save DIP switches and digit displays
-    SaveState->Write(&m_dip1, sizeof(m_dip1));
-    SaveState->Write(&m_dip2, sizeof(m_dip2));
+    blockfile_write(SaveState, &m_dip1, sizeof(m_dip1));
+    blockfile_write(SaveState, &m_dip2, sizeof(m_dip2));
 
-    SaveState->Write(&m_adcPortRead, sizeof(m_adcPortRead));
-    SaveState->Write(&m_adcPortBit, sizeof(m_adcPortBit));
-    SaveState->Write(&m_uncenterVal1, sizeof(m_uncenterVal1));
-    SaveState->Write(&m_uncenterVal2, sizeof(m_uncenterVal2));
+    blockfile_write(SaveState, &m_adcPortRead, sizeof(m_adcPortRead));
+    blockfile_write(SaveState, &m_adcPortBit, sizeof(m_adcPortBit));
+    blockfile_write(SaveState, &m_uncenterVal1, sizeof(m_uncenterVal1));
+    blockfile_write(SaveState, &m_uncenterVal2, sizeof(m_uncenterVal2));
 
     // In a block of its own, so that older save states still load
-    SaveState->NewBlock("WheelBoardServo", __FILE__);
-    SaveState->Write(&m_servoGain, sizeof(m_servoGain));
+    blockfile_new_block(SaveState, "WheelBoardServo", "Src/Model3/DriveBoard/WheelBoard.cpp");
+    blockfile_write(SaveState, &m_servoGain, sizeof(m_servoGain));
   }
 }
 
-void CWheelBoard::LoadState(CBlockFile *SaveState)
+void CWheelBoard::LoadState(blockfile_t *SaveState)
 {
-  if (SaveState->FindBlock("WheelBoard") != Result::OKAY)
+  if (!blockfile_find_block(SaveState, "WheelBoard"))
   {
     ErrorLog("Unable to load wheel drive board state. Save state file is corrupt.");
     Disable();
@@ -85,7 +85,7 @@ void CWheelBoard::LoadState(CBlockFile *SaveState)
   }
 
   bool wasSimulated;
-  SaveState->Read(&wasSimulated, sizeof(wasSimulated));
+  blockfile_read(SaveState, &wasSimulated, sizeof(wasSimulated));
   if (wasSimulated)
   {
     // Simulation has never existed
@@ -96,16 +96,16 @@ void CWheelBoard::LoadState(CBlockFile *SaveState)
   else
   {
     // Load DIP switches and digit displays
-    SaveState->Read(&m_dip1, sizeof(m_dip1));
-    SaveState->Read(&m_dip2, sizeof(m_dip2));
+    blockfile_read(SaveState, &m_dip1, sizeof(m_dip1));
+    blockfile_read(SaveState, &m_dip2, sizeof(m_dip2));
 
-    SaveState->Read(&m_adcPortRead, sizeof(m_adcPortRead));
-    SaveState->Read(&m_adcPortBit, sizeof(m_adcPortBit));
-    SaveState->Read(&m_uncenterVal1, sizeof(m_uncenterVal1));
-    SaveState->Read(&m_uncenterVal2, sizeof(m_uncenterVal2));
+    blockfile_read(SaveState, &m_adcPortRead, sizeof(m_adcPortRead));
+    blockfile_read(SaveState, &m_adcPortBit, sizeof(m_adcPortBit));
+    blockfile_read(SaveState, &m_uncenterVal1, sizeof(m_uncenterVal1));
+    blockfile_read(SaveState, &m_uncenterVal2, sizeof(m_uncenterVal2));
 
-    if (SaveState->FindBlock("WheelBoardServo") == Result::OKAY)
-      SaveState->Read(&m_servoGain, sizeof(m_servoGain));
+    if (blockfile_find_block(SaveState, "WheelBoardServo"))
+      blockfile_read(SaveState, &m_servoGain, sizeof(m_servoGain));
     else
       m_servoGain = 0x7F;
   }

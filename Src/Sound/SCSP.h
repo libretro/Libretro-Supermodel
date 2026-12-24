@@ -76,8 +76,8 @@ UINT16 SCSP_Slave_r16(UINT32 addr);
 UINT32 SCSP_Slave_r32(UINT32 addr);
 
 // Supermodel interface functions
-void SCSP_SaveState(CBlockFile *StateFile);
-void SCSP_LoadState(CBlockFile *StateFile);
+void SCSP_SaveState(blockfile_t *StateFile);
+void SCSP_LoadState(blockfile_t *StateFile);
 void SCSP_SetBuffers(float *leftBufferPtr, float *rightBufferPtr, float* leftRearBufferPtr, float* rightRearBufferPtr, int bufferLength);
 void SCSP_Deinit(void);
 

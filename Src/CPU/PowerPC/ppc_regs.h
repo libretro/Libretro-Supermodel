@@ -2,9 +2,9 @@
 
 #include "Types.h"
 
-// ---------------------------------------------------------------------------
-// Types shared between the interpreter (ppc.cpp) and the JIT (Jit/JitArm64.cpp)
-// ---------------------------------------------------------------------------
+/* --------------------------------------------------------------------------- */
+/* Types shared between the interpreter (ppc.cpp) and the JIT (Jit/JitArm64.cpp) */
+/* --------------------------------------------------------------------------- */
 
 typedef union {
     UINT64  id;
@@ -29,7 +29,7 @@ typedef struct
 } PPC_FETCH_REGION;
 
 typedef struct {
-    bool    fatalError;     // halt PowerPC until hard reset
+    bool    fatalError;     /* halt PowerPC until hard reset */
 
     UINT32  r[32];
     UINT32  pc;
@@ -92,39 +92,39 @@ typedef struct {
     int     interrupt_pending;
     int     external_int;
 
-    UINT64  tb;             // 56-bit timebase
+    UINT64  tb;             /* 56-bit timebase */
 
     int   (*irq_callback)(int irqline);
 
     PPC_FETCH_REGION cur_fetch;
     PPC_FETCH_REGION *fetch;
 
-    // 6xx additions
+    /* 6xx additions */
     UINT32  dec;
     UINT32  fpscr;
 
     FPR     fpr[32];
     UINT32  sr[16];
 
-    // Timing
+    /* Timing */
     int     timer_ratio;
     UINT32  timer_frac;
     int     tb_base_icount;
     int     dec_base_icount;
     int     dec_trigger_cycle;
 
-    // Cycle counters
+    /* Cycle counters */
     UINT64  total_cycles;
     int     icount;
     int     cur_cycles;
     int     bus_freq_multiplier;
     int     cycles_per_second;
 
-    // Fast CA cache: mirrors XER bit 29 as 0 or 1 for cheaper JIT access
+    /* Fast CA cache: mirrors XER bit 29 as 0 or 1 for cheaper JIT access */
     UINT8   xer_ca;
 
-    // JIT fast RAM pointer: set to the 8MB PowerPC RAM base so the JIT can
-    // inline RAM reads/writes without a C++ function call.
+    /* JIT fast RAM pointer: set to the 8MB PowerPC RAM base so the JIT can */
+    /* inline RAM reads/writes without a C++ function call. */
     UINT8   *ram_ptr;
 
 #if HAS_PPC603

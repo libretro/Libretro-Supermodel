@@ -168,7 +168,7 @@ enum {
 	EXCEPTION_PROGRAMMABLE_INTERVAL_TIMER   = 20,
 	EXCEPTION_FIXED_INTERVAL_TIMER		= 21,
 	EXCEPTION_WATCHDOG_TIMER			= 22,
-	EXCEPTION_CRITICAL_INTERRUPT			= 23,
+	EXCEPTION_CRITICAL_INTERRUPT			= 23
 };
 
 enum {
@@ -249,13 +249,13 @@ typedef enum {
 	BUS_FREQUENCY_50MHZ,
 	BUS_FREQUENCY_60MHZ,
 	BUS_FREQUENCY_66MHZ,
-	BUS_FREQUENCY_75MHZ,
+	BUS_FREQUENCY_75MHZ
 } PPC_BUS_FREQUENCY;
 
-// PLL Configuration based on the table in MPC603EUM page 7-31
+/* PLL Configuration based on the table in MPC603EUM page 7-31 */
 static const int mpc603e_pll_config[12][9] =
 {
-	// 16,  20,  25,  33,  40,  50,  60,  66,  75
+	/* 16,  20,  25,  33,  40,  50,  60,  66,  75 */
 	{  -1,  -1,  -1,  -1,  -1,  -1,  -1,  -1,  -1 },
 	{ 0x2, 0x2, 0x2, 0x1, 0x1, 0x1,  -1, 0x0,  -1 },
 	{  -1,  -1,  -1,  -1,  -1, 0xc,  -1, 0xc,  -1 },
@@ -267,61 +267,61 @@ static const int mpc603e_pll_config[12][9] =
 	{  -1,  -1,  -1,  -1,  -1,  -1,  -1,  -1,  -1 },
 	{  -1,  -1,  -1,  -1,  -1,  -1,  -1,  -1,  -1 },
 	{  -1,  -1,  -1,  -1,  -1,  -1,  -1,  -1,  -1 },
-	{  -1,  -1,  -1,  -1,  -1,  -1,  -1,  -1,  -1 },
+	{  -1,  -1,  -1,  -1,  -1,  -1,  -1,  -1,  -1 }
 };
 
-// PLL Configuration based on the table in MPC603E7VEC page 29
+/* PLL Configuration based on the table in MPC603E7VEC page 29 */
 static const int mpc603ev_pll_config[12][9] =
 {
-	// 16,  20,  25,  33,  40,  50,  60,  66,  75
+	/* 16,  20,  25,  33,  40,  50,  60,  66,  75 */
 	{  -1,  -1,  -1,  -1,  -1,  -1,  -1,  -1,  -1 },
 	{  -1,  -1,  -1,  -1,  -1,  -1,  -1,  -1,  -1 },
 	{  -1,  -1,  -1,  -1,  -1,  -1,  -1,  -1,  -1 },
-	// 2:1
+	/* 2:1 */
 	{  -1,  -1,  -1,  -1,  -1,  -1,  -1, 0x4, 0x4 },
-	// 2.5:1
+	/* 2.5:1 */
 	{  -1,  -1,  -1,  -1,  -1, 0x6, 0x6, 0x6, 0x6 },
-	// 3:1
+	/* 3:1 */
 	{  -1,  -1,  -1,  -1, 0x8, 0x8, 0x8, 0x8, 0x8 },
-	// 3.5:1
+	/* 3.5:1 */
 	{  -1,  -1,  -1,  -1, 0xe, 0xe, 0xe, 0xe,  -1 },
-	// 4:1
+	/* 4:1 */
 	{  -1,  -1,  -1, 0xa, 0xa, 0xa, 0xa,  -1,  -1 },
-	// 4.5:1
+	/* 4.5:1 */
 	{  -1,  -1,  -1, 0x7, 0x7, 0x7,  -1,  -1,  -1 },
-	// 5:1
+	/* 5:1 */
 	{  -1,  -1, 0xb, 0xb, 0xb,  -1,  -1,  -1,  -1 },
-	// 5.5:1
+	/* 5.5:1 */
 	{  -1,  -1, 0x9, 0x9, 0x9,  -1,  -1,  -1,  -1 },
-	// 6:1
+	/* 6:1 */
 	{  -1,  -1, 0xd, 0xd, 0xd,  -1,  -1,  -1,  -1 }
 };
 
-// PLL Configuration based on the table in MPC603E7TEC page 23
+/* PLL Configuration based on the table in MPC603E7TEC page 23 */
 static const int mpc603r_pll_config[12][9] =
 {
-	// 16,  20,  25,  33,  40,  50,  60,  66,  75
+	/* 16,  20,  25,  33,  40,  50,  60,  66,  75 */
 	{  -1,  -1,  -1,  -1,  -1,  -1,  -1,  -1,  -1 },
 	{  -1,  -1,  -1,  -1,  -1,  -1,  -1,  -1,  -1 },
 	{  -1,  -1,  -1,  -1,  -1,  -1,  -1,  -1,  -1 },
-	// 2:1
+	/* 2:1 */
 	{  -1,  -1,  -1,  -1, 0x5, 0x5, 0x5, 0x5, 0x5 },
-	// 2.5:1
+	/* 2.5:1 */
 	{  -1,  -1,  -1,  -1,  -1,  -1, 0x6, 0x6, 0x6 },
-	// 3:1
+	/* 3:1 */
 	{  -1,  -1,  -1,  -1,  -1, 0x8, 0x8, 0x8, 0x8 },
-	// 3.5:1
+	/* 3.5:1 */
 	{  -1,  -1,  -1,  -1,  -1, 0xe, 0xe, 0xe, 0xe },
-	// 4:1
+	/* 4:1 */
 	{  -1,  -1,  -1,  -1, 0xa, 0xa, 0xa, 0xa, 0xa },
-	// 4.5:1
+	/* 4.5:1 */
 	{  -1,  -1,  -1, 0x7, 0x7, 0x7, 0x7, 0x7,  -1 },
-	// 5:1
+	/* 5:1 */
 	{  -1,  -1,  -1, 0xb, 0xb, 0xb, 0xb,  -1,  -1 },
-	// 5.5:1
+	/* 5.5:1 */
 	{  -1,  -1,  -1, 0x9, 0x9, 0x9,  -1,  -1,  -1 },
-	// 6:1
-	{  -1,  -1, 0xd, 0xd, 0xd, 0xd,  -1,  -1,  -1 },
+	/* 6:1 */
+	{  -1,  -1, 0xd, 0xd, 0xd, 0xd,  -1,  -1,  -1 }
 };
 
 
@@ -335,19 +335,26 @@ typedef struct {
 	PPC_BUS_FREQUENCY bus_frequency;
 } PPC_CONFIG;
 
-// PPC_FETCH_REGION is defined in ppc_regs.h (included at top of this file)
+/* PPC_FETCH_REGION is defined in ppc_regs.h (included at top of this file) */
 
 
 /******************************************************************************
  Functions
 ******************************************************************************/
 
+#ifdef __cplusplus
+class IBus;
+extern void ppc_attach_bus(IBus *BusPtr);		/* must be called first! */
+
+extern "C" {
+#endif
+
 extern UINT32 ppc_get_pc(void);
 extern void ppc_set_irq_line(int irqline);
 extern int ppc_execute(int cycles);
 extern void ppc_reset(void);
 extern void ppc_shutdown(void);
-extern void ppc_init(const PPC_CONFIG *config);		// must be called second!
+extern void ppc_init(const PPC_CONFIG *config);		/* must be called second! */
 extern void ppc_set_fetch(PPC_FETCH_REGION * fetch);
 extern UINT64 ppc_total_cycles(void);
 extern int ppc_get_cycles_per_sec(void);
@@ -356,30 +363,23 @@ extern int ppc_get_timer_ratio(void);
 extern void ppc_set_timer_ratio(int ratio);
 extern void ppc_set_jit_enabled(bool enabled);
 
-// These have been added to support the new Supermodel
-extern void ppc_attach_bus(class IBus *BusPtr);		// must be called first!
-extern void ppc_set_ram_ptr(UINT8 *ram_base);			// set RAM base for JIT inline fast-path
+/* These have been added to support the new Supermodel */
+extern void ppc_set_ram_ptr(UINT8 *ram_base);			/* set RAM base for JIT inline fast-path */
 
-// JIT support (exposed for use by JitArm64.cpp)
-#ifdef __cplusplus
-extern "C" {
-#endif
+/* JIT support (exposed for use by JitArm64.cpp) */
 extern PPC_REGS *ppc_get_state(void);
 extern UINT32    ppc_read_opcode_at(UINT32 pc);
 extern void      ppc_dispatch_opcode(UINT32 opcode);
 extern void      ppc_check_interrupts_jit(void);
-#ifdef __cplusplus
-}
-#endif
-extern void ppc_save_state(class CBlockFile *SaveState);
-extern void ppc_load_state(class CBlockFile *SaveState);
+extern void ppc_save_state(blockfile_t *file);
+extern void ppc_load_state(blockfile_t *file);
 extern UINT32 ppc_get_gpr(unsigned num);
 extern double ppc_get_fpr(unsigned num);
 extern UINT32 ppc_get_lr(void);
 extern UINT32 ppc_read_spr(unsigned spr);
 extern UINT32 ppc_read_sr(unsigned num);
 
-extern void ppc_break();
+extern void ppc_break(void);
 extern void ppc_set_pc(UINT32 pc);
 extern UINT8 ppc_get_cr(unsigned num);
 extern void ppc_set_cr(unsigned num, UINT8 val);
@@ -387,5 +387,10 @@ extern void ppc_set_gpr(unsigned num, UINT32 val);
 extern void ppc_set_fpr(unsigned num, double val);
 extern void ppc_write_spr(unsigned spr, UINT32 val);
 extern void ppc_write_sr(unsigned num, UINT32 val);
-extern UINT32 ppc_read_msr();
-#endif	// INCLUDED_PPC_H
+extern UINT32 ppc_read_msr(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif	/* INCLUDED_PPC_H */

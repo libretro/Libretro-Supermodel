@@ -18,171 +18,56 @@
  ** You should have received a copy of the GNU General Public License along
  ** with Supermodel.  If not, see <http://www.gnu.org/licenses/>.
  **/
- 
+
 /*
  * MPC10x.h
- * 
- * Header file defining the CMPC10x class (Motorola MPC105 and MPC106).
+ *
+ * Motorola MPC105 and MPC106 PCI bridge and memory controllers.
  */
 
 #ifndef INCLUDED_MPC10X_H
 #define INCLUDED_MPC10X_H
 
-#include "PCI.h"
 #include "BlockFile.h"
+#include "PCI.h"
+#include "Types.h"
 
-/*
- * CMPC10x:
- *
- * MPC105 or MPC106 PCI/bridge/memory controller device.
- */
-class CMPC10x
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct mpc10x
 {
-public:
-	/*
-	 * SaveState(SaveState):
-	 *
-	 * Saves an image of the current device state.
-	 *
-	 * Parameters:
-	 *		SaveState	Block file to save state information to.
-	 */
-	void SaveState(CBlockFile *SaveState);
+   const pci_bus_t *bus;
+   int model;                   /* 0x105 or 0x106 */
+   /* the PCI configuration address that was set */
+   unsigned pci_bus;            /* 8 bits */
+   unsigned pci_device;         /* 5 bits */
+   unsigned pci_function;       /* 3 bits */
+   unsigned pci_reg;            /* 8 bits */
+   UINT8 regs[256];             /* little endian */
+} mpc10x_t;
 
-	/*
-	 * LoadState(SaveState):
-	 *
-	 * Loads and a state image.
-	 *
-	 * Parameters:
-	 *		SaveState	Block file to load state information from.
-	 */
-	void LoadState(CBlockFile *SaveState);
-		
-	/*
-	 * WritePCIConfigAddress(data):
-	 *
-	 * Writes to the PCI configuration space address (CONFIG_ADDR) register, 
-	 * which selects a PCI device and register. For now, only 32-bit accesses 
-	 * are supported.
-	 *
-	 * Parameters:
-	 *		data	Data to write.
-	 */
-	void WritePCIConfigAddress(UINT32 data);
+/* An MPC105 on @bus */
+void mpc10x_init(mpc10x_t *bridge, const pci_bus_t *bus);
+void mpc10x_set_model(mpc10x_t *bridge, int model);
+/* The registers of the model that is set */
+void mpc10x_reset(mpc10x_t *bridge);
 
-	/*
-	 * ReadPCIConfigData(bits, offset):
-	 *
-	 * Reads from the PCI configuration space data (CONFIG_DATA) register, 
-	 * which in turn calls upon the selected PCI device to return the data.
-	 *
-	 * Parameters:
-	 *		bits	Width of access (8, 16, or 32 only).
-	 *		offset	Byte offset within CONFIG_DATA, aligned to bit width of
-	 *				access. For bytes, can be 0, 1, 2, or 3, but for 16-bit
-	 *				words can only be 0 or 2. The offset is just the 
-	 *				CONFIG_DATA address ANDed with 0, 2, or 3 depending on the
-	 *				bit width (32, 16, or 8, respectively).
-	 *
-	 * Returns:
-	 *		Data from the PCI conifguration space of the presently selected 
-	 *		device. Bit width will be the same as specified by 'bits'.
-	 */
-	UINT32 ReadPCIConfigData(unsigned bits, unsigned offset) const;
+/* The address register, which is little endian */
+void mpc10x_write_address(mpc10x_t *bridge, UINT32 data);
+/* The data at that address, which the bridge itself has as device 0. @bits is
+ * the width of the access, @offset the byte within the register. */
+UINT32 mpc10x_read_data(const mpc10x_t *bridge, unsigned bits, unsigned offset);
+void mpc10x_write_data(mpc10x_t *bridge, unsigned bits, unsigned offset, UINT32 data);
+/* Writes the bridge's registers directly */
+void mpc10x_write_register(mpc10x_t *bridge, unsigned reg, UINT8 data);
 
-	/*
-	 * WritePCIConfigData(bits, offset, data):
-	 *
-	 * Writes data (CONFIG_DATA) to the presently selected PCI device and
-	 * register. 
-	 *
-	 * Parameters:
-	 *		bits	Width of access (8, 16, or 32 only).
-	 *		offset	Byte offset within CONFIG_DATA, aligned to bit width of
-	 *				access.
-	 *		data	Data to write.
-	 */
-	void WritePCIConfigData(unsigned bits, unsigned offset, UINT32 data);
+void mpc10x_save_state(const mpc10x_t *bridge, blockfile_t *file);
+void mpc10x_load_state(mpc10x_t *bridge, blockfile_t *file);
 
-	/*
-	 * WriteRegister(reg, data):
-	 *
-	 * Writes to the MPC10x's internal registers.
-	 *
-	 * Parameters:
-	 *		reg		Register (0-255).
-	 *		data	Data to write.
-	 */
-	void WriteRegister(unsigned reg, UINT8 data);
+#ifdef __cplusplus
+}
+#endif
 
-	/*
-	 * Reset(void):
-	 *
-	 * Resets the device. 
-	 */
-	void Reset(void);
-
-	/*
-	 * AttachPCIBus(BusObjectPtr):
-	 *
-	 * Attaches a PCI bus object which will handle all PCI register accesses.
-	 * For now, only one bus is supported. The MPCI10x will automatically
-	 * handle any requests for device 0 (itself) without passing them on to the
-	 * PCI bus.
-	 *
-	 * Parameters:
-	 *		BusObjectPtr	A pointer to the PCI bus object.
-	 */
-	void AttachPCIBus(CPCIBus *BusObjectPtr);
-
-	/*
-	 * SetModel(modelNum):
-	 *
-	 * Selects either MPC105 or MPC106 behavior. This will also reset the
-	 * device state by calling Reset(). This should be called prior to any
-	 * other emulation functions and after Init().
-	 *
-	 * Parameters:
-	 *		modelNum	Either 0x105 for MPC105 or 0x106 for MPC106. Defaults
-	 *					to MPC105 if unrecognized.
-	 */
-	void SetModel(int modelNum);
-
-  /*
-   * GetModel(void):
-   *
-   * Returns:
-   *    The PCI bridge model number, either 0x105 or 0x106.
-   */
-  int GetModel() const; 
-	 
-	/*
-	 * Init(void):
-	 *
-	 * One-time initialization of the context. Must be called prior to all
-	 * other members. By default, initializes to MPC105.
-	 */
-	void Init(void);
-	 
-	/*
-	 * CMPC10x(void):
-	 * ~CMPC10x(void):
-	 *
-	 * Constructor and destructor for MPC10x class.
-	 */
-	CMPC10x(void);
-	~CMPC10x(void);
-	
-private:
-	int			model;			// MPC105 = 0x105 (default), MPC106 = 0x106
-	CPCIBus		*PCIBus;		// the PCI bus to which this MPC10x is attached
-	UINT8		regs[256];		// internal registers
-	unsigned	pciBus;			// PCI bus component of PCI address setting (8 bits)
-	unsigned	pciDevice;		// PCI device component (5 bits)
-	unsigned	pciFunction;	// PCI function component (3 bits)
-	unsigned	pciReg;			// PCI register component (7 bits)
-};
-
-
-#endif	// INCLUDED_MPC10X_H
+#endif  /* INCLUDED_MPC10X_H */

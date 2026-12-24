@@ -34,8 +34,8 @@ public:
   {
   }
 
-	virtual void SaveState(CBlockFile* SaveState) = 0;
-	virtual void LoadState(CBlockFile* SaveState) = 0;
+	virtual void SaveState(blockfile_t* SaveState) = 0;
+	virtual void LoadState(blockfile_t* SaveState) = 0;
 
 	virtual void RunFrame(void) = 0;
 	virtual void Reset(void) = 0;

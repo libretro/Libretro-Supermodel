@@ -432,12 +432,12 @@ void CSoundBoard::Reset(void)
 	//printf("PC=%06X\n", M68KGetPC());
 }
 
-void CSoundBoard::SaveState(CBlockFile *SaveState)
+void CSoundBoard::SaveState(blockfile_t *SaveState)
 {
-	SaveState->NewBlock("Sound Board", __FILE__);
-	SaveState->Write(ram1, 0x100000);
-	SaveState->Write(ram2, 0x100000);
-	SaveState->Write(&ctrlReg, sizeof(ctrlReg));
+	blockfile_new_block(SaveState, "Sound Board", "Src/Model3/SoundBoard.cpp");
+	blockfile_write(SaveState, ram1, 0x100000);
+	blockfile_write(SaveState, ram2, 0x100000);
+	blockfile_write(SaveState, &ctrlReg, sizeof(ctrlReg));
 	
 	// All other devices...
 	M68KSetContext(&M68K);
@@ -447,17 +447,17 @@ void CSoundBoard::SaveState(CBlockFile *SaveState)
 		DSB->SaveState(SaveState);
 }
 
-void CSoundBoard::LoadState(CBlockFile *SaveState)
+void CSoundBoard::LoadState(blockfile_t *SaveState)
 {
-	if (Result::OKAY != SaveState->FindBlock("Sound Board"))
+	if (!blockfile_find_block(SaveState, "Sound Board"))
 	{
 		ErrorLog("Unable to load sound board state. Save state file is corrupt.");
 		return;
 	}
 	
-	SaveState->Read(ram1, 0x100000);
-	SaveState->Read(ram2, 0x100000);
-	SaveState->Read(&ctrlReg, sizeof(ctrlReg));
+	blockfile_read(SaveState, ram1, 0x100000);
+	blockfile_read(SaveState, ram2, 0x100000);
+	blockfile_read(SaveState, &ctrlReg, sizeof(ctrlReg));
 	UpdateROMBanks();
 	
 	// All other devices

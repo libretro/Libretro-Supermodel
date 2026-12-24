@@ -1,7 +1,7 @@
 /**
  ** Supermodel
  ** A Sega Model 3 Arcade Emulator.
- ** Copyright 2003-2024 The Supermodel Team
+ ** Copyright 2011 Bart Trzynadlowski, Nik Henson 
  **
  ** This file is part of Supermodel.
  **
@@ -18,154 +18,74 @@
  ** You should have received a copy of the GNU General Public License along
  ** with Supermodel.  If not, see <http://www.gnu.org/licenses/>.
  **/
- 
+
 /*
  * JTAG.h
- * 
- * Header file defining the CJTAG class: the Model 3's JTAG device.
+ *
+ * The JTAG chain of the video board: the Real3D's ASICs and its 3D-RAM.
  */
 
 #ifndef INCLUDED_JTAG_H
 #define INCLUDED_JTAG_H
 
 #include "BlockFile.h"
-#include <bitset>
+#include "Types.h"
 
-class CReal3D;
+#ifdef __cplusplus
+extern "C" {
+#endif
 
-class CJTAGDevice
+#define JTAG_MAX_DEVICES 17
+
+enum jtag_asic
 {
-public:
-    virtual void SaveStateToBlock(CBlockFile* SaveState) = 0;
-    virtual void LoadStateFromBlock(CBlockFile* SaveState) = 0;
-    virtual void CaptureDR() = 0;
-    virtual void CaptureIR() = 0;
-    virtual void UpdateDR() = 0;
-    virtual void UpdateIR() = 0;
-    virtual void Reset() = 0;
-    bool Shift(bool tdi);
-    bool ReadTDO();
-
-protected:
-    void SaveShiftRegister(CBlockFile* SaveState);
-    void LoadShiftRegister(CBlockFile* SaveState);
-
-    static constexpr auto MAX_REGISTER_LENGTH = 262;
-    std::bitset<MAX_REGISTER_LENGTH> m_shiftReg;
-    uint32_t m_shiftRegSize;
-    uint8_t m_instructionReg;
+   JTAG_MERCURY = 0,
+   JTAG_VENUS,
+   JTAG_EARTH,
+   JTAG_MARS,
+   JTAG_JUPITER,
+   JTAG_ASIC_KINDS,
+   JTAG_3DRAM = JTAG_ASIC_KINDS
 };
 
-class CASIC : public CJTAGDevice
+/* An ASIC's mode word was written. Of ASICs that are there more than once only
+ * the first one counts. */
+typedef void (*jtag_modeword_t)(void *object, enum jtag_asic asic, UINT32 data);
+
+typedef struct jtag_device
 {
-public:
-    enum class Name
-    {
-        Mercury = 0,
-        Venus   = 1,
-        Earth   = 2,
-        Mars    = 3,
-        Jupiter = 4,
-        Dummy   = -1
-    };
+   UINT32 shift;                /* the next bit out is the lowest */
+   UINT32 shift_size;           /* 1 to 32 */
+   UINT32 id_code;              /* these two are the ASICs' */
+   UINT32 modeword;
+   UINT8 instruction;
+} jtag_device_t;
 
-    void SaveStateToBlock(CBlockFile* SaveState);
-    void LoadStateFromBlock(CBlockFile* SaveState);
-    void CaptureDR();
-    void CaptureIR();
-    void UpdateDR();
-    void UpdateIR();
-    void Reset();
-    void SetIDCode(uint32_t idCode) { m_idCode = idCode; }
-    CASIC(CReal3D& real3D, Name deviceName);
-
-private:
-    uint32_t m_idCode = 0;
-    uint32_t m_modeword = 0;
-    CReal3D& m_real3D;
-    Name m_deviceName = Name::Dummy;
-};
-
-class C3DRAM : public CJTAGDevice
+typedef struct jtag
 {
-public:
-    void SaveStateToBlock(CBlockFile* SaveState);
-    void LoadStateFromBlock(CBlockFile* SaveState);
-    void CaptureDR();
-    void CaptureIR();
-    void UpdateDR();
-    void UpdateIR();
-    void Reset();
-};
+   jtag_device_t devices[JTAG_MAX_DEVICES];
+   jtag_modeword_t modeword;
+   void *object;
+   UINT32 count;                /* devices on the board */
+   INT32 state;                 /* of the controller */
+   bool tck;
+   bool tdo;
+} jtag_t;
 
-class CJTAG
-{
-public:
-    void SaveState(CBlockFile* SaveState);
-    void LoadState(CBlockFile* LoadState);
-    bool Read() const;
-    void Write(bool tck, bool tms, bool tdi, bool trst);
-    void Reset();
-    void SetStepping(int stepping);
-    CJTAG(CReal3D& real3D);
+void jtag_init(jtag_t *jtag, void *object, jtag_modeword_t modeword);
+/* The board's version: 0x10, 0x15, 0x20 or 0x21 */
+void jtag_set_stepping(jtag_t *jtag, int stepping);
+void jtag_reset(jtag_t *jtag);
 
-private:
-    enum class State
-    {
-        TestLogicReset, // 0
-        RunTestIdle,    // 1
-        SelectDRScan,   // 2
-        CaptureDR,      // 3
-        ShiftDR,        // 4
-        Exit1DR,        // 5
-        PauseDR,        // 6
-        Exit2DR,        // 7
-        UpdateDR,       // 8
-        SelectIRScan,   // 9
-        CaptureIR,      // 10
-        ShiftIR,        // 11
-        Exit1IR,        // 12
-        PauseIR,        // 13
-        Exit2IR,        // 14
-        UpdateIR        // 15
-    };
+/* The pins */
+void jtag_write(jtag_t *jtag, bool tck, bool tms, bool tdi, bool trst);
+#define jtag_read(jtag) ((jtag)->tdo)
 
-    static const State s_fsm[][2];
+void jtag_save_state(const jtag_t *jtag, blockfile_t *file);
+void jtag_load_state(jtag_t *jtag, blockfile_t *file);
 
-    State m_state = State::TestLogicReset;
-    bool m_lastTck = false;
-    bool m_tdo = false;
+#ifdef __cplusplus
+}
+#endif
 
-    CASIC m_mercury;
-    CASIC m_venus;
-    CASIC m_earth0, m_earth1;
-    CASIC m_mars00, m_mars01, m_mars10, m_mars11;
-    CASIC m_jupiter;
-    C3DRAM m_3dram[8];
-
-    // Order of JTAG devices on step 2.x video boards
-    // On step 1.x we only use the first ten devices
-    CJTAGDevice* m_device[17] =
-    {
-        &m_jupiter,
-        &m_mercury,
-        &m_venus,
-        &m_earth0,
-        &m_3dram[0],
-        &m_mars00,
-        &m_mars01,
-        &m_3dram[1],
-        &m_3dram[2],
-        &m_3dram[3],
-        &m_earth1,
-        &m_3dram[4],
-        &m_mars10,
-        &m_mars11,
-        &m_3dram[5],
-        &m_3dram[6],
-        &m_3dram[7],
-    };
-    uint32_t m_numDevices = 0;
-};
-
-#endif  // INCLUDED_JTAG_H
+#endif  /* INCLUDED_JTAG_H */

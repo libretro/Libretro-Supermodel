@@ -80,22 +80,22 @@ void CBillBoard::SetForceFeedbackStrength(unsigned strength)
 
 }
 
-void CBillBoard::SaveState(CBlockFile* SaveState)
+void CBillBoard::SaveState(blockfile_t* SaveState)
 {
   CDriveBoard::SaveState(SaveState);
-  SaveState->NewBlock("BillBoard", __FILE__);
-  SaveState->Write(&m_dip1, sizeof(m_dip1));
+  blockfile_new_block(SaveState, "BillBoard", "Src/Model3/DriveBoard/BillBoard.cpp");
+  blockfile_write(SaveState, &m_dip1, sizeof(m_dip1));
 }
 
-void CBillBoard::LoadState(CBlockFile* SaveState)
+void CBillBoard::LoadState(blockfile_t* SaveState)
 {
   CDriveBoard::LoadState(SaveState);
-  if (SaveState->FindBlock("BillBoard") != Result::OKAY)
+  if (!blockfile_find_block(SaveState, "BillBoard"))
   {
     ErrorLog("Unable to load billboard state. Save state file is corrupt.");
     return;
   }
-  SaveState->Read(&m_dip1, sizeof(m_dip1));
+  blockfile_read(SaveState, &m_dip1, sizeof(m_dip1));
 }
 
 void CBillBoard::AttachInputs(CInputs* inputs, unsigned gameInputFlags)

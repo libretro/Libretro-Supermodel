@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <features/features_cpu.h>
 #include <file/file_path.h>
+#include <streams/file_stream.h>
 #include "OSD/libretro/gl_api.h"
 #if !defined(ANDROID) && !defined(CORE_GLES)
 #include <glsym/rglgen.h>
@@ -60,59 +61,23 @@ extern retro_log_printf_t log_cb;  // defined in libretro.cpp
 #endif
 #define LOG_TAG "SupermodelCore"
 
-// --- RetroArch Logger Bridge ---
-class CRetroArchLogger : public CLogger
+// --- Everything the emulator logs goes to the frontend's log ---
+static void LogToFrontend(enum log_level level, const char *fmt, va_list args)
 {
-public:
-    void DebugLog(const char *fmt, va_list vl) override;
-    void InfoLog(const char *fmt, va_list vl) override;
-    void ErrorLog(const char *fmt, va_list vl) override;
-};
-
-void CRetroArchLogger::DebugLog(const char *fmt, va_list vl)
-{
-#ifndef DEBUG
-    (void)fmt; (void)vl;
-    return;
-#endif
-#ifdef ANDROID
-    va_list vl_copy;
-    va_copy(vl_copy, vl);
-    __android_log_vprint(ANDROID_LOG_DEBUG, LOG_TAG, fmt, vl_copy);
-    va_end(vl_copy);
-#endif
-    if (!log_cb) return;
     char buf[2048];
-    vsnprintf(buf, sizeof(buf), fmt, vl);
-    log_cb(RETRO_LOG_DEBUG, "%s", buf);
-}
 
-void CRetroArchLogger::InfoLog(const char *fmt, va_list vl)
-{
+    vsnprintf(buf, sizeof(buf), fmt, args);
 #ifdef ANDROID
-    va_list vl_copy;
-    va_copy(vl_copy, vl);
-    __android_log_vprint(ANDROID_LOG_INFO, LOG_TAG, fmt, vl_copy);
-    va_end(vl_copy);
+    __android_log_write(level == LOG_LEVEL_ERROR ? ANDROID_LOG_ERROR
+                        : level == LOG_LEVEL_INFO ? ANDROID_LOG_INFO : ANDROID_LOG_DEBUG,
+                        LOG_TAG, buf);
 #endif
-    if (!log_cb) return;
-    char buf[2048];
-    vsnprintf(buf, sizeof(buf), fmt, vl);
-    log_cb(RETRO_LOG_INFO, "%s\n", buf);
-}
-
-void CRetroArchLogger::ErrorLog(const char *fmt, va_list vl)
-{
-#ifdef ANDROID
-    va_list vl_copy;
-    va_copy(vl_copy, vl);
-    __android_log_vprint(ANDROID_LOG_ERROR, LOG_TAG, fmt, vl_copy);
-    va_end(vl_copy);
-#endif
-    if (!log_cb) return;
-    char buf[2048];
-    vsnprintf(buf, sizeof(buf), fmt, vl);
-    log_cb(RETRO_LOG_ERROR, "%s\n", buf);
+    if (!log_cb)
+        return;
+    if (level == LOG_LEVEL_DEBUG)
+        log_cb(RETRO_LOG_DEBUG, "%s", buf);
+    else
+        log_cb(level == LOG_LEVEL_ERROR ? RETRO_LOG_ERROR : RETRO_LOG_INFO, "%s\n", buf);
 }
 
 /******************************************************************************
@@ -303,56 +268,69 @@ void LibretroWrapper::Screenshot()
 static const int STATE_FILE_VERSION = 6;  // keep in sync with standalone Supermodel
 static unsigned s_saveSlot = 0;           // save state slot #
 
+static void WriteState(IEmulator *Model3, blockfile_t *file)
+{
+  const int32_t fileVersion = STATE_FILE_VERSION;
+
+  blockfile_new_block(file, "Supermodel Save State", "Supermodel Version " SUPERMODEL_VERSION);
+  blockfile_write(file, &fileVersion, sizeof(fileVersion));
+  blockfile_write_string(file, Model3->GetGame().name.c_str());
+  Model3->SaveState(file);
+}
+
 static void SaveState(IEmulator *Model3, const std::string& savePath)
 {
-  CBlockFile  SaveState;
-  std::string file_path = Util::Format() << savePath << Model3->GetGame().name << ".st" << s_saveSlot;
-  
-  if (Result::OKAY != SaveState.Create(file_path, "Supermodel Save State", "Supermodel Version " SUPERMODEL_VERSION))
+  const std::string file_path = Util::Format() << savePath << Model3->GetGame().name << ".st" << s_saveSlot;
+  blockfile_t file;
+  void *data;
+  size_t size;
+  bool ok = false;
+
+  blockfile_measure(&file);
+  WriteState(Model3, &file);
+  size = file.offset;
+  data = malloc(size);
+  if (data)
   {
-    ErrorLog("Unable to save state to '%s'.", file_path.c_str());
-    return;
+    blockfile_open_write(&file, data, size);
+    WriteState(Model3, &file);
+    ok = blockfile_finish(&file) && filestream_write_file(file_path.c_str(), data, (int64_t)size);
+    free(data);
   }
-
-  int32_t fileVersion = STATE_FILE_VERSION;
-  SaveState.Write(&fileVersion, sizeof(fileVersion));
-  SaveState.Write(Model3->GetGame().name);
-
-  Model3->SaveState(&SaveState);
-  SaveState.Close();
-  InfoLog("Saved state to '%s'.", file_path.c_str());
+  if (ok)
+    InfoLog("Saved state to '%s'.", file_path.c_str());
+  else
+    ErrorLog("Unable to save state to '%s'.", file_path.c_str());
 }
 
 static void LoadState(IEmulator *Model3, const std::string& savePath, std::string file_path = std::string())
 {
-  CBlockFile  SaveState;
+  blockfile_t file;
+  void *data = NULL;
+  int64_t size = 0;
+  int32_t fileVersion = 0;
 
   if (file_path.empty())
     file_path = Util::Format() << savePath << Model3->GetGame().name << ".st" << s_saveSlot;
 
-  if (Result::OKAY != SaveState.Load(file_path))
+  if (!filestream_read_file(file_path.c_str(), &data, &size) || size <= 0)
   {
     ErrorLog("Unable to load state from '%s'.", file_path.c_str());
+    free(data);
     return;
   }
 
-  if (Result::OKAY != SaveState.FindBlock("Supermodel Save State"))
-  {
+  blockfile_open_read(&file, data, (size_t)size);
+  if (!blockfile_find_block(&file, "Supermodel Save State"))
     ErrorLog("'%s' does not appear to be a valid save state file.", file_path.c_str());
-    return;
-  }
-
-  int32_t fileVersion;
-  SaveState.Read(&fileVersion, sizeof(fileVersion));
-  if (fileVersion != STATE_FILE_VERSION)
-  {
+  else if (!blockfile_read(&file, &fileVersion, sizeof(fileVersion)) || fileVersion != STATE_FILE_VERSION)
     ErrorLog("'%s' is incompatible with this version of Supermodel.", file_path.c_str());
-    return;
+  else
+  {
+    Model3->LoadState(&file);
+    InfoLog("Loaded state from '%s'.", file_path.c_str());
   }
-
-  Model3->LoadState(&SaveState);
-  SaveState.Close();
-  InfoLog("Loaded state from '%s'.", file_path.c_str());
+  free(data);
 }
 
 /******************************************************************************
@@ -784,9 +762,7 @@ void LibretroWrapper::Reset()
 
 int LibretroWrapper::Emulate(const char* romPath)
 {
-    // All of Supermodel's logging goes to the frontend's log.
-    auto ra_logger = std::make_shared<CRetroArchLogger>();
-    SetLogger(ra_logger);
+    SetLogSink(LogToFrontend);
 
     InfoLog("Supermodel Version " SUPERMODEL_VERSION);
   

@@ -49,7 +49,7 @@ public:
 	 * Parameters:
 	 *		SaveState	Block file to save state information to.
 	 */
-	void SaveState(CBlockFile* SaveState);
+	void SaveState(blockfile_t* SaveState);
 
 	/*
 	 * LoadState(SaveState):
@@ -59,7 +59,7 @@ public:
 	 * Parameters:
 	 *		SaveState	Block file to load state information from.
 	 */
-	void LoadState(CBlockFile* SaveState);
+	void LoadState(blockfile_t* SaveState);
 
 	/*
 	 * BeginVBlank(void):
@@ -238,7 +238,7 @@ public:
 	 *		OKAY is successful, otherwise FAILED if a non-recoverable error
 	 *		occurred. Prints own error messages.
 	 */
-	Result Init(CIRQ* IRQObjectPtr);
+	Result Init(irq_t* IRQObjectPtr);
 
 
 	/*
@@ -338,7 +338,7 @@ private:
 	//const Util::Config::Node& m_config;
 	const bool m_gpuMultiThreaded;
 
-	CIRQ*		IRQ;		// IRQ controller the tile generator is attached to
+	irq_t*		IRQ;		// IRQ controller the tile generator is attached to
 	CRender2D*	Render2D;	// 2D renderer the tile generator is attached to
 
 	UINT8*		memoryPool;		// all memory allocated here

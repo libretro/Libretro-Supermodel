@@ -33,6 +33,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include "Supermodel.h"
 
 #define DISASM_VERSION  "1.1"

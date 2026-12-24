@@ -86,29 +86,29 @@
  Save States
 ******************************************************************************/
 
-void CReal3D::SaveState(CBlockFile *SaveState)
+void CReal3D::SaveState(blockfile_t *SaveState)
 {
-  SaveState->NewBlock("Real3D", __FILE__);
+  blockfile_new_block(SaveState, "Real3D", "Src/Model3/Real3D.cpp");
 
-  SaveState->Write(memoryPool, MEM_POOL_SIZE_RW); // Don't write out read-only snapshots or dirty page arrays
-  SaveState->Write(&fifoIdx, sizeof(fifoIdx));
-  SaveState->Write(m_vromTextureFIFO, sizeof(m_vromTextureFIFO));
+  blockfile_write(SaveState, memoryPool, MEM_POOL_SIZE_RW); // Don't write out read-only snapshots or dirty page arrays
+  blockfile_write(SaveState, &fifoIdx, sizeof(fifoIdx));
+  blockfile_write(SaveState, m_vromTextureFIFO, sizeof(m_vromTextureFIFO));
 
-  SaveState->Write(&dmaSrc, sizeof(dmaSrc));
-  SaveState->Write(&dmaDest, sizeof(dmaDest));
-  SaveState->Write(&dmaLength, sizeof(dmaLength));
-  SaveState->Write(&dmaData, sizeof(dmaData));
-  SaveState->Write(&dmaUnknownReg, sizeof(dmaUnknownReg));
-  SaveState->Write(&dmaStatus, sizeof(dmaStatus));
-  SaveState->Write(&dmaConfig, sizeof(dmaConfig));
+  blockfile_write(SaveState, &dmaSrc, sizeof(dmaSrc));
+  blockfile_write(SaveState, &dmaDest, sizeof(dmaDest));
+  blockfile_write(SaveState, &dmaLength, sizeof(dmaLength));
+  blockfile_write(SaveState, &dmaData, sizeof(dmaData));
+  blockfile_write(SaveState, &dmaUnknownReg, sizeof(dmaUnknownReg));
+  blockfile_write(SaveState, &dmaStatus, sizeof(dmaStatus));
+  blockfile_write(SaveState, &dmaConfig, sizeof(dmaConfig));
 
   // These used to be occupied by JTAG state
-  SaveState->Write(m_internalRenderConfig, sizeof(m_internalRenderConfig));
-  SaveState->Write(commandPortWritten);
-  SaveState->Write(&m_pingPong, sizeof(m_pingPong));
-  SaveState->Write(&m_modeword, sizeof(m_modeword));
-  SaveState->Write(&m_vromTextureFIFOIdx, sizeof(m_vromTextureFIFOIdx));
-  SaveState->Write(&m_configRegisters, sizeof(m_configRegisters));
+  blockfile_write(SaveState, m_internalRenderConfig, sizeof(m_internalRenderConfig));
+  blockfile_write(SaveState, &commandPortWritten, sizeof(commandPortWritten));
+  blockfile_write(SaveState, &m_pingPong, sizeof(m_pingPong));
+  blockfile_write(SaveState, &m_modeword, sizeof(m_modeword));
+  blockfile_write(SaveState, &m_vromTextureFIFOIdx, sizeof(m_vromTextureFIFOIdx));
+  blockfile_write(SaveState, &m_configRegisters, sizeof(m_configRegisters));
 
   uint32_t polyUpdateBlockOffset = -1;
   uint32_t highCullUpdateBlockOffset = -1;
@@ -123,48 +123,48 @@ void CReal3D::SaveState(CBlockFile *SaveState)
       highCullUpdateBlockOffset = (uint32_t)((uint32_t*)m_highRamUpdateBlock - pStartAddr);
   }
 
-  SaveState->Write(&polyUpdateBlockOffset, sizeof(polyUpdateBlockOffset));
-  SaveState->Write(&highCullUpdateBlockOffset, sizeof(highCullUpdateBlockOffset));
+  blockfile_write(SaveState, &polyUpdateBlockOffset, sizeof(polyUpdateBlockOffset));
+  blockfile_write(SaveState, &highCullUpdateBlockOffset, sizeof(highCullUpdateBlockOffset));
 }
 
-void CReal3D::LoadState(CBlockFile *SaveState)
+void CReal3D::LoadState(blockfile_t *SaveState)
 {
-  if (Result::OKAY != SaveState->FindBlock("Real3D"))
+  if (!blockfile_find_block(SaveState, "Real3D"))
   {
     ErrorLog("Unable to load Real3D GPU state. Save state file is corrupt.");
     return;
   }
 
-  SaveState->Read(memoryPool, MEM_POOL_SIZE_RW);
+  blockfile_read(SaveState, memoryPool, MEM_POOL_SIZE_RW);
 
   // If multi-threaded, update read-only snapshots too
   if (m_gpuMultiThreaded)
     UpdateSnapshots(true);
   Render3D->UploadTextures(0, 0, 0, 2048, 2048);
-  SaveState->Read(&fifoIdx, sizeof(fifoIdx));
-  SaveState->Read(&m_vromTextureFIFO, sizeof(m_vromTextureFIFO));
+  blockfile_read(SaveState, &fifoIdx, sizeof(fifoIdx));
+  blockfile_read(SaveState, &m_vromTextureFIFO, sizeof(m_vromTextureFIFO));
 
-  SaveState->Read(&dmaSrc, sizeof(dmaSrc));
-  SaveState->Read(&dmaDest, sizeof(dmaDest));
-  SaveState->Read(&dmaLength, sizeof(dmaLength));
-  SaveState->Read(&dmaData, sizeof(dmaData));
-  SaveState->Read(&dmaUnknownReg, sizeof(dmaUnknownReg));
-  SaveState->Read(&dmaStatus, sizeof(dmaStatus));
-  SaveState->Read(&dmaConfig, sizeof(dmaConfig));
+  blockfile_read(SaveState, &dmaSrc, sizeof(dmaSrc));
+  blockfile_read(SaveState, &dmaDest, sizeof(dmaDest));
+  blockfile_read(SaveState, &dmaLength, sizeof(dmaLength));
+  blockfile_read(SaveState, &dmaData, sizeof(dmaData));
+  blockfile_read(SaveState, &dmaUnknownReg, sizeof(dmaUnknownReg));
+  blockfile_read(SaveState, &dmaStatus, sizeof(dmaStatus));
+  blockfile_read(SaveState, &dmaConfig, sizeof(dmaConfig));
 
-  SaveState->Read(m_internalRenderConfig, sizeof(m_internalRenderConfig));
-  SaveState->Read(&commandPortWritten);
-  SaveState->Read(&m_pingPong, sizeof(m_pingPong));
-  SaveState->Read(&m_modeword, sizeof(m_modeword));
-  Render3D->SetSunClamp((m_modeword[static_cast<int>(CASIC::Name::Mars)] & 0x40000) == 0);
-  Render3D->SetBlockCulling((m_modeword[static_cast<int>(CASIC::Name::Mercury)] & 4) == 4);
-  SaveState->Read(&m_vromTextureFIFOIdx, sizeof(m_vromTextureFIFOIdx));
-  SaveState->Read(&m_configRegisters, sizeof(m_configRegisters));
+  blockfile_read(SaveState, m_internalRenderConfig, sizeof(m_internalRenderConfig));
+  blockfile_read_bool(SaveState, &commandPortWritten);
+  blockfile_read(SaveState, &m_pingPong, sizeof(m_pingPong));
+  blockfile_read(SaveState, &m_modeword, sizeof(m_modeword));
+  Render3D->SetSunClamp((m_modeword[JTAG_MARS] & 0x40000) == 0);
+  Render3D->SetBlockCulling((m_modeword[JTAG_MERCURY] & 4) == 4);
+  blockfile_read(SaveState, &m_vromTextureFIFOIdx, sizeof(m_vromTextureFIFOIdx));
+  blockfile_read(SaveState, &m_configRegisters, sizeof(m_configRegisters));
 
   uint32_t polyUpdateBlockOffset = 0;
   uint32_t highCullUpdateBlockOffset = 0;
-  SaveState->Read(&polyUpdateBlockOffset, sizeof(polyUpdateBlockOffset));
-  SaveState->Read(&highCullUpdateBlockOffset, sizeof(highCullUpdateBlockOffset));
+  blockfile_read(SaveState, &polyUpdateBlockOffset, sizeof(polyUpdateBlockOffset));
+  blockfile_read(SaveState, &highCullUpdateBlockOffset, sizeof(highCullUpdateBlockOffset));
 
   // use -1 to indicate null pointer
   if (polyUpdateBlockOffset==-1) { m_polyUpdateBlock = nullptr;}
@@ -352,7 +352,7 @@ void CReal3D::DrawFrame()
     commandPortWritten = false;
 
     // we need the block culling state when a frame has been triggered for rendering
-    m_blockCullingRO = (m_modeword[static_cast<int>(CASIC::Name::Mercury)] & 4) == 4;
+    m_blockCullingRO = (m_modeword[JTAG_MERCURY] & 4) == 4;
 
     // todo figure out what exactly happens if a frame hasn't been triggered for rendering
     // are we just drawing the previous frame that's left in the buffer
@@ -696,7 +696,7 @@ void CReal3D::WriteDMARegister8(unsigned reg, uint8_t data)
     if ((data&1))
     {
       dmaStatus &= ~1;
-      IRQ->Deassert(dmaIRQ);
+      irq_deassert(IRQ, dmaIRQ);
     }
     break;
   case 0xE: // configuration
@@ -739,7 +739,7 @@ void CReal3D::WriteDMARegister32(unsigned reg, uint32_t data)
     if (dmaConfig & 1)  // only fire an IRQ if the low bit of dmaConfig is set
     {
         dmaStatus |= 1;
-        IRQ->Assert(dmaIRQ);
+        irq_assert(IRQ, dmaIRQ);
     }
     break;
   case 0x10:  // command register
@@ -907,20 +907,19 @@ void CReal3D::WritePolygonRAM(uint32_t addr, uint32_t data)
     }
 }
 
-void CReal3D::WriteJTAGModeword(CASIC::Name device, uint32_t data)
+void CReal3D::WriteJTAGModeword(void *object, enum jtag_asic device, UINT32 data)
 {
-    if (device == CASIC::Name::Dummy)
-        return;
+    CReal3D *self = (CReal3D *)object;
 
-    m_modeword[static_cast<int>(device)] = data;
+    self->m_modeword[device] = data;
 
     switch (device)
     {
-    case CASIC::Name::Mercury:
+    case JTAG_MERCURY:
         // block culling (disables rendering for 3d h/w)
         break;
-    case CASIC::Name::Mars:
-        Render3D->SetSunClamp((data & 0x40000) == 0);
+    case JTAG_MARS:
+        self->Render3D->SetSunClamp((data & 0x40000) == 0);
         break;
     }
 }
@@ -980,7 +979,7 @@ uint32_t CReal3D::ReadRegister(unsigned reg)
 
 // TODO: This returns data in the way that the PowerPC bus expects. Other functions in CReal3D should
 // return data this way.
-uint32_t CReal3D::ReadPCIConfigSpace(unsigned device, unsigned reg, unsigned bits, unsigned offset) const
+UINT32 CReal3D::ReadPCIConfigSpace(void *object, unsigned device, unsigned reg, unsigned bits, unsigned offset)
 {
   uint32_t  d;
 
@@ -994,7 +993,7 @@ uint32_t CReal3D::ReadPCIConfigSpace(unsigned device, unsigned reg, unsigned bit
   switch (reg)
   {
   case 0x00:  // Device ID and Vendor ID
-    d = FLIPENDIAN32(pciID);
+    d = FLIPENDIAN32(((CReal3D *)object)->pciID);
     switch (bits)
     {
     case 8:
@@ -1018,7 +1017,7 @@ uint32_t CReal3D::ReadPCIConfigSpace(unsigned device, unsigned reg, unsigned bit
   return 0;
 }
 
-void CReal3D::WritePCIConfigSpace(unsigned device, unsigned reg, unsigned bits, unsigned offset, uint32_t data)
+void CReal3D::WritePCIConfigSpace(void *object, unsigned device, unsigned reg, unsigned bits, unsigned offset, UINT32 data)
 {
   DebugLog("Real3D: PCI %d-bit write request for reg=%02X, data=%08X\n", bits, reg, data);
 }
@@ -1081,8 +1080,8 @@ void CReal3D::AttachRenderer(IRender3D *Render3DPtr)
   // A replacement renderer has no cached textures or persistent mode registers.
   // Restore them from native state, as LoadState does, before its first frame.
   Render3D->UploadTextures(0, 0, 0, 2048, 2048);
-  Render3D->SetSunClamp((m_modeword[static_cast<int>(CASIC::Name::Mars)] & 0x40000) == 0);
-  Render3D->SetBlockCulling((m_modeword[static_cast<int>(CASIC::Name::Mercury)] & 4) == 4);
+  Render3D->SetSunClamp((m_modeword[JTAG_MARS] & 0x40000) == 0);
+  Render3D->SetBlockCulling((m_modeword[JTAG_MERCURY] & 4) == 4);
 
   DebugLog("Real3D attached a Render3D object\n");
 }
@@ -1106,7 +1105,7 @@ void CReal3D::SetStepping(int stepping)
   DebugLog("Real3D set to Step %d.%d\n", (step>>4)&0xF, step&0xF);
 }
 
-Result CReal3D::Init(const uint8_t *vromPtr, IBus *BusObjectPtr, CIRQ *IRQObjectPtr, unsigned dmaIRQBit)
+Result CReal3D::Init(const uint8_t *vromPtr, IBus *BusObjectPtr, irq_t *IRQObjectPtr, unsigned dmaIRQBit)
 {
   uint32_t memSize = (m_gpuMultiThreaded ? MEMORY_POOL_SIZE : MEM_POOL_SIZE_RW);
   float  memSizeMB = (float)memSize/(float)0x100000;

@@ -18,11 +18,11 @@
  ** You should have received a copy of the GNU General Public License along
  ** with Supermodel.  If not, see <http://www.gnu.org/licenses/>.
  **/
- 
+
 /*
  * 93C46.h
- * 
- * Header file defining the C93C46 class: 93C46 EEPROM.
+ *
+ * 93C46 serial EEPROM.
  */
 
 #ifndef INCLUDED_93C46_H
@@ -31,99 +31,40 @@
 #include "BlockFile.h"
 #include "Types.h"
 
-/*
- * C93C46:
- *
- * 93C46 serial EEPROM.
- */
-class C93C46
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct eeprom
 {
-public:
-	/*
-	 * SaveState(SaveState):
-	 *
-	 * Saves an image of the current device state.
-	 *
-	 * Parameters:
-	 *		SaveState	Block file to save state information to.
-	 */
-	void SaveState(CBlockFile *SaveState);
+   UINT16 regs[64];
+   unsigned cs, clk, di, data_out;      /* pins */
+   UINT32 bits_out;                     /* to be shifted out, the next one lowest */
+   UINT32 bits_in;                      /* shifted in so far */
+   int out_count;                       /* bits shifted out of the word */
+   unsigned addr;                       /* of the word being read */
+   int busy;                            /* reads of the ready bit until it is set */
+   bool receiving;                      /* a command, rather than sending data */
+   bool locked;                         /* against writes */
+} eeprom_t;
 
-	/*
-	 * LoadState(SaveState):
-	 *
-	 * Loads and a state image.
-	 *
-	 * Parameters:
-	 *		SaveState	Block file to load state information from.
-	 */
-	void LoadState(CBlockFile *SaveState);
-	
-	/*
-	 * Clear(void):
-	 *
-	 * Clears the EEPROM contents by writing all 1's.
-	 */
-	void Clear(void);
-	
-	/*
-	 * Write(pinCS, pinCLK, pinDI):
-	 *
-	 * Write to the EEPROM. All inputs must be either 0 or 1 only!
-	 *
-	 * Parameters:
-	 *		pinCS	Chip select.
-	 *		pinCLK	Serial data clock.
-	 *		pinDI	Serial data input.
-	 */
-	void Write(unsigned pinCS, unsigned pinCLK, unsigned pinDI);
-	
-	/*
-	 * Read(void):
-	 *
-	 * Read from the EEPROM.
-	 *
-	 * Returns:
-	 *		The serial data output bit (either a 1 or 0).
-	 */
-	unsigned Read(void);
-	
-	/*
-	 * Reset(void):
-	 *
-	 * Resets the device, putting it into a locked state. Does not modify the
-	 * memory.
-	 */
-	void Reset(void);
-	
-	/*
-	 * Init(void):
-	 *
-	 * One-time initialization of the context. Must be called prior to all
-	 * other members.
-	 */
-	void Init(void);
-	 
-	/*
-	 * C93C46(void):
-	 * ~C93C46(void):
-	 *
-	 * Constructor and destructor.
-	 */
-	C93C46(void);
-	~C93C46(void);
-	
-private:
-	UINT16		regs[64];	// memory: 64 16-bit registers
-	unsigned	CS, CLK, DI, DO;	// pins
-	UINT32		bitBufferOut;	// bits to be shifted out
-	UINT32		bitBufferIn;	// stores bits as they are shifted in
-	int			bitsOut;		// how many bits have been shifted out
-	bool		receiving;		// if true, accepting data, if false, sending data out (read commands)
-	unsigned	addr;			// latched address
-	int			busyCycles;		// when > 0, counts down delay cycles and indicates busy
-	bool		locked;			// whether the EEPROM is in a locked state
-};
+/* As from the factory: all bits set, locked */
+void eeprom_init(eeprom_t *eeprom);
+/* Sets all bits */
+void eeprom_clear(eeprom_t *eeprom);
+/* Resets the logic and locks the memory, which keeps its contents */
+void eeprom_reset(eeprom_t *eeprom);
 
+/* Drives chip select, clock and data in, each 0 or 1 */
+void eeprom_write(eeprom_t *eeprom, unsigned cs, unsigned clk, unsigned di);
+/* The data out pin, 0 or 1 */
+unsigned eeprom_read(eeprom_t *eeprom);
 
-#endif	// INCLUDED_93C46_H
+void eeprom_save_state(const eeprom_t *eeprom, blockfile_t *file);
+void eeprom_load_state(eeprom_t *eeprom, blockfile_t *file);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif  /* INCLUDED_93C46_H */

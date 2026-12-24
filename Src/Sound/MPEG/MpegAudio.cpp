@@ -22,6 +22,7 @@
 #include "MpegAudio.h"
 #include "Util/ConfigBuilders.h"
 #include "OSD/Logger.h"
+#include "Util/NewConfig.h"
 #include <formats/rmp3.h>
 
 #include <algorithm>
