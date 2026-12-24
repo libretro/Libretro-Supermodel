@@ -19,7 +19,6 @@ CLibretroInputSystem::CLibretroInputSystem()
     memset(m_joyButtons, 0, sizeof(m_joyButtons));
     memset(m_joyAxes,    0, sizeof(m_joyAxes));
     memset(m_joyPOV,     0, sizeof(m_joyPOV));
-    memset(m_keyState,   0, sizeof(m_keyState));
     memset(m_mouseAxes,  0, sizeof(m_mouseAxes));
     memset(m_mouseButtons, 0, sizeof(m_mouseButtons));
     memset(m_mouseWheelDir, 0, sizeof(m_mouseWheelDir));
@@ -52,19 +51,15 @@ bool CLibretroInputSystem::Poll()
 
     input_poll_cb();
 
-    // A port whose device the user set to None contributes nothing, apart from the
-    // keyboard, which RetroArch reports on port 0 whatever the pad setting.
+    // A port whose device the user set to None contributes nothing. The keyboard, which
+    // RetroArch reports on port 0 whatever the pad setting, is read by IsKeyPressed().
     const auto readInput = [](unsigned port, unsigned device,
                               unsigned index, unsigned id) -> int16_t
     {
-        if (port < 2 && !g_joypad_enabled[port] && device != RETRO_DEVICE_KEYBOARD)
+        if (port < 2 && !g_joypad_enabled[port])
             return 0;
         return input_state_cb(port, device, index, id);
     };
-
-    // ----- Keyboard -----
-    for (int k = 0; k < 512; k++)
-        m_keyState[k] = readInput(0, RETRO_DEVICE_KEYBOARD, 0, k);
 
     // Ensure we have some display dimensions
     if (m_dispW == 0) { m_dispW = 496; m_dispH = 384; }
@@ -889,7 +884,8 @@ bool CLibretroInputSystem::IsKeyPressed(int kbdNum, int keyIndex) const
         return false;
 
     int code = s_keyMap[keyIndex].code;
-    return code >= 0 && code < 512 && m_keyState[code];
+    // Only mapped keys are ever looked at, so ask for them one by one
+    return code >= 0 && input_state_cb && input_state_cb(0, RETRO_DEVICE_KEYBOARD, 0, code);
 }
 
 
