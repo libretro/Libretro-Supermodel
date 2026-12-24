@@ -78,6 +78,7 @@ SOURCES_C := $(CORE_DIR)/Src/Pkgs/unzip.c \
              $(CORE_DIR)/Src/CPU/68K/Musashi/generated/m68kopnz.c \
              $(DEPS_DIR)/ugui/ugui.c \
              $(CORE_DIR)/Src/ugui_tools.c \
+             $(CORE_DIR)/Src/Graphics/RHI/rhi.c \
              $(LIBRETRO_COMM_DIR)/streams/file_stream.c \
              $(LIBRETRO_COMM_DIR)/streams/file_stream_transforms.c \
              $(LIBRETRO_COMM_DIR)/file/file_path.c \

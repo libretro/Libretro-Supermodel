@@ -3,6 +3,7 @@
 #include "Supermodel.h"
 #include "FBO.h"
 #include "New3D/GLSLShader.h"
+#include "RHI/rhi.h"
 
 // This class just implements super sampling. Super sampling looks fantastic but is quite expensive.
 // 8x and beyond values can start to eat ridiculous amounts of memory / gpu time, for less and less noticable returns
@@ -13,7 +14,7 @@
 class SuperAA
 {
 public:
-	SuperAA(int aaValue, CRTcolor CRTcolors);
+	SuperAA(int aaValue, CRTcolor CRTcolors, const rhi_backend_t* rhi = nullptr);	// rhi: what to draw with, null for OpenGL
 	~SuperAA();
 
 	void Init(int width, int height);		// width & height are real window dimensions
@@ -24,10 +25,13 @@ public:
 	GLuint GetTargetID();
 
 private:
+	void DrawRhi();
+
 	FBO m_fbo;
 	GLSLShader m_shader;
 	const int m_aa;
 	const CRTcolor m_crtcolors;
+	const rhi_backend_t* const m_rhi;
 	GLuint m_vao;
 	GLuint m_outputTarget;
 	int m_width;

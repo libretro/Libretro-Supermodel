@@ -19,17 +19,61 @@ void Libretro_InitOverlay(const char* glslVersion)
         ImGui::GetIO().IniFilename = nullptr;
         ImGui::StyleColorsDark();
     }
-    ImGui_ImplOpenGL3_Init(glslVersion);
+    if (g_rhi)
+    {
+        unsigned char* pixels = nullptr;
+        int width = 0, height = 0;
+        ImGui::GetIO().Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
+        g_rhi->ui_texture(RHI_UI_FONT, width, height, reinterpret_cast<const uint32_t*>(pixels));
+    }
+    else
+        ImGui_ImplOpenGL3_Init(glslVersion);
     s_overlayInitialized = true;
 }
 
 void Libretro_ShutdownOverlay()
 {
     if (!s_overlayInitialized) return;
-    ImGui_ImplOpenGL3_Shutdown();
+    if (!g_rhi)
+        ImGui_ImplOpenGL3_Shutdown();
     if (ImGui::GetCurrentContext())
         ImGui::DestroyContext();
     s_overlayInitialized = false;
+}
+
+static void DrawOverlayRhi(const ImDrawData* data)
+{
+    static_assert(sizeof(ImDrawVert) == sizeof(rhi_ui_vertex_t) && sizeof(ImDrawIdx) == sizeof(uint16_t),
+                  "ImGui's vertices and indices are handed over as they are");
+    const int width = static_cast<int>(data->DisplaySize.x);
+    const int height = static_cast<int>(data->DisplaySize.y);
+
+    for (const ImDrawList* list : data->CmdLists)
+    {
+        for (const ImDrawCmd& cmd : list->CmdBuffer)
+        {
+            const int x0 = std::max(0, static_cast<int>(cmd.ClipRect.x));
+            const int y0 = std::max(0, static_cast<int>(cmd.ClipRect.y));
+            const int x1 = std::min(width, static_cast<int>(cmd.ClipRect.z));
+            const int y1 = std::min(height, static_cast<int>(cmd.ClipRect.w));
+            rhi_ui_t ui;
+
+            if (cmd.UserCallback || !cmd.ElemCount || x1 <= x0 || y1 <= y0)
+                continue;
+            ui.vertices = reinterpret_cast<const rhi_ui_vertex_t*>(list->VtxBuffer.Data + cmd.VtxOffset);
+            ui.indices = list->IdxBuffer.Data + cmd.IdxOffset;
+            ui.scale[0] = 1.0f / data->DisplaySize.x;
+            ui.scale[1] = 1.0f / data->DisplaySize.y;
+            ui.offset[0] = ui.offset[1] = 0.0f;
+            ui.viewport = { 0, 0, width, height };
+            ui.scissor = { x0, y0, x1 - x0, y1 - y0 };
+            ui.vertex_count = list->VtxBuffer.Size - cmd.VtxOffset;
+            ui.index_count = cmd.ElemCount;
+            ui.texture = RHI_UI_FONT;
+            ui.blend = true;
+            g_rhi->ui_draw(&ui);
+        }
+    }
 }
 
 void Libretro_DrawTimingOverlay(const FrameTimings& t,
@@ -43,7 +87,8 @@ void Libretro_DrawTimingOverlay(const FrameTimings& t,
     io.DisplaySize = ImVec2((float)displayW, (float)displayH);
     io.DeltaTime   = 1.0f / static_cast<float>(framesPerSecond);
 
-    ImGui_ImplOpenGL3_NewFrame();
+    if (!g_rhi)
+        ImGui_ImplOpenGL3_NewFrame();
     ImGui::NewFrame();
 
     const float PAD = 8.0f;
@@ -93,5 +138,8 @@ void Libretro_DrawTimingOverlay(const FrameTimings& t,
 
     ImGui::End();
     ImGui::Render();
-    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+    if (g_rhi)
+        DrawOverlayRhi(ImGui::GetDrawData());
+    else
+        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 }

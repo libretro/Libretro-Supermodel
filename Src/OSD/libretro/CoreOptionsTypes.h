@@ -107,6 +107,7 @@ struct CoreOptions {
    int supersampling;        // Supermodel Supersampling: 1 = off, 2-8 = N x N samples
    bool network_board;       // Supermodel Network: connect the Model 3 network board
    unsigned network_cabinets; // Supermodel NetworkCabinets: 1-17 linked cabinets (1 = none)
+   char renderer[16];        // what to draw with: "auto", "opengl" or a rhi_backend_t's name
 };
 
 extern CoreOptions g_options;

@@ -29,7 +29,6 @@ New3D::TextureBank::TextureBank()
 		}
 	}
 
-	m_numLevels = level;
 }
 
 New3D::TextureBank::~TextureBank()
@@ -50,11 +49,8 @@ void New3D::TextureBank::Bind()
 	glBindTexture(GL_TEXTURE_2D, m_texID);
 }
 
-void New3D::TextureBank::UploadTextures(int level, int x, int y, int width, int height)
+bool New3D::TextureBank::ClipToLevel(int level, int x, int y, int width, int height, Rect& r)
 {
-	glBindTexture(GL_TEXTURE_2D, m_texID);
-	glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
-
 	static constexpr int mipXBase[] = { 0, 1024, 1536, 1792, 1920, 1984, 2016, 2032, 2040, 2044, 2046, 2047 };
 	static constexpr int mipYBase[] = { 0, 512, 768, 896, 960, 992, 1008, 1016, 1020, 1022, 1023 };
 
@@ -67,16 +63,31 @@ void New3D::TextureBank::UploadTextures(int level, int x, int y, int width, int 
 
 	// games upload textures that stick out of the sheet, only the rows inside it exist
 	if (subX < 0 || subX + width > levelWidth || firstRow >= lastRow) {
+		return false;
+	}
+
+	r.x			= subX;
+	r.y			= subY + firstRow;
+	r.width		= width;
+	r.height	= lastRow - firstRow;
+	r.ramX		= x;
+	r.ramY		= y + firstRow;
+	return true;
+}
+
+void New3D::TextureBank::UploadTextures(int level, int x, int y, int width, int height)
+{
+	Rect r;
+
+	if (!ClipToLevel(level, x, y, width, height, r)) {
 		return;
 	}
 
+	glBindTexture(GL_TEXTURE_2D, m_texID);
+	glPixelStorei(GL_UNPACK_ALIGNMENT, 2);
+
 	// GL reads the rectangle straight out of texture RAM
 	glPixelStorei(GL_UNPACK_ROW_LENGTH, 2048);
-	glTexSubImage2D(GL_TEXTURE_2D, level, subX, subY + firstRow, width, lastRow - firstRow, GL_RED_INTEGER, GL_UNSIGNED_SHORT, m_textureRam + ((y + firstRow) * 2048) + x);
+	glTexSubImage2D(GL_TEXTURE_2D, level, r.x, r.y, r.width, r.height, GL_RED_INTEGER, GL_UNSIGNED_SHORT, m_textureRam + (r.ramY * 2048) + r.ramX);
 	glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-}
-
-int New3D::TextureBank::GetNumberOfLevels() const
-{
-	return m_numLevels;
 }

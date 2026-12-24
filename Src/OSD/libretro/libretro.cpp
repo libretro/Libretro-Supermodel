@@ -29,6 +29,7 @@
 #include "CPU/PowerPC/ppc.h"
 #include "libretroGui.h"
 #include "../../Graphics/GLSLVersion.h"
+#include "../../Graphics/RHI/rhi.h"
 
 // --- Global Variables ---
 retro_video_refresh_t video_cb = NULL;
@@ -618,6 +619,7 @@ CoreOptions g_options = {
    /* supersampling       */ 1,
    /* network_board       */ false,
    /* network_cabinets    */ 1,
+   /* renderer            */ "auto",
 };
 
 // Optimization: Cache last known resolution to avoid redundant updates
@@ -1270,9 +1272,21 @@ void context_reset(void)
     if (!emu) return;
 
     emu->PauseThreads();
+    if (g_rhi && !g_rhi->reset(&hw_render, environ_cb, log_cb))
+    {
+        static const struct retro_message message = {
+            "The renderer could not start. Choose another one in the core options.", 600
+        };
+        log_cb(RETRO_LOG_ERROR, "[Supermodel] %s: the context cannot be used.\n", g_rhi->label);
+        environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, (void *)&message);
+        g_context_ready = false;
+        emu->ResumeThreads();
+        return;
+    }
     g_context_ready = wrapper.InitGL();
     if (!g_context_ready)
-        log_cb(RETRO_LOG_ERROR, "[Supermodel] OpenGL renderer initialization failed.\n");
+        log_cb(RETRO_LOG_ERROR, "[Supermodel] %s renderer initialization failed.\n",
+               g_rhi ? g_rhi->label : "OpenGL");
     else
     {
         // The initial renderer already uses the selected core-option
@@ -1280,6 +1294,16 @@ void context_reset(void)
         // redundant SET_GEOMETRY that makes some frontends recreate GL.
         last_width = wrapper.getTotalXRes();
         last_height = wrapper.getTotalYRes();
+    }
+
+    if (g_rhi)
+    {
+        s_gpuQueryOK = false;
+        s_gpuMs      = 0.0f;
+        if (g_context_ready)
+            Libretro_InitOverlay("");
+        emu->ResumeThreads();
+        return;
     }
 
     // CRITICAL FIX: Force 1-byte alignment for textures.
@@ -1313,10 +1337,98 @@ void context_destroy(void)
     // The context is still current here: release the renderers' GL objects now, not
     // from context_reset, where their names may already belong to the frontend.
     wrapper.DestroyGLScreen();
+    if (g_rhi)
+    {
+        Libretro_ShutdownOverlay();
+        g_rhi->destroy();
+        return;
+    }
 #if defined(CORE_GLES)
     if (s_gpuQuery[0] && glDeleteQueriesEXT) { glDeleteQueriesEXT(2, s_gpuQuery); s_gpuQuery[0] = s_gpuQuery[1] = 0; }
 #endif
     Libretro_ShutdownOverlay();
+}
+
+// Asks the frontend for the context @rhi draws with, or for the OpenGL one.
+static bool request_context(const rhi_backend_t *rhi)
+{
+   const bool legacy = !rhi && g_options.renderer_3d == Renderer3D::Legacy3D;
+
+   hw_render.context_reset      = context_reset;
+   hw_render.context_destroy    = context_destroy;
+   hw_render.depth              = !rhi;
+   hw_render.stencil            = !rhi;
+   hw_render.bottom_left_origin = !rhi;
+   hw_render.cache_context      = false;
+
+   if (rhi)
+      rhi->setup(&hw_render, environ_cb);
+   else
+   {
+#if defined(ANDROID) || defined(CORE_GLES)
+      hw_render.context_type  = RETRO_HW_CONTEXT_OPENGLES3;
+      hw_render.version_major = 3;
+      hw_render.version_minor = 0;
+#else
+      // Legacy3D uses fixed-function entry points that a core profile removes. New3D
+      // needs a desktop OpenGL 4.1 core profile: RETRO_HW_CONTEXT_OPENGL is a legacy
+      // compatibility context (2.1 on macOS), which cannot compile its shaders.
+      hw_render.context_type  = legacy ? RETRO_HW_CONTEXT_OPENGL : RETRO_HW_CONTEXT_OPENGL_CORE;
+      hw_render.version_major = legacy ? 0 : 4;
+      hw_render.version_minor = legacy ? 0 : 1;
+#endif
+   }
+   if (!environ_cb(RETRO_ENVIRONMENT_SET_HW_RENDER, &hw_render))
+   {
+      log_cb(RETRO_LOG_WARN, "[Supermodel] The frontend offers no %s context.\n",
+             rhi ? rhi->label : "OpenGL");
+      return false;
+   }
+   g_rhi = rhi;
+   if (rhi)
+      g_options.renderer_3d = Renderer3D::New3D;
+   log_cb(RETRO_LOG_INFO, "[Supermodel] Renderer: %s, 3D engine: %s, context version %u.%u%s\n",
+          rhi ? rhi->label : "OpenGL", legacy ? "Legacy3D" : "New3D",
+          hw_render.version_major, hw_render.version_minor,
+          !legacy && g_options.quad_rendering ? ", Quad Rendering" : "");
+   return true;
+}
+
+// The renderer chosen, then the one of the frontend's own driver, then OpenGL.
+static bool select_renderer(void)
+{
+   const bool automatic = strcmp(g_options.renderer, "auto") == 0;
+   const bool legacy = g_options.renderer_3d == Renderer3D::Legacy3D;
+   const rhi_backend_t *tried[3];
+   unsigned count = 0;
+
+   tried[count++] = automatic && legacy ? NULL
+      : rhi_select(g_options.renderer, environ_cb, log_cb);
+   if (!automatic || legacy)
+      tried[count++] = rhi_select("auto", environ_cb, log_cb);
+   tried[count++] = NULL;
+
+   for (unsigned i = 0; i < count; i++)
+   {
+      bool again = false;
+      for (unsigned j = 0; j < i; j++)
+         again = again || tried[j] == tried[i];
+      if (again)
+         continue;
+      if (request_context(tried[i]))
+      {
+         if (i > 0)
+            log_cb(RETRO_LOG_WARN, "[Supermodel] Fell back to the %s renderer.\n",
+                   g_rhi ? g_rhi->label : "OpenGL");
+         return true;
+      }
+   }
+#ifdef HAVE_ARB2
+   // A frontend that has OpenGL but no core profile
+   if (request_context(&rhi_backend_arb2))
+      return true;
+#endif
+   return false;
 }
 
 // --- Game Loading ---
@@ -1343,45 +1455,13 @@ bool retro_load_game(const struct retro_game_info *info)
    last_aspect_ratio = 0.0f;
    g_context_ready = false;
    g_core_options_update_pending = false;
+   g_rhi = NULL;
 
    // The selected renderer decides which OpenGL context to ask for, so the options
    // have to be read before SET_HW_RENDER.
    update_core_options();
 
-   hw_render.context_reset   = context_reset;
-   hw_render.context_destroy = context_destroy;
-   hw_render.depth           = true;
-   hw_render.stencil         = true;
-   hw_render.bottom_left_origin = true;
-
-#if defined(ANDROID) || defined(CORE_GLES)
-   hw_render.context_type = RETRO_HW_CONTEXT_OPENGLES3;
-   hw_render.version_major = 3;
-   hw_render.version_minor = 0;
-#else
-   if (g_options.renderer_3d == Renderer3D::Legacy3D)
-   {
-      // Legacy3D uses fixed-function entry points that a core profile removes.
-      hw_render.context_type = RETRO_HW_CONTEXT_OPENGL;
-      hw_render.version_major = 0;
-      hw_render.version_minor = 0;
-   }
-   else
-   {
-      // The New3D renderer requires a desktop OpenGL 4.1 core profile.
-      // RETRO_HW_CONTEXT_OPENGL requests a legacy compatibility context
-      // (2.1 on macOS), which cannot compile its shaders.
-      hw_render.context_type = RETRO_HW_CONTEXT_OPENGL_CORE;
-      hw_render.version_major = 4;
-      hw_render.version_minor = 1;
-   }
-#endif
-   log_cb(RETRO_LOG_INFO, "[Supermodel] 3D renderer: %s, OpenGL context %u.%u%s\n",
-          g_options.renderer_3d == Renderer3D::Legacy3D ? "Legacy3D" : "New3D",
-          hw_render.version_major, hw_render.version_minor,
-          g_options.renderer_3d == Renderer3D::New3D && g_options.quad_rendering
-             ? ", Quad Rendering" : "");
-   if (!environ_cb(RETRO_ENVIRONMENT_SET_HW_RENDER, &hw_render)) {
+   if (!select_renderer()) {
        log_cb(RETRO_LOG_ERROR, "[Supermodel] HW Render Context negotiation failed.\n");
        return false;
    }
@@ -1518,6 +1598,7 @@ void retro_run(void)
       unsigned old_crosshairs = g_options.crosshairs;
       DrivingLayout old_driving_layout = g_options.driving_layout;
       Renderer3D old_renderer_3d = g_options.renderer_3d;
+      char old_renderer[sizeof(g_options.renderer)];
       bool old_legacy_multi_texture = g_options.legacy_multi_texture;
       bool old_quad_rendering = g_options.quad_rendering;
       int old_crt_colors = g_options.crt_colors;
@@ -1530,6 +1611,7 @@ void retro_run(void)
       bool old_network_board = g_options.network_board;
       unsigned old_network_cabinets = g_options.network_cabinets;
 
+      strlcpy(old_renderer, g_options.renderer, sizeof(old_renderer));
       update_core_options();
       configure_network_topology();
       ppc_set_jit_enabled(g_options.jit_enable);
@@ -1566,6 +1648,7 @@ void retro_run(void)
       }
 
       if (g_options.upscale_mode != old_upscale_mode ||
+          strcmp(g_options.renderer, old_renderer) != 0 ||
           g_options.renderer_3d != old_renderer_3d ||
           g_options.legacy_multi_texture != old_legacy_multi_texture ||
           g_options.quad_rendering != old_quad_rendering ||
@@ -1763,7 +1846,7 @@ void retro_run(void)
 
    // The frame is rendered straight into the frontend's framebuffer. It is queried
    // every frame, as the frontend may cycle through several.
-   const GLuint frame_fbo = wrapper.getHwRender().get_current_framebuffer();
+   const GLuint frame_fbo = g_rhi ? 0 : wrapper.getHwRender().get_current_framebuffer();
    wrapper.SetFrameTarget(frame_fbo);
 
    if (skipRender)
@@ -1773,32 +1856,41 @@ void retro_run(void)
       wrapper.Supermodel(game, true);
       video_cb(NULL, target_w, target_h, 0);
    }
+   else if (g_rhi && !g_rhi->frame_begin())
+   {
+      // Nothing to draw into, the machine goes on
+      wrapper.Supermodel(game, true);
+      video_cb(NULL, target_w, target_h, 0);
+   }
    else
    {
-      // Full render: reset GL state, clear FBO, run emulation + rendering
-      glBindFramebuffer(GL_FRAMEBUFFER, frame_fbo);
+      if (!g_rhi)
+      {
+         // Full render: reset GL state, clear FBO, run emulation + rendering
+         glBindFramebuffer(GL_FRAMEBUFFER, frame_fbo);
 
-      glDisable(GL_SCISSOR_TEST);
-      glDisable(GL_STENCIL_TEST);
-      glEnable(GL_DEPTH_TEST);
-      glDepthFunc(GL_LESS);
-      glDepthMask(GL_TRUE);
-      glDisable(GL_BLEND);
-      glDisable(GL_CULL_FACE);
-      glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+         glDisable(GL_SCISSOR_TEST);
+         glDisable(GL_STENCIL_TEST);
+         glEnable(GL_DEPTH_TEST);
+         glDepthFunc(GL_LESS);
+         glDepthMask(GL_TRUE);
+         glDisable(GL_BLEND);
+         glDisable(GL_CULL_FACE);
+         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 
-      glViewport(0, 0, target_w, target_h);
-      // Render2D re-enables the scissor test after clearing its target. The box is
-      // global GL state and must cover the supersampled render FBO, as standalone
-      // scales its scissor by the supersampling factor. At base size a 2x source
-      // would be clipped to its lower-left quarter before SuperAA resolves it.
-      const unsigned render_scale =
-         static_cast<unsigned>(std::max(1, wrapper.getAaValue()));
-      glScissor(0, 0, target_w * render_scale, target_h * render_scale);
+         glViewport(0, 0, target_w, target_h);
+         // Render2D re-enables the scissor test after clearing its target. The box is
+         // global GL state and must cover the supersampled render FBO, as standalone
+         // scales its scissor by the supersampling factor. At base size a 2x source
+         // would be clipped to its lower-left quarter before SuperAA resolves it.
+         const unsigned render_scale =
+            static_cast<unsigned>(std::max(1, wrapper.getAaValue()));
+         glScissor(0, 0, target_w * render_scale, target_h * render_scale);
 
-      glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
-      glClearDepth(1.0);
-      glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+         glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+         glClearDepth(1.0);
+         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+      }
 
 #if defined(CORE_GLES)
       // Collect previous frame's GPU time (non-blocking: result from 1 frame ago)
@@ -1824,8 +1916,11 @@ void retro_run(void)
       }
 #endif
 
-      glViewport(0, 0, target_w, target_h);
-      glBindFramebuffer(GL_FRAMEBUFFER, frame_fbo);
+      if (!g_rhi)
+      {
+         glViewport(0, 0, target_w, target_h);
+         glBindFramebuffer(GL_FRAMEBUFFER, frame_fbo);
+      }
 
       // The overlay is an ImGui NewFrame + Render + a draw call, so it only
       // runs when enabled.
@@ -1839,9 +1934,14 @@ void retro_run(void)
       }
       const auto t_overlay_end = timing_now(timing);
 
-      glDisable(GL_SCISSOR_TEST);
-      glDisable(GL_STENCIL_TEST);
-      glDisable(GL_DEPTH_TEST);
+      if (g_rhi)
+         g_rhi->frame_end();
+      else
+      {
+         glDisable(GL_SCISSOR_TEST);
+         glDisable(GL_STENCIL_TEST);
+         glDisable(GL_DEPTH_TEST);
+      }
 
       // The overlay above and video_cb below are invisible to
       // CModel3's own "Total" — and it is exactly what the standalone build does

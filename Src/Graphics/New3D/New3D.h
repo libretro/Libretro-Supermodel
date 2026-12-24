@@ -28,6 +28,7 @@
 #ifndef INCLUDED_NEW3D_H
 #define INCLUDED_NEW3D_H
 
+#include <memory>
 #include <unordered_map>
 #include <deque>
 #include <retro_atomic.h>
@@ -45,6 +46,7 @@
 #include "PolyHeader.h"
 #include "R3DFrameBuffers.h"
 #include "TextureBank.h"
+#include "Graphics/RHI/rhi.h"
 
 namespace New3D {
 
@@ -233,9 +235,11 @@ public:
 	* Constructor and destructor.
 	*
 	* Parameters:
-	*   config  Run-time configuration.
+	*   config    Run-time configuration.
+	*   gameName  ROM set.
+	*   rhi       What to draw with, null for OpenGL.
 	*/
-	CNew3D(const Util::Config::Node &config, const std::string& gameName);
+	CNew3D(const Util::Config::Node &config, const std::string& gameName, const rhi_backend_t* rhi = nullptr);
 	~CNew3D(void);
 
 private:
@@ -268,10 +272,13 @@ private:
 	void MapRamVerts();
 	int  AddRamVerts(const FVertex* verts, int count);		// returns the vbo index of the first vertex, or -1 if the slot is full
 	void FlushRamVerts();
+	size_t RomVertCount() const;							// rom vertices that are in the vertex memory
 	void CopyVertexData(const R3DPoly& r3dPoly, std::vector<FVertex>& vertexArray);
 	void GetCoordinates(int width, int height, UINT16 uIn, UINT16 vIn, float uvScale, float& uOut, float& vOut) const;
 
+	void DrawRhiLayers();
 	bool RenderScene(int priority, bool renderOverlay, Layer layer);		// returns if has overlay plane
+	void DrawFogQuad(const Viewport& vp, float rgba[4], float attenuation, float ambient, float spotRGB[3], float spotEllipse[4]);
 	bool IsDynamicModel(UINT32 *data) const;				// check if the model has a colour palette
 	bool IsVROMModel(UINT32 modelAddr) const;
 	void DrawScrollFog();
@@ -279,12 +286,16 @@ private:
 	bool SkipLayer(int layer);
 	void SetRenderStates();
 	void DisableRenderStates();
+	void SetRhiViewport(const Viewport& vp);
+	void SetRhiModel(const Model& m);
+	void DrawRhiMesh(const Mesh& mesh);
 	void TranslateLosPosition(int inX, int inY, int& outX, int& outY) const;
 	bool ProcessLos(int priority);
 	void CollectLosResults();
 	bool HasTransparentMeshes(int priority, bool renderOverlay) const;
 	void CalcViewport(Viewport* vp);
 	void TranslateTexture(unsigned& x, unsigned& y, int width, int height, int& page) const;
+	void UploadBank(int page, int level, int x, int y, int width, int height);
 
 	/*
 	* Data
@@ -350,7 +361,12 @@ private:
 	FVertex* m_ramMap = nullptr;				// mapped part of the current ram slot, only valid while the scene is built
 	int m_ramMapVerts = 0;						// size of the mapped part
 	int m_ramVerts = 0;							// dynamic vertices this frame, mapped part first and then m_polyBufferRam
-	TextureBank			m_textureBank[2];
+	const rhi_backend_t* m_rhi;				// what is drawn with, null for the OpenGL objects in m_gl
+	rhi_draw_t m_rhiDraw;					// constants of the current model and mesh
+	int m_rhiTransX = 0;
+	int m_rhiTransY = 0;
+	int m_rhiTransPage = 0;
+	int m_rhiRomVerts = 0;					// rom vertices the backend holds
 
 	GLuint m_losPBO[4];
 	bool m_losPendingRead[4];
@@ -359,8 +375,16 @@ private:
 	VBO m_vbo;								// large VBO: [ROM_VERTS][RAM_VERTS_slot0][RAM_VERTS_slot1]
 	int m_ramSlot = 0;						// alternates 0/1 each frame so write slot != GPU read slot → avoids GLES3 sync stall
 	R3DShader m_r3dShader;
-	R3DScrollFog m_r3dScrollFog;
-	R3DFrameBuffers m_r3dFrameBuffers;
+
+	struct GLObjects						// objects that are made of OpenGL calls when constructed
+	{
+		TextureBank textureBank[2];
+		R3DScrollFog scrollFog;
+		R3DFrameBuffers frameBuffers;
+
+		explicit GLObjects(const Util::Config::Node &config) : scrollFog(config) {}
+	};
+	std::unique_ptr<GLObjects> m_gl;
 	GLuint m_aaTarget;						// optional, maybe zero
 
 	struct

@@ -30,6 +30,7 @@
 #include "Graphics/Legacy3D/Legacy3D.h"
 #endif
 #include "Graphics/New3D/New3D.h"
+#include "Graphics/RHI/rhi.h"
 #include "Model3/IEmulator.h"
 #include "Model3/Model3.h"
 #include "OSD/Audio.h"
@@ -269,6 +270,11 @@ void LibretroWrapper::UpdateScreenSize(unsigned viewWidth, unsigned viewHeight,
 
 void LibretroWrapper::SaveFrameBuffer(const std::string& file)
 {
+    if (g_rhi)
+    {
+        ErrorLog("%s: the frontend has to take the screenshot.", g_rhi->label);
+        return;
+    }
     std::shared_ptr<uint8_t> pixels(new uint8_t[totalXRes * totalYRes * 4], std::default_delete<uint8_t[]>());
     glReadPixels(0, 0, totalXRes, totalYRes, GL_RGBA, GL_UNSIGNED_BYTE, pixels.get());
     Util::WriteSurfaceToBMP<Util::RGBA8>(file, pixels.get(), totalXRes, totalYRes, true);
@@ -369,8 +375,9 @@ void EndFrameVideo()
     // Render2D/New3D restore framebuffer 0 after drawing. In the standalone
     // build that is the window backbuffer, in Libretro the frame is in the
     // frontend's framebuffer.
-    glBindFramebuffer(GL_FRAMEBUFFER, g_ctx->m_frameTarget);
-    s_crosshair->Update(currentInputs, videoInputs, g_ctx->getXOffset(), g_ctx->getYOffset(), g_ctx->getXRes(), g_ctx->getYRes());
+    if (!g_rhi)
+      glBindFramebuffer(GL_FRAMEBUFFER, g_ctx->m_frameTarget);
+    s_crosshair->Update(currentInputs, videoInputs, g_ctx->getXOffset(), g_ctx->getYOffset(), g_ctx->getXRes(), g_ctx->getYRes(), g_ctx->getTotalYRes());
   }
 }
 
@@ -413,18 +420,39 @@ bool LibretroWrapper::InitRenderers()
     delete Render3D; Render3D = nullptr;
     delete superAA;  superAA  = nullptr;
 
-    superAA = new SuperAA(aaValue, CRTcolors);
+    if (g_rhi)
+    {
+        const int scale = std::max(1, aaValue);
+        rhi_config_t config;
+
+        config.main_size     = RHI_PACK(totalXRes * scale, totalYRes * scale);
+        config.output_size   = RHI_PACK(totalXRes, totalYRes);
+        config.supersampling = scale;
+        config.tile_filter   = static_cast<int>(xRes * scale == 496 && yRes * scale == 384 ? UpscaleMode::Nearest : upscaleMode);
+        config.resolve       = scale > 1 || CRTcolors != CRTcolor::None;
+        config.quads         = s_runtime_config["QuadRendering"].ValueAs<bool>() && (g_rhi->caps() & RHI_CAP_QUADS);
+        if (!g_rhi->configure(&config))
+        {
+            ErrorLog("%s: unable to set up %ux%u.", g_rhi->label, totalXRes * scale, totalYRes * scale);
+            return false;
+        }
+    }
+
+    superAA = new SuperAA(aaValue, CRTcolors, g_rhi);
     superAA->Init(totalXRes, totalYRes);
 
     // SuperAA's source framebuffer, or 0 when no such pass is needed: the renderers
     // then draw straight into the frontend's framebuffer, see SetFrameTarget().
     const GLuint renderTarget = superAA->GetTargetID();
 
-    Render2D = new CRender2D(s_runtime_config);
+    Render2D = new CRender2D(s_runtime_config, g_rhi);
     // Builds that include both renderers (HAVE_LEGACY3D, from the Makefile) select
     // one at runtime through the 3D Renderer option. Where Legacy3D is not built in,
     // New3D is the only choice; RENDERER=legacy builds are fixed to Legacy3D.
-    Render3D =
+    if (g_rhi)
+        Render3D = new New3D::CNew3D(s_runtime_config, Model3->GetGame().name, g_rhi);
+    else
+        Render3D =
 #if defined(USE_LEGACY3D)
         (IRender3D*)new Legacy3D::CLegacy3D(s_runtime_config);
 #elif defined(HAVE_LEGACY3D)
@@ -903,6 +931,9 @@ int LibretroWrapper::Emulate(const char* romPath)
 
 bool LibretroWrapper::InitGL()
 {
+    if (g_rhi)
+        return InitRenderers();
+
     static bool glsym_done = false;
     if (!glsym_done)
     {
@@ -927,6 +958,8 @@ bool LibretroWrapper::InitGL()
 void LibretroWrapper::SetFrameTarget(GLuint fbo)
 {
     m_frameTarget = fbo;
+    if (g_rhi)
+        return;
 
     // With supersampling or CRT colour active the renderers draw into SuperAA's
     // high-resolution source, and its resolve pass writes the finished frame.

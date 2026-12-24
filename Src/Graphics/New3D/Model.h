@@ -157,6 +157,8 @@ struct Mesh
 	// fog
 	float fogIntensity = 1.0f;
 
+	unsigned rhiBits	= 0;			// the above as RHI_BIT_*
+
 	// opengl resources
 	int vboOffset		= 0;			// this will be calculated later
 	int vertexCount		= 0;			// /3 for triangles /4 for quads

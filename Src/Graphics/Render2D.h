@@ -34,6 +34,7 @@
 #include "Util/NewConfig.h"
 #include "New3D/GLSLShader.h"
 #include "FBO.h"
+#include "RHI/rhi.h"
 #include "../Model3/TileGenBuffer.h"
 
   /*
@@ -189,17 +190,19 @@ public:
 	 *
 	 * Parameters:
 	 *    config  Run-time configuration.
+	 *    rhi     What to draw with, null for OpenGL.
 	 */
-	CRender2D(const Util::Config::Node& config);
+	CRender2D(const Util::Config::Node& config, const rhi_backend_t* rhi = nullptr);
 	~CRender2D(void);
 
 private:
 
 	void	Setup2D			(bool isBottom);
-	void	DrawSurface		(GLuint textureID);
+	void	DrawSurface		(int layer);
 
 	// Run-time configuration
 	const Util::Config::Node& m_config;
+	const rhi_backend_t* m_rhi;
 
 	// OpenGL data
 	unsigned  m_xPixels = 496;  // display surface resolution

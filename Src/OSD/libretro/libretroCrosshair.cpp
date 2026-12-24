@@ -7,6 +7,8 @@
 #include <cstring>
 #include <vector>
 #include <fstream>
+#include <algorithm>
+#include <iterator>
 #include "Inputs/Inputs.h"
 #include "Util/Format.h"
 
@@ -67,19 +69,32 @@ Result CCrosshair::Init()
       m_p1CrosshairW = w1; m_p1CrosshairH = h1;
       m_p2CrosshairW = w2; m_p2CrosshairH = h2;
 
-      glGenTextures(2, m_crosshairTexId);
+      if (g_rhi) {
+        uint8_t* const pixels[2] = { pixelsP1, pixelsP2 };
+        const int texels[2] = { w1 * h1, w2 * h2 };
 
-      glBindTexture(GL_TEXTURE_2D, m_crosshairTexId[0]);
-      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, m_p1CrosshairW, m_p1CrosshairH, 0, GL_BGRA, GL_UNSIGNED_BYTE, pixelsP1);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        for (int i = 0; i < 2; i++) {
+          for (int j = 0; j < texels[i]; j++)
+            std::swap(pixels[i][j * 4], pixels[i][j * 4 + 2]);	// BGRA to RGBA
+        }
+        g_rhi->ui_texture(RHI_UI_CROSSHAIR1, w1, h1, (const uint32_t*)pixelsP1);
+        g_rhi->ui_texture(RHI_UI_CROSSHAIR2, w2, h2, (const uint32_t*)pixelsP2);
+      }
+      else {
+        glGenTextures(2, m_crosshairTexId);
 
-      glBindTexture(GL_TEXTURE_2D, m_crosshairTexId[1]);
-      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, m_p2CrosshairW, m_p2CrosshairH, 0, GL_BGRA, GL_UNSIGNED_BYTE, pixelsP2);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glBindTexture(GL_TEXTURE_2D, m_crosshairTexId[0]);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, m_p1CrosshairW, m_p1CrosshairH, 0, GL_BGRA, GL_UNSIGNED_BYTE, pixelsP1);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
 
-      glBindTexture(GL_TEXTURE_2D, 0);
+        glBindTexture(GL_TEXTURE_2D, m_crosshairTexId[1]);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, m_p2CrosshairW, m_p2CrosshairH, 0, GL_BGRA, GL_UNSIGNED_BYTE, pixelsP2);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+
+        glBindTexture(GL_TEXTURE_2D, 0);
+      }
   }
   delete[] pixelsP1;
   delete[] pixelsP2;
@@ -98,6 +113,9 @@ Result CCrosshair::Init()
   m_uvCoord.emplace_back(0.0f, 1.0f);
 
   BuildCrosshairVertices();
+
+  if (g_rhi)
+    return Result::OKAY;
 
   std::string versionStr = Graphics::GLSLVersion::Get3D();
 
@@ -183,6 +201,37 @@ void CCrosshair::BuildCrosshairVertices()
 
 // ... Rest of the file is purely OpenGL logic which is fine ...
 
+void CCrosshair::DrawCrosshairRhi(float x, float y, int player, const rhi_rect_t& viewport)
+{
+  const float aspect = (float)viewport.width / (float)viewport.height;
+  const float scale = m_isBitmapCrosshair ? m_dpiMultiplicator * m_scaleBitmap : m_dpiMultiplicator;
+  rhi_ui_vertex_t v[12];
+  rhi_ui_t ui;
+
+  ui.vertex_count = (unsigned)std::min(m_verts.size(), std::size(v));
+  for (unsigned i = 0; i < ui.vertex_count; i++) {
+    v[i].x = m_verts[i].x;
+    v[i].y = m_verts[i].y;
+    v[i].u = m_isBitmapCrosshair ? m_uvCoord[i].x : 0.0f;
+    v[i].v = m_isBitmapCrosshair ? m_uvCoord[i].y : 0.0f;
+    v[i].colour[0] = (m_isBitmapCrosshair || player == 0) ? 255 : 0;
+    v[i].colour[1] = (m_isBitmapCrosshair || player != 0) ? 255 : 0;
+    v[i].colour[2] = m_isBitmapCrosshair ? 255 : 0;
+    v[i].colour[3] = 255;
+  }
+  ui.vertices = v;
+  ui.indices = nullptr;
+  ui.index_count = 0;
+  ui.scale[0] = scale;
+  ui.scale[1] = scale * aspect;
+  ui.offset[0] = x;
+  ui.offset[1] = y;
+  ui.viewport = ui.scissor = viewport;
+  ui.texture = !m_isBitmapCrosshair ? RHI_UI_WHITE : player == 0 ? RHI_UI_CROSSHAIR1 : RHI_UI_CROSSHAIR2;
+  ui.blend = m_isBitmapCrosshair;
+  g_rhi->ui_draw(&ui);
+}
+
 void CCrosshair::DrawCrosshair(New3D::Mat4 matrix, float x, float y, int player, unsigned int xRes, unsigned int yRes)
 {
   float aspect = (float)xRes / (float)yRes;
@@ -224,7 +273,7 @@ void CCrosshair::DrawCrosshair(New3D::Mat4 matrix, float x, float y, int player,
   m_shader.DisableShader();
 }
 
-void CCrosshair::Update(uint32_t currentInputs, CInputs* Inputs, unsigned int xOffset, unsigned int yOffset, unsigned int xRes, unsigned int yRes)
+void CCrosshair::Update(uint32_t currentInputs, CInputs* Inputs, unsigned int xOffset, unsigned int yOffset, unsigned int xRes, unsigned int yRes, unsigned int totalYRes)
 {
   bool offscreenTrigger[2]{false};
   float x[2]{ 0.0f }, y[2]{ 0.0f };
@@ -240,16 +289,18 @@ void CCrosshair::Update(uint32_t currentInputs, CInputs* Inputs, unsigned int xO
 
   if (!crosshairs) return;
 
-  glViewport(xOffset, yOffset, xRes, yRes);
-  glDisable(GL_DEPTH_TEST);
-  glDisable(GL_CULL_FACE);
-  glDisable(GL_SCISSOR_TEST);
+  if (!g_rhi) {
+    glViewport(xOffset, yOffset, xRes, yRes);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_SCISSOR_TEST);
 
-  if (m_isBitmapCrosshair) {
-    glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-  } else {
-    glDisable(GL_BLEND);
+    if (m_isBitmapCrosshair) {
+      glEnable(GL_BLEND);
+      glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    } else {
+      glDisable(GL_BLEND);
+    }
   }
 
   New3D::Mat4 m;
@@ -274,6 +325,16 @@ void CCrosshair::Update(uint32_t currentInputs, CInputs* Inputs, unsigned int xO
     x[1] = (float)Inputs->gunX[1]->value; y[1] = (float)Inputs->gunY[1]->value;
     GunToViewCoords(&x[1], &y[1]);
     offscreenTrigger[1] = (Inputs->trigger[1]->offscreenValue) > 0;
+  }
+
+  if (g_rhi) {
+    const rhi_rect_t viewport = { (int)xOffset, (int)(totalYRes - yOffset - yRes), (int)xRes, (int)yRes };
+
+    for (int i = 0; i < 2; i++) {
+      if ((crosshairs & (1 << i)) && !offscreenTrigger[i])
+        DrawCrosshairRhi(x[i], y[i], i, viewport);
+    }
+    return;
   }
 
   if ((crosshairs & 1) && !offscreenTrigger[0]) DrawCrosshair(m, x[0], y[0], 0, xRes, yRes);

@@ -17,10 +17,10 @@
 
 namespace New3D {
 
-CNew3D::CNew3D(const Util::Config::Node &config, const std::string& gameName) : 
+CNew3D::CNew3D(const Util::Config::Node &config, const std::string& gameName, const rhi_backend_t* rhi) : 
 	m_r3dShader(config),
-	m_r3dScrollFog(config),
 	m_gameName(gameName),
+	m_rhi(rhi),
 	m_vao(0),
 	m_aaTarget(0),
 	m_LODBlendTable(nullptr),
@@ -57,6 +57,22 @@ CNew3D::CNew3D(const Util::Config::Node &config, const std::string& gameName) :
 	m_wideScreen = config["WideScreen"].ValueAs<bool>();
 	m_noWhiteFlash = config["NoWhiteFlash"].ValueAs<bool>();
 
+	static_assert(sizeof(FVertex) == sizeof(rhi_vertex_t), "FVertex is what the backends' vertex layouts describe");
+	static_assert(MAX_ROM_VERTS == RHI_ROM_VERTS && MAX_RAM_VERTS == RHI_RAM_VERTS, "vertex index ranges");
+
+	memset(m_losPBO, 0, sizeof(m_losPBO));
+	memset(m_losPendingRead, 0, sizeof(m_losPendingRead));
+
+	if (m_rhi) {
+		if (m_numPolyVerts == 4 && !(m_rhi->caps() & RHI_CAP_QUADS)) {
+			m_numPolyVerts	= 3;
+			m_primType		= GL_TRIANGLES;
+		}
+		return;
+	}
+
+	m_gl = std::make_unique<GLObjects>(config);
+
 	m_r3dShader.LoadShader();
 	glUseProgram(0);
 
@@ -90,8 +106,6 @@ CNew3D::CNew3D(const Util::Config::Node &config, const std::string& gameName) :
 	m_vbo.Bind(false);
 
 	// Async LOS readback PBOs (one per priority layer)
-	memset(m_losPBO, 0, sizeof(m_losPBO));
-	memset(m_losPendingRead, 0, sizeof(m_losPendingRead));
 	glGenBuffers(4, m_losPBO);
 	for (int i = 0; i < 4; i++) {
 		glBindBuffer(GL_PIXEL_PACK_BUFFER, m_losPBO[i]);
@@ -102,6 +116,10 @@ CNew3D::CNew3D(const Util::Config::Node &config, const std::string& gameName) :
 
 CNew3D::~CNew3D()
 {
+	if (m_rhi) {
+		return;
+	}
+
 	m_vbo.Destroy();
 	if (m_vao) {
 		glDeleteVertexArrays(1, &m_vao);
@@ -124,8 +142,10 @@ void CNew3D::AttachMemory(const UINT32 *cullingRAMLoPtr, const UINT32 *cullingRA
 	m_vrom			= vromPtr;
 	m_textureRAM	= textureRAMPtr;
 
-	m_textureBank[0].AttachMemory(textureRAMPtr);
-	m_textureBank[1].AttachMemory(textureRAMPtr + (2048*1024));
+	if (m_gl) {
+		m_gl->textureBank[0].AttachMemory(textureRAMPtr);
+		m_gl->textureBank[1].AttachMemory(textureRAMPtr + (2048*1024));
+	}
 }
 
 void CNew3D::SetStepping(int stepping)
@@ -161,9 +181,13 @@ Result CNew3D::Init(unsigned xOffset, unsigned yOffset, unsigned xRes, unsigned 
 	m_totalYRes = totalYResParam;
 	m_aaTarget	= aaTarget;
 
-	m_r3dFrameBuffers.DestroyFBO();		// remove any old ones if created
+	if (m_rhi) {
+		return Result::OKAY;			// sized by rhi_backend_t.configure
+	}
 
-	return m_r3dFrameBuffers.CreateFBO(totalXResParam, totalYResParam);
+	m_gl->frameBuffers.DestroyFBO();		// remove any old ones if created
+
+	return m_gl->frameBuffers.CreateFBO(totalXResParam, totalYResParam);
 }
 
 void CNew3D::UploadTextures(unsigned level, unsigned x, unsigned y, unsigned width, unsigned height)
@@ -176,9 +200,9 @@ void CNew3D::UploadTextures(unsigned level, unsigned x, unsigned y, unsigned wid
 		static constexpr int mipXBase[] = { 0, 1024, 1536, 1792, 1920, 1984, 2016, 2032, 2040, 2044, 2046, 2047 };
 		static constexpr int mipYBase[] = { 0, 512, 768, 896, 960, 992, 1008, 1016, 1020, 1022, 1023 };
 
-		for (int i = 0; i < m_textureBank[0].GetNumberOfLevels(); i++) {
-			m_textureBank[0].UploadTextures(i, mipXBase[i], mipYBase[i], width, height);
-			m_textureBank[1].UploadTextures(i, mipXBase[i], mipYBase[i], width, height);
+		for (int i = 0; i < TextureBank::NumberOfLevels; i++) {
+			UploadBank(0, i, mipXBase[i], mipYBase[i], width, height);
+			UploadBank(1, i, mipXBase[i], mipYBase[i], width, height);
 			width = (width > 1) ? width / 2 : 1;
 			height = (height > 1) ? height / 2 : 1;
 		}
@@ -189,7 +213,21 @@ void CNew3D::UploadTextures(unsigned level, unsigned x, unsigned y, unsigned wid
 	int page;
 	TranslateTexture(x, y, width, height, page);
 
-	m_textureBank[page].UploadTextures(level, x, y, width, height);
+	UploadBank(page, level, x, y, width, height);
+}
+
+void CNew3D::UploadBank(int page, int level, int x, int y, int width, int height)
+{
+	if (m_gl) {
+		m_gl->textureBank[page].UploadTextures(level, x, y, width, height);
+	}
+	else {
+		TextureBank::Rect r;
+
+		if (TextureBank::ClipToLevel(level, x, y, width, height, r)) {
+			m_rhi->bank_upload(page, level, r.x, r.y, r.width, r.height, m_textureRAM + (page * 1024 + r.ramY) * 2048 + r.ramX);
+		}
+	}
 }
 
 void CNew3D::DrawScrollFog()
@@ -269,9 +307,7 @@ void CNew3D::DrawScrollFog()
 
 					float fogAttentuation = (fog && spotlightFog) ? 0.0f : n.viewport.fogAttenuation;	// if regular fog is enabled h/w seems to only apply this and skip the spotlight on fog (ECA)
 
-					glViewport(vp.x, vp.y, vp.width, vp.height);
-
-					m_r3dScrollFog.DrawScrollFog(rgba, fogAttentuation, n.viewport.fogAmbient, n.viewport.spotFogColor, n.viewport.spotEllipse);
+					DrawFogQuad(vp, rgba, fogAttentuation, n.viewport.fogAmbient, n.viewport.spotFogColor, n.viewport.spotEllipse);
 					break;
 				}
 			}
@@ -337,18 +373,46 @@ void CNew3D::DrawAmbientFog()
 	if (nodePtr) {
 		auto& vp = nodePtr->viewport;
 		float rgba[] = { 0.0f, 0.0f, 0.0f, 1.0f - fogAmbient };
-		glViewport(vp.x, vp.y, vp.width, vp.height);
-		m_r3dScrollFog.DrawScrollFog(rgba, 0.0f, 1.0f, vp.spotFogColor, vp.spotEllipse); // we assume spot light is not used
+		DrawFogQuad(vp, rgba, 0.0f, 1.0f, vp.spotFogColor, vp.spotEllipse); // we assume spot light is not used
 	}
+}
+
+void CNew3D::DrawFogQuad(const Viewport& vp, float rgba[4], float attenuation, float ambient, float spotRGB[3], float spotEllipse[4])
+{
+	if (m_rhi) {
+		const rhi_rect_t rect = { vp.x, vp.y, vp.width, vp.height };
+		rhi_post_t post;
+
+		post.rect[0] = post.rect[1] = -1.0f;
+		post.rect[2] = post.rect[3] = 1.0f;
+		for (int i = 0; i < 3; i++) {
+			post.uv[i]	= rgba[i];
+			post.a[i]	= rgba[i] * ambient;
+			post.c[i]	= spotRGB[i];
+		}
+		post.uv[3]	= 0.0f;
+		post.a[3]	= rgba[3];
+		post.c[3]	= attenuation;
+		for (int i = 0; i < 4; i++) {
+			post.b[i]	= spotEllipse[i];
+		}
+		m_rhi->scene_fog(&post, &rect);
+		return;
+	}
+
+	glViewport(vp.x, vp.y, vp.width, vp.height);
+	m_gl->scrollFog.DrawScrollFog(rgba, attenuation, ambient, spotRGB, spotEllipse);
 }
 
 bool CNew3D::RenderScene(int priority, bool renderOverlay, Layer layer)
 {
-	glActiveTexture(GL_TEXTURE0);
-	m_textureBank[0].Bind();
-	glActiveTexture(GL_TEXTURE1);
-	m_textureBank[1].Bind();
-	glActiveTexture(GL_TEXTURE0);
+	if (m_gl) {
+		glActiveTexture(GL_TEXTURE0);
+		m_gl->textureBank[0].Bind();
+		glActiveTexture(GL_TEXTURE1);
+		m_gl->textureBank[1].Bind();
+		glActiveTexture(GL_TEXTURE0);
+	}
 
 	bool hasOverlay = false;		// (high priority polys)
 
@@ -359,9 +423,14 @@ bool CNew3D::RenderScene(int priority, bool renderOverlay, Layer layer)
 		}
 
 		CalcViewport(&n.viewport);
-		glViewport(n.viewport.x, n.viewport.y, n.viewport.width, n.viewport.height);
 
-		m_r3dShader.SetViewportUniforms(&n.viewport);
+		if (m_gl) {
+			glViewport(n.viewport.x, n.viewport.y, n.viewport.width, n.viewport.height);
+			m_r3dShader.SetViewportUniforms(&n.viewport);
+		}
+		else {
+			SetRhiViewport(n.viewport);
+		}
 
 		// PRO-1000: layered polygons (decals) go after all non-layered geometry in the viewport, so they are
 		// tested against the surface they sit on
@@ -386,18 +455,83 @@ bool CNew3D::RenderScene(int priority, bool renderOverlay, Layer layer)
 					if (mesh.highPriority != renderOverlay) continue;
 
 					if (!matrixLoaded) {
-						m_r3dShader.SetModelStates(&m);
+						if (m_gl)	m_r3dShader.SetModelStates(&m);
+						else		SetRhiModel(m);
 						matrixLoaded = true;		// do this here to stop loading matrices we don't need. Ie when rendering non transparent etc
 					}
 
-					m_r3dShader.SetMeshUniforms(&mesh);
-					glDrawArrays(m_primType, mesh.vboOffset, mesh.vertexCount);
+					if (m_gl) {
+						m_r3dShader.SetMeshUniforms(&mesh);
+						glDrawArrays(m_primType, mesh.vboOffset, mesh.vertexCount);
+					}
+					else {
+						DrawRhiMesh(mesh);
+					}
 				}
 			}
 		}
 	}
 
 	return hasOverlay;
+}
+
+void CNew3D::SetRhiViewport(const Viewport& vp)
+{
+	const rhi_rect_t rect = { vp.x, vp.y, vp.width, vp.height };
+	rhi_view_t view;
+
+	memcpy(view.projection, (const float*)vp.projectionMatrix, sizeof(view.projection));
+	for (int i = 0; i < 3; i++) {
+		view.fog_colour[i]		= vp.fogColour[i];
+		view.spot_colour[i]		= vp.spotColor[i];
+		view.spot_fog_colour[i]	= vp.spotFogColor[i];
+		view.sun_vector[i]		= vp.lightingParams[i];
+	}
+	for (int i = 0; i < 4; i++) {
+		view.spot_ellipse[i]	= vp.spotEllipse[i];
+	}
+	view.fog_colour[3]		= vp.fogStart;
+	view.fog_params[0]		= vp.fogDensity;
+	view.fog_params[1]		= vp.fogAttenuation;
+	view.fog_params[2]		= vp.fogAmbient;
+	view.fog_params[3]		= vp.cota;
+	view.spot_range[0]		= vp.spotRange[0];
+	view.spot_range[1]		= vp.spotRange[1];
+	view.spot_range[2]		= vp.hardwareStep == 0x15 ? 1.0f : 0.0f;
+	view.spot_range[3]		= vp.intensityClamp ? 1.0f : 0.0f;
+	view.spot_colour[3]		= vp.sunClamp ? 1.0f : 0.0f;
+	view.spot_fog_colour[3]	= 0.0f;
+	view.sun_vector[3]		= vp.lightingParams[3];
+	view.misc[0]			= vp.lightingParams[4];
+	view.misc[1]			= view.misc[2] = view.misc[3] = 0.0f;
+	m_rhi->scene_view(&view, &rect);
+}
+
+void CNew3D::SetRhiModel(const Model& m)
+{
+	for (int row = 0; row < 3; row++) {
+		for (int col = 0; col < 4; col++) {
+			m_rhiDraw.model[row * 4 + col] = m.modelMat[col * 4 + row];
+		}
+	}
+	m_rhiDraw.params[0]	= m.scale;
+	m_rhiDraw.params[1]	= m.alpha;
+	m_rhiTransX			= m.textureOffsetX;
+	m_rhiTransY			= m.textureOffsetY;
+	m_rhiTransPage		= m.page;
+}
+
+void CNew3D::DrawRhiMesh(const Mesh& mesh)
+{
+	m_rhiDraw.params[2]	= mesh.fogIntensity;
+	m_rhiDraw.params[3]	= mesh.specularValue;
+	m_rhiDraw.bits[0]	= mesh.rhiBits;
+	if ((mesh.page ^ m_rhiTransPage) & 1) {
+		m_rhiDraw.bits[0] |= RHI_BIT_PAGE;
+	}
+	m_rhiDraw.bits[1]	= RHI_PACK(mesh.x + m_rhiTransX, mesh.y + m_rhiTransY);
+	m_rhiDraw.bits[2]	= RHI_PACK(mesh.width, mesh.height);
+	m_rhi->scene_draw(&m_rhiDraw, mesh.vboOffset, mesh.vertexCount);
 }
 
 bool CNew3D::SkipLayer(int layer)
@@ -468,6 +602,7 @@ void CNew3D::RenderFrame(void)
 		m_polyBufferRom.clear();
 		m_romMap.clear();
 		m_vbo.Reset();
+		m_rhiRomVerts = 0;
 		m_romOverflow = false;
 	}
 
@@ -476,6 +611,12 @@ void CNew3D::RenderFrame(void)
 
 	if (retro_atomic_load_acquire_int(&m_blockCulling) && !m_noWhiteFlash)		// block culling disables 3D rendering
 	{
+		if (m_rhi) {
+			static const float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+			m_rhi->main_clear(white);
+			return;
+		}
+
 		if (m_aaTarget) {
 			glBindFramebuffer(GL_FRAMEBUFFER, m_aaTarget);		// if we have an AA target draw to it instead of the default back buffer
 		}
@@ -492,7 +633,9 @@ void CNew3D::RenderFrame(void)
 	}
 
 	m_ramSlot = 1 - m_ramSlot;   // toggle slot BEFORE RenderViewport so vboOffset uses the same slot as the upload
-	m_vbo.Bind(true);
+	if (m_gl) {
+		m_vbo.Bind(true);
+	}
 	MapRamVerts();
 	RenderViewport(0x800000);						// build model structure (vboOffset computed with current m_ramSlot)
 	FlushRamVerts();
@@ -502,20 +645,36 @@ void CNew3D::RenderFrame(void)
 		//check we haven't blown up the memory buffers
 		//we will lose rom models for 1 frame if this happens, not the end of the world, as probably won't ever happen anyway
 		//the meshes are still referenced by this frame's models, so they are dropped at the start of the next one
-		if (m_vbo.GetSize() / sizeof(FVertex) + m_polyBufferRom.size() >= MAX_ROM_VERTS) {
+		if (RomVertCount() + m_polyBufferRom.size() >= MAX_ROM_VERTS) {
 			m_romOverflow = true;
 		}
 		else {
-			m_vbo.AppendData(m_polyBufferRom.size() * sizeof(FVertex), m_polyBufferRom.data());
+			if (m_gl) {
+				m_vbo.AppendData(m_polyBufferRom.size() * sizeof(FVertex), m_polyBufferRom.data());
+			}
+			else {
+				m_rhi->rom_upload(m_rhiRomVerts, (unsigned)m_polyBufferRom.size(), m_polyBufferRom.data());
+				m_rhiRomVerts += (int)m_polyBufferRom.size();
+			}
 			m_polyBufferRom.clear();
 		}
 	}
 
-	m_r3dFrameBuffers.SetFBO(Layer::colour);		// colour will draw to all 3 buffers. For regular opaque pixels the transparent layers will be essentially masked
-	glClear(GL_COLOR_BUFFER_BIT);
+	if (m_gl) {
+		m_gl->frameBuffers.SetFBO(Layer::colour);		// colour will draw to all 3 buffers. For regular opaque pixels the transparent layers will be essentially masked
+		glClear(GL_COLOR_BUFFER_BIT);
+	}
+	else {
+		m_rhi->scene_begin();
+	}
 
 	DrawAmbientFog();
 	DrawScrollFog();								// fog layer if applicable must be drawn here
+
+	if (m_rhi) {
+		DrawRhiLayers();
+		return;
+	}
 
 	for (int pri = 0; pri <= 3; pri++) {
 
@@ -527,7 +686,7 @@ void CNew3D::RenderFrame(void)
 
 			SetRenderStates();
 
-			m_r3dFrameBuffers.SetFBO(Layer::colour);
+			m_gl->frameBuffers.SetFBO(Layer::colour);
 
 			glClearDepth(0.0);
 			glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
@@ -540,15 +699,15 @@ void CNew3D::RenderFrame(void)
 				glDepthFunc(GL_GREATER);
 				m_r3dShader.DiscardAlpha(false);
 
-				m_r3dFrameBuffers.StoreDepth();
+				m_gl->frameBuffers.StoreDepth();
 				m_r3dShader.SetLayer(Layer::trans1);
-				m_r3dFrameBuffers.SetFBO(Layer::trans1);
+				m_gl->frameBuffers.SetFBO(Layer::trans1);
 				RenderScene(pri, renderOverlay, Layer::trans1);
 
 				// No RestoreDepth blit — SetFBO(trans2) binds m_frameBufferIDTrans2
 				// which is pre-wired to the copy depth (= opaque depth from StoreDepth).
 				m_r3dShader.SetLayer(Layer::trans2);
-				m_r3dFrameBuffers.SetFBO(Layer::trans2);
+				m_gl->frameBuffers.SetFBO(Layer::trans2);
 				RenderScene(pri, renderOverlay, Layer::trans2);
 			}
 
@@ -562,17 +721,48 @@ void CNew3D::RenderFrame(void)
 		}
 	}
 
-	m_r3dFrameBuffers.SetFBO(Layer::none);
+	m_gl->frameBuffers.SetFBO(Layer::none);
 
 	if (m_aaTarget) {
 		glBindFramebuffer(GL_FRAMEBUFFER, m_aaTarget);			// if we have an AA target draw to it instead of the default back buffer
 	}
 
-	m_r3dFrameBuffers.Draw();
+	m_gl->frameBuffers.Draw();
 
 	if (m_aaTarget) {
 		glBindFramebuffer(GL_FRAMEBUFFER, 0);
 	}
+}
+
+void CNew3D::DrawRhiLayers()
+{
+	for (int pri = 0; pri <= 3; pri++) {
+
+		if (SkipLayer(pri)) continue;
+
+		for (int i = 0; i < 2; i++) {
+
+			const bool renderOverlay = (i == 1);
+
+			m_rhi->scene_pass(RHI_PASS_COLOUR);
+			const bool hasOverlay = RenderScene(pri, renderOverlay, Layer::colour);
+
+			if (HasTransparentMeshes(pri, renderOverlay)) {
+				m_rhi->scene_pass(RHI_PASS_TRANS1);
+				RenderScene(pri, renderOverlay, Layer::trans1);
+				m_rhi->scene_pass(RHI_PASS_TRANS2);
+				RenderScene(pri, renderOverlay, Layer::trans2);
+			}
+
+			if (!renderOverlay) {
+				ProcessLos(pri);
+			}
+
+			if (!hasOverlay) break;								// no high priority polys
+		}
+	}
+
+	m_rhi->scene_end();
 }
 
 void CNew3D::BeginFrame(void)
@@ -630,6 +820,14 @@ const UINT32* CNew3D::ModelMemoryEnd(const UINT32* data) const
 // the last frames; whatever exceeds it goes through m_polyBufferRam.
 void CNew3D::MapRamVerts()
 {
+	if (m_rhi) {
+		m_ramSlot		= 0;
+		m_ramMapVerts	= MAX_RAM_VERTS;
+		m_ramVerts		= 0;
+		m_ramMap		= (FVertex*)m_rhi->ram_map();
+		return;
+	}
+
 	const int wanted = m_ramVerts + m_ramVerts / 2;
 
 	if (wanted > m_ramMapVerts || wanted < m_ramMapVerts / 4) {
@@ -644,7 +842,7 @@ int CNew3D::AddRamVerts(const FVertex* verts, int count)
 {
 	const int first = m_ramVerts;
 
-	if (count > MAX_RAM_VERTS - first) {
+	if (count > MAX_RAM_VERTS - first || (m_rhi && !m_ramMap)) {
 		return -1;
 	}
 
@@ -665,6 +863,14 @@ void CNew3D::FlushRamVerts()
 	const int staged = (int)m_polyBufferRam.size();
 	const int mapped = m_ramVerts - staged;
 
+	if (m_rhi) {
+		if (m_ramMap) {
+			m_rhi->ram_unmap(m_ramVerts);
+			m_ramMap = nullptr;
+		}
+		return;
+	}
+
 	if (m_ramMap) {
 		m_vbo.UnmapDynamic((GLsizeiptr)mapped * sizeof(FVertex));
 		m_ramMap = nullptr;
@@ -673,6 +879,11 @@ void CNew3D::FlushRamVerts()
 	if (staged) {
 		m_vbo.UpdateDynamic((GLintptr)(MAX_ROM_VERTS + m_ramSlot * MAX_RAM_VERTS + mapped) * sizeof(FVertex), (GLsizeiptr)staged * sizeof(FVertex), m_polyBufferRam.data());
 	}
+}
+
+size_t CNew3D::RomVertCount() const
+{
+	return m_gl ? m_vbo.GetSize() / sizeof(FVertex) : (size_t)m_rhiRomVerts;
 }
 
 bool CNew3D::DrawModel(UINT32 modelAddr)
@@ -1467,6 +1678,28 @@ void CNew3D::SetMeshValues(SortingMesh *currentMesh, PolyHeader &ph)
 			currentMesh->microTextureMinLOD = (float)ph.MicroTextureMinLOD();
 		}
 	}
+
+	if (m_rhi) {
+		currentMesh->rhiBits =
+			(currentMesh->textured			? RHI_BIT_TEXTURED : 0) |
+			(currentMesh->microTexture		? RHI_BIT_MICROTEXTURE : 0) |
+			(currentMesh->inverted			? RHI_BIT_INVERTED : 0) |
+			(currentMesh->textureAlpha		? RHI_BIT_TEXTURE_ALPHA : 0) |
+			(currentMesh->alphaTest			? RHI_BIT_ALPHA_TEST : 0) |
+			(currentMesh->lighting			? RHI_BIT_LIGHTING : 0) |
+			(currentMesh->specular			? RHI_BIT_SPECULAR : 0) |
+			(currentMesh->fixedShading		? RHI_BIT_FIXED_SHADING : 0) |
+			(currentMesh->smoothShading		? RHI_BIT_SMOOTH_SHADING : 0) |
+			(currentMesh->translatorMap		? RHI_BIT_TRANSLATOR_MAP : 0) |
+			(currentMesh->layered			? RHI_BIT_LAYERED : 0) |
+			(currentMesh->noLosReturn		? RHI_BIT_NO_LOS : 0) |
+			((unsigned)currentMesh->format << RHI_FORMAT_SHIFT) |
+			((unsigned)currentMesh->wrapModeU << RHI_WRAP_U_SHIFT) |
+			((unsigned)currentMesh->wrapModeV << RHI_WRAP_V_SHIFT) |
+			((unsigned)currentMesh->microTextureID << RHI_MICRO_ID_SHIFT) |
+			((unsigned)currentMesh->microTextureMinLOD << RHI_MICRO_LOD_SHIFT) |
+			((unsigned)currentMesh->shininess << RHI_SHININESS_SHIFT);
+	}
 }
 
 void CNew3D::CacheModel(Model *m, const UINT32 *data)
@@ -1693,7 +1926,7 @@ void CNew3D::CacheModel(Model *m, const UINT32 *data)
 			}
 		}
 		else {
-			mesh.vboOffset = m_vbo.GetSize() / (int)sizeof(FVertex) + (int)m_polyBufferRom.size();
+			mesh.vboOffset = (int)(RomVertCount() + m_polyBufferRom.size());
 			m_polyBufferRom.insert(m_polyBufferRom.end(), mesh.verts.begin(), mesh.verts.end());
 		}
 
@@ -1831,20 +2064,38 @@ bool CNew3D::HasTransparentMeshes(int priority, bool renderOverlay) const
 	return false;
 }
 
+// The distance the hardware reports. Its lowest bit says whether something is there.
+static float LosValue(float depth, unsigned stencil)
+{
+	float zVal = depth / NEAR_PLANE;
+	auto zValP = reinterpret_cast<unsigned char*>(&zVal);
+
+	if ((stencil & 0x80) == 0)	zValP[0] |= 1;
+	else						zValP[0] &= 0xFE;
+
+	return zVal;
+}
+
 void CNew3D::CollectLosResults()
 {
+	if (m_rhi) {
+		for (int i = 0; i < 4; i++) {
+			float depth;
+			unsigned stencil;
+
+			if (m_rhi->los_result(i, &depth, &stencil)) {
+				m_losCollected[i] = LosValue(depth, stencil);
+			}
+		}
+		return;
+	}
+
 	for (int i = 0; i < 4; i++) {
 		if (!m_losPendingRead[i] || !m_losPBO[i]) continue;
 		glBindBuffer(GL_PIXEL_PACK_BUFFER, m_losPBO[i]);
 		float* ptr = (float*)glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, 8, GL_MAP_READ_BIT);
 		if (ptr) {
-			GLubyte stencilVal = Util::FloatAsInt32(ptr[1]);
-			float zVal = ptr[0] / NEAR_PLANE;
-			stencilVal &= 0x80;
-			auto zValP = reinterpret_cast<unsigned char*>(&zVal);
-			if (stencilVal == 0) zValP[0] |= 1;
-			else                 zValP[0] &= 0xFE;
-			m_losCollected[i] = zVal;
+			m_losCollected[i] = LosValue(ptr[0], Util::FloatAsInt32(ptr[1]));
 			glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
 		}
 		glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
@@ -1861,7 +2112,11 @@ bool CNew3D::ProcessLos(int priority)
 				int losX, losY;
 				TranslateLosPosition(n.viewport.losPosX, n.viewport.losPosY, losX, losY);
 
-				if (m_losPBO[priority]) {
+				if (m_rhi) {
+					if (losX >= 0 && losY >= 0 && losX < (int)m_totalXRes && losY < (int)m_totalYRes) {
+						m_rhi->los_request(priority, RHI_PACK(losX, losY));
+					}
+				} else if (m_losPBO[priority]) {
 					// Async read: result collected at start of next frame via CollectLosResults()
 					glBindBuffer(GL_PIXEL_PACK_BUFFER, m_losPBO[priority]);
 					glReadPixels(losX, losY, 1, 1, GL_DEPTH_STENCIL, GL_FLOAT_32_UNSIGNED_INT_24_8_REV, 0);
@@ -1871,13 +2126,7 @@ bool CNew3D::ProcessLos(int priority)
 					// Fallback: synchronous read
 					float range[2];
 					glReadPixels(losX, losY, 1, 1, GL_DEPTH_STENCIL, GL_FLOAT_32_UNSIGNED_INT_24_8_REV, range);
-					GLubyte stencilVal = Util::FloatAsInt32(range[1]);
-					float zVal = range[0] / NEAR_PLANE;
-					stencilVal &= 0x80;
-					auto zValP = reinterpret_cast<unsigned char*>(&zVal);
-					if (stencilVal == 0) zValP[0] |= 1;
-					else                 zValP[0] &= 0xFE;
-					m_losCollected[priority] = zVal;
+					m_losCollected[priority] = LosValue(range[0], Util::FloatAsInt32(range[1]));
 				}
 
 				return true;

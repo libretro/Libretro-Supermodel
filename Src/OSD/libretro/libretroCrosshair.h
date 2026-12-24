@@ -65,6 +65,7 @@ private:
   const int MaxVerts = 1024;  // per draw call
 
   void BuildCrosshairVertices();
+  void DrawCrosshairRhi(float x, float y, int player, const rhi_rect_t& viewport);
   void DrawCrosshair(New3D::Mat4 matrix, float x, float y, int player, unsigned int xRes, unsigned int yRes);
   void GunToViewCoords(float* x, float* y);
 
@@ -72,7 +73,7 @@ public:
   CCrosshair(const Util::Config::Node& config);
   ~CCrosshair();
   Result Init();
-  void Update(uint32_t currentInputs, CInputs* Inputs, unsigned int xOffset, unsigned int yOffset, unsigned int xRes, unsigned int yRes);
+  void Update(uint32_t currentInputs, CInputs* Inputs, unsigned int xOffset, unsigned int yOffset, unsigned int xRes, unsigned int yRes, unsigned int totalYRes);
 };
 
 #endif

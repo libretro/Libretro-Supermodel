@@ -299,6 +299,10 @@
 // Set up viewport and OpenGL state for 2D rendering (sets up blending function but disables blending)
 void CRender2D::Setup2D(bool isBottom)
 {
+	if (m_rhi) {
+		return;		// the target starts out clear, and tile_draw takes its viewport
+	}
+
 	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);  // alpha of 1.0 is opaque, 0 is transparent
 
 	// Disable Z-buffering
@@ -330,8 +334,27 @@ void CRender2D::Setup2D(bool isBottom)
 	}
 }
 
-void CRender2D::DrawSurface(GLuint textureID)
+void CRender2D::DrawSurface(int layer)
 {
+	if (m_rhi) {
+		rhi_rect_t rect;
+
+		if (layer == 0 && m_config["WideBackground"].ValueAs<bool>()) {
+			rect.x		= 0;
+			rect.y		= 0;
+			rect.width	= m_totalXPixels;
+			rect.height	= m_totalYPixels;
+		}
+		else {
+			rect.x		= (int)(m_xOffset - m_correction);
+			rect.y		= (int)(m_totalYPixels - (m_yOffset + m_correction) - m_yPixels);
+			rect.width	= m_xPixels;
+			rect.height	= m_yPixels;
+		}
+		m_rhi->tile_draw(layer, &rect);
+		return;
+	}
+
 	if (m_aaTarget) {
 		glBindFramebuffer(GL_FRAMEBUFFER, m_aaTarget);	// set target if needed
 	}
@@ -341,7 +364,7 @@ void CRender2D::DrawSurface(GLuint textureID)
 	glEnable			(GL_BLEND);
 	glBindVertexArray	(m_vao);
 	glActiveTexture		(GL_TEXTURE0); // texture unit 0
-	glBindTexture		(GL_TEXTURE_2D, textureID);
+	glBindTexture		(GL_TEXTURE_2D, m_textureIDs[layer]);
 	glDrawArrays		(GL_TRIANGLE_STRIP, 0, 4);
 	glBindVertexArray	(0);
 	glDisable			(GL_BLEND);
@@ -359,6 +382,15 @@ void CRender2D::BeginFrame(void)
 
 void CRender2D::PreRenderFrame(void)
 {
+	if (m_rhi) {
+		for (int i = 0; i < 2; i++) {
+			if (m_drawBuffers[i] && m_drawBuffers[i]->used) {
+				m_rhi->tile_upload(i, m_drawBuffers[i]->data);
+			}
+		}
+		return;
+	}
+
 	glPixelStorei(GL_UNPACK_ROW_LENGTH, 512);	// skip the non viewable data
 
 	for (int i = 0; i < 2; i++) {
@@ -374,7 +406,7 @@ void CRender2D::RenderFrameBottom(void)
 {
 	Setup2D(true);
 	if (m_drawBuffers[0] && m_drawBuffers[0]->used) {
-		DrawSurface(m_textureIDs[0]);
+		DrawSurface(0);
 	}
 }
 
@@ -382,7 +414,7 @@ void CRender2D::RenderFrameTop(void)
 {
 	Setup2D(false);
 	if (m_drawBuffers[1] && m_drawBuffers[1]->used) {
-		DrawSurface(m_textureIDs[1]);
+		DrawSurface(1);
 	}
 }
 
@@ -436,6 +468,10 @@ Result CRender2D::Init(unsigned xOffset, unsigned yOffset, unsigned xRes, unsign
 	m_aaTarget		= aaTarget;
 	m_upscaleMode	= (m_xPixels == 496 && m_yPixels == 384) ? UpscaleMode::Nearest : upscaleMode;
 
+	if (m_rhi) {
+		return Result::OKAY;	// set up by rhi_backend_t.configure
+	}
+
 	std::string um = "#define UPSCALEMODE " + std::to_string((int)m_upscaleMode) + '\n';
 
 	std::string version = Graphics::GLSLVersion::Get2D();
@@ -460,10 +496,16 @@ Result CRender2D::Init(unsigned xOffset, unsigned yOffset, unsigned xRes, unsign
 	return Result::OKAY;
 }
 
-CRender2D::CRender2D(const Util::Config::Node& config)
+CRender2D::CRender2D(const Util::Config::Node& config, const rhi_backend_t* rhi)
 	: m_config(config),
-	m_vao(0)
+	m_rhi(rhi),
+	m_vao(0),
+	m_textureIDs{ 0, 0 }
 {
+	if (m_rhi) {
+		return;
+	}
+
 	glGenVertexArrays(1, &m_vao);
 	glBindVertexArray(m_vao);
 	// no states needed since we do it in the shader
@@ -475,6 +517,10 @@ CRender2D::CRender2D(const Util::Config::Node& config)
 
 CRender2D::~CRender2D(void)
 {
+	if (m_rhi) {
+		return;
+	}
+
 	if (m_vao) {
 		glDeleteVertexArrays(1, &m_vao);
 		m_vao = 0;

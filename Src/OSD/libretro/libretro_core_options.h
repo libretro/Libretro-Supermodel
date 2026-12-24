@@ -4,6 +4,8 @@
 #include <cstring>
 #include <OSD/Audio.h>
 #include "CoreOptionsTypes.h"   // renderer capability flags used by option_defs
+#include "../../Graphics/RHI/rhi.h"
+#include <compat/strl.h>
 
 // --- Core Options ---
 static struct retro_core_option_v2_category option_cats[] = {
@@ -113,12 +115,48 @@ static struct retro_core_option_v2_definition option_defs[] = {
       },
       "2"
    },
+   {
+      "supermodel_renderer",
+      "Renderer (Restart)",
+      NULL,
+      "Which graphics API the core draws with. 'Auto' follows the frontend's video driver, so the core gets the renderer written for it; any other choice needs the frontend to run, or to be allowed to switch to, the driver of the same name. If the frontend refuses the context the core falls back to one it does offer, and says so in the log. Takes effect after restarting content.",
+      NULL,
+      "video",
+      {
+         { "auto",   "Auto" },
+#ifdef CORE_GLES
+         { "opengl", "OpenGL ES" },
+#else
+         { "opengl", "OpenGL" },
+#endif
+#ifdef HAVE_ARB2
+         { "arb2",   "OpenGL (ARB2)" },
+#endif
+#ifdef HAVE_VULKAN
+         { "vulkan", "Vulkan" },
+#endif
+#ifdef HAVE_D3D9
+         { "d3d9",   "Direct3D 9" },
+#endif
+#ifdef HAVE_D3D11
+         { "d3d11",  "Direct3D 11" },
+#endif
+#ifdef HAVE_D3D12
+         { "d3d12",  "Direct3D 12" },
+#endif
+#ifdef HAVE_DEKO3D
+         { "deko3d", "deko3d" },
+#endif
+         { NULL, NULL },
+      },
+      "auto"
+   },
 #if defined(HAVE_LEGACY3D) && !defined(USE_LEGACY3D)
    {
       "supermodel_renderer_3d",
       "3D Renderer",
       NULL,
-      "Select Supermodel's 3D engine. New3D is the current, accurate renderer. Legacy3D is the older one: it uses an OpenGL compatibility context and may be faster on old or integrated GPUs, but it is experimental and may fail to start on some drivers. Takes effect after restarting content.",
+      "Select Supermodel's 3D engine. New3D is the current, accurate renderer. Legacy3D is the older one and draws with OpenGL only: with Renderer on 'Auto' it asks for OpenGL, with any other API it is not used. It uses an OpenGL compatibility context and may be faster on old or integrated GPUs, but it is experimental and may fail to start on some drivers. Takes effect after restarting content.",
       NULL,
       "video",
       {
@@ -714,6 +752,10 @@ void update_core_options(void)
 #else
    g_options.renderer_3d = Renderer3D::New3D;
 #endif
+   // Legacy3D only draws with OpenGL. While content runs, g_rhi says that something else does.
+   if (g_rhi)
+      g_options.renderer_3d = Renderer3D::New3D;
+   strlcpy(g_options.renderer, option_get("supermodel_renderer", "auto"), sizeof(g_options.renderer));
 #ifdef HAVE_LEGACY3D
    g_options.legacy_multi_texture =
       strcmp(option_get("supermodel_legacy_multi_texture", "disabled"), "enabled") == 0;

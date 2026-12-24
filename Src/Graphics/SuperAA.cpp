@@ -2,14 +2,19 @@
 #include <string>
 #include "GLSLVersion.h"
 
-SuperAA::SuperAA(int aaValue, CRTcolor CRTcolors) :
+SuperAA::SuperAA(int aaValue, CRTcolor CRTcolors, const rhi_backend_t* rhi) :
 	m_aa(aaValue),
 	m_crtcolors(CRTcolors),
+	m_rhi(rhi),
 	m_vao(0),
 	m_outputTarget(0),
 	m_width(0),
 	m_height(0)
 {
+	if (m_rhi) {
+		return;
+	}
+
 	if ((m_aa > 1) || (m_crtcolors != CRTcolor::None)) {
 
 		static const char* vertexShader = R"glsl(
@@ -184,6 +189,10 @@ SuperAA::SuperAA(int aaValue, CRTcolor CRTcolors) :
 // need an active context bound to the current thread to destroy our objects
 SuperAA::~SuperAA()
 {
+	if (m_rhi) {
+		return;
+	}
+
 	m_shader.UnloadShaders();
 	m_fbo.Destroy();
 
@@ -195,6 +204,10 @@ SuperAA::~SuperAA()
 
 void SuperAA::Init(int width, int height)
 {
+	if (m_rhi) {
+		return;		// rhi_backend_t.configure has the sizes
+	}
+
 	if ((m_aa > 1) || (m_crtcolors != CRTcolor::None)) {
 		m_fbo.Destroy();
 		m_fbo.Create(width * m_aa, height * m_aa);
@@ -204,8 +217,56 @@ void SuperAA::Init(int width, int height)
 	}
 }
 
+void SuperAA::DrawRhi()
+{
+	// gamma of the source (sRGB if negative), then the matrices of the shader above
+	static const float gamma[6] = { 0.0f, 2.5f, 2.25f, -1.0f, -1.0f, -1.0f };
+	static const float matrix[6][9] =
+	{
+		{ 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f },
+		{ 1.3272128334714093f, -0.3802108879412366f, -0.1003607696463202f,
+		  -0.0241848600268417f, 0.9544506228550125f, 0.0807358585208939f,
+		  -0.0239585810555497f, -0.0409736005706461f, 1.4076563728858242f },
+		{ 0.9241392201737613f, -0.0690701363506526f, -0.0084279079392561f,
+		  0.0231962420140721f, 0.9729221778325590f, 0.0148832015024337f,
+		  -0.0054875731998806f, 0.0098220960740544f, 1.3383896683854550f },
+		{ 0.7822490684754086f, 0.0506168576073398f, 0.0137752498011040f,
+		  0.0147968947158740f, 0.9741745313046067f, 0.0220301953285839f,
+		  -0.0013501205469208f, -0.0044076726925543f, 1.3484819844991036f },
+		{ 0.9395420637732393f, 0.0501813568598678f, 0.0102765793668928f,
+		  0.0177722231435608f, 0.9657928624969044f, 0.0164349143595347f,
+		  -0.0016215999431855f, -0.0043697496597356f, 1.0059913496029214f },
+		{ 1.0440432087628346f, -0.0440432087628348f, 0.0000000000000001f,
+		  0.0000000000000000f, 1.0000000000000002f, 0.0000000000000000f,
+		  0.0000000000000000f, 0.0117933782840052f, 0.9882066217159947f }
+	};
+	const int c = (int)m_crtcolors;
+	rhi_post_t post;
+
+	post.rect[0] = post.rect[1] = -1.0f;
+	post.rect[2] = post.rect[3] = 1.0f;
+	post.uv[0] = gamma[c];
+	post.uv[1] = c ? 1.0f : 0.0f;
+	post.uv[2] = 0.0f;
+	post.uv[3] = (float)m_aa;
+	for (int i = 0; i < 3; i++) {
+		post.a[i] = matrix[c][i];
+		post.b[i] = matrix[c][3 + i];
+		post.c[i] = matrix[c][6 + i];
+	}
+	post.a[3] = post.b[3] = post.c[3] = 0.0f;
+	m_rhi->resolve(&post);
+}
+
 void SuperAA::Draw()
 {
+	if (m_rhi) {
+		if ((m_aa > 1) || (m_crtcolors != CRTcolor::None)) {
+			DrawRhi();
+		}
+		return;
+	}
+
 	if ((m_aa > 1) || (m_crtcolors != CRTcolor::None)) {
 		glBindFramebuffer(GL_FRAMEBUFFER, m_outputTarget);
 		glDisable(GL_DEPTH_TEST);
