@@ -256,6 +256,11 @@ void C93C46::Init(void)
 C93C46::C93C46(void)
 {	
 	memset(regs, 0xFF, sizeof(regs));	
+	CLK = 0;
+	DI = 0;
+	DO = 0;
+	bitsOut = 0;
+	Reset();
 	DebugLog("Built 93C46 EEPROM\n");
 }
 

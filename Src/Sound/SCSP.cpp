@@ -1977,7 +1977,7 @@ void SCSP_SaveState(CBlockFile *StateFile)
 
 			StateFile->Write(SCSPs[i].Slots[j].datab, sizeof(SCSPs[i].Slots[j].datab));
 			StateFile->Write(&(SCSPs[i].Slots[j].active), sizeof(SCSPs[i].Slots[j].active));
-			baseOffset = (UINT64) (SCSPs[i].Slots[j].base - SCSPs[i].SCSPRAM);
+			baseOffset = SCSPs[i].Slots[j].base ? (UINT64) (SCSPs[i].Slots[j].base - SCSPs[i].SCSPRAM) : 0;	// no base until the slot is first started
 			StateFile->Write(&baseOffset, sizeof(baseOffset));
 			StateFile->Write(&(SCSPs[i].Slots[j].cur_addr), sizeof(SCSPs[i].Slots[j].cur_addr));
 			StateFile->Write(&(SCSPs[i].Slots[j].nxt_addr), sizeof(SCSPs[i].Slots[j].nxt_addr));
