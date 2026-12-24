@@ -66,6 +66,17 @@ lane "$LIMIT" emulation_threading=single
 lane "$LIMIT" frameskip=2
 # the numbers it shows differ from run to run
 lane 0.5 timing_overlay=enabled
+# true quads, where there are any: the triangles they are made of differ, and so
+# do polygons that the near plane cuts
+QUADS=
+for api in $APIS; do
+   case $api in vulkan|d3d11|d3d12) QUADS="$QUADS $api" ;; esac
+done
+if [ -n "$QUADS" ]; then
+   APIS=$QUADS
+   lane 0.8 quad_rendering=enabled
+   APIS=$*
+fi
 case " $APIS " in
    *" gl "*)
       # ARB2's other tiers, and what it does without the optional extensions

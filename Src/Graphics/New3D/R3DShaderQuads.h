@@ -166,8 +166,8 @@ void main(void)
 	for (int i=0; i<4; i++)
 	{
 		cross[i*4+i] = 0.0;
-		for (int j=i+1; j<4; j++)
-			cross[i*4+j] = DifferenceOfProducts(gl_in[i].gl_Position.x, gl_in[j].gl_Position.y, gl_in[j].gl_Position.x, gl_in[i].gl_Position.y) / (gl_in[i].gl_Position.w * gl_in[j].gl_Position.w);
+		for (int j=0; j<4; j++)			// not from i+1 on: Mesa's llvmpipe then reads vertices there are none of
+			if (j > i) cross[i*4+j] = DifferenceOfProducts(gl_in[i].gl_Position.x, gl_in[j].gl_Position.y, gl_in[j].gl_Position.x, gl_in[i].gl_Position.y) / (gl_in[i].gl_Position.w * gl_in[j].gl_Position.w);
 	}
 	for (int i=1; i<4; i++)
 		for (int j=0; j<i; j++)
