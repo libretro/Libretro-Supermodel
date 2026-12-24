@@ -4,7 +4,7 @@
 #
 #    Tools/rhitest/run.sh <core> [api]...
 #
-# The apis are rhitest's: vulkan, and on Windows d3d9 d3d11 d3d12. Without any, those of the
+# The apis are rhitest's: gl (ARB2), vulkan, and on Windows d3d9 d3d11 d3d12. Without any, those of the
 # platform are run. WORK keeps the pictures
 # in a directory of yours. A frame differs where a channel is off by more than
 # two; rounding on polygon edges and in the noise the textures are made of gives a
@@ -18,8 +18,8 @@ shift
 FRAMES=${FRAMES:-26}
 LIMIT=${LIMIT:-0.06}
 case "$(uname -s)" in
-   MINGW*|MSYS*) HOST=$HERE/rhitest.exe; ALL="vulkan d3d9 d3d11 d3d12" ;;
-   *)            HOST=$HERE/rhitest;     ALL="vulkan" ;;
+   MINGW*|MSYS*) HOST=$HERE/rhitest.exe; ALL="gl vulkan d3d9 d3d11 d3d12" ;;
+   *)            HOST=$HERE/rhitest;     ALL="gl vulkan" ;;
 esac
 [ $# -gt 0 ] || set -- $ALL
 make -s -C "$HERE" || exit 2
@@ -66,6 +66,25 @@ lane "$LIMIT" emulation_threading=single
 lane "$LIMIT" frameskip=2
 # the numbers it shows differ from run to run
 lane 0.5 timing_overlay=enabled
+case " $APIS " in
+   *" gl "*)
+      # ARB2's other tiers, and what it does without the optional extensions
+      APIS=gl
+      for tier in 4 5; do
+         echo "NV_gpu_program$tier:"
+         RHITEST_GL_NV=$tier
+         export RHITEST_GL_NV
+         lane "$LIMIT" supersampling=2
+      done
+      unset RHITEST_GL_NV
+      echo "without buffer storage, float depth and batched parameters:"
+      RHITEST_GL_HIDE=GL_ARB_buffer_storage,GL_ARB_depth_buffer_float,GL_EXT_gpu_program_parameters
+      export RHITEST_GL_HIDE
+      lane "$LIMIT" supersampling=2
+      unset RHITEST_GL_HIDE
+      APIS=$*
+      ;;
+esac
 # the context goes away and comes back
 RHITEST_RESETS=2
 export RHITEST_RESETS

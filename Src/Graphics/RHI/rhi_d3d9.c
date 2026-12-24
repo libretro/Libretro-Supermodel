@@ -44,7 +44,7 @@
 
 #define COBJMACROS
 #define CINTERFACE
-#include "rhi.h"
+#include "rhi_float.h"
 #include <libretro_d3d9.h>
 
 #include "shaders/hlsl.h"
@@ -57,9 +57,7 @@
 
 /* constant registers of the pixel shaders */
 #define PS_VIEW       0                /* rhi_view_t's */
-#define PS_VIEW_COUNT 8
 #define PS_DRAW       8                /* rhi_draw_t's */
-#define PS_DRAW_COUNT 13
 
 #define RELEASE(type, object) \
    do { if (object) { type##_Release(object); (object) = NULL; } } while (0)
@@ -155,10 +153,11 @@ static struct
    IDirect3DBaseTexture9 *bound_textures[3];
    uint32_t bound_ds;
    uint32_t target_size;
-   float vs_view[9][4];                         /* projection, viewport; params: cota, and z: step 1.5 */
-   float ps_view[PS_VIEW_COUNT][4];
-   float ps_draw[PS_DRAW_COUNT][4];
+   float vs_view[9][4];                         /* projection, viewport, params' cota */
+   float ps_view[RHI_FLOAT_VIEW][4];
+   float ps_draw[RHI_FLOAT_DRAW][4];
    rhi_rect_t view_rect;
+   rhi_view_t view;
 
    unsigned output;                             /* index of this frame's */
    unsigned pass;                               /* rhi_pass */
@@ -887,7 +886,6 @@ static void d3d9_scene_pass(enum rhi_pass pass)
 static void d3d9_scene_view(const rhi_view_t *view, const rhi_rect_t *viewport)
 {
    const float *p = view->projection;
-   float (*c)[4]  = dx.ps_view;
    unsigned i;
 
    for (i = 0; i < 4; i++)
@@ -897,138 +895,26 @@ static void d3d9_scene_view(const rhi_view_t *view, const rhi_rect_t *viewport)
       dx.vs_view[i][2] = p[8 + i];
       dx.vs_view[i][3] = p[12 + i];
    }
-   dx.vs_view[7][2] = view->spot_range[2];
    dx.vs_view[7][3] = -view->fog_params[3];
    if (viewport->width > 0 && viewport->height > 0)
    {
       dx.view_rect = *viewport;
       d3d9_viewport(dx.vs_view[8], viewport, true);
    }
-   memcpy(c[0], view->fog_colour, sizeof(c[0]));
-   memcpy(c[1], view->fog_params, sizeof(c[1]));
-   c[2][0] = view->spot_ellipse[0];
-   c[2][1] = view->spot_ellipse[1];
-   c[2][2] = view->spot_ellipse[2] != 0.0f ? 1.0f / view->spot_ellipse[2] : 1e9f;
-   c[2][3] = view->spot_ellipse[3] != 0.0f ? 1.0f / view->spot_ellipse[3] : 1e9f;
-   c[3][0] = view->spot_range[0];
-   c[3][1] = view->spot_range[1] < 0.0f ? -view->spot_range[1] : view->spot_range[1];
-   c[3][2] = 1.0f / (1.0f + c[3][1]);
-   c[3][3] = view->spot_range[1] != 0.0f ? 1.0f : 0.0f;
-   memcpy(c[4], view->spot_colour, sizeof(c[4]));
-   c[4][3] = view->spot_colour[3] > 0.0f ? 1.0f : 0.0f;
-   memcpy(c[5], view->spot_fog_colour, sizeof(c[5]));
-   memcpy(c[6], view->sun_vector, sizeof(c[6]));
-   c[7][0] = view->misc[0];
-   c[7][1] = p[14];
-   c[7][2] = view->spot_range[3] > 0.0f ? 1.0f : 1e9f;
-   c[7][3] = dx.pass == RHI_PASS_COLOUR ? 1.0f : 0.0f;
+   dx.view = *view;
+   rhi_float_view(dx.ps_view, view, dx.pass);
    dx.view_set = false;
-}
-
-/* The rows that make a component from a texel's nibbles, highest first */
-static void d3d9_decode(float (*rows)[4], unsigned format)
-{
-   unsigned i;
-
-   memset(rows, 0, 5 * sizeof(*rows));
-   rows[4][1] = 1.0f;
-   if (format == 7)             /* RGBA4 */
-   {
-      for (i = 0; i < 4; i++)
-         rows[i][i] = 1.0f / 15.0f;
-   }
-   else if (format && format <= 4)      /* L4A4 and A4L4, low or high byte */
-   {
-      unsigned byte = format >= 3 ? 0 : 2;
-
-      for (i = 0; i < 3; i++)
-         rows[i][byte + (format & 1)] = 1.0f / 15.0f;
-      rows[3][byte + 1 - (format & 1)] = 1.0f / 15.0f;
-   }
-   else if (format == 5 || format == 6) /* L8, low or high byte */
-   {
-      unsigned byte = format == 6 ? 0 : 2;
-
-      for (i = 0; i < 4; i++)
-      {
-         rows[i][byte]     = 16.0f / 255.0f;
-         rows[i][byte + 1] = 1.0f / 255.0f;
-      }
-      rows[4][0] = 1.0f;
-   }
-   else if (format >= 8)                /* L4, one of four nibbles; there is nothing past those */
-   {
-      for (i = 0; i < 4 && format < 12; i++)
-         rows[i][11 - format] = 1.0f / 15.0f;
-      rows[4][0] = 1.0f;
-   }
 }
 
 static void d3d9_draw_constants(const rhi_draw_t *draw)
 {
-   static const float exponent[4] = { 8.0f, 16.0f, 32.0f, 64.0f };
-   static const float factor[4]   = { 1.6f, 1.6f, 2.4f, 3.2f };
-   static const float micro[4]    = { 2.0f, 4.0f, 16.0f, 256.0f };
-   float c[PS_DRAW_COUNT][4];
-   uint32_t bits  = draw->bits[0];
-   float width    = (float)(draw->bits[2] & 0xFFFFu);
-   float height   = (float)(draw->bits[2] >> 16);
-   float ambient  = dx.ps_view[7][0];
-   unsigned shine = (bits >> RHI_SHININESS_SHIFT) & 3u;
-   unsigned id    = (bits >> RHI_MICRO_ID_SHIFT) & 7u;
-   unsigned lod   = (bits >> RHI_MICRO_LOD_SHIFT) & 3u;
-   unsigned wrap_u = (bits >> RHI_WRAP_U_SHIFT) & 3u;
-   unsigned wrap_v = (bits >> RHI_WRAP_V_SHIFT) & 3u;
-   unsigned smallest = (draw->bits[2] & 0xFFFFu) < (draw->bits[2] >> 16) ? (draw->bits[2] & 0xFFFFu) : (draw->bits[2] >> 16);
-   int levels;
+   float c[RHI_FLOAT_DRAW][4];
 
-   memset(c, 0, sizeof(c));
-   c[0][0] = draw->params[2];
-   c[0][1] = draw->params[3];
-   c[0][2] = dx.pass == RHI_PASS_COLOUR ? 1.0f : 0.0f;
-   c[0][3] = (bits & RHI_BIT_LIGHTING) ? 1.0f : 0.0f;
-   c[1][0] = (bits & RHI_BIT_FIXED_SHADING) ? 1.0f : 0.0f;
-   c[1][1] = (bits & RHI_BIT_SPECULAR) && (bits & RHI_BIT_LIGHTING) ? 1.0f : 0.0f;
-   c[1][2] = (bits & RHI_BIT_SMOOTH_SHADING) ? 1.0f : 0.0f;
-   c[1][3] = exponent[shine];
-   c[2][0] = 1.0f;
-   c[2][2] = factor[shine];
-   if (dx.vs_view[7][2] > 0.0f && !(bits & RHI_BIT_LIGHTING))
-   {
-      /* luminous polygons on step 1.5 */
-      c[2][0] = (bits & RHI_BIT_FIXED_SHADING) ? 1.0f + ambient : 1.5f;
-      c[2][1] = (bits & RHI_BIT_FIXED_SHADING) ? 1.0f : 0.0f;
-   }
-   if (bits & RHI_BIT_TEXTURED)
-   {
-      c[3][0] = (bits & RHI_BIT_ALPHA_TEST) ? 1.0f : 0.0f;
-      c[3][1] = (bits & RHI_BIT_TEXTURE_ALPHA) ? 1.0f : 0.0f;
-      c[3][2] = (bits & RHI_BIT_INVERTED) ? 1.0f : 0.0f;
-      /* the Real3D generates levels down to 2 texels */
-      for (levels = -2; smallest; smallest >>= 1)
-         levels++;
-      c[3][3] = levels > 0 ? (float)levels : 0.0f;
-      c[4][0] = (float)(draw->bits[1] & 0xFFFFu);
-      c[4][1] = (float)(draw->bits[1] >> 16);
-      c[4][2] = width;
-      c[4][3] = height;
-      c[5][0] = wrap_u == 0 ? 1.0f : 0.0f;
-      c[5][1] = wrap_v == 0 ? 1.0f : 0.0f;
-      c[5][2] = wrap_u > 1 ? 1.0f : 0.0f;
-      c[5][3] = wrap_v > 1 ? 1.0f : 0.0f;
-      c[6][0] = (float)((id & 2) * 64);
-      c[6][1] = (float)((id & 1) * 128 + (id >= 4 ? 256 : 0));
-      c[6][2] = width / 128.0f * micro[lod];
-      c[6][3] = height / 128.0f * micro[lod];
-      c[7][0] = 0.5f / (float)(1u << lod);
-   }
-   d3d9_decode(&c[8], (bits >> RHI_FORMAT_SHIFT) & 15u);
-   if (bits & RHI_BIT_LAYERED)
-      c[12][1] = 1.0f + 1.0f / 512.0f;
+   rhi_float_draw(c, draw, &dx.view, dx.pass);
    if (dx.draw_set && !memcmp(c, dx.ps_draw, sizeof(c)))
       return;
    memcpy(dx.ps_draw, c, sizeof(c));
-   IDirect3DDevice9_SetPixelShaderConstantF(dx.device, PS_DRAW, c[0], PS_DRAW_COUNT);
+   IDirect3DDevice9_SetPixelShaderConstantF(dx.device, PS_DRAW, c[0], RHI_FLOAT_DRAW);
    dx.draw_set = true;
 }
 
@@ -1060,7 +946,7 @@ static void d3d9_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned cou
    {
       IDirect3DDevice9_SetVertexShaderConstantF(dx.device, 0, dx.vs_view[0], 4);
       IDirect3DDevice9_SetVertexShaderConstantF(dx.device, 8, dx.vs_view[8], 1);
-      IDirect3DDevice9_SetPixelShaderConstantF(dx.device, PS_VIEW, dx.ps_view[0], PS_VIEW_COUNT);
+      IDirect3DDevice9_SetPixelShaderConstantF(dx.device, PS_VIEW, dx.ps_view[0], RHI_FLOAT_VIEW);
       d3d9_scissor(dx.view_rect.x, dx.view_rect.y, dx.view_rect.width, dx.view_rect.height);
       dx.view_set = true;
       dx.draw_set = false;

@@ -151,6 +151,24 @@ static struct retro_core_option_v2_definition option_defs[] = {
       },
       "auto"
    },
+#ifdef HAVE_ARB2
+   {
+      "supermodel_arb2_tier",
+      "ARB2 Program Tier (Restart)",
+      NULL,
+      "Which assembly programs the OpenGL (ARB2) renderer draws with. 'Auto' takes the highest tier the driver offers. 'ARB Assembly' runs with every vendor's driver; where the driver can, what has changed of a draw's parameters goes out in one call and vertices are written straight into a mapped ring. 'NVIDIA GPU Program 4' (GeForce 8 and later) sends a draw's parameters as one parameter buffer update. 'NVIDIA GPU Program 5' (GeForce 400 and later) draws polygons that share their state in multi-draw-indirect batches and lets the GPU read their parameters itself. All draw the same picture. A tier the driver lacks falls back to the next one down, and the log says so. No other renderer uses this. Takes effect after restarting content.",
+      NULL,
+      "video",
+      {
+         { "auto", "Auto" },
+         { "arb",  "ARB Assembly" },
+         { "nv4",  "NVIDIA GPU Program 4" },
+         { "nv5",  "NVIDIA GPU Program 5" },
+         { NULL, NULL },
+      },
+      "auto"
+   },
+#endif
 #if defined(HAVE_LEGACY3D) && !defined(USE_LEGACY3D)
    {
       "supermodel_renderer_3d",

@@ -282,6 +282,16 @@ ifeq ($(HAVE_VULKAN),1)
     RENDERER_DEFINES += -DHAVE_VULKAN
     INCFLAGS += -isystem $(DEPS_DIR)/vulkan/include
 endif
+# assembly programs on a compatibility context; not OpenGL ES
+ifneq ($(filter $(platform),unix win),)
+ifneq ($(GLES),1)
+HAVE_ARB2 ?= 1
+endif
+endif
+ifeq ($(HAVE_ARB2),1)
+    SOURCES_C += $(CORE_DIR)/Src/Graphics/RHI/rhi_arb2.c
+    RENDERER_DEFINES += -DHAVE_ARB2
+endif
 ifeq ($(platform),win)
 HAVE_D3D9 ?= 1
 ifeq ($(HAVE_D3D9),1)
@@ -300,6 +310,10 @@ ifeq ($(HAVE_D3D12),1)
     # the ids of the interfaces it asks for by name, no functions
     LIBS += -ldxguid
 endif
+endif
+# constants for shaders without integers
+ifneq ($(filter 1,$(HAVE_ARB2) $(HAVE_D3D9)),)
+    SOURCES_C += $(CORE_DIR)/Src/Graphics/RHI/rhi_float.c
 endif
 
 # GIT version
