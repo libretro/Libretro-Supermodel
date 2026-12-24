@@ -19,12 +19,13 @@
  ** with Supermodel.  If not, see <http://www.gnu.org/licenses/>.
  **/
 
-#define MINIMP3_IMPLEMENTATION
-#include "Pkgs/minimp3.h"
 #include "MpegAudio.h"
 #include "Util/ConfigBuilders.h"
 #include "OSD/Logger.h"
+#include <formats/rmp3.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <map>
 #include <memory>
@@ -204,17 +205,19 @@ void MpegDec::LoadCustomTracks(const std::string &music_filepath, const Game &ga
  MPEG Music Playback
 ***************************************************************************************************/
 
+static constexpr int MPEG_HEADER_SIZE = 4;
+
 struct Decoder
 {
-	mp3dec_t			mp3d;
-	mp3dec_frame_info_t	info;
+	rmp3dec				mp3d;
+	rmp3dec_frame_info	info;
 	const uint8_t*		buffer;
 	int					size, pos;
 	bool				loop;
 	bool				stopped;
 	int					numSamples;
 	int					pcmPos;
-	short				pcm[MINIMP3_MAX_SAMPLES_PER_FRAME];
+	float				pcm[RMP3_MAX_SAMPLES_PER_FRAME];
 
 	std::shared_ptr<uint8_t>  custom_mpeg_data;
 };
@@ -223,7 +226,7 @@ static Decoder dec{};
 
 void MpegDec::SetMemory(const uint8_t *data, int offset, int length, bool loop)
 {
-  mp3dec_init(&dec.mp3d);
+  rmp3dec_init(&dec.mp3d);
 
   auto it = s_custom_tracks_by_mpeg_rom_address.find(offset);
   if (it == s_custom_tracks_by_mpeg_rom_address.end()) {
@@ -318,6 +321,11 @@ void MpegDec::SetPosition(int pos)
 	dec.pos = pos;
 }
 
+static int16_t ToInt16(float sample)
+{
+	return (int16_t)std::lrintf(std::max(-32768.0f, std::min(32767.0f, sample * 32768.0f)));
+}
+
 static void FlushBuffer(int16_t*& left, int16_t*& right, int& numStereoSamples)
 {
 	int numChans = dec.info.channels;
@@ -325,8 +333,8 @@ static void FlushBuffer(int16_t*& left, int16_t*& right, int& numStereoSamples)
 	int &i = dec.pcmPos;
 
 	for (; i < (dec.numSamples * numChans) && numStereoSamples; i += numChans) {
-		*left++ = dec.pcm[i];
-		*right++ = dec.pcm[i + numChans - 1];
+		*left++ = ToInt16(dec.pcm[i]);
+		*right++ = ToInt16(dec.pcm[i + numChans - 1]);
 		numStereoSamples--;
 	}
 }
@@ -342,9 +350,23 @@ static void EndWithSilence(int16_t*& left, int16_t*& right, int& numStereoSample
 	}
 }
 
+// Whether the stream goes on with a frame like the last one
+static bool InSync()
+{
+	const uint8_t *last = dec.mp3d.header;
+	const uint8_t *next = dec.buffer + dec.pos;
+
+	if (dec.size - dec.pos < MPEG_HEADER_SIZE)
+		return false;
+
+	// Same version, layer and sample rate. The bit rate may only not change from or to a free one
+	return last[0] == 0xff && next[0] == 0xff && ((last[1] ^ next[1]) & 0xfe) == 0 && ((last[2] ^ next[2]) & 0x0c) == 0
+		&& ((last[2] & 0xf0) == 0) == ((next[2] & 0xf0) == 0) && (next[2] & 0xf0) != 0xf0;
+}
+
 static bool EndOfBuffer()
 {
-	return dec.pos >= dec.size - HDR_SIZE;
+	return dec.pos >= dec.size - MPEG_HEADER_SIZE;
 }
 
 void MpegDec::Stop()
@@ -367,9 +389,16 @@ void MpegDec::DecodeAudio(int16_t* left, int16_t* right, int numStereoSamples)
 	// copy any left over samples first
 	FlushBuffer(left, right, numStereoSamples);
 
+	bool restarted = false;
+
 	while (numStereoSamples) {
 
-		dec.numSamples = mp3dec_decode_frame(
+		// Loops that start on a frame play on without a gap, anywhere else the decoder has to start afresh
+		if (!InSync()) {
+			rmp3dec_init(&dec.mp3d);
+		}
+
+		dec.numSamples = rmp3dec_decode_f32(
 			&dec.mp3d,
 			dec.buffer + dec.pos,
 			dec.size - dec.pos,
@@ -381,10 +410,12 @@ void MpegDec::DecodeAudio(int16_t* left, int16_t* right, int numStereoSamples)
 
 		FlushBuffer(left, right, numStereoSamples);
 
-		// check end of buffer handling
-		if (EndOfBuffer()) {
-			if (dec.loop) {
+		// check end of buffer handling, no progress means that there is no whole frame left
+		if (EndOfBuffer() || dec.info.frame_bytes == 0) {
+			// a loop has to give something each time around
+			if (dec.loop && !(restarted && dec.numSamples == 0)) {
 				dec.pos = 0;
+				restarted = true;
 			}
 			else {
 				EndWithSilence(left, right, numStereoSamples);

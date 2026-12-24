@@ -52,6 +52,7 @@ SOURCES_C := \
     $(COMM_DIR)/memmap/memalign.c \
     $(COMM_DIR)/time/rtime.c \
     $(COMM_DIR)/hash/rhash.c \
+    $(COMM_DIR)/formats/mp3/rmp3.c \
     $(COMM_DIR)/features/features_cpu.c \
     $(COMM_DIR)/queues/retro_spsc.c \
     $(COMM_DIR)/rthreads/rthreads.c \

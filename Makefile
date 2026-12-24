@@ -96,6 +96,7 @@ SOURCES_C := $(CORE_DIR)/Src/Pkgs/unzip.c \
              $(LIBRETRO_COMM_DIR)/memmap/memalign.c \
              $(LIBRETRO_COMM_DIR)/time/rtime.c \
              $(LIBRETRO_COMM_DIR)/hash/rhash.c \
+             $(LIBRETRO_COMM_DIR)/formats/mp3/rmp3.c \
              $(LIBRETRO_COMM_DIR)/features/features_cpu.c \
              $(LIBRETRO_COMM_DIR)/queues/retro_spsc.c \
              $(LIBRETRO_COMM_DIR)/rthreads/rthreads.c \

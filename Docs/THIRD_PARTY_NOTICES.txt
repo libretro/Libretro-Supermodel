@@ -119,8 +119,8 @@ Source: Src/OSD/libretro/libretro-common/rthreads/rthreads.c
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
-minimp3
-Source: Src/Pkgs/minimp3.h
+rmp3 (libretro-common), derived from minimp3
+Source: Src/OSD/libretro/libretro-common/formats/mp3/rmp3.c
 /*
     https://github.com/lieff/minimp3
     To the extent possible under law, the author(s) have dedicated all copyright and related and neighboring rights to this software to the public domain worldwide.
