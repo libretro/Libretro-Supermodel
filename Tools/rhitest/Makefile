@@ -11,9 +11,9 @@ ifeq ($(OS),Windows_NT)
 WINDOWS := 1
 endif
 ifeq ($(WINDOWS),1)
-SOURCES += host_d3d11.c
+SOURCES += host_d3d11.c host_d3d12.c
 TARGET  := rhitest.exe
-LIBS    := -lopengl32 -lgdi32 -luser32 -ld3d11
+LIBS    := -lopengl32 -lgdi32 -luser32 -ld3d11 -ldxguid
 else
 TARGET  := rhitest
 LIBS    := -ldl -lEGL -lGL

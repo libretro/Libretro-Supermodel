@@ -58,6 +58,7 @@ static const host_api_t *const apis[] =
    &host_vulkan,
 #ifdef _WIN32
    &host_d3d11,
+   &host_d3d12,
 #endif
    NULL
 };

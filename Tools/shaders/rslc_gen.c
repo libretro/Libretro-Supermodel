@@ -119,7 +119,7 @@ int main(int argc, char **argv)
       const char *slash = strrchr(argv[i], '/');
       const char *name  = slash ? slash + 1 : argv[i];
       const char *stage = strrchr(name, '.');
-      size_t words, w;
+      size_t size, words, w;
 
       memset(&source, 0, sizeof(source));
       memset(&result, 0, sizeof(result));
@@ -133,12 +133,18 @@ int main(int argc, char **argv)
          fprintf(stderr, "%s: %s\n", argv[i], error);
          return 1;
       }
-      /* a DirectX container is a whole number of words, its length is the seventh */
-      words = opts.dst == RSLC_DST_SPIRV ? result.spirv_len : result.spirv[6] / 4;
+      /* The length of a DirectX container is its seventh word, in bytes. The
+       * last word may be a part of one. */
+      size  = opts.dst == RSLC_DST_SPIRV ? result.spirv_len * 4 : result.spirv[6];
+      words = (size + 3) / 4;
       fprintf(out, "\nstatic const uint32_t %s_%.*s_%s[%u] =\n{", prefix, (int)(stage - name), name, stage + 1,
             (unsigned)words);
       for (w = 0; w < words; w++)
-         fprintf(out, "%s0x%08x%s", (w % 8) ? " " : "\n   ", (unsigned)result.spirv[w], w + 1 < words ? "," : "");
+      {
+         uint32_t word = 0;
+         memcpy(&word, result.spirv + w, size - w * 4 < 4 ? size - w * 4 : 4);
+         fprintf(out, "%s0x%08x%s", (w % 8) ? " " : "\n   ", (unsigned)word, w + 1 < words ? "," : "");
+      }
       fprintf(out, "\n};\n");
       rslc_result_free(&result, &opts);
       free(source.data);

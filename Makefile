@@ -288,6 +288,13 @@ ifeq ($(HAVE_D3D11),1)
     SOURCES_C += $(CORE_DIR)/Src/Graphics/RHI/rhi_d3d11.c
     RENDERER_DEFINES += -DHAVE_D3D11
 endif
+HAVE_D3D12 ?= 1
+ifeq ($(HAVE_D3D12),1)
+    SOURCES_C += $(CORE_DIR)/Src/Graphics/RHI/rhi_d3d12.c
+    RENDERER_DEFINES += -DHAVE_D3D12
+    # the ids of the interfaces it asks for by name, no functions
+    LIBS += -ldxguid
+endif
 endif
 
 # GIT version
