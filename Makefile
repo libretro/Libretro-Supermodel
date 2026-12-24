@@ -282,6 +282,13 @@ ifeq ($(HAVE_VULKAN),1)
     RENDERER_DEFINES += -DHAVE_VULKAN
     INCFLAGS += -isystem $(DEPS_DIR)/vulkan/include
 endif
+ifeq ($(platform),win)
+HAVE_D3D11 ?= 1
+ifeq ($(HAVE_D3D11),1)
+    SOURCES_C += $(CORE_DIR)/Src/Graphics/RHI/rhi_d3d11.c
+    RENDERER_DEFINES += -DHAVE_D3D11
+endif
+endif
 
 # GIT version
 GIT_VERSION := " $(shell git rev-parse --short HEAD || echo unknown)"

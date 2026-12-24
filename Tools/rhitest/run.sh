@@ -4,7 +4,8 @@
 #
 #    Tools/rhitest/run.sh <core> [api]...
 #
-# The apis are rhitest's: vulkan. Without any, those of the platform are run. WORK keeps the pictures
+# The apis are rhitest's: vulkan, and on Windows d3d11. Without any, those of the
+# platform are run. WORK keeps the pictures
 # in a directory of yours. A frame differs where a channel is off by more than
 # two; rounding on polygon edges and in the noise the textures are made of gives a
 # few such pixels in each picture, up to LIMIT percent of it.
@@ -17,7 +18,7 @@ shift
 FRAMES=${FRAMES:-26}
 LIMIT=${LIMIT:-0.06}
 case "$(uname -s)" in
-   MINGW*|MSYS*) HOST=$HERE/rhitest.exe; ALL="vulkan" ;;
+   MINGW*|MSYS*) HOST=$HERE/rhitest.exe; ALL="vulkan d3d11" ;;
    *)            HOST=$HERE/rhitest;     ALL="vulkan" ;;
 esac
 [ $# -gt 0 ] || set -- $ALL

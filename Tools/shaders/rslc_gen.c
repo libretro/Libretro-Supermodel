@@ -6,7 +6,10 @@
  *
  * The compiler is rslc, of RetroArch's libretro-common. A source ends in .vert
  * or .frag; scene.vert becomes spv_scene_vert, dxbc_scene_vert or
- * dxil_scene_vert.
+ * dxil_scene_vert. For Direct3D the GLSL is compiled with DIRECTX defined.
+ *
+ * Direct3D joins two stages register to register: both have to declare the same
+ * varyings in the same order. The position comes after them.
  *
  * This program is free software; you can redistribute it and/or modify it
  * under the terms of the GNU General Public License, version 3 or later.
@@ -37,8 +40,9 @@ static void append(struct text *t, const char *data, size_t length)
    t->data[t->length] = '\0';
 }
 
-/* Reads a source with its #include "file" lines replaced by the files */
-static void read_source(struct text *t, const char *path)
+/* Reads a source with its #include "file" lines replaced by the files, and
+ * @define after the #version line */
+static void read_source(struct text *t, const char *path, const char *define)
 {
    char line[1024], name[1024];
    const char *slash = strrchr(path, '/');
@@ -55,6 +59,8 @@ static void read_source(struct text *t, const char *path)
       if (strncmp(line, "#include \"", 10) || !(end = strchr(line + 10, '"')))
       {
          append(t, line, strlen(line));
+         if (define && !strncmp(line, "#version", 8))
+            append(t, define, strlen(define));
          continue;
       }
       *end = '\0';
@@ -62,7 +68,7 @@ static void read_source(struct text *t, const char *path)
          exit(1);
       memcpy(name, path, directory);
       strcpy(name + directory, line + 10);
-      read_source(t, name);
+      read_source(t, name, NULL);
    }
    fclose(f);
 }
@@ -90,17 +96,15 @@ int main(int argc, char **argv)
    }
    else if (!strcmp(argv[1], "dxbc"))
    {
-      opts.dst                 = RSLC_DST_DXBC;
-      opts.version             = 40;        /* 5.0 for quad.*, below */
-      opts.dx_link_by_location = true;
-      prefix                   = "dxbc";
+      opts.dst     = RSLC_DST_DXBC;
+      opts.version = 40;        /* 5.0 for quad.*, below */
+      prefix       = "dxbc";
    }
    else if (!strcmp(argv[1], "dxil"))
    {
-      opts.dst                 = RSLC_DST_DXIL;
-      opts.version             = 50;
-      opts.dx_link_by_location = true;
-      prefix                   = "dxil";
+      opts.dst     = RSLC_DST_DXIL;
+      opts.version = 50;
+      prefix       = "dxil";
    }
    else
       return 2;
@@ -120,7 +124,7 @@ int main(int argc, char **argv)
       memset(&source, 0, sizeof(source));
       memset(&result, 0, sizeof(result));
       error[0] = '\0';
-      read_source(&source, argv[i]);
+      read_source(&source, argv[i], opts.dst == RSLC_DST_SPIRV ? NULL : "#define DIRECTX 1\n");
       if (opts.dst == RSLC_DST_DXBC)
          opts.version = strncmp(name, "quad.", 5) ? 40 : 50;
       if (!stage || !rslc_compile(source.data, source.length,

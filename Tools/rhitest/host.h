@@ -37,6 +37,9 @@ typedef struct host_api
 extern const host_api_t host_gl;                /* a core profile */
 extern const host_api_t host_gl_compat;         /* a compatibility profile */
 extern const host_api_t host_vulkan;
+#ifdef _WIN32
+extern const host_api_t host_d3d11;
+#endif
 
 /* @pixels: four bytes each, @pitch bytes from one row to the next (negative
  * when they are stored bottom up; @pixels is the top row); @bgra: their order */

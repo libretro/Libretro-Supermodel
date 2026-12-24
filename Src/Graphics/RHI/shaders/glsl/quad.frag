@@ -90,5 +90,9 @@ void main()
       depth = view.projMat[3][2] * (oneOverW / sum);
    stored       = StoredDepth(depth);
    gl_FragDepth = stored;
+#ifdef DIRECTX
+   ShadeFragment(viewVertex, viewNormal, texCoord, q_colour, fixedShade, q_lodBase, gl_FragCoord.xy, oneOverW / sum);
+#else
    ShadeFragment(viewVertex, viewNormal, texCoord, q_colour, fixedShade, q_lodBase, gl_FragCoord.xy, gl_FragCoord.w);
+#endif
 }

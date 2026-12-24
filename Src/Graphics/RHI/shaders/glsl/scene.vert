@@ -10,7 +10,7 @@ layout(location = 6) in float inTextureNP;
 layout(location = 0) out vec4 v_view;     /* w: > 0 is a back face */
 layout(location = 1) out vec4 v_normal;   /* w: fixed shade */
 layout(location = 2) out vec4 v_colour;
-layout(location = 3) out vec4 v_tex;      /* z: LOD base */
+layout(location = 3) out vec4 v_tex;      /* z: LOD base, w: clip space w */
 
 void main()
 {
@@ -30,8 +30,8 @@ void main()
    v_view   = vec4(viewVertex, back);
    v_normal = vec4((rot / draw.params.x) * inNormal, inFixedShade);
    v_colour = colour;
-   v_tex    = vec4(inTexCoord, back * -view.fogParams.w * inTextureNP, 0.0);
    pos      = (view.projMat * modelMat) * inVertex;
+   v_tex    = vec4(inTexCoord, back * -view.fogParams.w * inTextureNP, pos.w);
    pos.y   *= view.viewMisc.z;
    gl_Position = pos;
 }
