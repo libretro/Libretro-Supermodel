@@ -261,7 +261,12 @@ void CTextureRefs::DeleteAllHashEntries()
 	for (unsigned i = 0; i < m_hashCapacity; i++)
 	{
 		HashEntry *entry = m_hashEntries[i];
-		delete entry;
+		while (entry)
+		{
+			HashEntry *nextEntry = entry->nextEntry;
+			delete entry;
+			entry = nextEntry;
+		}
 	}
 	delete[] m_hashEntries;
 }
