@@ -362,7 +362,7 @@ void CRender2D::PreRenderFrame(void)
 	glPixelStorei(GL_UNPACK_ROW_LENGTH, 512);	// skip the non viewable data
 
 	for (int i = 0; i < 2; i++) {
-		if (!m_drawBuffers[i]) continue;		// we don't have a draw buffer yet
+		if (!m_drawBuffers[i] || !m_drawBuffers[i]->used) continue;		// no draw buffer yet, or nothing in it
 		glBindTexture(GL_TEXTURE_2D, m_textureIDs[i]);
 		glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 496, 384, GL_RGBA, GL_UNSIGNED_BYTE, m_drawBuffers[i]->data);
 	}
@@ -373,13 +373,17 @@ void CRender2D::PreRenderFrame(void)
 void CRender2D::RenderFrameBottom(void)
 {
 	Setup2D(true);
-	DrawSurface(m_textureIDs[0]);
+	if (m_drawBuffers[0] && m_drawBuffers[0]->used) {
+		DrawSurface(m_textureIDs[0]);
+	}
 }
 
 void CRender2D::RenderFrameTop(void)
 {
 	Setup2D(false);
-	DrawSurface(m_textureIDs[1]);
+	if (m_drawBuffers[1] && m_drawBuffers[1]->used) {
+		DrawSurface(m_textureIDs[1]);
+	}
 }
 
 void CRender2D::EndFrame(void)

@@ -259,13 +259,13 @@ void CTileGen::WriteRegister(unsigned reg, UINT32 data)
 	case 0x40:	// layer A/A' color offset
 		if (m_regs[reg / 4] != data) {
 			m_colourOffsetRegs[0].Update(data);
-			RecomputePalettes(0);
+			m_palDirty[0] = true;
 		}
 		break;
 	case 0x44:	// layer B/B' color offset
 		if (m_regs[reg / 4] != data) {
 			m_colourOffsetRegs[1].Update(data);
-			RecomputePalettes(1);
+			m_palDirty[1] = true;
 		}
 		break;
 	case 0x10:	// IRQ acknowledge
@@ -468,56 +468,52 @@ int CTileGen::GetPixelMask(int lineMask, int xCoord) const
 
 UINT32 CTileGen::GetColour32(int layer, UINT32 data) const
 {
-	int a = (((data >> 15) +1) & 1) * 255;
-	int b = ((((data >> 10) & 0x1F) * 255) / 31) & a;
-	int g = ((((data >> 5 ) & 0x1F) * 255) / 31) & a;
-	int r = (((data & 0x1F)         * 255) / 31) & a;
+	const ColourOffsetRegister& offs = m_colourOffsetRegs[layer];
+	const UINT32 opaque = ((data >> 15) & 1) - 1;	// all bits set if opaque
 
-	auto rr = m_colourOffsetRegs[layer].r + r;
-	auto gg = m_colourOffsetRegs[layer].g + g;
-	auto bb = m_colourOffsetRegs[layer].b + b;
+	data &= opaque;
 
-	//std::clamp is embarassingly slow in debug mode .. 
-
-	if (rr > 255)		rr = 255;
-	else if (rr < 0)	rr = 0;
-
-	if (gg > 255)		gg = 255;
-	else if (gg < 0)	gg = 0;
-
-	if (bb > 255)		bb = 255;
-	else if (bb < 0)	bb = 0;
-
-	return (a << 24) | (bb << 16) | (gg << 8) | rr;
+	return (opaque & 0xFF000000) | offs.tableB[(data >> 10) & 0x1F] | offs.tableG[(data >> 5) & 0x1F] | offs.tableR[data & 0x1F];
 }
 
-void CTileGen::Draw4BitTilePair(int tileData, int hStart, int hEnd, int vFine, UINT32* const lineBuffer, const UINT32* const pal, int& x) const
+// Both return the combined bits of all colours, the result is >= 0x1000000 if anything visible was drawn
+UINT32 CTileGen::Draw4BitTilePair(const UINT32* const vram, int tileData, int hStart, int hEnd, int vFine, UINT32* const dest, const UINT32* const pal) const
 {
-	// Tile pattern offset: each tile occupies 32 bytes when using 4-bit pixels (offset of tile pattern within VRAM)
-	int patternOffset[2];
+	UINT32 drawn = 0;
 
-	patternOffset[0] = (((tileData >> 16) & 0x3FFF) << 1) | ((tileData >> 31) & 1);
-	patternOffset[0] *= 32;
-	patternOffset[0] /= 4;
+	for (int tile = 0; tile < 2; tile++) {
 
-	patternOffset[1] = ((tileData & 0x3FFF) << 1) | ((tileData >> 15) & 1);
-	patternOffset[1] *= 32;
-	patternOffset[1] /= 4;
+		const UINT32 name	= (tile ? tileData : tileData >> 16) & 0xFFFF;		// first 8 pixels use the upper half
+		const int start		= std::max(hStart, tile * 8);
+		const int end		= std::min(hEnd, tile * 8 + 8);
 
-	// Upper color bits; the lower 4 bits come from the tile pattern
-	int paletteIndex[] = { (tileData >> 16) & 0x7FF0, tileData & 0x7FF0 };
+		if (start >= end) {
+			continue;
+		}
 
-	uint32_t patterns[] = { m_vramP[patternOffset[0] + vFine], m_vramP[patternOffset[1] + vFine] };
+		// Tile pattern offset: each tile occupies 32 bytes when using 4-bit pixels (offset of tile pattern within VRAM)
+		UINT32 pattern = vram[(((name & 0x3FFF) << 1) | (name >> 15)) * 8 + vFine];
 
-	for (int i = hStart; i < hEnd; i++, x++) {
-		auto pattern = patterns[i / 8];		// first 8 pixels use pattern 1, next 8 pattern 2
-		auto p = (pattern >> ((7 - (i % 8)) * 4)) & 0xFu;
-		auto colour32 = pal[paletteIndex[i / 8] | p];
+		// Upper color bits; the lower 4 bits come from the tile pattern
+		const UINT32* const colours = &pal[name & 0x7FF0];
 
-		if (colour32 >= 0x1000000) {		// if not transparent write pixel colour
-			lineBuffer[x] = colour32;
+		if (pattern == 0 && colours[0] < 0x1000000) {	// blank tile
+			continue;
+		}
+
+		pattern <<= (start & 7) * 4;
+
+		for (int i = start; i < end; i++) {
+			const UINT32 colour32 = colours[pattern >> 28];
+			pattern <<= 4;
+			drawn |= colour32;
+			if (colour32 >= 0x1000000) {		// if not transparent write pixel colour
+				dest[i - hStart] = colour32;
+			}
 		}
 	}
+
+	return drawn;
 }
 
 /*
@@ -535,34 +531,43 @@ void CTileGen::Draw4BitTilePair(int tileData, int hStart, int hEnd, int vFine, U
 	*colour16++ = pal[ paletteIndex | ((pattern >> 0)  & 0xF) ];
 */
 
-void CTileGen::Draw8BitTilePair(int tileData, int hStart, int hEnd, int vFine, UINT32* const lineBuffer, const UINT32* const pal, int& x) const
+UINT32 CTileGen::Draw8BitTilePair(const UINT32* const vram, int tileData, int hStart, int hEnd, int vFine, UINT32* const dest, const UINT32* const pal) const
 {
-	// Tile pattern offset: each tile occupies 64 bytes when using 8-bit pixels
-	int patternOffset[2];
+	UINT32 drawn = 0;
 
-	patternOffset[0] = (tileData >> 16) & 0x3FFF;
-	patternOffset[0] *= 64;
-	patternOffset[0] /= 4;
+	for (int part = 0; part < 4; part++) {		// each pattern word contains 4 pixels, two of them make a tile
 
-	patternOffset[1] = tileData & 0x3FFF;
-	patternOffset[1] *= 64;
-	patternOffset[1] /= 4;
+		const UINT32 name	= (part & 2 ? tileData : tileData >> 16) & 0xFFFF;
+		const int start		= std::max(hStart, part * 4);
+		const int end		= std::min(hEnd, part * 4 + 4);
 
-	// Upper color bits
-	int paletteIndex[2] = { (tileData >> 16) & 0x7F00, tileData & 0x7F00 };
+		if (start >= end) {
+			continue;
+		}
 
-	uint32_t patterns[] = { m_vramP[patternOffset[0] + (vFine * 2)], m_vramP[patternOffset[0] + (vFine * 2) + 1],
-							m_vramP[patternOffset[1] + (vFine * 2)], m_vramP[patternOffset[1] + (vFine * 2) + 1]};
+		// Tile pattern offset: each tile occupies 64 bytes when using 8-bit pixels
+		UINT32 pattern = vram[(name & 0x3FFF) * 16 + vFine * 2 + (part & 1)];
 
-	for (int i = hStart; i < hEnd; i++, x++) {
-		auto pattern = patterns[i / 4];		// each pattern contains 4 pixels
-		auto p = (pattern >> ((3 - (i % 4)) * 8)) & 0xFFu;
-		auto colour32 = pal[paletteIndex[i / 8] | p];
+		// Upper color bits
+		const UINT32* const colours = &pal[name & 0x7F00];
 
-		if (colour32 >= 0x1000000) {		// if not transparent write pixel colour
-			lineBuffer[x] = colour32;
+		if (pattern == 0 && colours[0] < 0x1000000) {	// blank
+			continue;
+		}
+
+		pattern <<= (start & 3) * 8;
+
+		for (int i = start; i < end; i++) {
+			const UINT32 colour32 = colours[pattern >> 24];
+			pattern <<= 8;
+			drawn |= colour32;
+			if (colour32 >= 0x1000000) {		// if not transparent write pixel colour
+				dest[i - hStart] = colour32;
+			}
 		}
 	}
+
+	return drawn;
 }
 
 void CTileGen::WritePalette(int layer, int address, UINT32 data)
@@ -572,14 +577,23 @@ void CTileGen::WritePalette(int layer, int address, UINT32 data)
 
 void CTileGen::RecomputePalettes(int layer)
 {
+	const UINT32* const src	= m_palP;
+	UINT32* const dst		= m_pal[layer];
+
 	for (int i = 0; i < 32768; i++) {
-		WritePalette(layer, i, m_palP[i]);
+		dst[i] = GetColour32(layer, src[i]);
 	}
+
+	m_palDirty[layer] = false;
 }
 
 void CTileGen::DrawLine(int line)
 {
 	for (int i = 2; i-- > 0;) {
+
+		if (m_palDirty[i]) {
+			RecomputePalettes(i);
+		}
 
 		const int primaryIndex	= i * 2;
 		const int altIndex		= (i * 2) + 1;
@@ -591,6 +605,11 @@ void CTileGen::DrawLine(int line)
 
 		UINT32* drawLayers[2] = { m_drawSurface[Above3D(primaryIndex)]->GetLine(line),
 								  m_drawSurface[Above3D(altIndex)]->GetLine(line) };
+
+		const UINT32* const vram	= m_vramP;
+		const UINT32* const pal		= m_pal[i];
+		const bool is4Bit[2]		= { Is4Bit(primaryIndex), Is4Bit(altIndex) };
+		UINT32 drawn[2]				= { 0, 0 };
 
 		int lineMask	= GetLineMask(primaryIndex, line);
 		int scrollX[2]	= { LineScrollMode(primaryIndex) ? GetLineScroll(primaryIndex,line) : GetXScroll(primaryIndex),
@@ -614,12 +633,13 @@ void CTileGen::DrawLine(int line)
 				int vFine			= GetVFine(line, scrollY[layer]);
 				int tileData		= GetTileData(index, tilePairNumber);
 
-				if (Is4Bit(index)) {
-					Draw4BitTilePair(tileData, hStart, hEnd, vFine, drawLayers[layer], m_pal[index / 2], x);
+				if (is4Bit[layer]) {
+					drawn[layer] |= Draw4BitTilePair(vram, tileData, hStart, hEnd, vFine, drawLayers[layer] + x, pal);
 				}
 				else {
-					Draw8BitTilePair(tileData, hStart, hEnd, vFine, drawLayers[layer], m_pal[index / 2], x);
+					drawn[layer] |= Draw8BitTilePair(vram, tileData, hStart, hEnd, vFine, drawLayers[layer] + x, pal);
 				}
+				x += hEnd - hStart;
 			}
 			else {
 				int	hFine = GetHFine(x, 0);
@@ -627,5 +647,7 @@ void CTileGen::DrawLine(int line)
 			}
 		}
 
+		if (drawn[0] >= 0x1000000) m_drawSurface[Above3D(primaryIndex)]->used = true;
+		if (drawn[1] >= 0x1000000) m_drawSurface[Above3D(altIndex)]->used = true;
 	}
 }

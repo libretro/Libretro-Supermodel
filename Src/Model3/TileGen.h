@@ -281,11 +281,36 @@ private:
 			b *= 2;
 			g *= 2;
 			r *= 2;
+			UpdateTables();
+		}
+
+		// 5-bit component -> offset 8-bit component, at its position in the output colour
+		void UpdateTables()
+		{
+			for (int i = 0; i < 32; i++) {
+				const int c = (i * 255) / 31;
+				tableR[i] = (UINT32)Clamp(r + c);
+				tableG[i] = (UINT32)Clamp(g + c) << 8;
+				tableB[i] = (UINT32)Clamp(b + c) << 16;
+			}
+		}
+
+		static int Clamp(int c)
+		{
+			return (c > 255) ? 255 : (c < 0) ? 0 : c;
+		}
+
+		ColourOffsetRegister()
+		{
+			UpdateTables();
 		}
 
 		INT32 r = 0;
 		INT32 g = 0;
 		INT32 b = 0;
+		UINT32 tableR[32];
+		UINT32 tableG[32];
+		UINT32 tableB[32];
 	};
 
 	ColourOffsetRegister m_colourOffsetRegs[2];
@@ -304,8 +329,8 @@ private:
 	int		GetLineMask			(int layerNumber, int yCoord) const;
 	int		GetPixelMask		(int lineMask, int xCoord) const;
 	UINT32	GetColour32			(int layer, UINT32 data) const;
-	void	Draw4BitTilePair	(int tileData, int hStart, int hEnd, int vFine, UINT32* const lineBuffer, const UINT32* const pal, int& x) const;
-	void	Draw8BitTilePair	(int tileData, int hStart, int hEnd, int vFine, UINT32* const lineBuffer, const UINT32* const pal, int& x) const;
+	UINT32	Draw4BitTilePair	(const UINT32* const vram, int tileData, int hStart, int hEnd, int vFine, UINT32* const dest, const UINT32* const pal) const;
+	UINT32	Draw8BitTilePair	(const UINT32* const vram, int tileData, int hStart, int hEnd, int vFine, UINT32* const dest, const UINT32* const pal) const;
 
 	void	WritePalette		(int layer, int address, UINT32 data);
 	void	RecomputePalettes	(int layer);	// 0 = bottom, 1 = top
@@ -322,6 +347,7 @@ private:
 	UINT32*		m_palP;			// just a pointer to the palette ram which comes after the vram
 
 	UINT32*		m_pal[2];		// cached decoded pallettes. 0 = layer 0&1, 1 = layer 2&3
+	bool		m_palDirty[2] = { false, false };	// colour offset has changed, recompute before drawing
 
 	// Registers
 	UINT32	m_regs[64];
