@@ -86,8 +86,18 @@ int main(int argc, char **argv)
    opts.err_cap = sizeof(error);
    if (argc < 4)
    {
-      fprintf(stderr, "usage: rslc_gen spirv|dxbc|dxil output.h source...\n");
+      fprintf(stderr, "usage: rslc_gen spirv|dxbc|dxil output.h source...\n       rslc_gen text output source\n");
       return 2;
+   }
+   if (!strcmp(argv[1], "text"))
+   {
+      /* one source with its includes in place, for other compilers */
+      struct text source;
+
+      memset(&source, 0, sizeof(source));
+      read_source(&source, argv[3], NULL);
+      out = fopen(argv[2], "w");
+      return !out || fwrite(source.data, 1, source.length, out) != source.length || fclose(out) ? 1 : 0;
    }
    if (!strcmp(argv[1], "spirv"))
    {

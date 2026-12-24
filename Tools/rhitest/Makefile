@@ -19,6 +19,16 @@ TARGET  := rhitest
 LIBS    := -ldl -lEGL -lGL
 endif
 
+# deko3d off the console: DEKO3D=<its sources> DEKO3D_HOST=<what deko3d/build.sh made>.
+# The core takes the library from here: build it with HAVE_DEKO3D=1 and
+#   CC="gcc -I<deko3d/libnx here> -I$DEKO3D/include"
+ifneq ($(DEKO3D_HOST),)
+SOURCES += host_deko3d.c deko3d/dk_gl.c
+CFLAGS  += -DHOST_DEKO3D -DDEKO3D_GLSL='"$(DEKO3D_HOST)/glsl"' -Wno-unused-parameter \
+           -Ideko3d/libnx -I$(DEKO3D)/include -I$(DEKO3D_HOST) -I$(ROOT)/Src/Graphics/RHI/shaders
+LIBS    += -rdynamic -Wl,--whole-archive $(DEKO3D_HOST)/libdeko3d_host.a -Wl,--no-whole-archive -lstdc++ -lm
+endif
+
 $(TARGET): $(SOURCES) host.h
 	$(CC) $(CFLAGS) $(SOURCES) -o $@ $(LDFLAGS) $(LIBS)
 

@@ -311,6 +311,12 @@ ifeq ($(HAVE_D3D12),1)
     LIBS += -ldxguid
 endif
 endif
+# needs deko3d and libnx, and a frontend that lends its device: only on the Switch
+HAVE_DEKO3D ?= 0
+ifeq ($(HAVE_DEKO3D),1)
+    SOURCES_C += $(CORE_DIR)/Src/Graphics/RHI/rhi_deko3d.c
+    RENDERER_DEFINES += -DHAVE_DEKO3D
+endif
 # constants for shaders without integers
 ifneq ($(filter 1,$(HAVE_ARB2) $(HAVE_D3D9)),)
     SOURCES_C += $(CORE_DIR)/Src/Graphics/RHI/rhi_float.c
