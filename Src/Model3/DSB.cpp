@@ -451,7 +451,11 @@ void CDSB1::Reset(void)
 	status = 1;
 	mpegState = 0;	// why doesn't RB ever init this?
 	volume = 0x7F;	// full volume
+	stereo = 0;
 	usingLoopStart = 0;
+	usingLoopEnd = 0;
+	usingMPEGStart = 0;
+	usingMPEGEnd = 0;
 
 	// Even if DSB emulation is disabled, must reset to establish valid Z80 state
 	Z80.Reset();
@@ -1079,6 +1083,10 @@ void CDSB2::Reset(void)
 	volume[0] = 0xFF;	// set to max volume in case we miss the volume commands
 	volume[1] = 0xFF;
 	stereo = StereoMode::Stereo;
+	usingLoopStart = 0;
+	usingLoopEnd = 0;
+	usingMPEGStart = 0;
+	usingMPEGEnd = 0;
 
 	// Even if DSB emulation is disabled, must reset to establish valid Z80 state
 	M68KSetContext(&M68K);
