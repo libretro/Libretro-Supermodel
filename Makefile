@@ -65,6 +65,8 @@ INCFLAGS := -I$(CORE_DIR) \
 
 COREDEFINES := -D__LIBRETRO__ -DSUPERMODEL_OSD_LIBRETRO -DNET_BOARD
 COREDEFINES += -DINLINE=inline
+# Idle threads go to sleep at once instead of spinning first
+COREDEFINES += -DRETRO_EVENTCOUNT_FIXED_SPIN=0
 COREDEFINES += -DPSS_STYLE=$(PSS_STYLE)
 
 # C Source Files (28 files)
@@ -93,7 +95,11 @@ SOURCES_C := $(CORE_DIR)/Src/Pkgs/unzip.c \
              $(LIBRETRO_COMM_DIR)/encodings/encoding_utf.c \
              $(LIBRETRO_COMM_DIR)/memmap/memalign.c \
              $(LIBRETRO_COMM_DIR)/time/rtime.c \
-             $(LIBRETRO_COMM_DIR)/hash/rhash.c
+             $(LIBRETRO_COMM_DIR)/hash/rhash.c \
+             $(LIBRETRO_COMM_DIR)/features/features_cpu.c \
+             $(LIBRETRO_COMM_DIR)/queues/retro_spsc.c \
+             $(LIBRETRO_COMM_DIR)/rthreads/rthreads.c \
+             $(LIBRETRO_COMM_DIR)/rthreads/retro_eventcount.c
 
 # Add libretro-common glsym for non-Android
 ifeq (,$(findstring android,$(platform)))
@@ -296,9 +302,9 @@ ifeq ($(platform),unix)
     ifeq ($(GLES),1)
         PLATFORM_DEFINES += -DGL_GLEXT_PROTOTYPES
         PLATFORM_DEFINES += -DGLES -Dgles -DHAVE_OPENGLES=1 -DHAVE_OPENGLES3=1 -DCORE_GLES -D__glext_h_ -D__GLEXT_H_
-        LIBS += -ldl -lm -lz -lGLESv2
+        LIBS += -ldl -lm -lz -lpthread -lGLESv2
     else
-        LIBS += -ldl -lm -lz -lGL
+        LIBS += -ldl -lm -lz -lpthread -lGL
     endif
     ifeq ($(strip $(CROSS_COMPILE)),)
         INCFLAGS += -I/usr/include
@@ -316,7 +322,7 @@ ifeq ($(platform),linux-aarch64)
     LDFLAGS += $(SHARED)
     CFLAGS  += -fPIC
     CXXFLAGS += -fPIC
-    LIBS    += -ldl -lm -lz -lGLESv2
+    LIBS    += -ldl -lm -lz -lpthread -lGLESv2
 
     PLATFORM_DEFINES += -DARM -D__aarch64__ -DLSB_FIRST -DGL_GLEXT_PROTOTYPES -DHAVE_PPC_JIT
     PLATFORM_DEFINES += -DGLES -Dgles -DHAVE_OPENGLES=1 -DHAVE_OPENGLES3=1 -DCORE_GLES -D__glext_h_ -D__GLEXT_H_
@@ -606,7 +612,7 @@ ifeq ($(platform),rpi64)
 
     # 3. LIBRARY & PATHS
     LDFLAGS += $(SHARED) -L/usr/lib/aarch64-linux-gnu
-    LIBS := -lGLESv2 -lz -lm
+    LIBS := -lGLESv2 -lz -lm -lpthread
 
     # 4. CXXFLAGS
     CXXFLAGS += -std=c++17
@@ -630,7 +636,7 @@ ifeq ($(platform),aarch64)
 
     # 2. LIBRARY & PATHS
     LDFLAGS += $(SHARED) -L/usr/lib/aarch64-linux-gnu
-    LIBS := -lGLESv2 -lz -lm
+    LIBS := -lGLESv2 -lz -lm -lpthread
     
     # 3. CXXFLAGS
     CXXFLAGS += -std=c++17
@@ -651,7 +657,7 @@ ifneq (,$(or $(findstring webos,$(CROSS_COMPILE)),$(findstring starfish,$(CROSS_
     PLATFORM_DEFINES += -DGLES -Dgles -DHAVE_OPENGLES=1 -DHAVE_OPENGLES3=1 -DCORE_GLES -D__glext_h_ -D__GLEXT_H_
 
     # 2. LIBRARY & PATHS
-    LIBS := -lGLESv2 -lz -lm
+    LIBS := -lGLESv2 -lz -lm -lpthread
 endif
 
 OBJECTS := $(SOURCES_C:.c=.o) $(SOURCES_CXX:.cpp=.o)

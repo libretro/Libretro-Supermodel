@@ -7,7 +7,7 @@ DEPS_DIR := $(CORE_DIR)/deps
 GIT_VERSION := $(shell git -C $(CORE_DIR) rev-parse --short HEAD 2>/dev/null || echo unknown)
 
 COREFLAGS := \
-    -DANDROID -D__LIBRETRO__ -DSUPERMODEL_OSD_LIBRETRO -DNET_BOARD -DPSS_STYLE=1 \
+    -DANDROID -D__LIBRETRO__ -DSUPERMODEL_OSD_LIBRETRO -DNET_BOARD -DPSS_STYLE=1 -DRETRO_EVENTCOUNT_FIXED_SPIN=0 \
     -D_FILE_OFFSET_BITS=64 -D_POSIX_C_SOURCE=200809L -D_GNU_SOURCE \
     -DEGL_EGLEXT_PROTOTYPES \
     -DGLES -Dgles -DHAVE_OPENGLES=1 -DHAVE_OPENGLES3=1 -DCORE_GLES -D__glext_h_ -D__GLEXT_H_ \
@@ -52,6 +52,10 @@ SOURCES_C := \
     $(COMM_DIR)/memmap/memalign.c \
     $(COMM_DIR)/time/rtime.c \
     $(COMM_DIR)/hash/rhash.c \
+    $(COMM_DIR)/features/features_cpu.c \
+    $(COMM_DIR)/queues/retro_spsc.c \
+    $(COMM_DIR)/rthreads/rthreads.c \
+    $(COMM_DIR)/rthreads/retro_eventcount.c \
     $(COMM_DIR)/glsym/glsym_es3.c
 
 SOURCES_CXX := \

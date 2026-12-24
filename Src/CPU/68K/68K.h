@@ -36,6 +36,9 @@
 #include "Types.h"
 #include "Musashi/m68k.h"
 #include "Musashi/m68kctx.h"
+// Musashi redefines this as "static inline" for its own files, other headers expect the bare keyword
+#undef INLINE
+#define INLINE inline
 #include "CPU/Bus.h"
 #include "BlockFile.h"
 
