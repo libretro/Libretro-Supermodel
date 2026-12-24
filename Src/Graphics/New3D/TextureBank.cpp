@@ -1,4 +1,5 @@
 #include "TextureBank.h"
+#include <algorithm>
 
 New3D::TextureBank::TextureBank()
 {
@@ -57,12 +58,22 @@ void New3D::TextureBank::UploadTextures(int level, int x, int y, int width, int 
 	static constexpr int mipXBase[] = { 0, 1024, 1536, 1792, 1920, 1984, 2016, 2032, 2040, 2044, 2046, 2047 };
 	static constexpr int mipYBase[] = { 0, 512, 768, 896, 960, 992, 1008, 1016, 1020, 1022, 1023 };
 
-	int subX = x - mipXBase[level];
-	int subY = y - mipYBase[level];
+	const int levelWidth	= std::max(1, 2048 >> level);
+	const int levelHeight	= std::max(1, 1024 >> level);
+	const int subX			= x - mipXBase[level];
+	const int subY			= y - mipYBase[level];
+	const int firstRow		= std::max(0, -subY);
+	const int lastRow		= std::min(height, levelHeight - subY);
 
-	for (int i = 0; i < height; i++) {
-		glTexSubImage2D(GL_TEXTURE_2D, level, subX, subY + i, width, 1, GL_RED_INTEGER, GL_UNSIGNED_SHORT, m_textureRam + ((y + i) * 2048) + x);
+	// games upload textures that stick out of the sheet, only the rows inside it exist
+	if (subX < 0 || subX + width > levelWidth || firstRow >= lastRow) {
+		return;
 	}
+
+	// GL reads the rectangle straight out of texture RAM
+	glPixelStorei(GL_UNPACK_ROW_LENGTH, 2048);
+	glTexSubImage2D(GL_TEXTURE_2D, level, subX, subY + firstRow, width, lastRow - firstRow, GL_RED_INTEGER, GL_UNSIGNED_SHORT, m_textureRam + ((y + firstRow) * 2048) + x);
+	glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
 }
 
 int New3D::TextureBank::GetNumberOfLevels() const
