@@ -283,6 +283,11 @@ ifeq ($(HAVE_VULKAN),1)
     INCFLAGS += -isystem $(DEPS_DIR)/vulkan/include
 endif
 ifeq ($(platform),win)
+HAVE_D3D9 ?= 1
+ifeq ($(HAVE_D3D9),1)
+    SOURCES_C += $(CORE_DIR)/Src/Graphics/RHI/rhi_d3d9.c
+    RENDERER_DEFINES += -DHAVE_D3D9
+endif
 HAVE_D3D11 ?= 1
 ifeq ($(HAVE_D3D11),1)
     SOURCES_C += $(CORE_DIR)/Src/Graphics/RHI/rhi_d3d11.c

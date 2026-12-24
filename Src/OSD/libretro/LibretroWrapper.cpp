@@ -431,6 +431,8 @@ bool LibretroWrapper::InitRenderers()
         config.tile_filter   = static_cast<int>(xRes * scale == 496 && yRes * scale == 384 ? UpscaleMode::Nearest : upscaleMode);
         config.resolve       = scale > 1 || CRTcolors != CRTcolor::None;
         config.quads         = s_runtime_config["QuadRendering"].ValueAs<bool>() && (g_rhi->caps() & RHI_CAP_QUADS);
+        if (s_runtime_config["QuadRendering"].ValueAs<bool>() && !config.quads)
+            InfoLog("%s: no quad rendering here, quads are drawn as triangles.", g_rhi->label);
         if (!g_rhi->configure(&config))
         {
             ErrorLog("%s: unable to set up %ux%u.", g_rhi->label, totalXRes * scale, totalYRes * scale);

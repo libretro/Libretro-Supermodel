@@ -38,6 +38,7 @@ extern const host_api_t host_gl;                /* a core profile */
 extern const host_api_t host_gl_compat;         /* a compatibility profile */
 extern const host_api_t host_vulkan;
 #ifdef _WIN32
+extern const host_api_t host_d3d9;
 extern const host_api_t host_d3d11;
 extern const host_api_t host_d3d12;
 #endif
