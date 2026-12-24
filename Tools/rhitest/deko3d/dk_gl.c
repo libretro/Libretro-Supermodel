@@ -10,11 +10,10 @@
  * when it is run, so memory written too early shows in the picture.
  *
  * What the two APIs have different is worked out from deko3d's source
- * (dk_device.h, gpu_3d_base.cpp).  The device's origin is the lower left:
- * clip space's Y up goes to the rows with the higher numbers, unless the
+ * (dk_device.h, gpu_3d_base.cpp).  The device's origin is the upper left:
+ * clip space's Y up goes to the rows with the lower numbers, unless the
  * viewport's swizzle turns it over.  The GPU takes a triangle for
- * counterclockwise as it is seen with row 0 at the top, and the other way
- * round on a device with this origin.
+ * counterclockwise as it is seen with row 0 at the top.
  *
  * From Boom3's tools/deko3d_host, and fitted to what this core draws with:
  * several targets, integer textures, stencil views, storage buffers and
@@ -42,6 +41,7 @@ void      real_dkSamplerDescriptorInitialize(DkSamplerDescriptor *, DkSampler co
 void      real_dkShaderInitialize(DkShader *, DkShaderMaker const *); /* REAL */
 DkCmdList real_dkCmdBufFinishList(DkCmdBuf); /* REAL */
 void      real_dkCmdBufClear(DkCmdBuf); /* REAL */
+void      real_dkCmdBufBarrier(DkCmdBuf, DkBarrier, uint32_t); /* REAL */
 void      real_dkCmdBufBindShaders(DkCmdBuf, uint32_t, DkShader const *const *, uint32_t); /* REAL */
 void      real_dkCmdBufBindUniformBuffers(DkCmdBuf, DkStage, uint32_t, DkBufExtents const *, uint32_t); /* REAL */
 void      real_dkCmdBufBindTextures(DkCmdBuf, DkStage, uint32_t, DkResHandle const *, uint32_t); /* REAL */
@@ -197,7 +197,7 @@ enum
    OP_SHADERS, OP_UBO, OP_TEX, OP_IMAGES, OP_SAMPLERS, OP_TARGET, OP_RASTER, OP_COLOR, OP_WRITE, OP_BLEND,
    OP_DEPTH, OP_ATTRIB, OP_STRIDE, OP_VB, OP_IB, OP_VIEWPORT, OP_SWIZZLE, OP_SCISSOR, OP_BIAS, OP_BOUNDS,
    OP_STENCIL, OP_CLEAR, OP_CLEAR_DS, OP_DRAW, OP_DRAW_INDEXED, OP_COPY, OP_UPLOAD, OP_READ,
-   OP_PUSH, OP_STORAGE, OP_COPY_BUFFER
+   OP_PUSH, OP_STORAGE, OP_COPY_BUFFER, OP_BARRIER
 };
 
 typedef struct
@@ -290,6 +290,7 @@ static struct
    DkColorWriteState cw;
    DkViewport vp;
    int turned;
+   int drawn, copied;                    /* since the barrier that has the other wait */
    int stencil_write, stencil_ref, stencil_mask;
    float bias[2];
    int have_target;
@@ -457,16 +458,14 @@ static void draw_state(void)
    int clip_ccw_front;
    unsigned u;
    glUseProgram(program(st.vs, st.fs));
-   glClipControl(st.turned ? GL_UPPER_LEFT : GL_LOWER_LEFT, GL_ZERO_TO_ONE);
+   glClipControl(st.turned ? GL_LOWER_LEFT : GL_UPPER_LEFT, GL_ZERO_TO_ONE);
    glViewport((GLint)st.vp.x, (GLint)st.vp.y, (GLsizei)st.vp.width, (GLsizei)st.vp.height);
    glDepthRangef(st.vp.near, st.vp.far);
 
    /* OpenGL has the winding as clip space does with either origin.  Here
     * a triangle that is counterclockwise there is so with row 0 at the
-    * top if the viewport is turned over, and the device's origin has the
-    * GPU take it the other way */
-   clip_ccw_front = st.turned ? 1 : 0;
-   clip_ccw_front = !clip_ccw_front;
+    * top unless the viewport is turned over */
+   clip_ccw_front = !st.turned;
    if (st.rs.frontFace == DkFrontFace_CW)
       clip_ccw_front = !clip_ccw_front;
    glFrontFace(clip_ccw_front ? GL_CCW : GL_CW);
@@ -660,8 +659,29 @@ static void run_op(const op_t *o)
    image_t *im, *to;
    const format_t *f;
    unsigned i;
+   /* neither engine waits for the other by itself, nor the 3D engine for the
+    * copy engine with less than a full barrier */
    switch (o->kind)
    {
+      case OP_DRAW: case OP_DRAW_INDEXED: case OP_CLEAR: case OP_CLEAR_DS:
+         if (st.copied)
+            bad("a draw with no full barrier after a copy");
+         st.drawn = 1;
+         break;
+      case OP_COPY: case OP_UPLOAD: case OP_READ: case OP_COPY_BUFFER:
+         if (st.drawn)
+            bad("a copy with no barrier after a draw");
+         st.copied = 1;
+         break;
+   }
+   switch (o->kind)
+   {
+      case OP_BARRIER:
+         if (o->n == DkBarrier_Full)
+            st.copied = 0;
+         if (o->n >= DkBarrier_Primitives)
+            st.drawn = 0;
+         break;
       case OP_SHADERS:  st.vs = o->u.i[0]; st.fs = o->u.i[1]; break;
       case OP_UBO:      st.ubo[o->n][o->first] = o->addr; st.ubo_size[o->n][o->first] = o->size; break;
       case OP_TEX:      memcpy(&st.tex[o->first], o->u.tex, o->n * sizeof(st.tex[0])); break;
@@ -1178,6 +1198,7 @@ void dkCmdBufBindIdxBuffer(DkCmdBuf c, DkIdxFormat f, DkGpuAddr a)
    real_dkCmdBufBindIdxBuffer(c, f, a);
 }
 void dkCmdBufSetViewports(DkCmdBuf c, uint32_t id, DkViewport const *v, uint32_t n) { note(c, OP_VIEWPORT)->u.vp = *v; real_dkCmdBufSetViewports(c, id, v, n); }
+void dkCmdBufBarrier(DkCmdBuf c, DkBarrier mode, uint32_t flags) { note(c, OP_BARRIER)->n = mode; real_dkCmdBufBarrier(c, mode, flags); }
 void dkCmdBufSetViewportSwizzles(DkCmdBuf c, uint32_t id, DkViewportSwizzle const *s, uint32_t n) { note(c, OP_SWIZZLE)->u.sw = *s; real_dkCmdBufSetViewportSwizzles(c, id, s, n); }
 void dkCmdBufSetScissors(DkCmdBuf c, uint32_t id, DkScissor const *s, uint32_t n) { note(c, OP_SCISSOR)->u.sc = *s; real_dkCmdBufSetScissors(c, id, s, n); }
 void dkCmdBufSetDepthBias(DkCmdBuf c, float a, float b, float s)
@@ -1363,7 +1384,7 @@ DkDevice dkgl_start(const char *dir)
    st.cw.masks      = 0xffffffffu;
 
    dkDeviceMakerDefaults(&m);
-   m.flags = DkDeviceFlags_DepthZeroToOne | DkDeviceFlags_OriginLowerLeft;
+   m.flags = DkDeviceFlags_DepthZeroToOne | DkDeviceFlags_OriginUpperLeft;
    return dkDeviceCreate(&m);
 }
 

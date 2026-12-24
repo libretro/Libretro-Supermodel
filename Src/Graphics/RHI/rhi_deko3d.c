@@ -30,9 +30,9 @@
  * recorded with does not, as the index stays where it is over the frames a
  * frontend skips: that comes from a ring of frames that go by their own fences.
  *
- * The device's origin is the lower left: clip space y -1 is the first row of an
- * image. The pictures here have their top row first all the same, as those of
- * the other backends do.
+ * The device's origin is the upper left, where clip space's y 1 is the first row
+ * of an image. The viewport is turned over, so that it is y -1: that is what
+ * the other backends' pictures, their top row first, are drawn with.
  */
 
 #include <malloc.h>
@@ -363,6 +363,7 @@ static bool deko3d_record(void)
 {
    deko3d_frame_t *f = NULL;
    DkRasterizerState raster;
+   DkViewportSwizzle turned;
    DkCmdBuf cmd;
    unsigned i;
 
@@ -399,6 +400,11 @@ static bool deko3d_record(void)
    dkRasterizerStateDefaults(&raster);
    raster.cullMode = DkFace_None;
    dkCmdBufBindRasterizerState(cmd, &raster);
+   turned.x = DkSwizzle_PositiveX;
+   turned.y = DkSwizzle_NegativeY;
+   turned.z = DkSwizzle_PositiveZ;
+   turned.w = DkSwizzle_PositiveW;
+   dkCmdBufSetViewportSwizzles(cmd, 0, &turned, 1);
    dk.frame             = f;
    dk.bound_vertices    = DK_GPU_ADDR_INVALID;
    dk.bound_textures[0] = ~0u;
@@ -416,6 +422,11 @@ static void deko3d_submit(void)
 {
    deko3d_frame_t *f = dk.frame;
 
+   /* the fence is the 3D engine's to signal, and the next list draws with what
+    * was copied in this one */
+   if (dk.copied)
+      dkCmdBufBarrier(f->cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Shader);
+   dk.copied = false;
    dkQueueSubmitCommands(dk.queue, dkCmdBufFinishList(f->cmd));
    dkQueueSignalFence(dk.queue, &f->fence, true);
    dkQueueFlush(dk.queue);
@@ -452,7 +463,9 @@ static uint8_t *deko3d_staging_take(uint32_t size, DkGpuAddr *address)
    return s->memory.cpu + offset;
 }
 
-/* Draws and copies are two engines' work */
+/* Draws and copies are two engines' work: a copy waits for the draws before it
+ * with a barrier for primitives, but that does not have the 3D engine wait for
+ * the copy engine. A full one does. */
 static void deko3d_copy_begin(void)
 {
    if (dk.drawn)
@@ -464,7 +477,7 @@ static void deko3d_copy_begin(void)
 static void deko3d_draw_begin(void)
 {
    if (dk.copied)
-      dkCmdBufBarrier(dk.frame->cmd, DkBarrier_Primitives, DkInvalidateFlags_Image | DkInvalidateFlags_Shader);
+      dkCmdBufBarrier(dk.frame->cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Shader);
    dk.copied = false;
    dk.drawn  = true;
 }
@@ -937,7 +950,7 @@ static void deko3d_scene_pass(enum rhi_pass pass)
       rect.depth  = 1;
       dkCmdBufBarrier(cmd, DkBarrier_Primitives, 0);
       dkCmdBufCopyImage(cmd, &from, &rect, &to, &rect, 0);
-      dkCmdBufBarrier(cmd, DkBarrier_Primitives, DkInvalidateFlags_Zcull);
+      dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Zcull);
    }
    dk.pass        = pass;
    dk.scene_depth = pass == RHI_PASS_TRANS2;
