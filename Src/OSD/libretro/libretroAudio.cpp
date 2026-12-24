@@ -381,8 +381,10 @@ bool OutputAudio(unsigned numSamples, const float* leftFrontBuffer, const float*
         done += count;
     }
 
-    // Full once there is no room for another packet after this one
-    return room < 2 * (size_t)bytes_per_frame_host;
+    // Three packets are enough: one for the frame at hand, one for the next, and
+    // one in case the sound board's thread is late. More would only add latency.
+    const size_t queued = audioQueue.capacity - room + numSamples * bytes_per_sample_host;
+    return queued >= 3 * (size_t)bytes_per_frame_host;
 }
 
 
