@@ -1,6 +1,0 @@
-#ifndef _MAIN_H_
-#define _MAIN_H_
-
-Util::Config::Node DefaultConfig();
-
-#endif // _MAIN_H_

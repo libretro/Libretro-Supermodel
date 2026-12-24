@@ -708,7 +708,7 @@ bool CLibretroInputSystem::IsJoyPOVInDir(int joyNum, int /*povNum*/, int povDir)
 // Supermodel key names (CInputSystem::s_validKeyNames, without the KEY_ prefix,
 // which CInputSystem strips before calling GetKeyIndex) to libretro key codes.
 // The generic SHIFT, CTRL and ALT names have no single libretro key and are
-// not mapped, as in the SDL build.
+// not mapped.
 struct KeyMapEntry
 {
     const char *name;

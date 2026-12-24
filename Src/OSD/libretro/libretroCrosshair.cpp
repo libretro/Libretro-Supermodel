@@ -9,7 +9,7 @@
 #include "Inputs/Inputs.h"
 #include "Util/Format.h"
 
-// Simple BMP Loader to replace SDL_LoadBMP
+// Simple BMP Loader
 // This assumes standard 24-bit or 32-bit BMPs used by Supermodel
 static uint8_t* LoadBMPRaw(const std::string& filename, int& w, int& h) {
     // Corrected modes: std::ios::in for reading, std::ios::binary for binary data
@@ -49,7 +49,6 @@ Result CCrosshair::Init()
     m_isBitmapCrosshair = false;
   }
 
-  // FIXED: Replaced SDL_LoadBMP with a direct load logic or stubs
   // For now, let's use the bitmap metadata
   int w1, h1, w2, h2;
   uint8_t* pixelsP1 = LoadBMPRaw(p1CrosshairFile, w1, h1);
@@ -81,7 +80,7 @@ Result CCrosshair::Init()
   }
 
   // FIXED: Libretro handles scaling via the frontend. 
-  // We set DPI multiplier to 1.0 (neutral) to remove SDL_GetDisplayDPI.
+  // We set DPI multiplier to 1.0 (neutral).
   m_diagDpi = 96.0f; m_hDpi = 96.0f; m_vDpi = 96.0f;
   m_dpiMultiplicator = 1.0f; 
 

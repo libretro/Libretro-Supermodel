@@ -227,12 +227,7 @@
 #include "Game.h"
 #include "ROMSet.h"
 #ifdef NET_BOARD
-#ifdef SUPERMODEL_OSD_LIBRETRO
 #include "OSD/libretro/LibretroNetBoard.h"
-#else
-#include "Network/NetBoard.h"
-#include "Network/SimNetBoard.h"
-#endif
 #endif // NET_BOARD
 #include "OSD/Audio.h"
 #include "OSD/Video.h"
@@ -2060,7 +2055,7 @@ void CModel3::RunFrame(bool skipRender)
       SyncGPUs();
 
 #ifdef NET_BOARD
-    if (NetBoard->IsRunning() && m_config["SimulateNet"].ValueAs<bool>())
+    if (NetBoard->IsRunning())
         RunNetBoardFrame();
 #endif
   }
@@ -2531,18 +2526,6 @@ void CModel3::DeleteThreadObjects(void)
   }
 }
 
-void CModel3::DumpTimings(void)
-{
-  InfoLog("PPC:%3ums%c render:%3ums%c sync:%4uK%c%3ums%c snd:%3ums%c drv:%3ums%c frame:%3ums%c",
-    timings.ppcTicks, (timings.ppcTicks > timings.renderTicks ? '!' : ','),
-    timings.renderTicks, (timings.renderTicks > timings.ppcTicks ? '!' : ','),
-    timings.syncSize / 1024, (timings.syncSize / 1024 > 128 ? '!' : ','),
-    timings.syncTicks, (timings.syncTicks > 1 ? '!' : ','),
-    timings.sndTicks, (timings.sndTicks > 10 ? '!' : ','),
-    timings.drvTicks, (timings.drvTicks > 10 ? '!' : ','),
-    timings.frameTicks, (timings.frameTicks > 16 ? '!' : ' '));
-}
-
 FrameTimings CModel3::GetTimings(void)
 {
   return timings;
@@ -2922,11 +2905,9 @@ void CModel3::Reset(void)
   timings.drvTicks = 0;
 #ifdef NET_BOARD
   timings.netTicks = 0;
-#ifdef SUPERMODEL_OSD_LIBRETRO
   // Apply frontend board/topology changes with the normal machine reset.
   NetBoard->Init(netRAM, netBuffer);
   m_runNetBoard = m_game.stepping != "1.0" && NetBoard->IsAttached();
-#endif
   NetBoard->Reset();
 #endif
   timings.frameTicks = 0;
@@ -3262,14 +3243,7 @@ Result CModel3::Init(void)
   PCIBus.AttachDevice(16,this);
 
 #ifdef NET_BOARD
-#ifdef SUPERMODEL_OSD_LIBRETRO
   NetBoard = new CLibretroNetBoard(m_config);
-#else
-  if (m_config["SimulateNet"].ValueAs<bool>())
-      NetBoard = new CSimNetBoard(m_config);
-  else
-      NetBoard = new CNetBoard(m_config);
-#endif
 #endif // NET_BOARD
 
   DebugLog("Initialized Model 3 (allocated %1.1f MB)\n", memSizeMB);

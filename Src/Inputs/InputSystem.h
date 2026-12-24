@@ -40,16 +40,6 @@ class CInputSource;
 
 #define MAX_NAME_LENGTH 255
 
-// Read flags for ReadMapping
-#define READ_KEYBOARD 1
-#define READ_MOUSE 2
-#define READ_JOYSTICK 4
-#define READ_MERGE_KEYBOARD 8
-#define READ_MERGE_MOUSE 16
-#define READ_MERGE_JOYSTICK 32
-#define READ_ALL (READ_KEYBOARD|READ_MOUSE|READ_JOYSTICK)
-#define READ_MERGE (READ_MERGE_KEYBOARD|READ_MERGE_MOUSE|READ_MERGE_JOYSTICK)
-
 // Used to specify any keyboard, mouse or joystick when a number is required
 #define ANY_KEYBOARD -1
 #define ANY_MOUSE -1
@@ -400,29 +390,6 @@ private:
    * Will check the source cache first and if not found will create the source with CreateAnyJoySource or CreateJoySource.
    */
   CInputSource *GetJoySource(int joyNum, EJoyPart joyPart);
-
-  void CheckAllSources(unsigned readFlags, bool fullAxisOnly, bool &mseCentered, std::vector<CInputSource*> &sources, std::string &mapping, std::vector<CInputSource*> &badSources);
-
-  /*
-   * Finds any currently activated key sources for the given keyboard number (or all keyboards if ANY_KEYBOARD supplied)
-   * and adds them to the sources vector, aswell as constructing the corresponding mapping(s) in the given string.
-   * If fullAxisOnly is true, then only sources that represent a full axis range (eg MouseXAxis) are considered.
-   */
-  void CheckKeySources(int kbdNum, bool fullAxisOnly, std::vector<CInputSource*> &sources, std::string &mapping, std::vector<CInputSource*> &badSources);
-
-  /*
-   * Finds any currently activated mouse sources for the given mouse number (or all mice if ANY_MOUSE supplied)
-   * and adds them to the sources vector, aswell as constructing the corresponding mapping(s) in the given string.
-   * If fullAxisOnly is true, then only sources that represent a full axis range (eg MouseXAxis) are considered.
-   */
-  void CheckMouseSources(int mseNum, bool fullAxisOnly, bool mseCentered, std::vector<CInputSource*> &sources, std::string &mapping, std::vector<CInputSource*> &badSources);
-
-  /*
-   * Finds any currently activated joystick sources for the given joystick number (or all joysticks if ANY_JOYSTICK supplied)
-   * and adds them to the sources vector, aswell as constructing the corresponding mapping(s) in the given string.
-   * If fullAxisOnly is true, then only sources that represent a full axis range (eg MouseXAxis) are considered.
-   */
-  void CheckJoySources(int joyNum, bool fullAxisOnly, std::vector<CInputSource*> &sources, std::string &mapping, std::vector<CInputSource*> &badSources);
 
   static bool ParseInt(const std::string& str, int &num);
 
@@ -846,16 +813,6 @@ public:
   CInputSource* ParseSource(const char *mapping, bool fullAxisOnly = false);
 
   /*
-   * Waits for any input from the user and once received copies a mapping configuration representing the input (eg KEY_A or JOY1_AXIS_POS)
-   * into the given buffer.
-   * Returns true if input was successfully received or false if the user activated the given escape mapping or closed the window.
-   * readFlags specifies which types of inputs (keyboards, mice, joysticks) are to be read and whether to merge the inputs to a common
-   * mapping, eg return MOUSE_XAXIS rather than MOUSE3_XAXIS.
-   * If fullAxisOnly is true, then only mappings representing a full axis are returned, eg JOY1_XAXIS is allowed but not JOY1_XAXIS_POS.
-   */
-  bool ReadMapping(char *buffer, unsigned bufSize, bool fullAxisOnly = false, unsigned readFlags = READ_ALL, const char *escapeMapping = "KEY_ESCAPE");
-
-  /*
    * Updates the current state of the input system (called by CInputs.Poll).
    */
   virtual bool Poll() = 0;
@@ -870,10 +827,6 @@ public:
   virtual void SetMouseVisibility(bool visible) = 0;
 
   virtual bool SendForceFeedbackCmd(int joyNum, int axisNum, ForceFeedbackCmd ffCmd);
-
-  bool DetectJoystickAxis(unsigned joyNum, unsigned &axisNum, const char *escapeMapping = "KEY_ESCAPE", const char *confirmMapping = "KEY_RETURN");
-
-  bool CalibrateJoystickAxis(unsigned joyNum, unsigned axisNum, const char *escapeMapping = "KEY_ESCAPE", const char *confirmMapping = "KEY_RETURN");
 
   void PrintDevices();
 

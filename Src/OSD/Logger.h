@@ -24,7 +24,7 @@
  * Logger.h
  *
  * Header file for message logging. The OSD code is expected to set up a
- * default logger (CFileLogger).
+ * logger.
  */
 
 #ifndef INCLUDED_LOGGER_H
@@ -36,9 +36,7 @@
 #include <cstdio>
 #include <cstdarg>
 #include <cstring>
-#include <fstream>
 #include <memory>
-#include <mutex>
 #include <vector>
 
 
@@ -137,83 +135,6 @@ public:
 	virtual void ErrorLog(const char *fmt, va_list vl) = 0;
 };
 
-/*
- * CMultiLogger:
- *
- * Redirects to multiple loggers.
- */
-class CMultiLogger: public CLogger
-{
-public:
-  void DebugLog(const char *fmt, va_list vl);
-  void InfoLog(const char *fmt, va_list vl);
-  void ErrorLog(const char *fmt, va_list vl);
-  CMultiLogger(std::vector<std::shared_ptr<CLogger>> loggers);
-
-private:
-  std::vector<std::shared_ptr<CLogger>> m_loggers;
-};
-
-/*
- * CConsoleErrorLogger:
- *
- * Logger that prints only essential error messages, formatted appropriately,
- * to the console (stderr).
- *
- * In the future, logging and console output need to be separated. This is
- * intended to be an interrim solution.
- */
-class CConsoleErrorLogger: public CLogger
-{
-  void DebugLog(const char *fmt, va_list vl);
-  void InfoLog(const char *fmt, va_list vl);
-  void ErrorLog(const char *fmt, va_list vl);
-};
-
-/*
- * CFileLogger:
- *
- * Default logger that logs to debug and error log files. Files are opened and
- * closed for each message in order to preserve contents in case of program
- * crash.
- */
-class CFileLogger: public CLogger
-{
-public:
-  void DebugLog(const char *fmt, va_list vl);
-  void InfoLog(const char *fmt, va_list vl);
-  void ErrorLog(const char *fmt, va_list vl);
-  CFileLogger(LogLevel level, const std::vector<std::string> &filenames);
-  CFileLogger(LogLevel level, const std::vector<std::string> &filenames, const std::vector<FILE *> &systemFiles);
-
-private:
-  std::mutex m_mtx; // needed because we may close/reopen files and logging must be thread-safe
-  LogLevel m_logLevel;
-  const std::vector<std::string> m_logFilenames;
-  std::vector<std::ofstream> m_logFiles;
-  std::vector<FILE *> m_systemFiles;
-
-  void ReopenFiles(std::ios_base::openmode mode);
-  void WriteToFiles(const char *str);
-};
-
-/*
- * CSystemLogger:
- *
- * Logs to the system log.
- */
-class CSystemLogger: public CLogger
-{
-public:
-  void DebugLog(const char *fmt, va_list vl);
-  void InfoLog(const char *fmt, va_list vl);
-  void ErrorLog(const char *fmt, va_list vl);
-  CSystemLogger(LogLevel level);
-
-private:
-  LogLevel m_logLevel;
-};
-
 
 /******************************************************************************
  Log Functions
@@ -283,15 +204,6 @@ extern void SetLogger(std::shared_ptr<CLogger> logger);
  *		Current logger object (null pointer if not set).
  */
 extern std::shared_ptr<CLogger> GetLogger(void);
-
-/*
- * CreateLogger(config):
- *
- * Returns:
- *    A logger object that satisfies the requirements specified in the passed
- *    configuration or an empty pointer if an unrecoverable error occurred.
- */
-std::shared_ptr<CLogger> CreateLogger(const Util::Config::Node &config);
 
 
 #endif	// INCLUDED_LOGGER_H

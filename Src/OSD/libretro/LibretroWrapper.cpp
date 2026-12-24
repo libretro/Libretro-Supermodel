@@ -16,10 +16,6 @@
 #include <libretro.h>
 #include "Inputs/Inputs.h"
 
-#ifdef SUPERMODEL_WIN32
-#include "DirectInputSystem.h"
-#include "WinOutputs.h"
-#endif
 
 #include "Supermodel.h"
 #include "OSD/libretro/CoreOptionsTypes.h"
@@ -30,7 +26,6 @@
 #include "GameLoader.h"
 #include "libretro_cbs.h"
 #include "vfs_ioapi.h"
-#include "Debugger/SupermodelDebugger.h"
 #if defined(HAVE_LEGACY3D) || defined(USE_LEGACY3D)
 #include "Graphics/Legacy3D/Legacy3D.h"
 #endif
@@ -128,7 +123,6 @@ std::string LibretroWrapper::s_analysisPath;
 std::string LibretroWrapper::s_configFilePath;
 std::string LibretroWrapper::s_gameXMLFilePath;
 std::string LibretroWrapper::s_musicXMLFilePath;
-std::string LibretroWrapper::s_logFilePath;
 
 static Util::Config::Node s_runtime_config("Global");
 static LibretroWrapper* g_ctx = nullptr;
@@ -225,7 +219,6 @@ void LibretroWrapper::InitializePaths(const std::string& systemPath)
     s_gameXMLFilePath  = ResolveSystemAsset(systemPath, "Games.xml",
                                             bundled_games_xml, bundled_games_xml_len);
     s_musicXMLFilePath = ResolveSystemAsset(systemPath, "Music.xml");
-    s_logFilePath      = systemPath + "/Supermodel.log";
     s_analysisPath     = systemPath + "/Analysis/";
 
     if (log_cb)
@@ -484,7 +477,6 @@ int LibretroWrapper::SuperModelInit(const Game &game) {
   gameHasLightguns = false;
   quit = false;
   paused = false;
-  dumpTimings = false;
 
   // Initialize and load ROMs
   if (Result::OKAY != Model3->Init())
@@ -561,9 +553,7 @@ static std::chrono::steady_clock::time_point TimingNow()
 
 int LibretroWrapper::Supermodel(const Game &game, bool skipRender)
 {
-#ifndef SUPERMODEL_DEBUGGER
     (void)game;
-#endif
     const auto engineStart = TimingNow();
     if (paused)
     {
@@ -658,16 +648,6 @@ int LibretroWrapper::Supermodel(const Game &game, bool skipRender)
       int vol = (std::max)(0, s_runtime_config["SoundVolume"].ValueAs<int>() - 10);
       s_runtime_config.Get("SoundVolume").SetValue(vol);
     }
-#ifdef SUPERMODEL_DEBUGGER
-    else if (Inputs->uiDumpInpState->Pressed())
-    {
-      Inputs->DumpState(&game);
-    }
-    else if (Inputs->uiDumpTimings->Pressed())
-    {
-      dumpTimings = !dumpTimings;
-    }
-#endif
     else if (Inputs->uiSelectCrosshairs->Pressed() && gameHasLightguns)
     {
       int crosshairs = (s_runtime_config["Crosshairs"].ValueAs<unsigned>() + 1) & 3;
@@ -690,12 +670,6 @@ int LibretroWrapper::Supermodel(const Game &game, bool skipRender)
    if (s_runtime_config["ShowFrameRate"].ValueAs<bool>())
     {
       fpsFramesElapsed += 1;
-    }
-
-    if (dumpTimings && !paused)
-    {
-      CModel3 *M = dynamic_cast<CModel3 *>(Model3);
-      if (M) M->DumpTimings();
     }
 
   return 0;
@@ -749,34 +723,6 @@ void LibretroWrapper::ShutDownSupermodel()
  Entry Point and Command Line Processing
 ******************************************************************************/
 
-// Create and configure inputs
-Result LibretroWrapper::ConfigureInputs(CInputs *Inputs, Util::Config::Node *fileConfig, Util::Config::Node *runtimeConfig, const Game &game, bool configure)
-{
-  static constexpr char configFileComment[] = {
-    ";\n"
-    "; Supermodel Configuration File\n"
-    ";\n"
-  };
-
-  Inputs->LoadFromConfig(*runtimeConfig);
-
-  if (configure)
-  {
-    Util::Config::Node *fileConfigRoot = game.name.empty() ? fileConfig : fileConfig->TryGet(game.name);
-    if (fileConfigRoot == nullptr)
-      fileConfigRoot = &fileConfig->Add(game.name);
-
-    if (Inputs->ConfigureInputs(game, xOffset, yOffset, xRes, yRes))
-    {
-      Inputs->StoreToConfig(fileConfigRoot);
-      Util::Config::WriteINIFile(s_configFilePath, *fileConfig, configFileComment);
-      Inputs->StoreToConfig(runtimeConfig);
-    }
-  }
-
-  return Result::OKAY;
-}
-
 // Same sequence as the uiReset hotkey handler: the render/sound threads must be parked
 // while the machine is reset, or they keep touching state that Reset() is tearing down.
 void LibretroWrapper::PauseMachine()
@@ -810,34 +756,16 @@ void LibretroWrapper::Reset()
 
 int LibretroWrapper::Emulate(const char* romPath)
 {
-    // Route ALL of Supermodel's logging (InfoLog/DebugLog/ErrorLog, including the
-    // DumpTimings profiler output) through the RetroArch log callback, on every
-    // platform — not just Android. Previously non-Android builds used a file/console
-    // logger via CreateLogger(), so InfoLog never reached the RetroArch frontend log
-    // and the profiler lines were invisible.
+    // All of Supermodel's logging goes to the frontend's log.
     auto ra_logger = std::make_shared<CRetroArchLogger>();
     SetLogger(ra_logger);
 
-    char* argv[] = { (char*)"supermodel", (char*)romPath };
-    int argc = 2;
-    auto cmd_line = LibretroConfigProvider::ParseCommandLine(argc, argv);
-    if (cmd_line.error) return 1;
-
     InfoLog("Supermodel Version " SUPERMODEL_VERSION);
   
-    bool rom_specified = !cmd_line.rom_files.empty();
-    if (!rom_specified && !cmd_line.print_games && !cmd_line.config_inputs && !cmd_line.print_inputs)
-    {
-        ErrorLog("No ROM file specified.");
-        return 0;
-    }
-    
     // Load and Merge Configuration
     Util::Config::Node fileConfig("Global");
     {
         Util::Config::Node fileConfigWithDefaults("Global");
-        Util::Config::Node config3("Global");
-        Util::Config::Node config4("Global");
         // Supermodel.ini is optional: InitializePaths() extracts the bundled
         // copy on first run, and the core never writes it afterwards. Without
         // a readable file the built-in defaults apply.
@@ -847,12 +775,10 @@ int LibretroWrapper::Emulate(const char* romPath)
             InfoLog("Using configuration file: %s", s_configFilePath.c_str());
         }
         Util::Config::MergeINISections(&fileConfigWithDefaults, LibretroConfigProvider::DefaultConfig(s_gameXMLFilePath), fileConfig); 
-        Util::Config::MergeINISections(&config3, fileConfigWithDefaults, cmd_line.config);    
 
-	config3.Set("GameXMLFile", s_gameXMLFilePath);
-        if (rom_specified || cmd_line.print_games)
+        fileConfigWithDefaults.Set("GameXMLFile", s_gameXMLFilePath);
         {
-            std::string xml_file = config3["GameXMLFile"].ValueAs<std::string>();
+            std::string xml_file = fileConfigWithDefaults["GameXMLFile"].ValueAs<std::string>();
 
             // Set VFS backend for ROM ZIP loading (bypasses Android scoped storage)
             if (g_vfs_interface) {
@@ -884,14 +810,10 @@ int LibretroWrapper::Emulate(const char* romPath)
             }
 
             GameLoader loader(xml_text.data(), xml_text.size(), xml_file);
-            if (loader.Load(&game, &rom_set, *cmd_line.rom_files.begin()))
+            if (loader.Load(&game, &rom_set, romPath))
                 return 1;
-            Util::Config::MergeINISections(&config4, config3, fileConfig[game.name]);   
+            Util::Config::MergeINISections(&s_runtime_config, fileConfigWithDefaults, fileConfig[game.name]);
         }
-        else
-            config4 = config3;
-            
-        Util::Config::MergeINISections(&s_runtime_config, config4, cmd_line.config);
 
         // After the merge, so an explicit core option beats the on-disk Supermodel.ini
         LibretroConfigProvider::ApplyDrivingLayout(s_runtime_config);
@@ -914,11 +836,9 @@ int LibretroWrapper::Emulate(const char* romPath)
         // ForceFeedback is set; it reads this when the board is reset.
         s_runtime_config.Get("ForceFeedback").SetValue(g_options.force_feedback);
 #ifdef NET_BOARD
-        // The Libretro backend simulates the Model 3 network board and uses
-        // RetroArch's netpacket transport, never the standalone sockets.
+        // The network board is simulated, over the frontend's netpacket transport.
         s_runtime_config.Get("Network").SetValue(g_options.network_board);
         s_runtime_config.Get("NetworkCabinets").SetValue(g_options.network_cabinets);
-        s_runtime_config.Get("SimulateNet").SetValue(true);
 #endif
         s_runtime_config.Get("CRTcolors").SetValue(
             g_options.renderer_3d == Renderer3D::New3D ? g_options.crt_colors : 0);
@@ -974,19 +894,7 @@ int LibretroWrapper::Emulate(const char* romPath)
     s_crosshair = new CCrosshair(s_runtime_config);
 
     auto model3 = std::make_unique<CModel3>(s_runtime_config);
-    if (ConfigureInputs(inputs.get(), &fileConfig, &s_runtime_config, game, cmd_line.config_inputs) != Result::OKAY)
-    {
-        delete s_crosshair;
-        s_crosshair = nullptr;
-        return 1;
-    }
-
-    if (!rom_specified)
-    {
-        delete s_crosshair;
-        s_crosshair = nullptr;
-        return 1;
-    }
+    inputs->LoadFromConfig(s_runtime_config);
 
     // Fire up Supermodel
     m_inputSystem = std::move(inputSystem);

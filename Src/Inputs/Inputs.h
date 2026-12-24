@@ -82,8 +82,6 @@ private:
 
   void PrintHeader(const char *fmt, ...);
 
-  void PrintConfigureInputsHelp();
-
 public:
   // UI controls
   std::shared_ptr<CSwitchInput> uiExit;
@@ -101,11 +99,7 @@ public:
   std::shared_ptr<CSwitchInput> uiSelectCrosshairs;
   std::shared_ptr<CSwitchInput> uiToggleFrLimit;
   std::shared_ptr<CSwitchInput> uiDumpInpState;
-  std::shared_ptr<CSwitchInput> uiDumpTimings;
   std::shared_ptr<CSwitchInput> uiScreenshot;
-#ifdef SUPERMODEL_DEBUGGER
-  std::shared_ptr<CSwitchInput> uiEnterDebugger;
-#endif
 
   // Common controls between all games
   std::shared_ptr<CSwitchInput> coin[2];
@@ -272,24 +266,7 @@ public:
    */
   void StoreToConfig(Util::Config::Node *config);
 
-  /*
-   * Configures the current input mapping assignments for the given game, or all inputs if game is NULL, by asking the user for input.
-   * Returns true if the inputs were configured okay or false if the user exited without requesting to save changes.
-   */
-  bool ConfigureInputs(const Game &game);
-  
-  /*
-   * Configures the current input mapping assignments for the given game, or all inputs if game is NULL, by asking the user for input.
-   * Takes display geometry if this has not been set previously by a call to Poll().
-   * Returns true if the inputs were configured okay or false if the user exited without requesting to save changes.
-   */
-  bool ConfigureInputs(const Game &game, unsigned dispX, unsigned dispY, unsigned dispW, unsigned dispH);
-
   std::vector<std::shared_ptr<CInput>> GetGameInputs(const Game& game);
-
-  void CalibrateJoysticks();
-
-  void CalibrateJoystick(int joyNum);
 
   /*
    * Prints to stdout the current input mapping assignments for the given game, or all inputs if game is NULL.

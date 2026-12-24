@@ -183,13 +183,6 @@ public:
 	bool IsVirtual() const;
 
 	/*
-	 * Configures the current mapping(s) assigned to this input by asking the user for input.
-	 * If append is true, then the user's selected mapping is appended.  Otherwise, it overwrites the existing mapping(s).
-	 * escapeMapping holds the input mapping used to exit the configuration without applying the changes.
-	 */
-	bool Configure(bool append, const char *escapeMapping = "KEY_ESCAPE");
-
-	/*
 	 * Polls (updates) this input, updating its value from the input source
 	 */
 	virtual void Poll() = 0;

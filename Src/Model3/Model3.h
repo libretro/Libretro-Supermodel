@@ -163,13 +163,6 @@ public:
 #endif
 
   /*
-   * DumpTimings(void):
-   *
-   * Prints all timings for the most recent frame to the console, for debugging purposes.
-   */
-  void DumpTimings(void);
-
-  /*
    * GetTimings(void):
    *
    * Returns timings for the most recent frame, for debugging purposes.

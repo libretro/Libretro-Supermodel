@@ -26,7 +26,6 @@ public:
     static std::string s_configFilePath;
     static std::string s_gameXMLFilePath;
     static std::string s_musicXMLFilePath;
-    static std::string s_logFilePath;
     
     LibretroWrapper();
     virtual ~LibretroWrapper();
@@ -87,7 +86,6 @@ public:
     void SetFullScreenRefreshRate();
     int Supermodel(const Game &game, bool skipRender = false);
     void DestroyGLScreen();
-    Result ConfigureInputs(CInputs *Inputs, Util::Config::Node *fileConfig, Util::Config::Node *runtimeConfig, const Game &game, bool configure);
     void PrintGLInfo(bool createScreen, bool infoLog, bool printExtensions);
     void SaveFrameBuffer(const std::string& file);
     void Screenshot();
@@ -126,7 +124,6 @@ private:
     bool        gameHasLightguns;
     bool        quit;
     bool        paused;
-    bool        dumpTimings;
     char baseTitleStr[128];
     char titleStr[128];
     UpscaleMode upscaleMode;

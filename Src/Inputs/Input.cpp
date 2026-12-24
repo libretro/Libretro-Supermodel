@@ -193,18 +193,6 @@ void CInput::InputSystemChanged()
 	CreateSource();
 }
 
-bool CInput::Configure(bool append, const char *escapeMapping)
-{
-	char mapping[MAX_MAPPING_LENGTH];
-	if (!m_system->ReadMapping(mapping, MAX_MAPPING_LENGTH, !!(flags & INPUT_FLAGS_AXIS), READ_ALL, escapeMapping))
-		return false;
-	if (append)
-		AppendMapping(mapping);
-	else
-		SetMapping(mapping);
-	return true;
-}
-
 bool CInput::Changed() const
 {
 	return value != prevValue;

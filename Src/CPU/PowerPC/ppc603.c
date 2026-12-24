@@ -27,10 +27,6 @@
 
 void ppc603_exception(int exception)
 {
-#ifdef SUPERMODEL_DEBUGGER
-		if (PPCDebug != NULL)
-			PPCDebug->CPUException(exception);
-#endif
 
 	switch( exception )
 	{
@@ -300,20 +296,12 @@ int ppc_execute(int cycles)
 
 	ppc603_check_interrupts();
 
-#ifdef SUPERMODEL_DEBUGGER
-	if (PPCDebug != NULL)
-		PPCDebug->CPUActive();
-#endif // SUPERMODEL_DEBUGGER
 
 #ifdef HAVE_PPC_JIT
 	// JIT dispatch loop: look up or compile a block and execute it.
 	// Falls back to the interpreter loop below if JIT is unavailable.
 	{
-#ifdef SUPERMODEL_DEBUGGER
-		bool jit_ok = (PPCDebug == NULL);	// bypass JIT when debugger is attached
-#else
 		bool jit_ok = s_ppc_jit_enabled;
-#endif
 		if (jit_ok)
 		{
 		JitArm64 &jit = JitArm64::get();
@@ -404,13 +392,6 @@ int ppc_execute(int cycles)
 		opcode = *ppc.op++;	// Supermodel byte reverses each aligned word (converting them to little endian) so they can be fetched directly
 		ppc.npc = ppc.pc + 4;
 
-#ifdef SUPERMODEL_DEBUGGER
-		if (PPCDebug != NULL)
-		{
-			while (PPCDebug->CPUExecute(ppc.pc, opcode, (PPCDebug->instrCount > 0 ? 1 : 0)))
-				opcode = *ppc.op++;
-		}
-#endif // SUPERMODEL_DEBUGGER
 
 		DISPATCH_OPCODE(opcode);
 
@@ -429,10 +410,6 @@ int ppc_execute(int cycles)
 jit_done:
 #endif
 
-#ifdef SUPERMODEL_DEBUGGER
-	if (PPCDebug != NULL)
-		PPCDebug->CPUInactive();
-#endif // SUPERMODEL_DEBUGGER
 
 	// Update timebase and decrementer.  Both are updated at same rate as specified by timer_ratio.
 	ppc.timer_frac = ((ppc.tb_base_icount - ppc.icount) % ppc.timer_ratio);

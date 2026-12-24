@@ -41,10 +41,6 @@ typedef unsigned int	UINT;
 // Model 3 context provides read/write handlers
 static class IBus	*Bus = NULL;	// pointer to Model 3 bus object (for access handlers)
 
-#ifdef SUPERMODEL_DEBUGGER
-// Pointer to current PPC debugger (if any)
-static class Debugger::CPPCDebug *PPCDebug = NULL;
-#endif
 
 void ppc603_exception(int exception);
 static void ppc603_check_interrupts(void);
@@ -217,11 +213,7 @@ static inline void ppc_change_pc(UINT32 newpc)
  * 32-bit words in host order, as set up by CModel3. The debugger watches the
  * bus, so it has to see them all there.
  */
-#ifdef SUPERMODEL_DEBUGGER
-#define IS_RAM(address, align)	0
-#else
 #define IS_RAM(address, align)	(((address) & (0xff800000 | (align))) == 0)
-#endif
 
 static inline UINT8 READ8(UINT32 address)
 {
@@ -1102,34 +1094,10 @@ UINT32 ppc_read_sr(unsigned num)
  Debugger Interface
 ******************************************************************************/
 
-#ifdef SUPERMODEL_DEBUGGER
-void ppc_attach_debugger(Debugger::CPPCDebug *PPCDebugPtr)
-{
-	if (PPCDebug != NULL)
-		ppc_detach_debugger();
-	PPCDebug = PPCDebugPtr;
-	Bus = PPCDebug->AttachBus(Bus);
-}
-
-void ppc_detach_debugger()
-{
-	if (PPCDebug == NULL)
-		return;
-	Bus = PPCDebug->DetachBus(); 
-	PPCDebug = NULL;
-}
-
-void ppc_break()
-{
-	if (PPCDebug != NULL)
-		PPCDebug->ForceBreak(true);
-}
-#else  // SUPERMODEL_DEBUGGER
 void ppc_break()
 {	
 	//
 }
-#endif // SUPERMODEL_DEBUGGER
 
 void ppc_set_pc(UINT32 pc)
 {
