@@ -119,7 +119,8 @@ static UINT32		ppc_field_xlat[256];
 
 
 #define BITMASK_0(n)	(UINT32)(((UINT64)1 << (n)) - 1)
-#define CRBIT(x)		((ppc.cr[(x) / 4] & (1 << (3 - ((x) % 4)))) ? 1 : 0)
+#define CRBIT(x)		((UINT32)(ppc.cr[(x) >> 2] >> (3 - ((x) & 3))) & 1)
+#define CR_COMPARE(a,b)	(((a) < (b)) << 3 | ((a) > (b)) << 2 | ((a) == (b)) << 1 | (XER >> 31))	/* LT, GT, EQ and XER[SO] */
 #define _BIT(n)			(1 << (n))
 #define GET_ROTATE_MASK(mb,me)		(ppc_rotate_mask[mb][me])
 #define ADD_CA(r,a,b)		((UINT32)(r) < (UINT32)(a))
@@ -207,23 +208,42 @@ static void ppc_change_pc(UINT32 newpc)
 	ppc.interrupt_pending |= 0x8;   // mirror for JIT chained-epilogue fast check
 }
 
+/*
+ * Aligned accesses to the 8 MB of RAM at address 0 are made directly. RAM holds
+ * 32-bit words in host order, as set up by CModel3. The debugger watches the
+ * bus, so it has to see them all there.
+ */
+#ifdef SUPERMODEL_DEBUGGER
+#define IS_RAM(address, align)	0
+#else
+#define IS_RAM(address, align)	(((address) & (0xff800000 | (align))) == 0)
+#endif
+
 static inline UINT8 READ8(UINT32 address)
 {
+	if (IS_RAM(address, 0))
+		return ppc.ram_ptr[address ^ 3];
 	return Bus->Read8(address);
 }
 
 static inline UINT16 READ16(UINT32 address)
 {
+	if (IS_RAM(address, 1))
+		return *(UINT16 *)&ppc.ram_ptr[address ^ 2];
 	return Bus->Read16(address);
 }
 
 static inline UINT32 READ32(UINT32 address)
 {
+	if (IS_RAM(address, 3))
+		return *(UINT32 *)&ppc.ram_ptr[address];
 	return Bus->Read32(address);
 }
 
 static inline UINT64 READ64(UINT32 address)
 {
+	if (IS_RAM(address, 7))
+		return ((UINT64)*(UINT32 *)&ppc.ram_ptr[address] << 32) | *(UINT32 *)&ppc.ram_ptr[address + 4];
 	return Bus->Read64(address);
 }
 
@@ -240,6 +260,11 @@ static inline void WRITE8(UINT32 address, UINT8 data)
 #ifdef HAVE_PPC_JIT
 	ppc_smc_write(address);
 #endif
+	if (IS_RAM(address, 0))
+	{
+		ppc.ram_ptr[address ^ 3] = data;
+		return;
+	}
 	Bus->Write8(address,data);
 }
 
@@ -248,6 +273,11 @@ static inline void WRITE16(UINT32 address, UINT16 data)
 #ifdef HAVE_PPC_JIT
 	ppc_smc_write(address);
 #endif
+	if (IS_RAM(address, 1))
+	{
+		*(UINT16 *)&ppc.ram_ptr[address ^ 2] = data;
+		return;
+	}
 	Bus->Write16(address,data);
 }
 
@@ -256,11 +286,22 @@ static inline void WRITE32(UINT32 address, UINT32 data)
 #ifdef HAVE_PPC_JIT
 	ppc_smc_write(address);
 #endif
+	if (IS_RAM(address, 3))
+	{
+		*(UINT32 *)&ppc.ram_ptr[address] = data;
+		return;
+	}
 	Bus->Write32(address,data);
 }
 
 static inline void WRITE64(UINT32 address, UINT64 data)
 {
+	if (IS_RAM(address, 7))
+	{
+		*(UINT32 *)&ppc.ram_ptr[address] = (UINT32)(data >> 32);
+		*(UINT32 *)&ppc.ram_ptr[address + 4] = (UINT32)data;
+		return;
+	}
 	Bus->Write64(address,data);
 }
 
@@ -270,16 +311,7 @@ static inline void WRITE64(UINT32 address, UINT64 data)
 
 static inline void SET_CR0(INT32 rd)
 {
-	if( rd < 0 ) {
-		CR(0) = 0x8;
-	} else if( rd > 0 ) {
-		CR(0) = 0x4;
-	} else {
-		CR(0) = 0x2;
-	}
-
-	if( XER & XER_SO )
-		CR(0) |= 0x1;
+	CR(0) = CR_COMPARE(rd, 0);
 }
 
 static inline void SET_CR1(void)
@@ -575,6 +607,15 @@ static void (* optable59[1024])(UINT32);
 static void (* optable63[1024])(UINT32);
 static void (* optable[64])(UINT32);
 
+/* Handler of any opcode: the table of its primary code, indexed by the masked extended code */
+static struct
+{
+	void (** handlers)(UINT32);
+	UINT32 mask;
+} opgroup[64];
+
+#define DISPATCH_OPCODE(opcode)	(opgroup[(opcode) >> 26].handlers[((opcode) >> 1) & opgroup[(opcode) >> 26].mask](opcode))
+
 #ifdef HAVE_PPC_JIT
 #include "Jit/JitArm64.h"
 
@@ -610,7 +651,14 @@ void ppc_base_init(void)
 
 	for( i=0; i < 64; i++ ) {
 		optable[i] = ppc_invalid;
+		opgroup[i].handlers = &optable[i];
+		opgroup[i].mask = 0;
 	}
+	opgroup[19].handlers = optable19;
+	opgroup[31].handlers = optable31;
+	opgroup[59].handlers = optable59;
+	opgroup[63].handlers = optable63;
+	opgroup[19].mask = opgroup[31].mask = opgroup[59].mask = opgroup[63].mask = 0x3ff;
 	for( i=0; i < 1024; i++ ) {
 		optable19[i] = ppc_invalid;
 		optable31[i] = ppc_invalid;
@@ -860,7 +908,7 @@ void ppc_attach_bus(IBus *BusPtr)
 	Bus = BusPtr;
 }
 
-void ppc_set_ram_ptr(UINT8 *ram_base)
+void ppc_set_ram_ptr(UINT8 *ram_base)	// has to be called before anything is executed
 {
 	s_jit_ram_base = ram_base;   // survive future ppc_base_init() memsets
 	ppc.ram_ptr    = ram_base;

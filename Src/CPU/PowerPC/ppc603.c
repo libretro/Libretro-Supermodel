@@ -269,14 +269,7 @@ void ppc_reset(void)
 // Caller sets ppc.pc and ppc.npc before calling.
 extern "C" void ppc_dispatch_opcode(UINT32 opcode)
 {
-	switch(opcode >> 26)
-	{
-		case 19:	optable19[(opcode >> 1) & 0x3ff](opcode); break;
-		case 31:	optable31[(opcode >> 1) & 0x3ff](opcode); break;
-		case 59:	optable59[(opcode >> 1) & 0x3ff](opcode); break;
-		case 63:	optable63[(opcode >> 1) & 0x3ff](opcode); break;
-		default:	optable[opcode >> 26](opcode); break;
-	}
+	DISPATCH_OPCODE(opcode);
 }
 
 int ppc_execute(int cycles)
@@ -419,14 +412,7 @@ int ppc_execute(int cycles)
 		}
 #endif // SUPERMODEL_DEBUGGER
 
-		switch(opcode >> 26)
-		{
-			case 19:	optable19[(opcode >> 1) & 0x3ff](opcode); break;
-			case 31:	optable31[(opcode >> 1) & 0x3ff](opcode); break;
-			case 59:	optable59[(opcode >> 1) & 0x3ff](opcode); break;
-			case 63:	optable63[(opcode >> 1) & 0x3ff](opcode); break;
-			default:	optable[opcode >> 26](opcode); break;
-		}
+		DISPATCH_OPCODE(opcode);
 
 		ppc.icount--;
 		

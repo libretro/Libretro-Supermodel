@@ -299,82 +299,46 @@ static void ppc_cmp(UINT32 op)
 {
 	INT32 ra = REG(RA);
 	INT32 rb = REG(RB);
-	int d = CRFD;
 
-	if( ra < rb )
-		CR(d) = 0x8;
-	else if( ra > rb )
-		CR(d) = 0x4;
-	else
-		CR(d) = 0x2;
-
-	if( XER & XER_SO )
-		CR(d) |= 0x1;
+	CR(CRFD) = CR_COMPARE(ra, rb);
 }
 
 static void ppc_cmpi(UINT32 op)
 {
 	INT32 ra = REG(RA);
 	INT32 i = SIMM16;
-	int d = CRFD;
 
-	if( ra < i )
-		CR(d) = 0x8;
-	else if( ra > i )
-		CR(d) = 0x4;
-	else
-		CR(d) = 0x2;
-
-	if( XER & XER_SO )
-		CR(d) |= 0x1;
+	CR(CRFD) = CR_COMPARE(ra, i);
 }
 
 static void ppc_cmpl(UINT32 op)
 {
 	UINT32 ra = REG(RA);
 	UINT32 rb = REG(RB);
-	int d = CRFD;
 
-	if( ra < rb )
-		CR(d) = 0x8;
-	else if( ra > rb )
-		CR(d) = 0x4;
-	else
-		CR(d) = 0x2;
-
-	if( XER & XER_SO )
-		CR(d) |= 0x1;
+	CR(CRFD) = CR_COMPARE(ra, rb);
 }
 
 static void ppc_cmpli(UINT32 op)
 {
 	UINT32 ra = REG(RA);
 	UINT32 i = UIMM16;
-	int d = CRFD;
 
-	if( ra < i )
-		CR(d) = 0x8;
-	else if( ra > i )
-		CR(d) = 0x4;
-	else
-		CR(d) = 0x2;
-
-	if( XER & XER_SO )
-		CR(d) |= 0x1;
+	CR(CRFD) = CR_COMPARE(ra, i);
 }
 
 static void ppc_cntlzw(UINT32 op)
 {
-	int n = 0;
-	int t = RT;
-	UINT32 m = 0x80000000;
+	UINT32 v = REG(RT);
+	int n = 32;
 
-	while(n < 32)
-	{
-		if( REG(t) & m )
-			break;
-		m >>= 1;
-		n++;
+	if( v ) {
+		n = 0;
+		if( !(v & 0xffff0000) ) { n += 16; v <<= 16; }
+		if( !(v & 0xff000000) ) { n += 8; v <<= 8; }
+		if( !(v & 0xf0000000) ) { n += 4; v <<= 4; }
+		if( !(v & 0xc0000000) ) { n += 2; v <<= 2; }
+		if( !(v & 0x80000000) ) n++;
 	}
 
 	REG(RA) = n;
@@ -1587,19 +1551,13 @@ inline bool is_qnan_double(FPR x)
 
 inline bool is_snan_double(FPR x)
 {
-	UINT64 expfrac = (x.id & (DOUBLE_EXP | DOUBLE_FRAC));
-	return ((expfrac > DOUBLE_EXP) && (expfrac < (DOUBLE_EXP | 0x0008000000000000ULL)));
+	// (DOUBLE_EXP, DOUBLE_EXP | quiet bit), both ends excluded
+	return (x.id & (DOUBLE_EXP | DOUBLE_FRAC)) - (DOUBLE_EXP + 1) < 0x0007ffffffffffffULL;
 }
 
 inline bool is_infinity_double(FPR x)
 {
 	return ((x.id & (DOUBLE_EXP | DOUBLE_FRAC)) == DOUBLE_EXP);
-}
-
-inline bool is_normalized_double(FPR x)
-{
-	UINT64 exp = (x.id & DOUBLE_EXP);
-	return ((exp > 0) && (exp <= (2046ull << 52)));
 }
 
 inline bool is_denormalized_double(FPR x)
@@ -1680,7 +1638,11 @@ inline void set_fprf(FPR f)
 
 	// see page 3-30, 3-31
 
-	if (is_qnan_double(f))
+	if ((((f.id >> 52) - 1) & 0x7ff) < 0x7fe)	// normalized, by far the most common
+	{
+		fprf = 0x04 << sign_double(f);
+	}
+	else if (is_qnan_double(f))
 	{
 		fprf = 0x11;
 	}
@@ -1690,13 +1652,6 @@ inline void set_fprf(FPR f)
 			fprf = 0x09;
 		else					// +INF
 			fprf = 0x05;
-	}
-	else if (is_normalized_double(f))
-	{
-		if (sign_double(f))		// -Normalized
-			fprf = 0x08;
-		else					// +Normalized
-			fprf = 0x04;
 	}
 	else if (is_denormalized_double(f))
 	{
