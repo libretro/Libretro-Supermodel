@@ -154,6 +154,17 @@ namespace Legacy3D {
 #define VBO_VERTEX_OFFSET_TEXMAP          25  // texture map number
 #define VBO_VERTEX_SIZE                   26  // total size (may include padding for alignment)
 
+// Where the normal of a vertex comes from
+enum { NORMAL_NONE, NORMAL_VERTEX, NORMAL_POLYGON };
+
+// The part of a vertex that is the same for the whole polygon
+struct PolyVertex
+{
+  GLfloat data[VBO_VERTEX_SIZE];
+  int     normalSource;
+  bool    useIntensity;   // scale color by the intensity of each vertex
+};
+
 
 /******************************************************************************
  Math Routines
@@ -465,8 +476,8 @@ int CLegacy3D::GetTextureBaseY(const Poly *P) const
   return ((y + m_textureOffset.y) & 1023) + (bank ^ m_textureOffset.switchBank);
 }
 
-// Inserts a vertex into the local vertex buffer, incrementing both the local and VBO pointers. The normal is scaled by normFlip.
-void CLegacy3D::InsertVertex(ModelCache *Cache, const Vertex *V, const Poly *P, float normFlip)
+// Computes everything that the vertices of a polygon have in common
+void CLegacy3D::SetupPolyVertex(PolyVertex *T, const Poly *P) const
 {
   // Texture selection
   unsigned  texEnable = P->header[6]&0x400;
@@ -598,11 +609,8 @@ void CLegacy3D::InsertVertex(ModelCache *Cache, const Vertex *V, const Poly *P, 
   int modulate = true;
   
   // Source of normal vector depends on shading mode
-  float nx = 0.0f;
-  float ny = 0.0f;
-  float nz = 0.0f;
-  
-  float intensity = 1.0f;
+  T->normalSource = NORMAL_NONE;
+  T->useIntensity = false;
   
   // Lighting/shading modes
   if (lightEnable)
@@ -611,9 +619,7 @@ void CLegacy3D::InsertVertex(ModelCache *Cache, const Vertex *V, const Poly *P, 
     {
       // Vertex normals present: smooth shading only. Fixed shading never
       // observed to be enabled with light and smooth shading in any game.
-      nx = V->n[0];
-      ny = V->n[1];
-      nz = V->n[2];
+      T->normalSource = NORMAL_VERTEX;
       modulate = true;
     }
     else
@@ -622,7 +628,7 @@ void CLegacy3D::InsertVertex(ModelCache *Cache, const Vertex *V, const Poly *P, 
       if (fixedShading)
       {
         // LA Machineguns Vegas street pulsating color effect requires modulation
-        intensity = V->intensity;
+        T->useIntensity = true;
         lightEnable = 0;  // this breaks Yosemite level of LA Machineguns but fixes Scud castle
         modulate = true;
       }
@@ -631,9 +637,7 @@ void CLegacy3D::InsertVertex(ModelCache *Cache, const Vertex *V, const Poly *P, 
         // Flat shading occurs rarely. It can be observed in LA Machineguns (LA
         // mission, parking lot). A fixed shading intensity seems to be provided
         // but is presumably unused.
-        nx = P->n[0];
-        ny = P->n[1];
-        nz = P->n[2];
+        T->normalSource = NORMAL_POLYGON;
         modulate = true;
       }
     }
@@ -717,11 +721,6 @@ void CLegacy3D::InsertVertex(ModelCache *Cache, const Vertex *V, const Poly *P, 
     b = 1.0f;
   }
   
-  // Assemble final shading color and intensity
-  r *= intensity;
-  g *= intensity;
-  b *= intensity;
-    
   // Specular shininess
   GLfloat specularCoefficient = (GLfloat) ((P->header[0]>>26) & 0x3F) * (1.0f/63.0f);
   int shinyBits = (P->header[6] >> 5) & 3;
@@ -777,38 +776,60 @@ void CLegacy3D::InsertVertex(ModelCache *Cache, const Vertex *V, const Poly *P, 
   }
 #endif
 
-  // Store to local vertex buffer
-  size_t s = P->state;
-  size_t baseIdx = Cache->curVertIdx[s]*VBO_VERTEX_SIZE;
+  // Fixed shading overrides any normals
+  if (fixedShading)
+    T->normalSource = NORMAL_NONE;
 
-  Cache->verts[s][baseIdx + VBO_VERTEX_OFFSET_X] = V->x;
-  Cache->verts[s][baseIdx + VBO_VERTEX_OFFSET_Y] = V->y;
-  Cache->verts[s][baseIdx + VBO_VERTEX_OFFSET_Z] = V->z;
-  Cache->verts[s][baseIdx + VBO_VERTEX_OFFSET_R] = r;
-  Cache->verts[s][baseIdx + VBO_VERTEX_OFFSET_G] = g;
-  Cache->verts[s][baseIdx + VBO_VERTEX_OFFSET_B] = b;
-  Cache->verts[s][baseIdx + VBO_VERTEX_OFFSET_TRANSLUCENCE] = translucence;
-  Cache->verts[s][baseIdx + VBO_VERTEX_OFFSET_LIGHTENABLE] = lightEnable ? 1.0f : 0.0f;
-  Cache->verts[s][baseIdx + VBO_VERTEX_OFFSET_SPECULAR] = specularCoefficient;
-  Cache->verts[s][baseIdx + VBO_VERTEX_OFFSET_SHININESS] = (GLfloat) shininess;
-  Cache->verts[s][baseIdx + VBO_VERTEX_OFFSET_FOGINTENSITY] = fogIntensity;
+  memset(T->data, 0, sizeof(T->data));
+  T->data[VBO_VERTEX_OFFSET_R] = r;
+  T->data[VBO_VERTEX_OFFSET_G] = g;
+  T->data[VBO_VERTEX_OFFSET_B] = b;
+  T->data[VBO_VERTEX_OFFSET_TRANSLUCENCE] = translucence;
+  T->data[VBO_VERTEX_OFFSET_LIGHTENABLE] = lightEnable ? 1.0f : 0.0f;
+  T->data[VBO_VERTEX_OFFSET_SPECULAR] = specularCoefficient;
+  T->data[VBO_VERTEX_OFFSET_SHININESS] = (GLfloat) shininess;
+  T->data[VBO_VERTEX_OFFSET_FOGINTENSITY] = fogIntensity;
   
-  Cache->verts[s][baseIdx + VBO_VERTEX_OFFSET_NX] = fixedShading ? 0.f : nx*normFlip;
-  Cache->verts[s][baseIdx + VBO_VERTEX_OFFSET_NY] = fixedShading ? 0.f : ny*normFlip;
-  Cache->verts[s][baseIdx + VBO_VERTEX_OFFSET_NZ] = fixedShading ? 0.f : nz*normFlip; 
-  
-  Cache->verts[s][baseIdx + VBO_VERTEX_OFFSET_U] = V->u;
-  Cache->verts[s][baseIdx + VBO_VERTEX_OFFSET_V] = V->v;
-  Cache->verts[s][baseIdx + VBO_VERTEX_OFFSET_TEXTURE_X] = texBaseX;
-  Cache->verts[s][baseIdx + VBO_VERTEX_OFFSET_TEXTURE_Y] = texBaseY;
-  Cache->verts[s][baseIdx + VBO_VERTEX_OFFSET_TEXTURE_W] = texWidth;
-  Cache->verts[s][baseIdx + VBO_VERTEX_OFFSET_TEXTURE_H] = texHeight;
-  Cache->verts[s][baseIdx + VBO_VERTEX_OFFSET_TEXPARAMS_EN] = texEnable ? 1.0f : 0.0f;
-  Cache->verts[s][baseIdx + VBO_VERTEX_OFFSET_TEXPARAMS_TRANS] = contourProcessing;
-  Cache->verts[s][baseIdx + VBO_VERTEX_OFFSET_TEXPARAMS_UWRAP] = (P->header[2]&2) ? 1.0f : 0.0f;
-  Cache->verts[s][baseIdx + VBO_VERTEX_OFFSET_TEXPARAMS_VWRAP] = (P->header[2]&1) ? 1.0f : 0.0f;
-  Cache->verts[s][baseIdx + VBO_VERTEX_OFFSET_TEXFORMAT] = (float)texFormat;
-  Cache->verts[s][baseIdx + VBO_VERTEX_OFFSET_TEXMAP] = (float)texSheet->mapNum;
+  T->data[VBO_VERTEX_OFFSET_TEXTURE_X] = texBaseX;
+  T->data[VBO_VERTEX_OFFSET_TEXTURE_Y] = texBaseY;
+  T->data[VBO_VERTEX_OFFSET_TEXTURE_W] = texWidth;
+  T->data[VBO_VERTEX_OFFSET_TEXTURE_H] = texHeight;
+  T->data[VBO_VERTEX_OFFSET_TEXPARAMS_EN] = texEnable ? 1.0f : 0.0f;
+  T->data[VBO_VERTEX_OFFSET_TEXPARAMS_TRANS] = contourProcessing;
+  T->data[VBO_VERTEX_OFFSET_TEXPARAMS_UWRAP] = (P->header[2]&2) ? 1.0f : 0.0f;
+  T->data[VBO_VERTEX_OFFSET_TEXPARAMS_VWRAP] = (P->header[2]&1) ? 1.0f : 0.0f;
+  T->data[VBO_VERTEX_OFFSET_TEXFORMAT] = (float)texFormat;
+  T->data[VBO_VERTEX_OFFSET_TEXMAP] = (float)texSheet->mapNum;
+}
+
+// Inserts a vertex into the local vertex buffer, incrementing both the local and VBO pointers. The normal is scaled by normFlip.
+void CLegacy3D::InsertVertex(ModelCache *Cache, const Vertex *V, const Poly *P, const PolyVertex *T, float normFlip)
+{
+  size_t s = P->state;
+  GLfloat *out = &Cache->verts[s][Cache->curVertIdx[s]*VBO_VERTEX_SIZE];
+
+  memcpy(out, T->data, sizeof(T->data));
+
+  out[VBO_VERTEX_OFFSET_X] = V->x;
+  out[VBO_VERTEX_OFFSET_Y] = V->y;
+  out[VBO_VERTEX_OFFSET_Z] = V->z;
+  out[VBO_VERTEX_OFFSET_U] = V->u;
+  out[VBO_VERTEX_OFFSET_V] = V->v;
+
+  if (T->normalSource != NORMAL_NONE)
+  {
+    const GLfloat *n = (T->normalSource == NORMAL_VERTEX) ? V->n : P->n;
+    out[VBO_VERTEX_OFFSET_NX] = n[0]*normFlip;
+    out[VBO_VERTEX_OFFSET_NY] = n[1]*normFlip;
+    out[VBO_VERTEX_OFFSET_NZ] = n[2]*normFlip;
+  }
+
+  if (T->useIntensity)
+  {
+    out[VBO_VERTEX_OFFSET_R] *= V->intensity;
+    out[VBO_VERTEX_OFFSET_G] *= V->intensity;
+    out[VBO_VERTEX_OFFSET_B] *= V->intensity;
+  }
 
   Cache->curVertIdx[s]++;
   Cache->vboCurOffset += VBO_VERTEX_SIZE*sizeof(GLfloat);
@@ -855,34 +876,37 @@ Result CLegacy3D::InsertPolygon(ModelCache *Cache, const Poly *P)
   
   GLfloat normZFlip = -1.0f*matrixBasePtr[0x5]; // coordinate system m13 component
   
+  PolyVertex T;
+  SetupPolyVertex(&T, P);
+
   if (normZFlip*(n[0]*P->n[0]+n[1]*P->n[1]+n[2]*P->n[2]) >= 0.0)  // clockwise winding confirmed
   {
     // Store the first triangle
     for (int i = 0; i < 3; i++)
     {
-      InsertVertex(Cache, &(P->Vert[i]), P, 1.0f);
+      InsertVertex(Cache, &(P->Vert[i]), P, &T, 1.0f);
     }
     
     if (doubleSided)  // store backside as counter-clockwise
     {
       for (int i = 2; i >=0; i--)
       {
-        InsertVertex(Cache, &(P->Vert[i]), P, -1.0f);
+        InsertVertex(Cache, &(P->Vert[i]), P, &T, -1.0f);
       }
     }
   
     // If quad, second triangle will just be vertices 1, 3, 4
     if (P->numVerts == 4)
     {
-      InsertVertex(Cache, &(P->Vert[0]), P, 1.0f);
-      InsertVertex(Cache, &(P->Vert[2]), P, 1.0f);
-      InsertVertex(Cache, &(P->Vert[3]), P, 1.0f);
+      InsertVertex(Cache, &(P->Vert[0]), P, &T, 1.0f);
+      InsertVertex(Cache, &(P->Vert[2]), P, &T, 1.0f);
+      InsertVertex(Cache, &(P->Vert[3]), P, &T, 1.0f);
       
       if (doubleSided)
       {
-        InsertVertex(Cache, &(P->Vert[0]), P, -1.0f);
-        InsertVertex(Cache, &(P->Vert[3]), P, -1.0f);
-        InsertVertex(Cache, &(P->Vert[2]), P, -1.0f);
+        InsertVertex(Cache, &(P->Vert[0]), P, &T, -1.0f);
+        InsertVertex(Cache, &(P->Vert[3]), P, &T, -1.0f);
+        InsertVertex(Cache, &(P->Vert[2]), P, &T, -1.0f);
       }
     }
   }
@@ -890,28 +914,28 @@ Result CLegacy3D::InsertPolygon(ModelCache *Cache, const Poly *P)
   {
     for (int i = 2; i >=0; i--)
     {
-      InsertVertex(Cache, &(P->Vert[i]), P, 1.0f);
+      InsertVertex(Cache, &(P->Vert[i]), P, &T, 1.0f);
     }
     
     if (doubleSided)  // store backside as clockwise
     {
       for (int i = 0; i < 3; i++)
       {
-        InsertVertex(Cache, &(P->Vert[i]), P, -1.0f);
+        InsertVertex(Cache, &(P->Vert[i]), P, &T, -1.0f);
       }
     }
     
     if (P->numVerts == 4)
     {
-      InsertVertex(Cache, &(P->Vert[0]), P, 1.0f);
-      InsertVertex(Cache, &(P->Vert[3]), P, 1.0f);
-      InsertVertex(Cache, &(P->Vert[2]), P, 1.0f);
+      InsertVertex(Cache, &(P->Vert[0]), P, &T, 1.0f);
+      InsertVertex(Cache, &(P->Vert[3]), P, &T, 1.0f);
+      InsertVertex(Cache, &(P->Vert[2]), P, &T, 1.0f);
       
       if (doubleSided)
       {
-        InsertVertex(Cache, &(P->Vert[0]), P, -1.0f);
-        InsertVertex(Cache, &(P->Vert[2]), P, -1.0f);
-        InsertVertex(Cache, &(P->Vert[3]), P, -1.0f);
+        InsertVertex(Cache, &(P->Vert[0]), P, &T, -1.0f);
+        InsertVertex(Cache, &(P->Vert[2]), P, &T, -1.0f);
+        InsertVertex(Cache, &(P->Vert[3]), P, &T, -1.0f);
       }
     }
   }

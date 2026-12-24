@@ -57,6 +57,8 @@ struct Vertex
 	GLfloat intensity;  // shading intensity (if using per-vertex fixed shading)
 };
 
+struct PolyVertex;
+
 struct Poly
 {
 	Vertex			Vert[4];
@@ -392,7 +394,8 @@ private:
 	int				GetTextureBaseX(const Poly *P) const;
 	int				GetTextureBaseY(const Poly *P) const;
 	Result 			InsertPolygon(ModelCache *cache, const Poly *p);
-	void 			InsertVertex(ModelCache *cache, const Vertex *v, const Poly *p, float normFlip);
+	void 			SetupPolyVertex(PolyVertex *t, const Poly *p) const;
+	void 			InsertVertex(ModelCache *cache, const Vertex *v, const Poly *p, const PolyVertex *t, float normFlip);
 	struct VBORef	*BeginModel(ModelCache *cache);
 	void			EndModel(ModelCache *cache, struct VBORef *Model, int lutIdx, UINT16 textureOffsetState, bool useStencil);
 	struct VBORef	*CacheModel(ModelCache *cache, int lutIdx, UINT16 textureOffsetState, const UINT32 *data);
