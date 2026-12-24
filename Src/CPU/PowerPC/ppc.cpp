@@ -177,16 +177,10 @@ typedef struct {
 static PPC_REGS ppc;
 static UINT32 ppc_rotate_mask[32][32];
 
-static void ppc_change_pc(UINT32 newpc)
+static void ppc_change_fetch_region(UINT32 newpc)
 {
-	UINT32 offset	= newpc - ppc.cur_fetch.start;		//  unsigned wrap around can happen, that's defined behavour 
-	UINT32 range	= ppc.cur_fetch.end - ppc.cur_fetch.start;
-
-	if (offset <= range)
-	{
-		ppc.op = &ppc.cur_fetch.ptr[offset / 4];
-		return;
-	}
+	UINT32 offset;		//  unsigned wrap around can happen, that's defined behavour 
+	UINT32 range;
 
 	for(UINT32 i = 0; ppc.fetch[i].ptr != NULL; i++)
 	{
@@ -206,6 +200,16 @@ static void ppc_change_pc(UINT32 newpc)
 	ErrorLog("PowerPC is out of bounds. Halting emulation until reset.");
 	ppc.fatalError = true;
 	ppc.interrupt_pending |= 0x8;   // mirror for JIT chained-epilogue fast check
+}
+
+static inline void ppc_change_pc(UINT32 newpc)
+{
+	UINT32 offset	= newpc - ppc.cur_fetch.start;
+
+	if (offset <= ppc.cur_fetch.end - ppc.cur_fetch.start)
+		ppc.op = &ppc.cur_fetch.ptr[offset / 4];
+	else
+		ppc_change_fetch_region(newpc);
 }
 
 /*

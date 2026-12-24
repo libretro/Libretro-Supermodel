@@ -254,16 +254,16 @@ static void ppc_bcx(UINT32 op)
 {
 	int condition = check_condition_code(BO, BI);
 
+	if( LKBIT ) {
+		LR = ppc.pc + 4;
+	}
+
 	if( condition ) {
 		ppc.npc = SIMM16 & ~0x3;
 		if( !AABIT )
 			ppc.npc += ppc.pc;
 
 		ppc_change_pc(ppc.npc);
-	}
-
-	if( LKBIT ) {
-		LR = ppc.pc + 4;
 	}
 }
 
@@ -1582,19 +1582,33 @@ inline bool sign_double(FPR x)
 // we just 'cache' FE_TONEAREST, as other math functions that are called
 // by other code inbetween PPC emulation could be influenced in a bad way,
 // as these may expect FE_TONEAREST to be set
-inline void init_rounding_mode(void)
+#ifdef _MSC_VER
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
+static void ppc_run_rounded(void (*handler)(UINT32), UINT32 op)
 {
 	static constexpr unsigned int rounding_mode[4] = {FE_TONEAREST,FE_TOWARDZERO,FE_UPWARD,FE_DOWNWARD};
 
-	if ((ppc.fpscr & 3) != 0) // rounding mode not nearest?
-		fesetround(rounding_mode[ppc.fpscr & 3]);
+	fesetround(rounding_mode[ppc.fpscr & 3]);
+	handler(op);
+	fesetround(FE_TONEAREST);
 }
 
-inline void restore_rounding_mode(void)
-{
-	if ((ppc.fpscr & 3) != 0) // rounding mode not nearest?
-		fesetround(FE_TONEAREST);
-}
+// Defines a handler that depends on the rounding mode. The whole operation is
+// handed over if the mode is not nearest, so that the common case makes no
+// calls and does not have to save registers
+#define FP_ROUNDED_OP(name)						\
+	static inline void name##_body(UINT32 op);	\
+	static void name(UINT32 op)					\
+	{											\
+		if ((ppc.fpscr & 3) != 0)				\
+			ppc_run_rounded(name##_body, op);	\
+		else									\
+			name##_body(op);					\
+	}											\
+	static inline void name##_body(UINT32 op)
 
 /*
 inline INT64 smround_to_nearest(FPR f)
@@ -2005,7 +2019,7 @@ static void ppc_fabsx(UINT32 op)
 	}
 }
 
-static void ppc_faddx(UINT32 op)
+FP_ROUNDED_OP(ppc_faddx)
 {
 	UINT32 b = RB;
 	UINT32 a = RA;
@@ -2015,11 +2029,7 @@ static void ppc_faddx(UINT32 op)
 
 	SET_VXSNAN(FPR(a), FPR(b));
 
-	init_rounding_mode();
-
 	FPR(t).fd = FPR(a).fd + FPR(b).fd;
-
-	restore_rounding_mode();
 
 	set_fprf(FPR(t));
 	if( RCBIT ) {
@@ -2123,7 +2133,7 @@ static void ppc_fctiwx(UINT32 op)
 
 	switch(ppc.fpscr & 3)
 	{
-		case 0: init_rounding_mode(); r = nearbyint(FPR(b).fd); restore_rounding_mode(); break;
+		case 0: r = nearbyint(FPR(b).fd); break;
 		case 1: r = trunc(FPR(b).fd); break;
 		case 2: r = ceil(FPR(b).fd); break;
 		case 3: r = floor(FPR(b).fd); break;
@@ -2203,7 +2213,7 @@ static void ppc_fctiwzx(UINT32 op)
 	}
 }
 
-static void ppc_fdivx(UINT32 op)
+FP_ROUNDED_OP(ppc_fdivx)
 {
 	UINT32 b = RB;
 	UINT32 a = RA;
@@ -2213,11 +2223,7 @@ static void ppc_fdivx(UINT32 op)
 
 	SET_VXSNAN(FPR(a), FPR(b));
 
-	init_rounding_mode();
-
 	FPR(t).fd = FPR(a).fd / FPR(b).fd;
-
-	restore_rounding_mode();
 
 	set_fprf(FPR(t));
 	if( RCBIT ) {
@@ -2284,7 +2290,7 @@ static void ppc_frspx(UINT32 op)
 	}
 }
 
-static void ppc_frsqrtex(UINT32 op)
+FP_ROUNDED_OP(ppc_frsqrtex)
 {
 	UINT32 b = RB;
 	UINT32 t = RT;
@@ -2293,11 +2299,7 @@ static void ppc_frsqrtex(UINT32 op)
 
 	SET_VXSNAN_1(FPR(b));
 
-	init_rounding_mode();
-
 	FPR(t).fd = 1.0 / sqrt(FPR(b).fd);  /* verify this */
-
-	restore_rounding_mode();
 
 	set_fprf(FPR(t));
 	if( RCBIT ) {
@@ -2305,7 +2307,7 @@ static void ppc_frsqrtex(UINT32 op)
 	}
 }
 
-static void ppc_fsqrtx(UINT32 op)
+FP_ROUNDED_OP(ppc_fsqrtx)
 {
 	/* NOTE: PPC603e doesn't support this opcode */
 	UINT32 b = RB;
@@ -2315,11 +2317,7 @@ static void ppc_fsqrtx(UINT32 op)
 
 	SET_VXSNAN_1(FPR(b));
 
-	init_rounding_mode();
-
 	FPR(t).fd = sqrt(FPR(b).fd);
-
-	restore_rounding_mode();
 
 	set_fprf(FPR(t));
 	if( RCBIT ) {
@@ -2327,7 +2325,7 @@ static void ppc_fsqrtx(UINT32 op)
 	}
 }
 
-static void ppc_fsubx(UINT32 op)
+FP_ROUNDED_OP(ppc_fsubx)
 {
 	UINT32 b = RB;
 	UINT32 a = RA;
@@ -2337,11 +2335,7 @@ static void ppc_fsubx(UINT32 op)
 
 	SET_VXSNAN(FPR(a), FPR(b));
 
-	init_rounding_mode();
-
 	FPR(t).fd = FPR(a).fd - FPR(b).fd;
-
-	restore_rounding_mode();
 
 	set_fprf(FPR(t));
 	if( RCBIT ) {
@@ -2463,7 +2457,7 @@ static void ppc_mcrfs(UINT32 op)
 	CR(CRFD) = f;
 }
 
-static void ppc_faddsx(UINT32 op)
+FP_ROUNDED_OP(ppc_faddsx)
 {
 	UINT32 b = RB;
 	UINT32 a = RA;
@@ -2472,20 +2466,16 @@ static void ppc_faddsx(UINT32 op)
 	CHECK_FPU_AVAILABLE();
 
 	SET_VXSNAN(FPR(a), FPR(b));
-
-	init_rounding_mode();
 
 	FPR(t).fd = (float)(FPR(a).fd + FPR(b).fd);
 
-	restore_rounding_mode();
-
 	set_fprf(FPR(t));
 	if( RCBIT ) {
 		SET_CR1();
 	}
 }
 
-static void ppc_fdivsx(UINT32 op)
+FP_ROUNDED_OP(ppc_fdivsx)
 {
 	UINT32 b = RB;
 	UINT32 a = RA;
@@ -2495,11 +2485,7 @@ static void ppc_fdivsx(UINT32 op)
 
 	SET_VXSNAN(FPR(a), FPR(b));
 
-	init_rounding_mode();
-
 	FPR(t).fd = (float)(FPR(a).fd / FPR(b).fd);
-
-	restore_rounding_mode();
 
 	set_fprf(FPR(t));
 	if( RCBIT ) {
@@ -2507,7 +2493,7 @@ static void ppc_fdivsx(UINT32 op)
 	}
 }
 
-static void ppc_fresx(UINT32 op)
+FP_ROUNDED_OP(ppc_fresx)
 {
 	UINT32 b = RB;
 	UINT32 t = RT;
@@ -2516,12 +2502,8 @@ static void ppc_fresx(UINT32 op)
 
 	SET_VXSNAN_1(FPR(b));
 
-	init_rounding_mode();
-
 	// On the 603 fres behaves the same as fdivs RT, 1.0, RB
 	FPR(t).fd = (float)(1.0 / FPR(b).fd);
-
-	restore_rounding_mode();
 
 	set_fprf(FPR(t));
 	if( RCBIT ) {
@@ -2529,7 +2511,7 @@ static void ppc_fresx(UINT32 op)
 	}
 }
 
-static void ppc_fsqrtsx(UINT32 op)
+FP_ROUNDED_OP(ppc_fsqrtsx)
 {
 	/* NOTE: This opcode is not supported in PPC603e */
 	UINT32 b = RB;
@@ -2539,11 +2521,7 @@ static void ppc_fsqrtsx(UINT32 op)
 
 	SET_VXSNAN_1(FPR(b));
 
-	init_rounding_mode();
-
 	FPR(t).fd = (float)(sqrt(FPR(b).fd));
-
-	restore_rounding_mode();
 
 	set_fprf(FPR(t));
 	if( RCBIT ) {
@@ -2551,7 +2529,7 @@ static void ppc_fsqrtsx(UINT32 op)
 	}
 }
 
-static void ppc_fsubsx(UINT32 op)
+FP_ROUNDED_OP(ppc_fsubsx)
 {
 	UINT32 b = RB;
 	UINT32 a = RA;
@@ -2560,20 +2538,16 @@ static void ppc_fsubsx(UINT32 op)
 	CHECK_FPU_AVAILABLE();
 
 	SET_VXSNAN(FPR(a), FPR(b));
-
-	init_rounding_mode();
 
 	FPR(t).fd = (float)(FPR(a).fd - FPR(b).fd);
 
-	restore_rounding_mode();
-
 	set_fprf(FPR(t));
 	if( RCBIT ) {
 		SET_CR1();
 	}
 }
 
-static void ppc_fmaddx(UINT32 op)
+FP_ROUNDED_OP(ppc_fmaddx)
 {
 	UINT32 c = RC;
 	UINT32 b = RB;
@@ -2584,20 +2558,16 @@ static void ppc_fmaddx(UINT32 op)
 
 	SET_VXSNAN(FPR(a), FPR(b));
 	SET_VXSNAN_1(FPR(c));
-
-	init_rounding_mode();
 
 	FPR(t).fd = ((FPR(a).fd * FPR(c).fd) + FPR(b).fd);
 
-	restore_rounding_mode();
-
 	set_fprf(FPR(t));
 	if( RCBIT ) {
 		SET_CR1();
 	}
 }
 
-static void ppc_fmsubx(UINT32 op)
+FP_ROUNDED_OP(ppc_fmsubx)
 {
 	UINT32 c = RC;
 	UINT32 b = RB;
@@ -2609,11 +2579,7 @@ static void ppc_fmsubx(UINT32 op)
 	SET_VXSNAN(FPR(a), FPR(b));
 	SET_VXSNAN_1(FPR(c));
 
-	init_rounding_mode();
-
 	FPR(t).fd = ((FPR(a).fd * FPR(c).fd) - FPR(b).fd);
-
-	restore_rounding_mode();
 
 	set_fprf(FPR(t));
 	if( RCBIT ) {
@@ -2621,7 +2587,7 @@ static void ppc_fmsubx(UINT32 op)
 	}
 }
 
-static void ppc_fmulx(UINT32 op)
+FP_ROUNDED_OP(ppc_fmulx)
 {
 	UINT32 c = RC;
 	UINT32 a = RA;
@@ -2631,11 +2597,7 @@ static void ppc_fmulx(UINT32 op)
 
 	SET_VXSNAN(FPR(a), FPR(c));
 
-	init_rounding_mode();
-
 	FPR(t).fd = (FPR(a).fd * FPR(c).fd);
-
-	restore_rounding_mode();
 
 	set_fprf(FPR(t));
 	if( RCBIT ) {
@@ -2643,7 +2605,7 @@ static void ppc_fmulx(UINT32 op)
 	}
 }
 
-static void ppc_fnmaddx(UINT32 op)
+FP_ROUNDED_OP(ppc_fnmaddx)
 {
 	UINT32 c = RC;
 	UINT32 b = RB;
@@ -2654,20 +2616,16 @@ static void ppc_fnmaddx(UINT32 op)
 
 	SET_VXSNAN(FPR(a), FPR(b));
 	SET_VXSNAN_1(FPR(c));
-
-	init_rounding_mode();
 
 	FPR(t).fd = (-((FPR(a).fd * FPR(c).fd) + FPR(b).fd));
 
-	restore_rounding_mode();
-
 	set_fprf(FPR(t));
 	if( RCBIT ) {
 		SET_CR1();
 	}
 }
 
-static void ppc_fnmsubx(UINT32 op)
+FP_ROUNDED_OP(ppc_fnmsubx)
 {
 	UINT32 c = RC;
 	UINT32 b = RB;
@@ -2679,11 +2637,7 @@ static void ppc_fnmsubx(UINT32 op)
 	SET_VXSNAN(FPR(a), FPR(b));
 	SET_VXSNAN_1(FPR(c));
 
-	init_rounding_mode();
-
 	FPR(t).fd = (-((FPR(a).fd * FPR(c).fd) - FPR(b).fd));
-
-	restore_rounding_mode();
 
 	set_fprf(FPR(t));
 	if( RCBIT ) {
@@ -2707,7 +2661,7 @@ static void ppc_fselx(UINT32 op)
 	}
 }
 
-static void ppc_fmaddsx(UINT32 op)
+FP_ROUNDED_OP(ppc_fmaddsx)
 {
 	UINT32 c = RC;
 	UINT32 b = RB;
@@ -2718,20 +2672,16 @@ static void ppc_fmaddsx(UINT32 op)
 
 	SET_VXSNAN(FPR(a), FPR(b));
 	SET_VXSNAN_1(FPR(c));
-
-	init_rounding_mode();
 
 	FPR(t).fd = (float)((FPR(a).fd * FPR(c).fd) + FPR(b).fd);
 
-	restore_rounding_mode();
-
 	set_fprf(FPR(t));
 	if( RCBIT ) {
 		SET_CR1();
 	}
 }
 
-static void ppc_fmsubsx(UINT32 op)
+FP_ROUNDED_OP(ppc_fmsubsx)
 {
 	UINT32 c = RC;
 	UINT32 b = RB;
@@ -2743,11 +2693,7 @@ static void ppc_fmsubsx(UINT32 op)
 	SET_VXSNAN(FPR(a), FPR(b));
 	SET_VXSNAN_1(FPR(c));
 
-	init_rounding_mode();
-
 	FPR(t).fd = (float)((FPR(a).fd * FPR(c).fd) - FPR(b).fd);
-
-	restore_rounding_mode();
 
 	set_fprf(FPR(t));
 	if( RCBIT ) {
@@ -2755,7 +2701,7 @@ static void ppc_fmsubsx(UINT32 op)
 	}
 }
 
-static void ppc_fmulsx(UINT32 op)
+FP_ROUNDED_OP(ppc_fmulsx)
 {
 	UINT32 c = RC;
 	UINT32 a = RA;
@@ -2764,11 +2710,7 @@ static void ppc_fmulsx(UINT32 op)
 	CHECK_FPU_AVAILABLE();
 	SET_VXSNAN(FPR(a), FPR(c));
 
-	init_rounding_mode();
-
 	FPR(t).fd = (float)(FPR(a).fd * FPR(c).fd);
-
-	restore_rounding_mode();
 
 	set_fprf(FPR(t));
 	if( RCBIT ) {
@@ -2776,7 +2718,7 @@ static void ppc_fmulsx(UINT32 op)
 	}
 }
 
-static void ppc_fnmaddsx(UINT32 op)
+FP_ROUNDED_OP(ppc_fnmaddsx)
 {
 	UINT32 c = RC;
 	UINT32 b = RB;
@@ -2787,20 +2729,16 @@ static void ppc_fnmaddsx(UINT32 op)
 
 	SET_VXSNAN(FPR(a), FPR(b));
 	SET_VXSNAN_1(FPR(c));
-
-	init_rounding_mode();
 
 	FPR(t).fd = (float)(-((FPR(a).fd * FPR(c).fd) + FPR(b).fd));
 
-	restore_rounding_mode();
-
 	set_fprf(FPR(t));
 	if( RCBIT ) {
 		SET_CR1();
 	}
 }
 
-static void ppc_fnmsubsx(UINT32 op)
+FP_ROUNDED_OP(ppc_fnmsubsx)
 {
 	UINT32 c = RC;
 	UINT32 b = RB;
@@ -2812,11 +2750,7 @@ static void ppc_fnmsubsx(UINT32 op)
 	SET_VXSNAN(FPR(a), FPR(b));
 	SET_VXSNAN_1(FPR(c));
 
-	init_rounding_mode();
-
 	FPR(t).fd = (float)(-((FPR(a).fd * FPR(c).fd) - FPR(b).fd));
-
-	restore_rounding_mode();
 
 	set_fprf(FPR(t));
 	if( RCBIT ) {
