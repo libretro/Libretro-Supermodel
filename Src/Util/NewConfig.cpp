@@ -175,7 +175,14 @@ namespace Util
 
     Node &Node::operator[](const std::string &path)
     {
-       Node *e = this;
+      // Keys never contain a separator, a plain one is a single lookup
+      if (!path.empty() && path.find('/') == std::string::npos)
+      {
+        auto it = m_children.find(path);
+        return it == m_children.end() ? MissingNode(path) : *it->second;
+      }
+
+      Node *e = this;
       std::vector<std::string> keys = Util::Format(path).Split('/');
       for (auto &key: keys)
       {
@@ -210,20 +217,17 @@ namespace Util
 
     Node *Node::TryGet(const std::string &path)
     {
-      Node *e = this;
-      std::vector<std::string> keys = Util::Format(path).Split('/');
-      for (auto &key: keys)
-      {
-        auto it = e->m_children.find(key);
-        if (it == e->m_children.end())
-          return nullptr;
-        e = it->second.get();
-      }
-      return e;
+      return const_cast<Node *>(static_cast<const Node *>(this)->TryGet(path));
     }
 
     const Node *Node::TryGet(const std::string &path) const
     {
+      if (!path.empty() && path.find('/') == std::string::npos)
+      {
+        auto it = m_children.find(path);
+        return it == m_children.end() ? nullptr : it->second.get();
+      }
+
       const Node *e = this;
       std::vector<std::string> keys = Util::Format(path).Split('/');
       for (auto &key: keys)
