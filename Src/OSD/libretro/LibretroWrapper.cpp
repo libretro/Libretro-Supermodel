@@ -371,12 +371,10 @@ void EndFrameVideo()
   // Show crosshairs for light gun games
   if (videoInputs && s_crosshair)
   {
-    // Render2D/New3D restore framebuffer 0 after drawing to Supermodel's
-    // off-screen target. In the standalone build that is the window
-    // backbuffer, but in Libretro it is not the image later blitted to the
-    // frontend. Rebind Supermodel's target so the crosshair becomes part of
-    // the submitted frame.
-    glBindFramebuffer(GL_FRAMEBUFFER, g_ctx->getSuperModelFBO());
+    // Render2D/New3D restore framebuffer 0 after drawing. In the standalone
+    // build that is the window backbuffer, in Libretro the frame is in the
+    // frontend's framebuffer.
+    glBindFramebuffer(GL_FRAMEBUFFER, g_ctx->m_frameTarget);
     s_crosshair->Update(currentInputs, videoInputs, g_ctx->getXOffset(), g_ctx->getYOffset(), g_ctx->getXRes(), g_ctx->getYRes());
   }
 }
@@ -385,14 +383,13 @@ void EndFrameVideo()
  Frame Timing & Init
 ******************************************************************************/
 // The frontend is about to destroy the GL context (context_destroy). Delete every GL
-// object now, while that context is still current: the renderers, SuperAA and the
-// resolved FBO. Deleting them later, from context_reset, would run on the new context,
+// object now, while that context is still current: the renderers and SuperAA. Deleting them later, from context_reset, would run on the new context,
 // where the old names already belong to the frontend's own objects: on a Raspberry Pi
 // with an input overlay, the overlay's texture was deleted and its name then became
 // the core's render target, so the overlay showed the game frame upside down.
 void LibretroWrapper::DestroyGLScreen()
 {
-    if (Render3D == nullptr && Render2D == nullptr && superAA == nullptr && m_libretrFBO == 0)
+    if (Render3D == nullptr && Render2D == nullptr && superAA == nullptr)
         return;
 
     const bool pauseThreads = Model3 && !paused;
@@ -402,11 +399,6 @@ void LibretroWrapper::DestroyGLScreen()
     delete Render2D; Render2D = nullptr;
     delete Render3D; Render3D = nullptr;
     delete superAA;  superAA  = nullptr;
-    if (m_libretrFBO) {
-        glDeleteFramebuffers(1,  &m_libretrFBO);   m_libretrFBO   = 0;
-        glDeleteTextures(1,      &m_libretrTex);    m_libretrTex   = 0;
-        glDeleteRenderbuffers(1, &m_libretrDepth);  m_libretrDepth = 0;
-    }
     // Nothing renders until context_reset re-creates the renderers (retro_run
     // skips the engine while the context is not ready); the game's textures must
     // be uploaded into the new ones.
@@ -426,55 +418,12 @@ bool LibretroWrapper::InitRenderers()
     delete Render3D; Render3D = nullptr;
     delete superAA;  superAA  = nullptr;
 
-    // Destroy previous libretro-managed FBO if any
-    if (m_libretrFBO) {
-        glDeleteFramebuffers(1,  &m_libretrFBO);   m_libretrFBO   = 0;
-        glDeleteTextures(1,      &m_libretrTex);    m_libretrTex   = 0;
-        glDeleteRenderbuffers(1, &m_libretrDepth);  m_libretrDepth = 0;
-    }
-
     superAA = new SuperAA(aaValue, CRTcolors);
     superAA->Init(totalXRes, totalYRes);
 
-    GLuint renderTarget = superAA->GetTargetID();
-
-    // Libretro always needs a base-resolution resolved target. With supersampling
-    // or CRT colour active, SuperAA renders its high-resolution input down into
-    // this FBO. Without that pass, the Model 3 renderers draw here directly. Never
-    // submit SuperAA's high-resolution source FBO to the frontend: it is the
-    // unprocessed image, and at 2x or more only its lower-left part would show.
-    glGenFramebuffers(1, &m_libretrFBO);
-    glBindFramebuffer(GL_FRAMEBUFFER, m_libretrFBO);
-
-    glGenTextures(1, &m_libretrTex);
-    glBindTexture(GL_TEXTURE_2D, m_libretrTex);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8,
-                 totalXRes, totalYRes,
-                 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
-                           GL_TEXTURE_2D, m_libretrTex, 0);
-
-    glGenRenderbuffers(1, &m_libretrDepth);
-    glBindRenderbuffer(GL_RENDERBUFFER, m_libretrDepth);
-    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8,
-                          totalXRes, totalYRes);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT,
-                              GL_RENDERBUFFER, m_libretrDepth);
-
-    GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-    if (status != GL_FRAMEBUFFER_COMPLETE)
-        ErrorLog("[Supermodel] Libretro FBO incomplete: 0x%X", status);
-    else
-        InfoLog("[Supermodel] Libretro resolved FBO created: %ux%u (id=%u)",
-                totalXRes, totalYRes, m_libretrFBO);
-
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    if (renderTarget != 0)
-        superAA->SetOutputTarget(m_libretrFBO);
-    else
-        renderTarget = m_libretrFBO;
+    // SuperAA's source framebuffer, or 0 when no such pass is needed: the renderers
+    // then draw straight into the frontend's framebuffer, see SetFrameTarget().
+    const GLuint renderTarget = superAA->GetTargetID();
 
     Render2D = new CRender2D(s_runtime_config);
     // Builds that include both renderers (HAVE_LEGACY3D, from the Makefile) select
@@ -498,14 +447,14 @@ bool LibretroWrapper::InitRenderers()
             render_xOffset*aaValue, yOffset*aaValue,
             render_xRes*aaValue, yRes*aaValue,
             totalXRes*aaValue, totalYRes*aaValue,
-            renderTarget, upscaleMode))   // ← use renderTarget, not superAA->GetTargetID()
+            renderTarget, upscaleMode))
         return false;
 
     if (Result::OKAY != Render3D->Init(
             render_xOffset*aaValue, yOffset*aaValue,
             render_xRes*aaValue, yRes*aaValue,
             totalXRes*aaValue, totalYRes*aaValue,
-            renderTarget))               // ← same here
+            renderTarget))
         return false;
 
     // Initialize crosshair if it exists and hasn't been initialized yet
@@ -782,22 +731,6 @@ void LibretroWrapper::ShutDownSupermodel()
   delete superAA;
   superAA = nullptr;
 
-  if (m_libretrFBO)
-  {
-    glDeleteFramebuffers(1, &m_libretrFBO);
-    m_libretrFBO = 0;
-  }
-  if (m_libretrTex)
-  {
-    glDeleteTextures(1, &m_libretrTex);
-    m_libretrTex = 0;
-  }
-  if (m_libretrDepth)
-  {
-    glDeleteRenderbuffers(1, &m_libretrDepth);
-    m_libretrDepth = 0;
-  }
-
   delete s_crosshair;
   s_crosshair = nullptr;
 
@@ -1066,9 +999,19 @@ bool LibretroWrapper::InitGL()
     return InitRenderers();
 }
 
-GLuint LibretroWrapper::getSuperModelFBO() const
+void LibretroWrapper::SetFrameTarget(GLuint fbo)
 {
-    return m_libretrFBO;
+    m_frameTarget = fbo;
+
+    // With supersampling or CRT colour active the renderers draw into SuperAA's
+    // high-resolution source, and its resolve pass writes the finished frame.
+    if (superAA->GetTargetID() != 0)
+        superAA->SetOutputTarget(fbo);
+    else
+    {
+        Render2D->SetRenderTarget(fbo);
+        Render3D->SetRenderTarget(fbo);
+    }
 }
 
 void LibretroWrapper::SetWidescreen(bool enabled, bool wideBackground)

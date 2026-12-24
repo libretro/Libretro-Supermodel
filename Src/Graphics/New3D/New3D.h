@@ -190,6 +190,14 @@ public:
 	Result Init(unsigned xOffset, unsigned yOffset, unsigned xRes, unsigned yRes, unsigned totalXRes, unsigned totalYRes, unsigned aaTarget);
 
 	/*
+	* SetRenderTarget(fbo):
+	*
+	* Sets the framebuffer the finished 3D layer is drawn to. May change every
+	* frame.
+	*/
+	void SetRenderTarget(unsigned fbo) { m_aaTarget = fbo; }
+
+	/*
 	* SetSunClamp(bool enable);
 	*
 	* Sets or unsets the clamped light model

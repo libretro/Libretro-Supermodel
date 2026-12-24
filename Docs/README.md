@@ -264,7 +264,7 @@ most, roughly in order:
 
 `Frame Timing Overlay` shows the per-frame PowerPC, render, GPU, sync, sound
 and total times, colour-coded against the frame budget, plus 61-frame averages
-of the engine, audio pacing, blit and present times, the total and worst
+of the engine, audio pacing and present times, the total and worst
 `retro_run` time, the actual frontend frame rate and the rates the engine
 alone and the whole callback could sustain.
 

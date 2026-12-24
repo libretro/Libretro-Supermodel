@@ -694,8 +694,8 @@ static bool g_nvram_initialized = false;
 static int g_skip_counter = 0;
 static bool g_context_ready = false;
 
-// Rolling frontend-side timings. CModel3's FrameTimings stop before the final
-// blit, shader chain, frontend presentation and VSync wait.
+// Rolling frontend-side timings. CModel3's FrameTimings stop before the shader
+// chain, frontend presentation and VSync wait.
 static LibretroFrontendTimings s_frontendTimings;
 static std::chrono::steady_clock::time_point s_previousFrameStart;
 static bool  s_havePreviousFrameStart = false;
@@ -1748,13 +1748,16 @@ void retro_run(void)
       last_aspect_ratio = target_aspect;
    }
 
-   Game game = wrapper.getGame();
+   const Game &game = wrapper.getGame();
    restore_driving_raw_inputs(game);
    // Absolute pointers (mouse, light gun) map onto the 4:3 game area.
    wrapper.Inputs->Poll(&game, wrapper.getXOffset(), wrapper.getYOffset(), view_w, view_h);
    apply_driving_analog_ranges(game);
 
-   GLuint sm_fbo = wrapper.getSuperModelFBO();
+   // The frame is rendered straight into the frontend's framebuffer. It is queried
+   // every frame, as the frontend may cycle through several.
+   const GLuint frame_fbo = wrapper.getHwRender().get_current_framebuffer();
+   wrapper.SetFrameTarget(frame_fbo);
 
    if (skipRender)
    {
@@ -1766,7 +1769,7 @@ void retro_run(void)
    else
    {
       // Full render: reset GL state, clear FBO, run emulation + rendering
-      glBindFramebuffer(GL_FRAMEBUFFER, sm_fbo);
+      glBindFramebuffer(GL_FRAMEBUFFER, frame_fbo);
 
       glDisable(GL_SCISSOR_TEST);
       glDisable(GL_STENCIL_TEST);
@@ -1815,46 +1818,25 @@ void retro_run(void)
 #endif
 
       glViewport(0, 0, target_w, target_h);
-      // REMOVED: glFlush() - not needed before glBlitFramebuffer and causes unnecessary GPU stall
+      glBindFramebuffer(GL_FRAMEBUFFER, frame_fbo);
 
-      // Draw diagnostics into Supermodel's own target. Drawing into the
-      // frontend FBO after the blit is not portable: some hardware frontends
-      // replace or resolve that target inside video_cb().
       // The overlay is an ImGui NewFrame + Render + a draw call, so it only
       // runs when enabled.
       const FrameTimings t = wrapper.GetTimings();
       const auto t_overlay_start = std::chrono::steady_clock::now();
       if (g_options.timing_overlay)
       {
-         glBindFramebuffer(GL_FRAMEBUFFER, sm_fbo);
          Libretro_DrawTimingOverlay(t, s_frontendTimings,
                                     target_w, target_h,
                                     wrapper.GetFramesPerSecond(), s_gpuMs);
       }
       const auto t_overlay_end = std::chrono::steady_clock::now();
 
-      // Blit from Supermodel FBO to RetroArch's framebuffer
-      const auto t_blit_start = std::chrono::steady_clock::now();
-      GLuint ra_fbo = wrapper.getHwRender().get_current_framebuffer();
-
-      glBindFramebuffer(GL_READ_FRAMEBUFFER, sm_fbo);
-      glBindFramebuffer(GL_DRAW_FRAMEBUFFER, ra_fbo);
-
       glDisable(GL_SCISSOR_TEST);
       glDisable(GL_STENCIL_TEST);
       glDisable(GL_DEPTH_TEST);
 
-      glBlitFramebuffer(
-          0, 0, target_w, target_h,
-          0, 0, target_w, target_h,
-          GL_COLOR_BUFFER_BIT,
-          GL_LINEAR
-      );
-
-      glBindFramebuffer(GL_FRAMEBUFFER, ra_fbo);
-      const auto t_blit_end = std::chrono::steady_clock::now();
-
-      // Everything above (overlay + blit) plus video_cb below is invisible to
+      // The overlay above and video_cb below are invisible to
       // CModel3's own "Total" — and it is exactly what the standalone build does
       // not do. video_cb is where RetroArch runs its shader chain (a curved CRT
       // preset at display resolution is not free on V3D) and waits for vsync.
@@ -1872,7 +1854,7 @@ void retro_run(void)
       // renderTicks is also stale on skipped frames (Model3 only writes it when it
       // actually renders), so it is averaged over rendered frames only.
       static float    acc_run = 0.0f, acc_emu = 0.0f, acc_present = 0.0f, max_run = 0.0f;
-      static float    acc_engine = 0.0f, acc_audio = 0.0f, acc_overlay = 0.0f, acc_blit = 0.0f;
+      static float    acc_engine = 0.0f, acc_audio = 0.0f, acc_overlay = 0.0f;
       static unsigned acc_ppc = 0, acc_render = 0, rendered = 0, log_frames = 0;
 
       const float emu     = ms(t_frame_start, t_post);
@@ -1884,7 +1866,6 @@ void retro_run(void)
       acc_engine  += wrapper.GetLastEngineMs();
       acc_audio   += wrapper.GetLastAudioSubmitMs();
       acc_overlay += ms(t_overlay_start, t_overlay_end);
-      acc_blit    += ms(t_blit_start, t_blit_end);
       if (emu + present > max_run) max_run = emu + present;
       acc_ppc += t.ppcTicks;
       if (!skipRender) { acc_render += t.renderTicks; rendered++; }
@@ -1895,11 +1876,9 @@ void retro_run(void)
          ft.engineMs        = acc_engine / n;
          ft.audioSubmitMs   = acc_audio / n;
          ft.overlayMs       = acc_overlay / n;
-         ft.blitMs          = acc_blit / n;
-         ft.coreAndBlitMs   = acc_emu / n;
-         ft.otherMs         = std::max(0.0f, ft.coreAndBlitMs - ft.engineMs
-                                             - ft.audioSubmitMs - ft.overlayMs
-                                             - ft.blitMs);
+         ft.coreMs          = acc_emu / n;
+         ft.otherMs         = std::max(0.0f, ft.coreMs - ft.engineMs
+                                             - ft.audioSubmitMs - ft.overlayMs);
          ft.presentMs       = acc_present / n;
          ft.retroRunMs      = acc_run / n;
          ft.worstRetroRunMs = max_run;
@@ -1911,18 +1890,18 @@ void retro_run(void)
          if (g_options.timing_overlay)
             log_cb(RETRO_LOG_INFO,
                    "[Timing] avg over %u frames | PPC:%4.1f  Render:%4.1f (%u drawn)  "
-                   "engine:%5.1f  audio:%4.1f  overlay:%4.1f  blit:%4.1f  other:%4.1f  "
-                   "core+blit:%5.1f  present:%5.1f  retro_run:%5.1f  worst:%5.1f ms  "
+                   "engine:%5.1f  audio:%4.1f  overlay:%4.1f  other:%4.1f  "
+                   "core:%5.1f  present:%5.1f  retro_run:%5.1f  worst:%5.1f ms  "
                    "actual:%5.1f FPS\n",
                    log_frames,
                    acc_ppc / n,
                    rendered ? acc_render / (float)rendered : 0.0f, rendered,
-                   ft.engineMs, ft.audioSubmitMs, ft.overlayMs, ft.blitMs, ft.otherMs,
-                   ft.coreAndBlitMs, ft.presentMs, ft.retroRunMs, ft.worstRetroRunMs,
+                   ft.engineMs, ft.audioSubmitMs, ft.overlayMs, ft.otherMs,
+                   ft.coreMs, ft.presentMs, ft.retroRunMs, ft.worstRetroRunMs,
                    ft.actualFps);
          log_frames = 0; rendered = 0;
          acc_run = acc_emu = acc_present = max_run = 0.0f;
-         acc_engine = acc_audio = acc_overlay = acc_blit = 0.0f;
+         acc_engine = acc_audio = acc_overlay = 0.0f;
          acc_ppc = acc_render = 0;
       }
    }

@@ -19,6 +19,7 @@ public:
   virtual void AttachMemory(const uint32_t *cullingRAMLoPtr, const uint32_t *cullingRAMHiPtr, const uint32_t *polyRAMPtr, const uint32_t *vromPtr, const uint16_t *textureRAMPtr) = 0;
   virtual void SetStepping(int stepping) = 0;
   virtual Result Init(unsigned xOffset, unsigned yOffset, unsigned xRes, unsigned yRes, unsigned totalXRes, unsigned totalYRes, unsigned aaTarget) = 0;
+  virtual void SetRenderTarget(unsigned fbo) = 0;  // framebuffer to draw to, may change every frame
   virtual void SetSunClamp(bool enable) = 0;
   virtual void SetBlockCulling(bool enable) = 0;
   virtual float GetLosValue(int layer) = 0;

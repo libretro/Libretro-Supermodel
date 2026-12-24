@@ -20,10 +20,7 @@ class LibretroWrapper
 public:
 
     CInputs *Inputs = nullptr;
-    // --- Libretro intermediate render target ---
-    GLuint m_libretrFBO     = 0;
-    GLuint m_libretrTex     = 0;
-    GLuint m_libretrDepth   = 0;
+    GLuint m_frameTarget    = 0;    // frontend framebuffer of the current frame
     
     static std::string s_analysisPath;
     static std::string s_configFilePath;
@@ -43,7 +40,7 @@ public:
     int getAaValue() const { return aaValue; }
     SuperAA* getSuperAA() const { return superAA; }
     CRTcolor getCRTColors() const { return CRTcolors; }
-    Game getGame() const { return game; }
+    const Game &getGame() const { return game; }
     IEmulator* getEmulator() const { return Model3; }
     void Reset();   // hard reset of the emulated machine (retro_reset)
     FrameTimings GetTimings() const;
@@ -96,7 +93,7 @@ public:
     bool InitRenderers();
     bool InitGL();
     // Returns the base-resolution frame resolved for Libretro submission
-    GLuint getSuperModelFBO() const;
+    void SetFrameTarget(GLuint fbo);    // call every frame, the frontend may cycle its framebuffers
 
 private:
     uint64_t m_lastFrameTime = 0;

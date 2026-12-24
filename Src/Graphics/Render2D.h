@@ -175,6 +175,13 @@ public:
 	Result Init(unsigned xOffset, unsigned yOffset, unsigned xRes, unsigned yRes, unsigned totalXRes, unsigned totalYRes, unsigned aaTarget, UpscaleMode upscaleMode);
 
 	/*
+	 * SetRenderTarget(fbo):
+	 *
+	 * Sets the framebuffer to draw to. May change every frame.
+	 */
+	void SetRenderTarget(unsigned fbo) { m_aaTarget = fbo; }
+
+	/*
 	 * CRender2D(config):
 	 * ~CRender2D(void):
 	 *

@@ -476,9 +476,8 @@ void Libretro_DrawTimingOverlay(const FrameTimings& t,
     ImGui::Text("Engine       : %5.1f ms", frontend.engineMs);
     ImGui::Text("Audio/pacing : %5.1f ms", frontend.audioSubmitMs);
     ImGui::Text("Overlay      : %5.1f ms", frontend.overlayMs);
-    ImGui::Text("Blit         : %5.1f ms", frontend.blitMs);
     ImGui::Text("Other        : %5.1f ms", frontend.otherMs);
-    ImGui::Text("Core+blit    : %5.1f ms", frontend.coreAndBlitMs);
+    ImGui::Text("Core         : %5.1f ms", frontend.coreMs);
     ImGui::Text("Present      : %5.1f ms", frontend.presentMs);
     ImGui::Text("retro_run    : %5.1f ms", frontend.retroRunMs);
     ImGui::Text("Worst        : %5.1f ms", frontend.worstRetroRunMs);

@@ -341,6 +341,9 @@ public:
 	*/
 	void SetSunClamp(bool enable);
 
+	// Framebuffer to draw to, may change every frame
+	void SetRenderTarget(unsigned fbo) { m_aaTarget = fbo; }
+
 	/*
 	* SetBlockCulling(bool enable);
 	* 
