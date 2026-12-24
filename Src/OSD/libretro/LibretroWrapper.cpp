@@ -552,24 +552,31 @@ int LibretroWrapper::SuperModelInit(const Game &game) {
   return 0;
 }
 
+// The clock is only read while the timing overlay is on
+static std::chrono::steady_clock::time_point TimingNow()
+{
+    return g_options.timing_overlay ? std::chrono::steady_clock::now()
+                                    : std::chrono::steady_clock::time_point();
+}
+
 int LibretroWrapper::Supermodel(const Game &game, bool skipRender)
 {
 #ifndef SUPERMODEL_DEBUGGER
     (void)game;
 #endif
-    const auto engineStart = std::chrono::steady_clock::now();
+    const auto engineStart = TimingNow();
     if (paused)
     {
         Model3->RenderFrame();
         lastEngineMs = std::chrono::duration<float, std::milli>(
-            std::chrono::steady_clock::now() - engineStart).count();
+            TimingNow() - engineStart).count();
         lastAudioSubmitMs = 0.0f;
     }
     else
     {
         Model3->RunFrame(skipRender);
 
-        const auto audioStart = std::chrono::steady_clock::now();
+        const auto audioStart = TimingNow();
         lastEngineMs = std::chrono::duration<float, std::milli>(
             audioStart - engineStart).count();
 
@@ -589,7 +596,7 @@ int LibretroWrapper::Supermodel(const Game &game, bool skipRender)
         PlayCallback(NULL, NULL,
                      static_cast<int>(audioFrames * LibretroTiming::kStereoAudioBytesPerFrame));
         lastAudioSubmitMs = std::chrono::duration<float, std::milli>(
-            std::chrono::steady_clock::now() - audioStart).count();
+            TimingNow() - audioStart).count();
     }
 
     if (Inputs->uiExit->Pressed())

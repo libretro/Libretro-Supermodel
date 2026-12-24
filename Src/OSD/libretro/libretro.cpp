@@ -702,6 +702,13 @@ static bool  s_havePreviousFrameStart = false;
 static float s_accFrameInterval = 0.0f;
 static unsigned s_frameIntervals = 0;
 
+// The clock is only read while the timing overlay is on.
+static std::chrono::steady_clock::time_point timing_now(bool enabled)
+{
+   return enabled ? std::chrono::steady_clock::now()
+                  : std::chrono::steady_clock::time_point();
+}
+
 // --- Driving analog output ranges ---
 // The emulated game reads the scaled values, but Supermodel's digital
 // (keyboard/D-pad) sources are incremental: each poll moves the previous
@@ -1475,15 +1482,16 @@ void retro_unload_game(void)
 }
 void retro_run(void)
 {
-   const auto t_frame_start = std::chrono::steady_clock::now();
-   if (s_havePreviousFrameStart)
+   const bool timing = g_options.timing_overlay;
+   const auto t_frame_start = timing_now(timing);
+   if (timing && s_havePreviousFrameStart)
    {
       s_accFrameInterval += std::chrono::duration<float, std::milli>(
           t_frame_start - s_previousFrameStart).count();
       ++s_frameIntervals;
    }
    s_previousFrameStart = t_frame_start;
-   s_havePreviousFrameStart = true;
+   s_havePreviousFrameStart = timing;
 
    // SET_HW_RENDER has no synchronous error return for context_reset(). Avoid
    // entering the engine with unattached renderers if GL/FBO setup failed.
@@ -1795,7 +1803,7 @@ void retro_run(void)
 
 #if defined(CORE_GLES)
       // Collect previous frame's GPU time (non-blocking: result from 1 frame ago)
-      if (s_gpuQueryOK) {
+      if (timing && s_gpuQueryOK) {
           int readSlot = s_gpuSlot ^ 1;
           GLuint available = 0;
           glGetQueryObjectuivEXT(s_gpuQuery[readSlot], GL_QUERY_RESULT_AVAILABLE_EXT, &available);
@@ -1811,7 +1819,7 @@ void retro_run(void)
       wrapper.Supermodel(game, false);
 
 #if defined(CORE_GLES)
-      if (s_gpuQueryOK) {
+      if (timing && s_gpuQueryOK) {
           glEndQueryEXT(GL_TIME_ELAPSED_EXT);
           s_gpuSlot ^= 1;
       }
@@ -1822,15 +1830,15 @@ void retro_run(void)
 
       // The overlay is an ImGui NewFrame + Render + a draw call, so it only
       // runs when enabled.
-      const FrameTimings t = wrapper.GetTimings();
-      const auto t_overlay_start = std::chrono::steady_clock::now();
+      const FrameTimings t = timing ? wrapper.GetTimings() : FrameTimings();
+      const auto t_overlay_start = timing_now(timing);
       if (g_options.timing_overlay)
       {
          Libretro_DrawTimingOverlay(t, s_frontendTimings,
                                     target_w, target_h,
                                     wrapper.GetFramesPerSecond(), s_gpuMs);
       }
-      const auto t_overlay_end = std::chrono::steady_clock::now();
+      const auto t_overlay_end = timing_now(timing);
 
       glDisable(GL_SCISSOR_TEST);
       glDisable(GL_STENCIL_TEST);
@@ -1840,9 +1848,12 @@ void retro_run(void)
       // CModel3's own "Total" — and it is exactly what the standalone build does
       // not do. video_cb is where RetroArch runs its shader chain (a curved CRT
       // preset at display resolution is not free on V3D) and waits for vsync.
-      const auto t_post = std::chrono::steady_clock::now();
+      const auto t_post = timing_now(timing);
       video_cb(RETRO_HW_FRAME_BUFFER_VALID, target_w, target_h, 0);
-      const auto t_end = std::chrono::steady_clock::now();
+      const auto t_end = timing_now(timing);
+
+      if (!timing)
+         return;
 
       auto ms = [](auto a, auto b) {
          return std::chrono::duration<float, std::milli>(b - a).count();
@@ -1887,8 +1898,7 @@ void retro_run(void)
                                  : 0.0f;
          s_accFrameInterval = 0.0f;
          s_frameIntervals = 0;
-         if (g_options.timing_overlay)
-            log_cb(RETRO_LOG_INFO,
+         log_cb(RETRO_LOG_INFO,
                    "[Timing] avg over %u frames | PPC:%4.1f  Render:%4.1f (%u drawn)  "
                    "engine:%5.1f  audio:%4.1f  overlay:%4.1f  other:%4.1f  "
                    "core:%5.1f  present:%5.1f  retro_run:%5.1f  worst:%5.1f ms  "

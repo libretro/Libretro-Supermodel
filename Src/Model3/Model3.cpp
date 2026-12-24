@@ -1997,9 +1997,15 @@ void CModel3::ClearNVRAM(void)
   EEPROM.Clear();
 }
 
+// Frame timings are only shown by the timing overlay, no need to read the clock without it
+static UINT32 TimingTicks(void)
+{
+  return g_options.timing_overlay ? CThread::GetTicks() : 0;
+}
+
 void CModel3::RunFrame(bool skipRender)
 {
-  UINT32 start = CThread::GetTicks();
+  UINT32 start = TimingTicks();
 
   // See if currently running multi-threaded
   if (m_multiThreaded)
@@ -2076,7 +2082,7 @@ void CModel3::RunFrame(bool skipRender)
 #endif
   }
 
-  timings.frameTicks = CThread::GetTicks() - start;
+  timings.frameTicks = TimingTicks() - start;
   // Frame counter
   timings.frameId++;
   return;
@@ -2107,7 +2113,7 @@ static unsigned GetCPUClockFrequencyInHz(const Game &game, Util::Config::Node &c
 
 void CModel3::RunMainBoardFrame(bool skipRender)
 {
-	UINT32 start = CThread::GetTicks();
+	UINT32 start = TimingTicks();
 
 	/* 
    * Compute display timings. Refresh rate is 57.524160 Hz and we assume frame timing is the same as System 24:
@@ -2208,22 +2214,22 @@ void CModel3::RunMainBoardFrame(bool skipRender)
         ppc_execute(lineCycles);
     }
 
-	timings.ppcTicks = CThread::GetTicks() - start;
+	timings.ppcTicks = TimingTicks() - start;
 }
 
 void CModel3::SyncGPUs(void)
 {
-  UINT32 start = CThread::GetTicks();
+  UINT32 start = TimingTicks();
 
   timings.syncSize = GPU.SyncSnapshots() + TileGen.SyncSnapshots();
   gpusReady = true;
 
-  timings.syncTicks = CThread::GetTicks() - start;
+  timings.syncTicks = TimingTicks() - start;
 }
 
 void CModel3::RenderFrame(void)
 {
-  UINT32 start = CThread::GetTicks();
+  UINT32 start = TimingTicks();
 
   // Call OSD video callbacks
   if (BeginFrameVideo() && gpusReady)
@@ -2242,7 +2248,7 @@ void CModel3::RenderFrame(void)
 
   EndFrameVideo();
 
-  timings.renderTicks = CThread::GetTicks() - start;
+  timings.renderTicks = TimingTicks() - start;
 }
 
 bool CModel3::RunSoundBoardFrame(void)
@@ -2252,17 +2258,17 @@ bool CModel3::RunSoundBoardFrame(void)
   // the SCSP and DSB paths in a partially updated state.
   if (!m_config["EmulateSound"].ValueAs<bool>())
     return false;
-  UINT32 start = CThread::GetTicks();
+  UINT32 start = TimingTicks();
   bool bufferFull = SoundBoard.RunFrame();
-  timings.sndTicks = CThread::GetTicks() - start;
+  timings.sndTicks = TimingTicks() - start;
   return bufferFull;
 }
 
 void CModel3::RunDriveBoardFrame(void)
 {
-  UINT32 start = CThread::GetTicks();
+  UINT32 start = TimingTicks();
   DriveBoard->RunFrame();
-  timings.drvTicks = CThread::GetTicks() - start;
+  timings.drvTicks = TimingTicks() - start;
 }
 
 #ifdef NET_BOARD
