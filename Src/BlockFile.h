@@ -82,9 +82,10 @@ void blockfile_open_read(blockfile_t *file, const void *data, size_t size);
 /* Fills in the size of the last block. False if there was an error. */
 bool blockfile_finish(blockfile_t *file);
 
-/* Whether the file consists of exactly the blocks measured in @expected, but
- * for the one called @without if that is not NULL */
-bool blockfile_matches(const blockfile_t *file, const blockfile_t *expected, const char *without);
+/* Whether the file consists of exactly the blocks measured in @expected. Those
+ * named in @optional, a NULL-terminated list or NULL, may be missing. */
+bool blockfile_matches(const blockfile_t *file, const blockfile_t *expected,
+      const char *const *optional);
 
 void blockfile_new_block(blockfile_t *file, const char *name, const char *comment);
 void blockfile_write(blockfile_t *file, const void *data, size_t size);

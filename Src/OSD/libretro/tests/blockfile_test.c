@@ -38,6 +38,7 @@ static size_t make(uint8_t *data, size_t size, bool optional)
 
 int main(void)
 {
+   static const char *const optional[] = { "other", "optional", NULL };
    uint8_t data[256], copy[256];
    uint32_t words[4];
    blockfile_t layout, file;
@@ -57,7 +58,7 @@ int main(void)
    /* the size of the last block counts, too */
    blockfile_open_read(&file, data, size);
    CHECK(blockfile_matches(&file, &layout, NULL));
-   CHECK(!blockfile_matches(&file, &layout, "optional"));
+   CHECK(blockfile_matches(&file, &layout, optional));
    layout.blocks[layout.block_count - 1].size++;
    CHECK(!blockfile_matches(&file, &layout, NULL));
    layout.blocks[layout.block_count - 1].size--;
@@ -85,13 +86,13 @@ int main(void)
    size = make(data, sizeof(data), false);
    blockfile_open_read(&file, data, size);
    CHECK(!blockfile_matches(&file, &layout, NULL));
-   CHECK(blockfile_matches(&file, &layout, "optional"));
+   CHECK(blockfile_matches(&file, &layout, optional));
 
    /* cut off anywhere */
    for (i = 0; i < size; i++)
    {
       blockfile_open_read(&file, data, i);
-      CHECK(!blockfile_matches(&file, &layout, "optional"));
+      CHECK(!blockfile_matches(&file, &layout, optional));
    }
    /* and with any header byte changed it is either refused or stays in bounds */
    for (i = 0; i < size * 256; i++)

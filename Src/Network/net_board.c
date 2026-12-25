@@ -52,6 +52,7 @@
 
 #define SEGMENTS              0x100
 #define BANK_SIZE             0x10000
+#define RAM_SIZE              0x10000
 
 enum board_type
 {
@@ -588,4 +589,111 @@ void net_board_write_register(net_board_t *board, unsigned reg, UINT16 data)
          ErrorLog("Network Board write to unknown IO register 0x%02X", reg);
          break;
    }
+}
+
+/* The words of a state: these, then the id and role of every node */
+enum
+{
+   STATE_STATE = 0,
+   STATE_BANK,             /* the one the board has */
+   STATE_RUNNING,
+   STATE_TRANSPORT,
+   STATE_CABINETS,
+   STATE_ID,
+   STATE_NODE_COUNT,
+   STATE_IRQ2_ACK,
+   STATE_STATUS0,
+   STATE_STATUS1,
+   STATE_COUNTER,
+   STATE_SEGMENT_SIZE,
+   STATE_ROLE,
+   STATE_INDEX,
+   STATE_HELLO_INTERVAL,
+   STATE_READY_DELAY,
+   STATE_NODES
+};
+
+void net_board_save_state(const net_board_t *board, blockfile_t *file)
+{
+   UINT32 words[STATE_NODES + 2 * NET_BOARD_MAX_CABINETS];
+   unsigned i;
+
+   words[STATE_STATE]          = board->state;
+   words[STATE_BANK]           = board->comm != board->buffer;
+   words[STATE_RUNNING]        = board->running;
+   words[STATE_TRANSPORT]      = board->transport;
+   words[STATE_CABINETS]       = board->cabinets;
+   words[STATE_ID]             = net_packet_local_id();
+   words[STATE_NODE_COUNT]     = board->node_count;
+   words[STATE_IRQ2_ACK]       = board->irq2_ack;
+   words[STATE_STATUS0]        = board->status0;
+   words[STATE_STATUS1]        = board->status1;
+   words[STATE_COUNTER]        = board->counter;
+   words[STATE_SEGMENT_SIZE]   = board->segment_size;
+   words[STATE_ROLE]           = board->role;
+   words[STATE_INDEX]          = board->index;
+   words[STATE_HELLO_INTERVAL] = board->hello_interval;
+   words[STATE_READY_DELAY]    = board->ready_delay;
+   for (i = 0; i < NET_BOARD_MAX_CABINETS; i++)
+   {
+      const bool used = i < board->node_count;
+      words[STATE_NODES + 2 * i]     = used ? board->nodes[i].id : 0;
+      words[STATE_NODES + 2 * i + 1] = used ? board->nodes[i].role : 0;
+   }
+   blockfile_new_block(file, NET_BOARD_STATE_BLOCK, "Src/Network/net_board.c");
+   blockfile_write(file, words, sizeof(words));
+   blockfile_write(file, board->ram, RAM_SIZE);
+   blockfile_write(file, board->buffer, 2 * BANK_SIZE);
+}
+
+void net_board_load_state(net_board_t *board, blockfile_t *file)
+{
+   UINT32 words[STATE_NODES + 2 * NET_BOARD_MAX_CABINETS];
+   unsigned i;
+
+   if (board->transport)
+      return;
+   net_board_reset(board);
+   if (!blockfile_find_block(file, NET_BOARD_STATE_BLOCK)
+         || !blockfile_read(file, words, sizeof(words))
+         || words[STATE_STATE] > NET_BOARD_ERROR
+         || words[STATE_NODE_COUNT] > NET_BOARD_MAX_CABINETS)
+      return;
+   blockfile_read(file, board->ram, RAM_SIZE);
+   blockfile_read(file, board->buffer, 2 * BANK_SIZE);
+   if (!board->attached)
+      return;
+
+   board->state          = (enum net_board_state)words[STATE_STATE];
+   board->running        = words[STATE_RUNNING] != 0;
+   board->node_count     = words[STATE_NODE_COUNT];
+   board->irq2_ack       = (UINT16)words[STATE_IRQ2_ACK];
+   board->status0        = (UINT16)words[STATE_STATUS0];
+   board->status1        = (UINT16)words[STATE_STATUS1];
+   board->counter        = (UINT16)words[STATE_COUNTER];
+   board->segment_size   = (UINT16)words[STATE_SEGMENT_SIZE];
+   board->role           = (UINT16)words[STATE_ROLE];
+   board->index          = (UINT16)words[STATE_INDEX];
+   board->hello_interval = words[STATE_HELLO_INTERVAL];
+   board->ready_delay    = words[STATE_READY_DELAY];
+   if (words[STATE_BANK])
+   {
+      board->comm     = board->buffer + BANK_SIZE;
+      board->external = board->buffer;
+   }
+   for (i = 0; i < board->node_count; i++)
+   {
+      board->nodes[i].id   = (UINT16)words[STATE_NODES + 2 * i];
+      board->nodes[i].role = (UINT16)words[STATE_NODES + 2 * i + 1];
+   }
+
+   /* The ring has to be the one that is there now. While they are testing,
+    * the cabinets look for each other again. */
+   if (board->state == NET_BOARD_TESTING)
+      board->node_count = 0;
+   if (board->state == NET_BOARD_READY && (words[STATE_TRANSPORT] != board->transport
+            || words[STATE_CABINETS] != board->cabinets
+            || board->node_count != board->cabinets || board->index >= board->cabinets
+            || SEGMENTS + (board->cabinets + 1) * board->segment_size > BANK_SIZE))
+      enter_error(board, "The save state is of another cabinet link");
 }

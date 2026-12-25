@@ -22,6 +22,7 @@
 #include "LibretroWrapper.h"
 #include "LibretroTiming.h"
 #include "net_packet.h"
+#include "Network/net_board.h"
 #include "OSD/libretro/gl_api.h"
 #include "../../Graphics/SuperAA.h"
 #include "libretro_core_options.h"
@@ -2124,11 +2125,10 @@ static bool unserialize_state(const void* data, size_t size)
     {
         blockfile_measure(&layout);
         write_save_state(&layout, i < 2, i < 1);
-        // The wheel board's servo gain block is new; states saved before it
-        // are still complete without it.
+        // States saved before these blocks were added are complete without them
+        static const char *const optional[] = { "WheelBoardServo", NET_BOARD_STATE_BLOCK, NULL };
         const bool matches = blockfile_finish(&layout) &&
-            (blockfile_matches(&mem, &layout, NULL) ||
-             blockfile_matches(&mem, &layout, "WheelBoardServo"));
+            blockfile_matches(&mem, &layout, optional);
         hasCurrentLayout    = matches && i == 0;
         hasStandaloneLayout = matches && i == 1;
         hasLegacyLayout     = matches && i == 2;

@@ -25,8 +25,8 @@ board_thread_test$(EXE): $(SOURCES) ../board_thread.h
 blockfile_test$(EXE): blockfile_test.c $(ROOT)/Src/BlockFile.c $(ROOT)/Src/BlockFile.h
 	$(CC) $(CFLAGS) blockfile_test.c $(ROOT)/Src/BlockFile.c $(LDFLAGS) $(LIBS) -o $@
 
-net_board_test$(EXE): net_board_test.c $(ROOT)/Src/Network/net_board.c $(ROOT)/Src/Network/net_board.h
-	$(CC) $(CFLAGS) net_board_test.c $(ROOT)/Src/Network/net_board.c $(LDFLAGS) $(LIBS) -o $@
+net_board_test$(EXE): net_board_test.c $(ROOT)/Src/Network/net_board.c $(ROOT)/Src/Network/net_board.h $(ROOT)/Src/BlockFile.c
+	$(CC) $(CFLAGS) net_board_test.c $(ROOT)/Src/Network/net_board.c $(ROOT)/Src/BlockFile.c $(LDFLAGS) $(LIBS) -o $@
 
 check: all
 	./board_thread_test$(EXE)

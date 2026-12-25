@@ -1877,6 +1877,9 @@ void CModel3::SaveState(blockfile_t *SaveState)
   crypto_save_state(&m_cryptoDevice, SaveState);
   jtag_save_state(&m_jtag, SaveState);
   rtc_save_state(&RTC, SaveState);
+  // Whether it is connected or not, for the size to be the same
+  if (m_game.netboard_present && NetBoard.family)
+    net_board_save_state(&NetBoard, SaveState);
 }
 
 void CModel3::LoadState(blockfile_t *SaveState)
@@ -1917,6 +1920,8 @@ void CModel3::LoadState(blockfile_t *SaveState)
   crypto_load_state(&m_cryptoDevice, SaveState);
   jtag_load_state(&m_jtag, SaveState);
   rtc_load_state(&RTC, SaveState);
+  if (m_game.netboard_present && NetBoard.family)
+    net_board_load_state(&NetBoard, SaveState);
 }
 
 void CModel3::SaveNVRAM(blockfile_t *NVRAM)

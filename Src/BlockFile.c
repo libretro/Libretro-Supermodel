@@ -116,9 +116,11 @@ bool blockfile_finish(blockfile_t *file)
    return !file->error;
 }
 
-bool blockfile_matches(const blockfile_t *file, const blockfile_t *expected, const char *without)
+bool blockfile_matches(const blockfile_t *file, const blockfile_t *expected,
+      const char *const *optional)
 {
    block_info_t info;
+   const char *const *name;
    size_t start = 0;
    unsigned i;
 
@@ -126,12 +128,16 @@ bool blockfile_matches(const blockfile_t *file, const blockfile_t *expected, con
    {
       const blockfile_block_t *block = &expected->blocks[i];
 
-      if (without && !strcmp(block->name, without))
+      if (blockfile_parse(file, start, &info) && !strcmp(info.name, block->name))
+      {
+         if (info.end - info.data != block->size)
+            return false;
+         start = info.end;
          continue;
-      if (!blockfile_parse(file, start, &info) || strcmp(info.name, block->name)
-            || info.end - info.data != block->size)
+      }
+      for (name = optional; name && *name && strcmp(*name, block->name); name++);
+      if (!name || !*name)
          return false;
-      start = info.end;
    }
    return start == file->capacity;
 }

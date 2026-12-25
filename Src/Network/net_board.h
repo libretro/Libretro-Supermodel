@@ -32,6 +32,7 @@
 
 #include <boolean.h>
 
+#include "BlockFile.h"
 #include "Types.h"
 
 #ifdef __cplusplus
@@ -39,6 +40,7 @@ extern "C" {
 #endif
 
 #define NET_BOARD_MAX_CABINETS 17
+#define NET_BOARD_STATE_BLOCK  "Net Board"
 
 enum net_board_state
 {
@@ -91,6 +93,13 @@ void net_board_init(net_board_t *board, UINT8 *ram, UINT8 *buffer, const char *n
       const char *parent, bool connected, unsigned cabinets);
 void net_board_reset(net_board_t *board);
 void net_board_run_frame(net_board_t *board);
+
+/* The size of the state does not depend on whether the board is connected, only
+ * on the game having one. Loading leaves connections as they are: a link that
+ * the state had and that is not there now is an error for the game to see. The
+ * board stays as it is while it is linked through netplay, as its peers do. */
+void net_board_save_state(const net_board_t *board, blockfile_t *file);
+void net_board_load_state(net_board_t *board, blockfile_t *file);
 
 /* A packet from the cabinet @sender. Its segment goes straight to its place in
  * the ring. Not while the main board runs. */

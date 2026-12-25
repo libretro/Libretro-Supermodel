@@ -172,6 +172,69 @@ static void run(UINT32 frames)
    CHECK(!bad);
 }
 
+static UINT8 state[0x40000];
+
+static size_t save(void)
+{
+   blockfile_t file;
+
+   blockfile_open_write(&file, state, sizeof(state));
+   net_board_save_state(&board, &file);
+   CHECK(blockfile_finish(&file));
+   return file.offset;
+}
+
+static void load(size_t size)
+{
+   blockfile_t file;
+
+   blockfile_open_read(&file, state, size);
+   net_board_load_state(&board, &file);
+}
+
+/* A cabinet whose ring is only itself comes back as it was. One that had
+ * others when the state was made does not wait for them. */
+static void test_state(void)
+{
+   size_t size, i;
+
+   link_up();
+   run(5);
+   size = save();
+   net_board_init(&board, (UINT8 *)ram, (UINT8 *)buffer, "scud", "", true, 1);
+   load(size);
+   CHECK(board.state == NET_BOARD_ERROR && board.running);
+   load(0);
+   CHECK(board.state == NET_BOARD_START && !board.running);
+   net_board_init(&board, (UINT8 *)ram, (UINT8 *)buffer, "scud", "", false, 1);
+   CHECK(save() == size);
+   load(size);
+   CHECK(!net_board_running(&board));
+
+   net_board_init(&board, (UINT8 *)ram, (UINT8 *)buffer, "scud", "", true, 1);
+   ram[0x400 / 2] = 0;
+   net_board_write_register(&board, 0xc0, 1);
+   net_board_run_frame(&board);
+   net_board_write_register(&board, 0x88, 0xf000);
+   for (i = 0; i < 9; i++)
+      net_board_run_frame(&board);
+   CHECK(board.state == NET_BOARD_READY && board.counter == 3);
+   board.external[0x100] = 0x5a;
+   CHECK(save() == size);
+   net_board_run_frame(&board);
+   board.comm[0x100] = 0;
+   ram[0x402 / 2] = 0;
+   load(size);
+   CHECK(board.state == NET_BOARD_READY && board.counter == 3 && ram[0x402 / 2] == 0x2000);
+   CHECK(board.external[0x100] == 0x5a && board.external == (UINT8 *)buffer);
+   net_board_run_frame(&board);
+   net_board_run_frame(&board);
+   CHECK(board.external[0x100 + SEGMENT] == 0x5a);
+   /* Cut off */
+   load(size / 2);
+   CHECK(board.state <= NET_BOARD_ERROR);
+}
+
 int main(void)
 {
    /* The counter of exchanges has 16 bits */
@@ -204,6 +267,8 @@ int main(void)
    CHECK(!board.attached);
    net_board_init(&board, (UINT8 *)ram, (UINT8 *)buffer, "scud", "", false, 2);
    CHECK(!board.attached);
+
+   test_state();
 
    printf("net_board_test: %s\n", failures ? "FAILED" : "ok");
    return failures != 0;
