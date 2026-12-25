@@ -204,14 +204,14 @@ inline const SupportedGame *GetSupportedGames(size_t &count)
   return games;
 }
 
-inline const char *GetDefaultValue(const Game *game, Setting setting)
+inline const char *GetDefaultValue(const game_t *game, Setting setting)
 {
   if (!game)
     return nullptr;
   size_t count = 0;
   const SupportedGame *games = GetSupportedGames(count);
   for (size_t i = 0; i < count; ++i)
-    if (game->name == games[i].name)
+    if (!strcmp(game->name, games[i].name))
       return games[i].defaults[static_cast<unsigned>(setting)];
   return nullptr;
 }
@@ -270,22 +270,22 @@ enum class Family {
   Vs299,
 };
 
-inline Family GetFamily(const Game *game)
+inline Family GetFamily(const game_t *game)
 {
   if (!game)
     return Family::None;
 
-  if (game->name == "mgtrkbad")
+  if (!strcmp(game->name, "mgtrkbad"))
     return Family::None;
 
   // Prototype, location-test and other pre-release sets are catalogued by the
   // Service-menu campaign but intentionally excluded from NVRAM management.
-  if (game->name == "srally2p" || game->name == "srally2pa" ||
-      game->name == "lostwsgp" || game->name == "swtrilgyp" ||
-      game->name == "ecap")
+  if (!strcmp(game->name, "srally2p") || !strcmp(game->name, "srally2pa") ||
+      !strcmp(game->name, "lostwsgp") || !strcmp(game->name, "swtrilgyp") ||
+      !strcmp(game->name, "ecap"))
     return Family::None;
 
-  const std::string &family = game->parent.empty() ? game->name : game->parent;
+  const std::string family = !*game->parent ? game->name : game->parent;
   if (family == "bassdx")   return Family::Bass;
   if (family == "daytona2") return Family::Daytona2;
   if (family == "dirtdvls") return Family::DirtDevils;
@@ -311,22 +311,22 @@ inline Family GetFamily(const Game *game)
   return Family::None;
 }
 
-inline bool CountryExcluded(const Game &game)
+inline bool CountryExcluded(const game_t &game)
 {
-  return game.name == "vs215o" || game.name == "vs29815" ||
-         game.name == "vs299j" || game.name == "vs29915j";
+  return !strcmp(game.name, "vs215o") || !strcmp(game.name, "vs29815") ||
+         !strcmp(game.name, "vs299j") || !strcmp(game.name, "vs29915j");
 }
 
-inline bool SettingExcluded(const Game &game, Setting setting)
+inline bool SettingExcluded(const game_t &game, Setting setting)
 {
   // The native Australian operator catalogue has no Country selector.
   // Difficulty, Cabinet Type and networking use directly verified native fields.
-  if (game.name == "scudau")
+  if (!strcmp(game.name, "scudau"))
     return setting == Setting::Country;
-  if (game.name == "scuddx" || game.name == "scuddxo")
+  if (!strcmp(game.name, "scuddx") || !strcmp(game.name, "scuddxo"))
     return setting == Setting::LinkMode || setting == Setting::LinkId ||
            setting == Setting::Cabinet;
-  if (game.name == "srally2dx")
+  if (!strcmp(game.name, "srally2dx"))
     return setting == Setting::LinkMode || setting == Setting::Cabinet;
   return false;
 }
@@ -573,7 +573,7 @@ NVRAM_INFO(kProvideCalibrationDataInfo, Setting::ProvideCalibrationData,
 #undef NVRAM_INFO
 #undef NVRAM_VALUES
 
-inline const SettingInfo *GetSettingInfo(const Game *game, Setting setting)
+inline const SettingInfo *GetSettingInfo(const game_t *game, Setting setting)
 {
   const Family family = GetFamily(game);
   if (family == Family::None || !game ||
@@ -584,7 +584,7 @@ inline const SettingInfo *GetSettingInfo(const Game *game, Setting setting)
   switch (setting)
   {
   case Setting::Country:
-    if (game->name == "vf3a")
+    if (!strcmp(game->name, "vf3a"))
       return &kCountryInfoJue0;
     switch (family)
     {
@@ -662,7 +662,7 @@ inline const SettingInfo *GetSettingInfo(const Game *game, Setting setting)
     default:                       return nullptr;
     }
   case Setting::Cabinet:
-    if (game->name == "dayto2pe")
+    if (!strcmp(game->name, "dayto2pe"))
       return &kCabinetInfoTwinSpecial;
     switch (family)
     {
@@ -702,7 +702,7 @@ inline const SettingInfo *GetSettingInfo(const Game *game, Setting setting)
   }
 }
 
-inline bool SelectedValue(const Game &game, Setting setting,
+inline bool SelectedValue(const game_t &game, Setting setting,
                           const Selection &selection, uint16_t &stored)
 {
   const char *selected = selection.Get(setting);
@@ -816,12 +816,12 @@ inline const char *OptionSuffix(Setting setting)
   return suffixes[static_cast<unsigned>(setting)];
 }
 
-inline const SettingInfo *GetSettingInfo(const Game *game, Setting setting)
+inline const SettingInfo *GetSettingInfo(const game_t *game, Setting setting)
 {
   return Detail::GetSettingInfo(game, setting);
 }
 
-inline bool IsValueSupported(const Game *game, Setting setting,
+inline bool IsValueSupported(const game_t *game, Setting setting,
                              const char *value)
 {
   const SettingInfo *info = GetSettingInfo(game, setting);
@@ -834,7 +834,7 @@ inline bool IsValueSupported(const Game *game, Setting setting,
 }
 
 // Frontend role/identity presets are independent of board presence and totals.
-inline unsigned AutomaticNetworkCabinets(const Game *game)
+inline unsigned AutomaticNetworkCabinets(const game_t *game)
 {
   if (!GetSettingInfo(game, Setting::LinkMode)) return 0;
   switch (Detail::GetFamily(game))
@@ -852,7 +852,7 @@ inline unsigned AutomaticNetworkCabinets(const Game *game)
   }
 }
 
-inline bool AutomaticNetworkRelay(const Game *game)
+inline bool AutomaticNetworkRelay(const game_t *game)
 {
   if (!AutomaticNetworkCabinets(game)) return false;
   const auto family = Detail::GetFamily(game);
@@ -863,7 +863,7 @@ inline bool AutomaticNetworkRelay(const Game *game)
          family == Detail::Family::VirtualOn2;
 }
 
-inline bool ApplyAutomaticNetwork(const Game *game, const char *preset,
+inline bool ApplyAutomaticNetwork(const game_t *game, const char *preset,
                                   Selection &selection)
 {
   static constexpr const char *ids[] = {
@@ -911,7 +911,7 @@ inline bool ApplyAutomaticNetwork(const Game *game, const char *preset,
   return true;
 }
 
-inline unsigned GetCapabilities(const Game *game)
+inline unsigned GetCapabilities(const game_t *game)
 {
   unsigned capabilities = None;
   for (unsigned i = 0; i < static_cast<unsigned>(Setting::Count); ++i)
@@ -923,14 +923,14 @@ inline unsigned GetCapabilities(const Game *game)
   return capabilities;
 }
 
-inline bool IsStarWarsUpright(const Game *game, const uint16_t *words)
+inline bool IsStarWarsUpright(const game_t *game, const uint16_t *words)
 {
   return game && words && Detail::GetFamily(game) == Detail::Family::StarWars &&
          Detail::IsGenibus(words, Detail::Family::StarWars) &&
          (words[12] & 0x0400) == 0;
 }
 
-inline ApplyResult Apply(const Game &game, uint16_t *words,
+inline ApplyResult Apply(const game_t &game, uint16_t *words,
                          uint8_t *backupRam, size_t backupRamSize,
                          const Selection &selection)
 {
@@ -1000,7 +1000,7 @@ inline ApplyResult Apply(const Game &game, uint16_t *words,
       replaceLow(words[15], value), replaceLow(words[44], value);
     if (SelectedValue(game, Setting::Cabinet, selection, value))
     {
-      if (game.name == "dayto2pe")
+      if (!strcmp(game.name, "dayto2pe"))
       {
         replaceBackup(8, value); replaceBackup(14, value);
       }

@@ -3,8 +3,10 @@
 #include <Model3/Model3.h>
 #include "Graphics/Render3D.h"
 #include <libretro.h>
-#include "ROMSet.h"
-#include <Inputs/Input.h>
+#include "GameLoader.h"
+#include "Inputs/Inputs.h"
+#include "OSD/Outputs.h"
+#include "Util/Config.h"
 #include "OSD/libretro/gl_api.h"
 #include "LibretroTiming.h"
 
@@ -14,13 +16,11 @@
 #define BACKUP_SIZE   0x20000
 #define SAVE_RAM_SIZE (EEPROM_SIZE + BACKUP_SIZE)
 
-Util::Config::Node DefaultConfig();
-
 class LibretroWrapper
 {
 public:
 
-    CInputs *Inputs = nullptr;
+    inputs_t *Inputs = nullptr;         // &m_inputs while there is a machine
     GLuint m_frameTarget    = 0;    // frontend framebuffer of the current frame
     
     static std::string s_analysisPath;
@@ -42,7 +42,7 @@ public:
     int getAaValue() const { return aaValue; }
     super_aa_t* getSuperAA() const { return superAA; }
     CRTcolor getCRTColors() const { return CRTcolors; }
-    const Game &getGame() const { return game; }
+    const game_t &getGame() const { return game; }
     IEmulator* getEmulator() const { return Model3; }
     // Stop the board threads around anything that touches the machine's state from
     // outside of a frame. The sound board runs freely between frames.
@@ -59,7 +59,6 @@ public:
     // Native timing was selected but Single Thread emulation forced 60 Hz.
     uint64_t GetLastEngineTicks() const { return lastEngineTicks; }
     uint64_t GetLastAudioSubmitTicks() const { return lastAudioSubmitTicks; }
-    std::shared_ptr<CInputSystem> getInputSystem() const { return m_inputSystem; }
     retro_hw_render_callback getHwRender() const { return hw_render; }
     static const std::string& GetGameXMLPath() { return s_gameXMLFilePath; }
     void SetWidescreen(bool enabled, bool wideBackground = false);
@@ -88,13 +87,13 @@ public:
     void SetMusicVolume(int volume);
     int Emulate(const char* romPath);
     void SetFullScreenRefreshRate();
-    int Supermodel(const Game &game, bool skipRender = false);
+    int Supermodel(const game_t &game, bool skipRender = false);
     void DestroyGLScreen();
     void PrintGLInfo(bool createScreen, bool infoLog, bool printExtensions);
     void SaveFrameBuffer(const std::string& file);
     void Screenshot();
     void TestPolygonHeaderBits(IEmulator *Emu);
-    int SuperModelInit(const Game &game);
+    int SuperModelInit(const game_t &game);
     void ShutDownSupermodel();
     bool InitRenderers();
     bool InitGL();
@@ -114,10 +113,11 @@ private:
     int aaValue = 1;                                                    // default is 1 which is no aa
     CRTcolor CRTcolors;                                                 // default to no gamma/color adaption being done
 
-    Game game;
-    ROMSet rom_set;
+    game_t game{};
+    rom_set_t *rom_set = nullptr;       // until the machine has the ROMs
+    inputs_t m_inputs;
     IEmulator *Model3 = nullptr;
-    COutputs *Outputs = nullptr;
+    outputs_t m_outputs{};
     super_aa_t* superAA = nullptr;      // &m_superAA while there are renderers
     render2d_t *Render2D = nullptr;     // &m_render2D
     super_aa_t m_superAA;
@@ -130,15 +130,11 @@ private:
     bool        gameHasLightguns;
     bool        quit;
     bool        paused;
-    char baseTitleStr[128];
-    char titleStr[128];
     UpscaleMode upscaleMode;
     uint64_t       lastEngineTicks = 0;       // RunFrame/RenderFrame time of the last frame
     uint64_t       lastAudioSubmitTicks = 0;  // time spent handing that frame's audio over
     uint64_t perfCountPerFrame;
     uint64_t nextTime;
-
-    std::shared_ptr<CInputSystem> m_inputSystem;
 
 };
 

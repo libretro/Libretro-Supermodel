@@ -767,28 +767,28 @@ void update_core_options(void)
 
    {
       const char *aspect = option_get("supermodel_aspect_ratio", "auto");
-      g_options.aspect_ratio = strcmp(aspect, "4_3") == 0  ? AspectRatioMode::FourThree
-                             : strcmp(aspect, "16_9") == 0 ? AspectRatioMode::SixteenNine
-                                                           : AspectRatioMode::Auto;
+      g_options.aspect_ratio = strcmp(aspect, "4_3") == 0  ? ASPECT_RATIO_4_3
+                             : strcmp(aspect, "16_9") == 0 ? ASPECT_RATIO_16_9
+                                                           : ASPECT_RATIO_AUTO;
       const char *widescreen = option_get("supermodel_wide_screen", "disabled");
       // 4:3 overrides the hack: the 3D view is not widened for a 4:3 frame.
       g_options.widescreen = strcmp(widescreen, "disabled") != 0 &&
-                             g_options.aspect_ratio != AspectRatioMode::FourThree;
+                             g_options.aspect_ratio != ASPECT_RATIO_4_3;
       g_options.wide_background = g_options.widescreen &&
                                   strcmp(widescreen, "wide_background") == 0;
    }
 #if defined(USE_LEGACY3D)
-   g_options.renderer_3d = Renderer3D::Legacy3D;
+   g_options.renderer_3d = RENDERER_3D_LEGACY3D;
 #elif defined(HAVE_LEGACY3D)
    g_options.renderer_3d =
       strcmp(option_get("supermodel_renderer_3d", "new3d"), "legacy3d") == 0
-         ? Renderer3D::Legacy3D : Renderer3D::New3D;
+         ? RENDERER_3D_LEGACY3D : RENDERER_3D_NEW3D;
 #else
-   g_options.renderer_3d = Renderer3D::New3D;
+   g_options.renderer_3d = RENDERER_3D_NEW3D;
 #endif
    // Legacy3D only draws with OpenGL. While content runs, g_rhi says that something else does.
    if (g_rhi)
-      g_options.renderer_3d = Renderer3D::New3D;
+      g_options.renderer_3d = RENDERER_3D_NEW3D;
    strlcpy(g_options.renderer, option_get("supermodel_renderer", "auto"), sizeof(g_options.renderer));
 #ifdef HAVE_LEGACY3D
    g_options.legacy_multi_texture =
@@ -822,7 +822,7 @@ void update_core_options(void)
       strcmp(option_get("supermodel_no_white_flash", "disabled"), "enabled") == 0;
    g_options.av_timing_mode =
       strcmp(option_get("supermodel_av_timing", "60hz"), "native") == 0
-         ? AVTimingMode::Native57524Hz : AVTimingMode::Default60Hz;
+         ? AV_TIMING_NATIVE : AV_TIMING_60_HZ;
 
    g_options.upscale_mode = atoi(option_get("supermodel_upscale_mode", "2"));
    if (g_options.upscale_mode < 0 || g_options.upscale_mode > 3)
@@ -846,28 +846,28 @@ void update_core_options(void)
    g_options.service_on_sticks = strcmp(option_get("supermodel_service_buttons", "sticks"), "sticks") == 0;
    {
       const char *layout = option_get("supermodel_driving_layout", "triggers_hgate");
-      g_options.driving_layout = strcmp(layout, "triggers") == 0     ? DrivingLayout::TriggersGate
-                               : strcmp(layout, "triggers_seq") == 0 ? DrivingLayout::TriggersSequential
-                               : strcmp(layout, "default") == 0      ? DrivingLayout::Default
-                               : DrivingLayout::TriggersHGate;
+      g_options.driving_layout = strcmp(layout, "triggers") == 0     ? DRIVING_LAYOUT_GATE
+                               : strcmp(layout, "triggers_seq") == 0 ? DRIVING_LAYOUT_SEQUENTIAL
+                               : strcmp(layout, "default") == 0      ? DRIVING_LAYOUT_DEFAULT
+                               : DRIVING_LAYOUT_H_GATE;
    }
    {
       const char *gun_input = option_get("supermodel_gun_input", "hybrid");
-      g_options.gun_input = strcmp(gun_input, "lightgun") == 0 ? GunInput::Lightgun
-                          : strcmp(gun_input, "mouse") == 0    ? GunInput::Mouse
-                          : strcmp(gun_input, "mouse_analog") == 0 ? GunInput::MouseAnalog
-                          : strcmp(gun_input, "analog") == 0   ? GunInput::AnalogSticks
-                          : GunInput::Hybrid;
+      g_options.gun_input = strcmp(gun_input, "lightgun") == 0 ? GUN_INPUT_LIGHTGUN
+                          : strcmp(gun_input, "mouse") == 0    ? GUN_INPUT_MOUSE
+                          : strcmp(gun_input, "mouse_analog") == 0 ? GUN_INPUT_MOUSE_ANALOG
+                          : strcmp(gun_input, "analog") == 0   ? GUN_INPUT_ANALOG_STICKS
+                          : GUN_INPUT_HYBRID;
       g_options.offscreen_trigger_reload =
          strcmp(option_get("supermodel_offscreen_reload_shortcut", "enabled"), "enabled") == 0;
       g_options.mouse_edge_offscreen_reload =
          strcmp(option_get("supermodel_mouse_edge_offscreen_reload", "disabled"), "enabled") == 0;
       const char *star_wars_input = option_get("supermodel_star_wars_input", "hybrid");
-      g_options.star_wars_input = strcmp(star_wars_input, "lightgun") == 0 ? StarWarsInput::Lightgun
-                                : strcmp(star_wars_input, "mouse_analog") == 0 ? StarWarsInput::MouseAnalog
-                                : strcmp(star_wars_input, "mouse") == 0  ? StarWarsInput::Mouse
-                                : strcmp(star_wars_input, "analog") == 0 ? StarWarsInput::AnalogSticks
-                                : StarWarsInput::Hybrid;
+      g_options.star_wars_input = strcmp(star_wars_input, "lightgun") == 0 ? STAR_WARS_INPUT_LIGHTGUN
+                                : strcmp(star_wars_input, "mouse_analog") == 0 ? STAR_WARS_INPUT_MOUSE_ANALOG
+                                : strcmp(star_wars_input, "mouse") == 0  ? STAR_WARS_INPUT_MOUSE
+                                : strcmp(star_wars_input, "analog") == 0 ? STAR_WARS_INPUT_ANALOG_STICKS
+                                : STAR_WARS_INPUT_HYBRID;
    }
    g_options.star_wars_upright_x_inversion =
       strcmp(option_get("supermodel_star_wars_upright_x_inversion", "enabled"),
@@ -904,9 +904,9 @@ void update_core_options(void)
    {
       const char *threading = option_get("supermodel_emulation_threading", "multi_gpu");
       g_options.emulation_threading =
-         strcmp(threading, "single") == 0 ? EmulationThreading::SingleThread
-         : strcmp(threading, "multi") == 0 ? EmulationThreading::MultiThreaded
-         : EmulationThreading::MultiThreadedGPU;
+         strcmp(threading, "single") == 0 ? EMULATION_SINGLE_THREAD
+         : strcmp(threading, "multi") == 0 ? EMULATION_MULTI_THREADED
+         : EMULATION_MULTI_THREADED_GPU;
    }
 
 #ifdef PPC_JIT

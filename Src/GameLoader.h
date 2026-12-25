@@ -1,118 +1,55 @@
 #ifndef INCLUDED_GAMELOADER_H
 #define INCLUDED_GAMELOADER_H
 
-#include "Util/NewConfig.h"
-#include "Pkgs/unzip.h"
+#include <stddef.h>
+#include <stdint.h>
+
+#include <boolean.h>
+#include <retro_common_api.h>
+
 #include "Game.h"
-#include "ROMSet.h"
-#include <map>
-#include <set>
 
-class GameLoader
-{
-private:
-  // Describes a file node in the game XML
-  struct File
-  {
-    typedef std::shared_ptr<File> ptr_t;
-    uint32_t offset;
-    std::string filename;
-    uint32_t crc32;
-    bool has_crc32;
-    static ptr_t Create(const GameLoader &loader, const Util::Config::Node &file_node);
-    bool Matches(const std::string &filename, uint32_t crc32) const;
-    bool operator==(const File &rhs) const;
-  };
+RETRO_BEGIN_DECLS
 
-  // Describes a region node in the game XML
-  struct Region
-  {
-    typedef std::shared_ptr<Region> ptr_t;
-    std::string region_name;
-    size_t stride;
-    size_t chunk_size;
-    std::string byte_layout;
-    bool required;
-    std::vector<File::ptr_t> files;
-    static ptr_t Create(const GameLoader &loader, const Util::Config::Node &region_node);
-    bool AttribsMatch(const ptr_t &other) const;
-    bool FindFileIndexByOffset(size_t *idx, uint32_t offset) const;
-  };
+/*
+ * The ROMs of a game: the regions Games.xml defines for it, in the archives
+ * they are in. The archives stay open and are read when a region is.
+ */
+typedef struct rom_set rom_set_t;
 
-  // Game information from XML
-  std::map<std::string, Game> m_game_info_by_game;
+/*
+ * Finds which game of Games.xml the archive has. The text of Games.xml has to be
+ * from malloc() and is freed. If the game needs its parent's ROMs too, they are
+ * in the archive named after the parent next to it. NULL if the archive has no
+ * game whose ROMs are all there.
+ */
+rom_set_t *rom_set_open(game_t *game, char *xml, size_t xml_size,
+      const char *xml_name, const char *zip_path);
+void rom_set_close(rom_set_t *set);
 
-  // ROM patches by game and by region. Cannot place into Region because child
-  // sets do not inherit parent patches, which may complicate merging.
-  typedef std::map<std::string, std::vector<ROM::BigEndianPatch>> PatchesByRegion_t;
-  std::map<std::string, PatchesByRegion_t> m_patches_by_game;
+/* The size of a region, 0 if the game has none */
+size_t rom_set_region_size(const rom_set_t *set, const char *region);
 
-  // Parsed XML
-  typedef std::map<std::string, Region::ptr_t> RegionsByName_t;
-  std::map<std::string, RegionsByName_t> m_regions_by_game;         // all games as defined in XML
-  std::map<std::string, RegionsByName_t> m_regions_by_merged_game;  // only child sets merged w/ parents
-  std::string m_xml_filename;
+/*
+ * Reads a region straight to where it goes and applies its patches. What is past
+ * the capacity is left out. False if a file can't be read and the region is
+ * required; one that is not is of size 0 from then on.
+ */
+bool rom_set_read_region(rom_set_t *set, const char *region, uint8_t *dest,
+      size_t capacity);
 
-  // Single compressed file inside of a zip archive
-  struct ZippedFile
-  {
-    unzFile zf = nullptr;
-    std::string zipfilename;  // zip archive
-    std::string filename;     // file inside the zip archive
-    size_t uncompressed_size = 0;
-    uint32_t crc32 = 0;
-  };
+/*
+ * Custom music: tracks that play in place of the MPEG ROM's.
+ *
+ * <games>
+ *  <game name="...">
+ *    <track mpeg_rom_start_offset="" file_start_offset="0" filepath="song1.mp3" />
+ *    <track mpeg_rom_start_offset="" file_start_offset="0x1000" filepath="song2.mp3" />
+ *  </game>
+ * </games>
+ */
+void load_custom_music(const char *xml_path, const game_t *game);
 
-  // Multiple zip archives
-  struct ZipArchive
-  {
-    std::vector<std::string> zipfilenames;
-    std::vector<unzFile> zfs;
-    std::map<uint32_t, ZippedFile> files_by_crc;
+RETRO_END_DECLS
 
-    ~ZipArchive()
-    {
-      for (auto &zf: zfs)
-      {
-        unzClose(zf);
-      }
-    }
-  };
-
-  bool LoadZipArchive(ZipArchive *zip, const std::string &zipfilename) const;
-  const ZippedFile *LookupFile(const File::ptr_t &file, const ZipArchive &zip) const;
-  bool FileExistsInZipArchive(const File::ptr_t &file, const ZipArchive &zip) const;
-  bool LoadZippedFile(std::shared_ptr<uint8_t> *buffer, size_t *file_size, const GameLoader::File::ptr_t &file, const ZipArchive &zip) const;
-  static bool MissingAttrib(const GameLoader &loader, const Util::Config::Node &node, const std::string &attribute);
-  bool LoadGamesFromXML(const Util::Config::Node &xml);
-  bool MergeChildrenWithParents();
-  void LogROMDefinition(const std::string &game_name, const RegionsByName_t &regions_by_name) const;
-  bool ParseXML(const Util::Config::Node &xml);
-  bool LoadDefinitionXML(const std::string &filename);
-  static void FindEquivalentFiles(std::set<File::ptr_t> *equivalent_files, const std::set<File::ptr_t> &a, const std::set<File::ptr_t> &b);
-  void IdentifyGamesInZipArchive(
-    std::set<std::string> *complete_games,
-    std::map<std::string, std::set<File::ptr_t>> *files_missing_by_game,
-    const ZipArchive &zip,
-    const std::map<std::string, RegionsByName_t> &regions_by_game) const;
-  bool ComputeRegionSize(uint32_t *region_size, const Region::ptr_t &region, const ZipArchive &zip) const;
-  void ChooseGameInZipArchive(std::string *chosen_game, bool *missing_parent_roms, const ZipArchive &zip, const std::string &zipfilename) const;
-  bool LoadRegion(ROM *buffer, const GameLoader::Region::ptr_t &region, const ZipArchive &zip) const;
-  bool LoadROMs(ROMSet *rom_set, const std::string &game_name, const ZipArchive &zip) const;
-
-public:
-  // Override the ZIP I/O backend. When set, all ZIP archives are opened via
-  // unzOpen2_64 with the provided callbacks (e.g. libretro VFS) instead of
-  // the default fopen64 backend. Pass nullptr to revert to the default.
-  static void SetZipFilefunc(const zlib_filefunc64_def *filefunc);
-
-  GameLoader(const std::string &xml_file);
-  GameLoader(const char *xml_data, size_t xml_size, const std::string &source_name = "<memory>");
-  bool Load(Game *game, ROMSet *rom_set, const std::string &zipfilename) const;
-  const std::map<std::string, Game> &GetGames() const
-  {
-    return m_game_info_by_game;
-  }
-};
-
-#endif  // INCLUDED_GAMELOADER_H
+#endif  /* INCLUDED_GAMELOADER_H */

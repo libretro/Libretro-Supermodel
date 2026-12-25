@@ -222,17 +222,13 @@
 #include "Supermodel.h"
 #include "Game.h"
 #include "Util/BMPFile.h"
-#include "ROMSet.h"
 #include "Network/net_board.h"
 #include "OSD/libretro/net_link.h"
 #include "OSD/libretro/net_packet.h"
 #include <features/features_cpu.h>
 #include "OSD/Video.h"
-#include "Util/Format.h"
 #include "Util/ByteSwap.h"
 #include <functional>
-#include <set>
-#include <iostream>
 #include <algorithm>
 
 
@@ -261,28 +257,28 @@ UINT8 CModel3::ReadInputs(unsigned reg)
 
     if ((inputBank&1) == 0)
     {
-      data &= ~(Inputs->coin[0]->value);        // Coin 1
-      data &= ~(Inputs->coin[1]->value<<1);     // Coin 2
-      data &= ~(Inputs->test[0]->value<<2);     // Test A
-      data &= ~(Inputs->service[0]->value<<3);  // Service A
-      data &= ~(Inputs->start[0]->value<<4);    // Start 1
-      data &= ~(Inputs->start[1]->value<<5);    // Start 2
+      data &= ~(Inputs->coin[0].value);        // Coin 1
+      data &= ~(Inputs->coin[1].value<<1);     // Coin 2
+      data &= ~(Inputs->test[0].value<<2);     // Test A
+      data &= ~(Inputs->service[0].value<<3);  // Service A
+      data &= ~(Inputs->start[0].value<<4);    // Start 1
+      data &= ~(Inputs->start[1].value<<5);    // Start 2
     }
     else
     {
-      data &= ~(Inputs->service[1]->value<<6);  // Service B
-      data &= ~(Inputs->test[1]->value<<7);     // Test B
+      data &= ~(Inputs->service[1].value<<6);  // Service B
+      data &= ~(Inputs->test[1].value<<7);     // Test B
       data = (data&0xDF)|(eeprom_read(&EEPROM)<<5);    // bank 1 contains EEPROM data bit
     }
 
-    if ((m_game.inputs & Game::INPUT_SKI))
+    if ((m_game.inputs & GAME_INPUT_SKI))
     {
       if ((inputBank&1) == 0)
       {
-        data &= ~(Inputs->skiPollLeft->value<<5);
-        data &= ~(Inputs->skiSelect1->value<<6);
-        data &= ~(Inputs->skiSelect2->value<<7);
-        data &= ~(Inputs->skiSelect3->value<<4);
+        data &= ~(Inputs->ski_poll_left.value<<5);
+        data &= ~(Inputs->ski_select1.value<<6);
+        data &= ~(Inputs->ski_select2.value<<7);
+        data &= ~(Inputs->ski_select3.value<<4);
       }
     }
 
@@ -292,122 +288,122 @@ UINT8 CModel3::ReadInputs(unsigned reg)
 
     data = 0xFF;
 
-    if ((m_game.inputs & Game::INPUT_SKI))
+    if ((m_game.inputs & GAME_INPUT_SKI))
     {
-      data &= ~(Inputs->skiPollRight->value<<0);
+      data &= ~(Inputs->ski_poll_right.value<<0);
     }
 
-    if ((m_game.inputs & Game::INPUT_JOYSTICK1))
+    if ((m_game.inputs & GAME_INPUT_JOYSTICK1))
     {
-      data &= ~(Inputs->up[0]->value<<5);     // P1 Up
-      data &= ~(Inputs->down[0]->value<<4);   // P1 Down
-      data &= ~(Inputs->left[0]->value<<7);   // P1 Left
-      data &= ~(Inputs->right[0]->value<<6);  // P1 Right
+      data &= ~(Inputs->up[0].value<<5);     // P1 Up
+      data &= ~(Inputs->down[0].value<<4);   // P1 Down
+      data &= ~(Inputs->left[0].value<<7);   // P1 Left
+      data &= ~(Inputs->right[0].value<<6);  // P1 Right
     }
 
-    if ((m_game.inputs & Game::INPUT_FIGHTING))
+    if ((m_game.inputs & GAME_INPUT_FIGHTING))
     {
-      data &= ~(Inputs->escape[0]->value<<3); // P1 Escape
-      data &= ~(Inputs->guard[0]->value<<2);  // P1 Guard
-      data &= ~(Inputs->kick[0]->value<<1);   // P1 Kick
-      data &= ~(Inputs->punch[0]->value<<0);  // P1 Punch
+      data &= ~(Inputs->escape[0].value<<3); // P1 Escape
+      data &= ~(Inputs->guard[0].value<<2);  // P1 Guard
+      data &= ~(Inputs->kick[0].value<<1);   // P1 Kick
+      data &= ~(Inputs->punch[0].value<<0);  // P1 Punch
     }
 
-    if ((m_game.inputs & Game::INPUT_SPIKEOUT))
+    if ((m_game.inputs & GAME_INPUT_SPIKEOUT))
     {
-      data &= ~(Inputs->shift->value<<2);     // Shift
-      data &= ~(Inputs->beat->value<<0);      // Beat
-      data &= ~(Inputs->charge->value<<1);    // Charge
-      data &= ~(Inputs->jump->value<<3);      // Jump
+      data &= ~(Inputs->shift.value<<2);     // Shift
+      data &= ~(Inputs->beat.value<<0);      // Beat
+      data &= ~(Inputs->charge.value<<1);    // Charge
+      data &= ~(Inputs->jump.value<<3);      // Jump
     }
 
-    if ((m_game.inputs & Game::INPUT_SOCCER))
+    if ((m_game.inputs & GAME_INPUT_SOCCER))
     {
-      data &= ~(Inputs->shortPass[0]->value<<2);  // P1 Short Pass
-      data &= ~(Inputs->longPass[0]->value<<0);   // P1 Long Pass
-      data &= ~(Inputs->shoot[0]->value<<1);      // P1 Shoot
+      data &= ~(Inputs->short_pass[0].value<<2);  // P1 Short Pass
+      data &= ~(Inputs->long_pass[0].value<<0);   // P1 Long Pass
+      data &= ~(Inputs->shoot[0].value<<1);      // P1 Shoot
     }
 
-    if ((m_game.inputs & Game::INPUT_VR4))
+    if ((m_game.inputs & GAME_INPUT_VR4))
     {
-      data &= ~(Inputs->vr[0]->value<<0); // VR1 Red
-      data &= ~(Inputs->vr[1]->value<<1); // VR2 Blue
-      data &= ~(Inputs->vr[2]->value<<2); // VR3 Yellow
-      data &= ~(Inputs->vr[3]->value<<3); // VR4 Green
+      data &= ~(Inputs->vr[0].value<<0); // VR1 Red
+      data &= ~(Inputs->vr[1].value<<1); // VR2 Blue
+      data &= ~(Inputs->vr[2].value<<2); // VR3 Yellow
+      data &= ~(Inputs->vr[3].value<<3); // VR4 Green
     }
 
-    if ((m_game.inputs & Game::INPUT_VIEWCHANGE))
+    if ((m_game.inputs & GAME_INPUT_VIEWCHANGE))
     {
       // Harley is wired slightly differently
-      if ((m_game.inputs & Game::INPUT_HARLEY))
-        data &= ~(Inputs->viewChange->value<<1);  // View change
+      if ((m_game.inputs & GAME_INPUT_HARLEY))
+        data &= ~(Inputs->view_change.value<<1);  // View change
       else
-        data &= ~(Inputs->viewChange->value<<0);  // View change
+        data &= ~(Inputs->view_change.value<<0);  // View change
     }
 
-    if ((m_game.inputs & Game::INPUT_SHIFT4))
+    if ((m_game.inputs & GAME_INPUT_SHIFT4))
     {
-      if (Inputs->gearShift4->value == 2)       // Shift 2
+      if (Inputs->gear_shift4.value == 2)       // Shift 2
         data &= ~0x60;
-      else if (Inputs->gearShift4->value == 4)  // Shift 4
+      else if (Inputs->gear_shift4.value == 4)  // Shift 4
         data &= ~0x20;
-      if (Inputs->gearShift4->value == 1)       // Shift 1
+      if (Inputs->gear_shift4.value == 1)       // Shift 1
         data &= ~0x50;
-      else if (Inputs->gearShift4->value == 3)  // Shift 3
+      else if (Inputs->gear_shift4.value == 3)  // Shift 3
         data &= ~0x10;
     }
 
-    if ((m_game.inputs & Game::INPUT_SHIFTUPDOWN))
+    if ((m_game.inputs & GAME_INPUT_SHIFTUPDOWN))
     {
       // Harley is wired slightly differently
-      if ((m_game.inputs & Game::INPUT_HARLEY))
+      if ((m_game.inputs & GAME_INPUT_HARLEY))
       {
-        if (Inputs->gearShiftUp->value)         // Shift up
+        if (Inputs->gear_shift_up.value)         // Shift up
           data &= ~0x20;
-        else if (Inputs->gearShiftDown->value)  // Shift down
+        else if (Inputs->gear_shift_down.value)  // Shift down
           data &= ~0x10;
       }
       else
       {
-        if (Inputs->gearShiftUp->value)         // Shift up
+        if (Inputs->gear_shift_up.value)         // Shift up
           data &= ~0x50;
-        else if (Inputs->gearShiftDown->value)  // Shift down
+        else if (Inputs->gear_shift_down.value)  // Shift down
           data &= ~0x60;
       }
     }
 
-    if ((m_game.inputs & Game::INPUT_HANDBRAKE))
-      data &= ~(Inputs->handBrake->value<<1);   // Hand brake
+    if ((m_game.inputs & GAME_INPUT_HANDBRAKE))
+      data &= ~(Inputs->hand_brake.value<<1);   // Hand brake
 
-    if ((m_game.inputs & Game::INPUT_HARLEY))
-      data &= ~(Inputs->musicSelect->value<<0); // Music select
+    if ((m_game.inputs & GAME_INPUT_HARLEY))
+      data &= ~(Inputs->music_select.value<<0); // Music select
 
-    if ((m_game.inputs & Game::INPUT_GUN1))
-      data &= ~(Inputs->trigger[0]->value<<0);  // P1 Trigger
+    if ((m_game.inputs & GAME_INPUT_GUN1))
+      data &= ~(Inputs->trigger[0].value<<0);  // P1 Trigger
 
-    if ((m_game.inputs & Game::INPUT_ANALOG_JOYSTICK))
+    if ((m_game.inputs & GAME_INPUT_ANALOG_JOYSTICK))
     {
-      data &= ~(Inputs->analogJoyTrigger1->value<<5); // Trigger 1
-      data &= ~(Inputs->analogJoyTrigger2->value<<4); // Trigger 2
-      data &= ~(Inputs->analogJoyEvent1->value<<0);   // Event Button 1
-      data &= ~(Inputs->analogJoyEvent2->value<<1);   // Event Button 2
+      data &= ~(Inputs->analog_joy_trigger1.value<<5); // Trigger 1
+      data &= ~(Inputs->analog_joy_trigger2.value<<4); // Trigger 2
+      data &= ~(Inputs->analog_joy_event1.value<<0);   // Event Button 1
+      data &= ~(Inputs->analog_joy_event2.value<<1);   // Event Button 2
     }
 
-    if ((m_game.inputs & Game::INPUT_TWIN_JOYSTICKS)) // First twin joystick
+    if ((m_game.inputs & GAME_INPUT_TWIN_JOYSTICKS)) // First twin joystick
     {
       /*
        * Process left joystick inputs first
        */
 
       // Shot trigger and Turbo
-      data &= ~(Inputs->twinJoyShot1->value<<0);
-      data &= ~(Inputs->twinJoyTurbo1->value<<1);
+      data &= ~(Inputs->twin_joy_shot1.value<<0);
+      data &= ~(Inputs->twin_joy_turbo1.value<<1);
 
       // Stick
-      data &= ~(Inputs->twinJoyLeft1->value<<7);
-      data &= ~(Inputs->twinJoyRight1->value<<6);
-      data &= ~(Inputs->twinJoyUp1->value<<5);
-      data &= ~(Inputs->twinJoyDown1->value<<4);
+      data &= ~(Inputs->twin_joy_left1.value<<7);
+      data &= ~(Inputs->twin_joy_right1.value<<6);
+      data &= ~(Inputs->twin_joy_up1.value<<5);
+      data &= ~(Inputs->twin_joy_down1.value<<4);
 
       /*
        * Next, process twin joystick macro inputs (higher level inputs
@@ -422,13 +418,13 @@ UINT8 CModel3::ReadInputs(unsigned reg)
        * Forward:     1U 2U
        * Reverse:     1D 2D
        */
-      if (Inputs->twinJoyTurnLeft->value)
+      if (Inputs->twin_joy_turn_left.value)
         data &= ~0x10;
-      else if (Inputs->twinJoyTurnRight->value)
+      else if (Inputs->twin_joy_turn_right.value)
         data &= ~0x20;
-      else if (Inputs->twinJoyForward->value)
+      else if (Inputs->twin_joy_forward.value)
         data &= ~0x20;
-      else if (Inputs->twinJoyReverse->value)
+      else if (Inputs->twin_joy_reverse.value)
         data &= ~0x10;
 
       /*
@@ -439,38 +435,38 @@ UINT8 CModel3::ReadInputs(unsigned reg)
        * Jump:          1L 2R
        * Crouch:        1R 2L
        */
-      if (Inputs->twinJoyStrafeLeft->value)
+      if (Inputs->twin_joy_strafe_left.value)
         data &= ~0x80;
-      else if (Inputs->twinJoyStrafeRight->value)
+      else if (Inputs->twin_joy_strafe_right.value)
         data &= ~0x40;
-      else if (Inputs->twinJoyJump->value)
+      else if (Inputs->twin_joy_jump.value)
         data &= ~0x80;
-      else if (Inputs->twinJoyCrouch->value)
+      else if (Inputs->twin_joy_crouch.value)
         data &= ~0x40;
     }
 
-    if ((m_game.inputs & Game::INPUT_ANALOG_GUN1))
+    if ((m_game.inputs & GAME_INPUT_ANALOG_GUN1))
     {
-      data &= ~(Inputs->analogTriggerLeft[0]->value<<0);
-      data &= ~(Inputs->analogTriggerRight[0]->value<<1);
+      data &= ~(Inputs->analog_trigger_left[0].value<<0);
+      data &= ~(Inputs->analog_trigger_right[0].value<<1);
     }
 
-    if ((m_game.inputs & Game::INPUT_MAGTRUCK))
-      data &= ~(Inputs->magicalPedal1->value << 0);
+    if ((m_game.inputs & GAME_INPUT_MAGTRUCK))
+      data &= ~(Inputs->magical_pedal1.value << 0);
 
-    if ((m_game.inputs & Game::INPUT_FISHING))
+    if ((m_game.inputs & GAME_INPUT_FISHING))
     {
-      if (m_game.name == "getbassur")
+      if (!strcmp(m_game.name, "getbassur"))
       {
         // bass fishing
-        data &= ~(Inputs->fishingCast->value << 0);
-        data &= ~(Inputs->fishingSelect->value << 1);
+        data &= ~(Inputs->fishing_cast.value << 0);
+        data &= ~(Inputs->fishing_select.value << 1);
       }
       else
       {
         // get bass fishing
-        data &= ~(!Inputs->fishingCast->value << 4);
-        data &= ~(!Inputs->fishingSelect->value << 5);
+        data &= ~(!Inputs->fishing_cast.value << 4);
+        data &= ~(!Inputs->fishing_select.value << 5);
       }
     }
     return data;
@@ -490,76 +486,76 @@ UINT8 CModel3::ReadInputs(unsigned reg)
       data = drive_board_read(&DriveBoard);
     }
 
-    if ((m_game.inputs & Game::INPUT_JOYSTICK2))
+    if ((m_game.inputs & GAME_INPUT_JOYSTICK2))
     {
-      data &= ~(Inputs->up[1]->value<<5);     // P2 Up
-      data &= ~(Inputs->down[1]->value<<4);   // P2 Down
-      data &= ~(Inputs->left[1]->value<<7);   // P2 Left
-      data &= ~(Inputs->right[1]->value<<6);  // P2 Right
+      data &= ~(Inputs->up[1].value<<5);     // P2 Up
+      data &= ~(Inputs->down[1].value<<4);   // P2 Down
+      data &= ~(Inputs->left[1].value<<7);   // P2 Left
+      data &= ~(Inputs->right[1].value<<6);  // P2 Right
     }
 
-    if ((m_game.inputs & Game::INPUT_FIGHTING))
+    if ((m_game.inputs & GAME_INPUT_FIGHTING))
     {
-      data &= ~(Inputs->escape[1]->value<<3); // P2 Escape
-      data &= ~(Inputs->guard[1]->value<<2);  // P2 Guard
-      data &= ~(Inputs->kick[1]->value<<1);   // P2 Kick
-      data &= ~(Inputs->punch[1]->value<<0);  // P2 Punch
+      data &= ~(Inputs->escape[1].value<<3); // P2 Escape
+      data &= ~(Inputs->guard[1].value<<2);  // P2 Guard
+      data &= ~(Inputs->kick[1].value<<1);   // P2 Kick
+      data &= ~(Inputs->punch[1].value<<0);  // P2 Punch
     }
 
-    if ((m_game.inputs & Game::INPUT_SOCCER))
+    if ((m_game.inputs & GAME_INPUT_SOCCER))
     {
-      data &= ~(Inputs->shortPass[1]->value<<2);  // P2 Short Pass
-      data &= ~(Inputs->longPass[1]->value<<0);   // P2 Long Pass
-      data &= ~(Inputs->shoot[1]->value<<1);      // P2 Shoot
+      data &= ~(Inputs->short_pass[1].value<<2);  // P2 Short Pass
+      data &= ~(Inputs->long_pass[1].value<<0);   // P2 Long Pass
+      data &= ~(Inputs->shoot[1].value<<1);      // P2 Shoot
     }
 
-    if ((m_game.inputs & Game::INPUT_TWIN_JOYSTICKS)) // Second twin joystick (see register 0x08 for comments)
+    if ((m_game.inputs & GAME_INPUT_TWIN_JOYSTICKS)) // Second twin joystick (see register 0x08 for comments)
     {
 
-      data &= ~(Inputs->twinJoyShot2->value<<0);
-      data &= ~(Inputs->twinJoyTurbo2->value<<1);
+      data &= ~(Inputs->twin_joy_shot2.value<<0);
+      data &= ~(Inputs->twin_joy_turbo2.value<<1);
 
-      data &= ~(Inputs->twinJoyLeft2->value<<7);
-      data &= ~(Inputs->twinJoyRight2->value<<6);
-      data &= ~(Inputs->twinJoyUp2->value<<5);
-      data &= ~(Inputs->twinJoyDown2->value<<4);
+      data &= ~(Inputs->twin_joy_left2.value<<7);
+      data &= ~(Inputs->twin_joy_right2.value<<6);
+      data &= ~(Inputs->twin_joy_up2.value<<5);
+      data &= ~(Inputs->twin_joy_down2.value<<4);
 
-      if (Inputs->twinJoyTurnLeft->value)
+      if (Inputs->twin_joy_turn_left.value)
         data &= ~0x20;
-      else if (Inputs->twinJoyTurnRight->value)
+      else if (Inputs->twin_joy_turn_right.value)
         data &= ~0x10;
-      else if (Inputs->twinJoyForward->value)
+      else if (Inputs->twin_joy_forward.value)
         data &= ~0x20;
-      else if (Inputs->twinJoyReverse->value)
+      else if (Inputs->twin_joy_reverse.value)
         data &= ~0x10;
 
-      if (Inputs->twinJoyStrafeLeft->value)
+      if (Inputs->twin_joy_strafe_left.value)
         data &= ~0x80;
-      else if (Inputs->twinJoyStrafeRight->value)
+      else if (Inputs->twin_joy_strafe_right.value)
         data &= ~0x40;
-      else if (Inputs->twinJoyJump->value)
+      else if (Inputs->twin_joy_jump.value)
         data &= ~0x40;
-      else if (Inputs->twinJoyCrouch->value)
+      else if (Inputs->twin_joy_crouch.value)
         data &= ~0x80;
     }
 
-    if ((m_game.inputs & Game::INPUT_GUN2))
-      data &= ~(Inputs->trigger[1]->value<<0);  // P2 Trigger
+    if ((m_game.inputs & GAME_INPUT_GUN2))
+      data &= ~(Inputs->trigger[1].value<<0);  // P2 Trigger
 
-    if ((m_game.inputs & Game::INPUT_ANALOG_GUN2))
+    if ((m_game.inputs & GAME_INPUT_ANALOG_GUN2))
     {
-      data &= ~(Inputs->analogTriggerLeft[1]->value<<0);
-      data &= ~(Inputs->analogTriggerRight[1]->value<<1);
+      data &= ~(Inputs->analog_trigger_left[1].value<<0);
+      data &= ~(Inputs->analog_trigger_right[1].value<<1);
     }
 
-    if ((m_game.inputs & Game::INPUT_MAGTRUCK))
-      data &= ~(Inputs->magicalPedal2->value << 0);
+    if ((m_game.inputs & GAME_INPUT_MAGTRUCK))
+      data &= ~(Inputs->magical_pedal2.value << 0);
 
     return data;
 
   case 0x18:         // swtrilgy and getbass. Remove IO board error on getbass. Not sure, but may be related to device feedback ?
       data = 0x7f;   // Note : when this returned value is wrong, there is a side effect on Ocean Hunter game, a sort of 3d interlaced effect
-      if (m_game.name == "bassdx" || m_game.name == "getbassdx" || m_game.name == "getbass")  // Prevent I/O erreur after a while (related to tension)
+      if (!strcmp(m_game.name, "bassdx") || !strcmp(m_game.name, "getbassdx") || !strcmp(m_game.name, "getbass"))  // Prevent I/O erreur after a while (related to tension)
       {
           data = 0x01;
       }
@@ -572,7 +568,7 @@ UINT8 CModel3::ReadInputs(unsigned reg)
     return serialFIFO2;
 
   case 0x34:  // Serial FIFO full/empty flags
-    if (m_game.inputs & (Game::INPUT_GUN1 | Game::INPUT_GUN2)) {
+    if (m_game.inputs & (GAME_INPUT_GUN1 | GAME_INPUT_GUN2)) {
       return 0x0C;
     }
     else {
@@ -583,62 +579,62 @@ UINT8 CModel3::ReadInputs(unsigned reg)
 
     // Load ADC channels with input data
     memset(adc, 0, sizeof(adc));
-    if ((m_game.inputs & Game::INPUT_VEHICLE))
+    if ((m_game.inputs & GAME_INPUT_VEHICLE))
     {
-      adc[0] = (UINT8)Inputs->steering->value;
-      adc[1] = (UINT8)Inputs->accelerator->value;
-      adc[2] = (UINT8)Inputs->brake->value;
-      if ((m_game.inputs & Game::INPUT_HARLEY))
-        adc[3] = (UINT8)Inputs->rearBrake->value;
+      adc[0] = (UINT8)Inputs->steering.value;
+      adc[1] = (UINT8)Inputs->accelerator.value;
+      adc[2] = (UINT8)Inputs->brake.value;
+      if ((m_game.inputs & GAME_INPUT_HARLEY))
+        adc[3] = (UINT8)Inputs->rear_brake.value;
     }
 
-    if ((m_game.inputs & Game::INPUT_ANALOG_JOYSTICK))
+    if ((m_game.inputs & GAME_INPUT_ANALOG_JOYSTICK))
     {
-      adc[0] = (UINT8)Inputs->analogJoyY->value;
-      adc[1] = (UINT8)Inputs->analogJoyX->value;
+      adc[0] = (UINT8)Inputs->analog_joy_y.value;
+      adc[1] = (UINT8)Inputs->analog_joy_x.value;
     }
 
-    if (m_game.inputs & (Game::INPUT_ANALOG_GUN1 | Game::INPUT_ANALOG_GUN2))
+    if (m_game.inputs & (GAME_INPUT_ANALOG_GUN1 | GAME_INPUT_ANALOG_GUN2))
     {
-      adc[0] = (UINT8)Inputs->analogGunX[0]->value;
-      adc[2] = (UINT8)Inputs->analogGunY[0]->value;
-      adc[1] = (UINT8)Inputs->analogGunX[1]->value;
-      adc[3] = (UINT8)Inputs->analogGunY[1]->value;
+      adc[0] = (UINT8)Inputs->analog_gun_x[0].value;
+      adc[2] = (UINT8)Inputs->analog_gun_y[0].value;
+      adc[1] = (UINT8)Inputs->analog_gun_x[1].value;
+      adc[3] = (UINT8)Inputs->analog_gun_y[1].value;
 
   	  // Unclear why this is necessary or how to cleanly fix it, so I'm
   	  // disabling it but leaving it here for future reference. The proper fix is
   	  // probably to allow users to define inverted controls for this game only,
   	  // which means the input system must support loading per-game config (not
   	  // all analog_gun games require axis inversion to be playable).
-	  if (m_game.name == "lostwsga" || m_game.name == "lostwsgo")
+	  if (!strcmp(m_game.name, "lostwsga") || !strcmp(m_game.name, "lostwsgo"))
 	  { // to do, not a string compare
-        adc[0] =       (UINT8)Inputs->analogGunX[0]->value; // order is different for some reason in lost world
-        adc[1] = 255 - (UINT8)Inputs->analogGunY[0]->value; // why are values inverted? is this the wrong place to fix this
-        adc[2] =       (UINT8)Inputs->analogGunX[1]->value;
-        adc[3] = 255 - (UINT8)Inputs->analogGunY[1]->value;
+        adc[0] =       (UINT8)Inputs->analog_gun_x[0].value; // order is different for some reason in lost world
+        adc[1] = 255 - (UINT8)Inputs->analog_gun_y[0].value; // why are values inverted? is this the wrong place to fix this
+        adc[2] =       (UINT8)Inputs->analog_gun_x[1].value;
+        adc[3] = 255 - (UINT8)Inputs->analog_gun_y[1].value;
       }
     }
 
-    if ((m_game.inputs & Game::INPUT_SKI))
+    if ((m_game.inputs & GAME_INPUT_SKI))
     {
-      adc[0] = (UINT8)Inputs->skiY->value;
-      adc[1] = (UINT8)Inputs->skiX->value;
+      adc[0] = (UINT8)Inputs->ski_y.value;
+      adc[1] = (UINT8)Inputs->ski_x.value;
     }
 
-    if ((m_game.inputs & Game::INPUT_MAGTRUCK))
+    if ((m_game.inputs & GAME_INPUT_MAGTRUCK))
     {
-      adc[0] = uint8_t(Inputs->magicalLever1->value);
-      adc[1] = uint8_t(Inputs->magicalLever2->value);
+      adc[0] = uint8_t(Inputs->magical_lever1.value);
+      adc[1] = uint8_t(Inputs->magical_lever2.value);
     }
 
-    if ((m_game.inputs & Game::INPUT_FISHING))
+    if ((m_game.inputs & GAME_INPUT_FISHING))
     {
-      adc[0] = uint8_t(Inputs->fishingRodY->value);
-      adc[1] = uint8_t(Inputs->fishingRodX->value);
-      adc[2] = uint8_t(Inputs->fishingTension->value); // get bass fishing only : Tension Sensor ?
-      adc[3] = uint8_t(Inputs->fishingReel->value);
-      adc[5] = uint8_t(Inputs->fishingStickX->value);
-      adc[4] = uint8_t(Inputs->fishingStickY->value);
+      adc[0] = uint8_t(Inputs->fishing_rod_y.value);
+      adc[1] = uint8_t(Inputs->fishing_rod_x.value);
+      adc[2] = uint8_t(Inputs->fishing_tension.value); // get bass fishing only : Tension Sensor ?
+      adc[3] = uint8_t(Inputs->fishing_reel.value);
+      adc[5] = uint8_t(Inputs->fishing_stick_x.value);
+      adc[4] = uint8_t(Inputs->fishing_stick_y.value);
     }
 
     // Read out appropriate channel
@@ -666,20 +662,20 @@ void CModel3::WriteInputs(unsigned reg, UINT8 data)
     if (drive_board_attached(&DriveBoard))
       drive_board_write(&DriveBoard, data);
     if (NULL != Outputs) // TODO - check gameInputs
-      Outputs->SetValue(OutputRawDrive, data);
+      Outputs->values[OUTPUT_RAW_DRIVE] = data;
     OutputRegister[0] = data;
     break;
 
   case 0x14:  // Lamp outputs (Daytona/Scud Race/Sega Rally/Le Mans 24)
     if (NULL != Outputs) // TODO - check gameInputs
     {
-      Outputs->SetValue(OutputLampStart, !!(data&0x04));
-      Outputs->SetValue(OutputLampView1, !!(data&0x08));
-      Outputs->SetValue(OutputLampView2, !!(data&0x10));
-      Outputs->SetValue(OutputLampView3, !!(data&0x20));
-      Outputs->SetValue(OutputLampView4, !!(data&0x40));
-      Outputs->SetValue(OutputLampLeader, !!(data&0x80));
-      Outputs->SetValue(OutputRawLamps, data);
+      Outputs->values[OUTPUT_LAMP_START] = !!(data&0x04);
+      Outputs->values[OUTPUT_LAMP_VIEW1] = !!(data&0x08);
+      Outputs->values[OUTPUT_LAMP_VIEW2] = !!(data&0x10);
+      Outputs->values[OUTPUT_LAMP_VIEW3] = !!(data&0x20);
+      Outputs->values[OUTPUT_LAMP_VIEW4] = !!(data&0x40);
+      Outputs->values[OUTPUT_LAMP_LEADER] = !!(data&0x80);
+      Outputs->values[OUTPUT_RAW_LAMPS] = data;
     }
     OutputRegister[1] = data;
     break;
@@ -693,36 +689,36 @@ void CModel3::WriteInputs(unsigned reg, UINT8 data)
     case 0x87:    // Read light gun register
       serialFIFO1 = 0;  // clear serial FIFO 1
       serialFIFO2 = 0;
-      if ((m_game.inputs & Game::INPUT_GUN1)||(m_game.inputs & Game::INPUT_GUN2))
+      if ((m_game.inputs & GAME_INPUT_GUN1)||(m_game.inputs & GAME_INPUT_GUN2))
       {
         switch (gunReg)
         {
         case 0: // Player 1 gun Y (low 8 bits)
-          serialFIFO2 = Inputs->gunY[0]->value&0xFF;
+          serialFIFO2 = Inputs->gun_y[0].value&0xFF;
           break;
         case 1: // Player 1 gun Y (high 2 bits)
-          serialFIFO2 = (Inputs->gunY[0]->value>>8)&3;
+          serialFIFO2 = (Inputs->gun_y[0].value>>8)&3;
           break;
         case 2: // Player 1 gun X (low 8 bits)
-          serialFIFO2 = Inputs->gunX[0]->value&0xFF;
+          serialFIFO2 = Inputs->gun_x[0].value&0xFF;
           break;
         case 3: // Player 1 gun X (high 2 bits)
-          serialFIFO2 = (Inputs->gunX[0]->value>>8)&3;
+          serialFIFO2 = (Inputs->gun_x[0].value>>8)&3;
           break;
         case 4: // Player 2 gun Y (low 8 bits)
-          serialFIFO2 = Inputs->gunY[1]->value&0xFF;
+          serialFIFO2 = Inputs->gun_y[1].value&0xFF;
           break;
         case 5: // Player 2 gun Y (high 2 bits)
-          serialFIFO2 = (Inputs->gunY[1]->value>>8)&3;
+          serialFIFO2 = (Inputs->gun_y[1].value>>8)&3;
           break;
         case 6: // Player 2 gun X (low 8 bits)
-          serialFIFO2 = Inputs->gunX[1]->value&0xFF;
+          serialFIFO2 = Inputs->gun_x[1].value&0xFF;
           break;
         case 7: // Player 2 gun X (high 2 bits)
-          serialFIFO2 = (Inputs->gunX[1]->value>>8)&3;
+          serialFIFO2 = (Inputs->gun_x[1].value>>8)&3;
           break;
         case 8: // Off-screen indicator (bit 0 = player 1, bit 1 = player 2, set indicates off screen)
-          serialFIFO2 = (Inputs->trigger[1]->offscreenValue<<1)|Inputs->trigger[0]->offscreenValue;
+          serialFIFO2 = (Inputs->trigger_offscreen[1]<<1)|Inputs->trigger_offscreen[0];
           break;
         default:
           DebugLog("Unknown gun register: %X\n", gunReg);
@@ -2028,18 +2024,18 @@ void CModel3::RunFrame(bool skipRender, INT16 *audio, unsigned audioFrames)
   timings.frameId++;
 }
 
-static unsigned GetCPUClockFrequencyInHz(const Game &game, Util::Config::Node &config)
+static unsigned GetCPUClockFrequencyInHz(const game_t &game, const config_t *config)
 {
   // Core option overrides config file and stepping defaults
   if (g_options.ppc_frequency > 0)
     return (unsigned)g_options.ppc_frequency * 1000000;
 
-  unsigned mhz = config["PowerPCFrequency"].ValueAsDefault<unsigned>(0);
+  unsigned mhz = config_get_unsigned(config, "PowerPCFrequency", 0);
   if (!mhz)
   {
-    if (game.stepping == "1.0")
+    if (!strcmp(game.stepping, "1.0"))
       mhz = 66;
-    else if (game.stepping == "1.5")
+    else if (!strcmp(game.stepping, "1.5"))
       mhz = 100;
     else  // 2.x
       mhz = 166;
@@ -2063,7 +2059,7 @@ void CModel3::RunMainBoardFrame(bool skipRender)
 	 *
    * 424 lines total: 384 display and 40 blanking/vsync.
 	 */ 
-	unsigned ppcCycles		= GetCPUClockFrequencyInHz(m_game, m_config);
+	unsigned ppcCycles		= GetCPUClockFrequencyInHz(m_game, &m_config);
 	unsigned frameCycles	= (unsigned)((float)ppcCycles / 57.524160f);
 	unsigned lineCycles     = frameCycles / 424;
     unsigned vBlankCycles   = lineCycles * 40;
@@ -2174,7 +2170,7 @@ void CModel3::RenderFrame(void)
   if (BeginFrameVideo() && gpusReady)
   {
     // Render frame
-    render2d_set_wide_background(Render2D, m_config["WideBackground"].ValueAs<bool>());
+    render2d_set_wide_background(Render2D, config_get_bool(&m_config, "WideBackground", false));
     real3d_begin_frame(&GPU);
     render2d_pre_render_frame(Render2D);
     render2d_render_frame_bottom(Render2D);
@@ -2191,14 +2187,14 @@ void CModel3::RenderFrame(void)
 void CModel3::RunSoundBoardFrame(void)
 {
   // Sound emulation is configured when content is loaded. Without it the frame is silent.
-  if (!m_config["EmulateSound"].ValueAs<bool>())
+  if (!config_get_bool(&m_config, "EmulateSound", false))
   {
     memset(m_audio, 0, m_audioFrames * 2 * sizeof(INT16));
     return;
   }
   UINT64 start = TimingTicks();
-  sound_board_run_frame(&SoundBoard, m_audio, m_audioFrames, m_config["SoundVolume"].ValueAs<int>(),
-      m_config["MusicVolume"].ValueAs<int>(), m_config["FlipStereo"].ValueAs<bool>());
+  sound_board_run_frame(&SoundBoard, m_audio, m_audioFrames, config_get_int(&m_config, "SoundVolume", 0),
+      config_get_int(&m_config, "MusicVolume", 0), config_get_bool(&m_config, "FlipStereo", false));
   m_soundTicks = TimingTicks() - start;
 }
 
@@ -2319,8 +2315,8 @@ void CModel3::Reset(void)
 
   if (drive_board_attached(&DriveBoard))
   {
-    drive_board_configure(&DriveBoard, m_config["ForceFeedback"].ValueAsDefault<bool>(false),
-        m_config["ForceFeedbackStrength"].ValueAsDefault<unsigned>(5));
+    drive_board_configure(&DriveBoard, config_get_bool(&m_config, "ForceFeedback", false),
+        config_get_unsigned(&m_config, "ForceFeedbackStrength", 5));
     drive_board_reset(&DriveBoard);
   }
 
@@ -2341,7 +2337,7 @@ void CModel3::Reset(void)
   timings.frameId = 0;
 
   // The clock of the emulated machine advances with its frames
-  rtc_set_frame_rate(&RTC, m_config["RefreshRate"].ValueAs<float>());
+  rtc_set_frame_rate(&RTC, config_get_float(&m_config, "RefreshRate", 0.0f));
   
   DebugLog("Model 3 reset\n");
 }
@@ -2351,59 +2347,73 @@ void CModel3::Reset(void)
  Initialization, Shutdown, and ROM Management
 ******************************************************************************/
 
-const Game &CModel3::GetGame() const
+const game_t &CModel3::GetGame() const
 {
   return m_game;
 }
 
-// Stepping-dependent parameters (MPC10x type, etc.) are initialized here
-Result CModel3::LoadGame(const Game &game, const ROMSet &rom_set)
+/*
+ * Reads the ROMs, with mirroring as necessary for the following cases:
+ *
+ *  - VROM: 64MB. If <= 32MB, mirror to high 32MB.
+ *  - Banked CROM: 128MB. If <= 64MB, mirror to high 64MB.
+ *  - Fixed CROM: 8MB. If < 8MB, loaded only in high part of space and low
+ *    part is a mirror of (banked) CROM0.
+ *  - Sample ROM: 16MB. If <= 8MB, mirror to high 8MB.
+ */
+bool CModel3::LoadROMs(rom_set_t *roms)
 {
-  m_game = Game();
+  static const size_t MB = 0x100000;
+  const struct
+  {
+    const char *region;
+    UINT8 *data;
+    size_t capacity;
+    bool mirrored;
+  } regions[] = {
+    { "vrom",               vrom,           64*MB,    true },
+    { "banked_crom",        &crom[8*MB],    128*MB,   true },
+    { "sound_samples",      sampleROM,      16*MB,    true },
+    { "sound_program",      soundROM,       512*1024, false },
+    { "mpeg_program",       dsbROM,         128*1024, false },
+    { "mpeg_music",         mpegROM,        16*MB,    false },
+    { "driveboard_program", driveROM,       64*1024,  false }
+  };
+  const size_t cromSize = rom_set_region_size(roms, "crom");
 
-  /*
-   * Copy in ROM data with mirroring as necessary for the following cases:
-   *
-   *  - VROM: 64MB. If <= 32MB, mirror to high 32MB.
-   *  - Banked CROM: 128MB. If <= 64MB, mirror to high 64MB.
-   *  - Fixed CROM: 8MB. If < 8MB, loaded only in high part of space and low
-   *    part is a mirror of (banked) CROM0.
-   *  - Sample ROM: 16MB. If <= 8MB, mirror to high 8MB.
-   */
-  if (rom_set.get_rom("vrom").size <= 32*0x100000)
+  for (const auto &region: regions)
   {
-    rom_set.get_rom("vrom").CopyTo(&vrom[0], 32*0x100000);
-    rom_set.get_rom("vrom").CopyTo(&vrom[32*0x100000], 32*0x100000);
+    const size_t half = region.capacity / 2;
+    size_t size;
+    if (!rom_set_read_region(roms, region.region, region.data, region.capacity))
+      return false;
+    size = rom_set_region_size(roms, region.region);
+    if (region.mirrored && size && size <= half)
+      memcpy(region.data + half, region.data, size);
   }
-  else
-    rom_set.get_rom("vrom").CopyTo(vrom, 64*0x100000);
-  if (rom_set.get_rom("banked_crom").size <= 64*0x100000)
+
+  if (cromSize > 8*MB)
   {
-    rom_set.get_rom("banked_crom").CopyTo(&crom[8*0x100000 + 0], 64*0x100000);
-    rom_set.get_rom("banked_crom").CopyTo(&crom[8*0x100000 + 64*0x100000], 64*0x100000);
+    ErrorLog("ROM region 'crom' is larger than 8 MB.");
+    return false;
   }
-  else
-    rom_set.get_rom("banked_crom").CopyTo(&crom[8*0x100000 + 0], 128*0x100000);
-  size_t crom_size = rom_set.get_rom("crom").size;
-  rom_set.get_rom("crom").CopyTo(&crom[8*0x100000 - crom_size], crom_size);
-  if (crom_size < 8*0x100000)
-    rom_set.get_rom("banked_crom").CopyTo(&crom[0], 8*0x100000 - crom_size);
-  if (rom_set.get_rom("sound_samples").size <= 8*0x100000)
-  {
-    rom_set.get_rom("sound_samples").CopyTo(&sampleROM[0], 8*0x100000);
-    rom_set.get_rom("sound_samples").CopyTo(&sampleROM[8*0x100000], 8*0x100000);
-  }
-  else
-    rom_set.get_rom("sound_samples").CopyTo(sampleROM, 16*0x100000);
-  rom_set.get_rom("sound_program").CopyTo(soundROM, 512*1024);
-  rom_set.get_rom("mpeg_program").CopyTo(dsbROM, 128*1024);
-  rom_set.get_rom("mpeg_music").CopyTo(mpegROM, 16*0x100000);
-  rom_set.get_rom("driveboard_program").CopyTo(driveROM, 64*1024);
+  if (!rom_set_read_region(roms, "crom", &crom[8*MB - cromSize], cromSize))
+    return false;
+  memcpy(crom, &crom[8*MB], 8*MB - cromSize);
 
   // Convert PowerPC and 68K ROMs to little endian words
-  Util::FlipEndian32(crom, 8*0x100000 + 128*0x100000);
-  Util::FlipEndian16(soundROM, 512*1024);
-  Util::FlipEndian16(sampleROM, 16*0x100000);
+  byte_swap32(crom, 8*MB + 128*MB);
+  byte_swap16(soundROM, 512*1024);
+  byte_swap16(sampleROM, 16*MB);
+  return true;
+}
+
+// Stepping-dependent parameters (MPC10x type, etc.) are initialized here
+Result CModel3::LoadGame(const game_t &game, rom_set_t *rom_set)
+{
+  memset(&m_game, 0, sizeof(m_game));
+  if (!LoadROMs(rom_set))
+    return Result::FAIL;
 
   // Configure CPU and PCI bridge
   PPC_CONFIG  ppc_config;
@@ -2412,21 +2422,21 @@ Result CModel3::LoadGame(const Game &game, const ROMSet &rom_set)
   // and therefore remain stepping-dependent. A PowerPC frequency override only
   // changes the per-frame cycle budget in GetCPUClockFrequencyInHz(), matching
   // standalone Supermodel.
-  if (game.stepping == "2.0" || game.stepping == "2.1")
+  if (!strcmp(game.stepping, "2.0") || !strcmp(game.stepping, "2.1"))
   {
     ppc_config.pvr = PPC_MODEL_603R;  // 166 MHz
     ppc_config.bus_frequency = BUS_FREQUENCY_66MHZ;
     ppc_config.bus_frequency_multiplier = 0x25; // 2.5X multiplier
     mpc10x_set_model(&PCIBridge, 0x106);        // MPC106
   }
-  else if (game.stepping == "1.5")
+  else if (!strcmp(game.stepping, "1.5"))
   {
     ppc_config.pvr = PPC_MODEL_603E;  // 100 MHz
     ppc_config.bus_frequency = BUS_FREQUENCY_66MHZ;
     ppc_config.bus_frequency_multiplier = 0x15; // 1.5X multiplier
     mpc10x_set_model(&PCIBridge, 0x105);        // MPC105
   }
-  else if (game.stepping == "1.0")
+  else if (!strcmp(game.stepping, "1.0"))
   {
     ppc_config.pvr = PPC_MODEL_603R;  // 66 MHz
     ppc_config.bus_frequency = BUS_FREQUENCY_66MHZ;
@@ -2435,7 +2445,7 @@ Result CModel3::LoadGame(const Game &game, const ROMSet &rom_set)
   }
   else
   {
-    ErrorLog("Cannot configure Model 3 because game uses unrecognized stepping (%s).", game.stepping.c_str());
+    ErrorLog("Cannot configure Model 3 because game uses unrecognized stepping (%s).", game.stepping);
     return Result::FAIL;
   }
 
@@ -2460,45 +2470,39 @@ Result CModel3::LoadGame(const Game &game, const ROMSet &rom_set)
   jtag_set_stepping(&m_jtag, m_stepping);
 
   // MPEG board (if present)
-  if (rom_set.get_rom("mpeg_program").size)
+  if (rom_set_region_size(rom_set, "mpeg_program"))
   {
-    const bool emulateDSB = m_config["EmulateDSB"].ValueAs<bool>();
-    if (game.mpeg_board == "DSB1" || game.mpeg_board == "DSB2")
+    const bool emulateDSB = config_get_bool(&m_config, "EmulateDSB", false);
+    if (!strcmp(game.mpeg_board, "DSB1") || !strcmp(game.mpeg_board, "DSB2"))
     {
-      const bool type2 = game.mpeg_board == "DSB2";
+      const bool type2 = !strcmp(game.mpeg_board, "DSB2");
       if (type2)
-        Util::FlipEndian16(dsbROM, 128*1024); // 68K program needs to be byte swapped
+        byte_swap16(dsbROM, 128*1024); // 68K program needs to be byte swapped
       DSB = dsb_create(type2 ? DSB_TYPE_2 : DSB_TYPE_1, dsbROM, mpegROM, emulateDSB);
       if (NULL == DSB)
         return ErrorLog("Insufficient memory for Digital Sound Board object.");
     }
-    else if (game.mpeg_board.empty())
+    else if (!*game.mpeg_board)
       ErrorLog("No MPEG board type defined in game XML for MPEG ROMs.");
     else
-      ErrorLog("Unknown MPEG board type '%s'. Only 'DSB1' and 'DSB2' are supported.", game.mpeg_board.c_str());
+      ErrorLog("Unknown MPEG board type '%s'. Only 'DSB1' and 'DSB2' are supported.", game.mpeg_board);
   }
   SoundBoard.dsb = DSB;
   // Games with swapped channels have them swapped back
-  SoundBoard.flip_game = game.audio == Game::STEREO_RL || game.audio == Game::QUAD_1_FRL_2_RRL ||
-      game.audio == Game::QUAD_1_RRL_2_FRL;
+  SoundBoard.flip_game = game.audio == GAME_AUDIO_STEREO_RL || game.audio == GAME_AUDIO_QUAD_1_FRL_2_RRL ||
+      game.audio == GAME_AUDIO_QUAD_1_RRL_2_FRL;
 
   // Drive board (if present). The ski board's is simulated and has no program.
   {
-    const bool hasProgram = rom_set.get_rom("driveboard_program").size != 0;
+    const bool hasProgram = rom_set_region_size(rom_set, "driveboard_program") != 0;
     drive_board_host_t host;
     int type = DRIVE_BOARD_TYPE_NONE;   // presents itself as not attached
     host.object = this;
     host.position = DrivePosition;
     host.effect = DriveEffect;
     host.digit = DriveDigit;
-    if (game.driveboard_type == Game::DRIVE_BOARD_WHEEL && hasProgram)
-      type = DRIVE_BOARD_TYPE_WHEEL;
-    else if (game.driveboard_type == Game::DRIVE_BOARD_JOYSTICK && hasProgram)
-      type = DRIVE_BOARD_TYPE_JOYSTICK;
-    else if (game.driveboard_type == Game::DRIVE_BOARD_BILLBOARD && hasProgram)
-      type = DRIVE_BOARD_TYPE_BILLBOARD;
-    else if (game.driveboard_type == Game::DRIVE_BOARD_SKI)
-      type = DRIVE_BOARD_TYPE_SKI;
+    if (hasProgram || game.drive_board == DRIVE_BOARD_TYPE_SKI)
+      type = game.drive_board;
     drive_board_free(&DriveBoard);
     if (!drive_board_init(&DriveBoard, type, driveROM, &host))
       return Result::FAIL;
@@ -2507,33 +2511,19 @@ Result CModel3::LoadGame(const Game &game, const ROMSet &rom_set)
   // Security board encryption device
   crypto_init(&m_cryptoDevice, game.encryption_key, this, ReadSecurityRAM);
 
-  // Print game information
-  std::set<std::string> extra_hw;
-
+  InfoLog("Title:          %s%s%s%s", game.title, *game.version ? " (" : "", game.version, *game.version ? ")" : "");
+  InfoLog("ROM Set:        %s", game.name);
+  InfoLog("Developer:      %s", game.manufacturer);
+  InfoLog("Year:           %u", game.year);
+  InfoLog("Stepping:       %s", game.stepping);
   if (DSB)
-    extra_hw.insert(Util::Format() << "Digital Sound Board (Type " << game.mpeg_board << ")");
+    InfoLog("Extra Hardware: Digital Sound Board (Type %s)", game.mpeg_board);
   if (drive_board_attached(&DriveBoard))
-  {
-    if (DriveBoard.type == DRIVE_BOARD_TYPE_BILLBOARD)
-      extra_hw.insert("Billboard");
-    else
-      extra_hw.insert("Drive Board");
-  }
+    InfoLog("Extra Hardware: %s", DriveBoard.type == DRIVE_BOARD_TYPE_BILLBOARD ? "Billboard" : "Drive Board");
   if (game.encryption_key)
-    extra_hw.insert("Security Board");
+    InfoLog("Extra Hardware: Security Board");
   if (game.netboard_present)
-    extra_hw.insert("Net Board");
-  if (!game.version.empty())
-    std::cout << "    Title:          " << game.title << " (" << game.version << ")" << std::endl;
-  else
-    std::cout << "    Title:          " << game.title << std::endl;
-  std::cout << "    ROM Set:        " << game.name << std::endl;
-  std::cout << "    Developer:      " << game.manufacturer << std::endl;
-  std::cout << "    Year:           " << game.year << std::endl;
-  std::cout << "    Stepping:       " << game.stepping << std::endl;
-  if (!extra_hw.empty())
-    std::cout << "    Extra Hardware: " << Util::Format(", ").Join(extra_hw) << std::endl;
-  std::cout << std::endl;
+    InfoLog("Extra Hardware: Net Board");
 
   m_game = game;
   AttachNetBoard();
@@ -2547,18 +2537,16 @@ void CModel3::AttachRenderers(render2d_t *Render2DPtr, const real3d_renderer_t *
   m_superAA = superAA;
 }
 
-void CModel3::AttachInputs(CInputs *InputsPtr)
+void CModel3::AttachInputs(inputs_t *InputsPtr)
 {
   Inputs = InputsPtr;
 
   DebugLog("Model 3 attached inputs\n");
 }
 
-void CModel3::AttachOutputs(COutputs *OutputsPtr)
+void CModel3::AttachOutputs(outputs_t *OutputsPtr)
 {
   Outputs = OutputsPtr;
-  Outputs->SetGame(m_game);
-  Outputs->Attached();
 
   DebugLog("Model 3 attached outputs\n");
 }
@@ -2658,9 +2646,9 @@ Result CModel3::Init(void)
     return Result::FAIL;
   if (!real3d_init(&GPU, vrom, &m_bus, &IRQ, 0x100, m_gpuMultiThreaded)) // same for Real3D DMA interrupt
     return Result::FAIL;
-  if (!sound_board_init(&SoundBoard, soundROM, sampleROM, m_config["Balance"].ValueAs<float>(),
-      m_config["BalanceLeftRight"].ValueAs<float>(), m_config["BalanceFrontRear"].ValueAs<float>(),
-      m_config["LegacySoundDSP"].ValueAs<bool>()))
+  if (!sound_board_init(&SoundBoard, soundROM, sampleROM, config_get_float(&m_config, "Balance", 0.0f),
+      config_get_float(&m_config, "BalanceLeftRight", 0.0f), config_get_float(&m_config, "BalanceFrontRear", 0.0f),
+      config_get_bool(&m_config, "LegacySoundDSP", false)))
     return ErrorLog("Insufficient memory for sound board.");
 
   pci_bus_attach(&PCIBus, 13, &GPU, real3d_read_pci_config_space, real3d_write_pci_config_space);
@@ -2683,15 +2671,15 @@ drive_board_t *CModel3::GetDriveBoard(void)
  * stick or of the ski poles, the motors behind them, and the digits of a
  * billboard. From the drive board's thread when there is one.
  */
-static CAxisInput *DriveAxis(const CInputs *inputs, int type, unsigned axis)
+static input_t *DriveAxis(inputs_t *inputs, int type, unsigned axis)
 {
   if (!inputs)
     return NULL;
   switch (type)
   {
-  case DRIVE_BOARD_TYPE_WHEEL:    return inputs->steering.get();
-  case DRIVE_BOARD_TYPE_JOYSTICK: return axis == DRIVE_AXIS_Y ? inputs->analogJoyY.get() : inputs->analogJoyX.get();
-  case DRIVE_BOARD_TYPE_SKI:      return inputs->skiX.get();
+  case DRIVE_BOARD_TYPE_WHEEL:    return &inputs->steering;
+  case DRIVE_BOARD_TYPE_JOYSTICK: return axis == DRIVE_AXIS_Y ? &inputs->analog_joy_y : &inputs->analog_joy_x;
+  case DRIVE_BOARD_TYPE_SKI:      return &inputs->ski_x;
   default:                        return NULL;
   }
 }
@@ -2699,43 +2687,37 @@ static CAxisInput *DriveAxis(const CInputs *inputs, int type, unsigned axis)
 UINT8 CModel3::DrivePosition(void *object, unsigned axis)
 {
   const CModel3 *model3 = static_cast<const CModel3 *>(object);
-  const CAxisInput *input = DriveAxis(model3->Inputs, model3->DriveBoard.type, axis);
+  const input_t *input = DriveAxis(model3->Inputs, model3->DriveBoard.type, axis);
   return input ? (UINT8)input->value : 0x80;
 }
 
 void CModel3::DriveEffect(void *object, unsigned axis, int effect, float force)
 {
   const CModel3 *model3 = static_cast<const CModel3 *>(object);
-  CAxisInput *input = DriveAxis(model3->Inputs, model3->DriveBoard.type, axis);
+  const input_t *input = DriveAxis(model3->Inputs, model3->DriveBoard.type, axis);
   if (input)
-  {
-    ForceFeedbackCmd ffCmd{};
-    ffCmd.id = static_cast<EForceFeedback>(effect);
-    ffCmd.force = force;
-    input->SendForceFeedbackCmd(ffCmd);
-  }
+    inputs_effect(model3->Inputs, input, effect, force);
 }
 
 void CModel3::DriveDigit(void *object, unsigned index, UINT8 data)
 {
-  static const EOutputs outputs[5] = { OutputBill1, OutputBill2, OutputBill3, OutputBill4, OutputBill5 };
   CModel3 *model3 = static_cast<CModel3 *>(object);
   if (model3->Outputs != NULL && index < 5)
-    model3->Outputs->SetValue(outputs[index], data);
+    model3->Outputs->values[OUTPUT_BILLBOARD1 + index] = data;
 }
 
 void CModel3::AttachNetBoard(void)
 {
-  net_board_init(&NetBoard, netRAM, netBuffer, m_game.name.c_str(), m_game.parent.c_str(),
-      m_game.netboard_present && m_config["Network"].ValueAs<bool>(),
-      m_config["NetworkCabinets"].ValueAs<unsigned>());
-  m_runNetBoard = m_game.stepping != "1.0" && NetBoard.attached;
+  net_board_init(&NetBoard, netRAM, netBuffer, m_game.name, m_game.parent,
+      m_game.netboard_present && config_get_bool(&m_config, "Network", false),
+      config_get_unsigned(&m_config, "NetworkCabinets", 0));
+  m_runNetBoard = strcmp(m_game.stepping, "1.0") && NetBoard.attached;
 }
 
-CModel3::CModel3(Util::Config::Node &config)
+CModel3::CModel3(const config_t &config)
   : m_config(config),
-    m_multiThreaded(config["MultiThreaded"].ValueAs<bool>()),
-    m_gpuMultiThreaded(config["GPUMultiThreaded"].ValueAs<bool>()),
+    m_multiThreaded(config_get_bool(&config, "MultiThreaded", false)),
+    m_gpuMultiThreaded(config_get_bool(&config, "GPUMultiThreaded", false)),
     m_superAA(nullptr)
 {
   // Initialize pointers so dtor can know whether to free them
@@ -2801,9 +2783,9 @@ static void Dump(const char *file, uint8_t *buf, size_t size, bool reverse32, bo
   if (NULL != fp)
   {
     if (reverse32)
-      Util::FlipEndian32(buf, size);
+      byte_swap32(buf, size);
     else if (reverse16)
-      Util::FlipEndian16(buf, size);
+      byte_swap16(buf, size);
     fwrite(buf, sizeof(UINT8), size, fp);
     fclose(fp);
     printf("dumped %s\n", file);
@@ -2842,34 +2824,34 @@ CModel3::~CModel3(void)
   tilegen_free(&TileGen);
 
   // The texture sheet as pictures, in every format it is read in
-  if (GPU.texture_ram && m_config["DumpTextures"].ValueAsDefault<bool>(false))
+  if (GPU.texture_ram && config_get_bool(&m_config, "DumpTextures", false))
   {
     const uint8_t *textures = reinterpret_cast<const uint8_t *>(GPU.texture_ram);
-    Util::WriteSurfaceToBMP<Util::T1RGB5ContourEnabled>("textures_t1rgb5_contour.bmp", textures, 2048, 2048, false);
+    bmp_write("textures_t1rgb5_contour.bmp", BMP_FORMAT_T1RGB5, textures, 2048, 2048, false);
     printf("Wrote textures as T1RGB5 (contour bit enabled) to 'textures_t1rgb5_contour.bmp'\n");
-    Util::WriteSurfaceToBMP<Util::T1RGB5ContourIgnored>("textures_t1rgb5_opaque.bmp", textures, 2048, 2048, false);
+    bmp_write("textures_t1rgb5_opaque.bmp", BMP_FORMAT_T1RGB5_OPAQUE, textures, 2048, 2048, false);
     printf("Wrote textures as T1RGB5 (contour bit ignored) to 'textures_t1rgb5_opaque.bmp'\n");
-    Util::WriteSurfaceToBMP<Util::A4L4Low>("textures_a4l4_lo.bmp", textures, 2048, 2048, false);
+    bmp_write("textures_a4l4_lo.bmp", BMP_FORMAT_A4L4_LOW, textures, 2048, 2048, false);
     printf("Wrote textures as A4L4 (low) to 'textures_a4l4_lo.bmp'\n");
-    Util::WriteSurfaceToBMP<Util::L4A4Low>("textures_l4a4_lo.bmp", textures, 2048, 2048, false);
+    bmp_write("textures_l4a4_lo.bmp", BMP_FORMAT_L4A4_LOW, textures, 2048, 2048, false);
     printf("Wrote textures as L4A4 (low) to 'textures_l4a4_lo.bmp'\n");
-    Util::WriteSurfaceToBMP<Util::A4L4High>("textures_a4l4_hi.bmp", textures, 2048, 2048, false);
+    bmp_write("textures_a4l4_hi.bmp", BMP_FORMAT_A4L4_HIGH, textures, 2048, 2048, false);
     printf("Wrote textures as A4L4 (high) to 'textures_a4l4_hi.bmp'\n");
-    Util::WriteSurfaceToBMP<Util::L4A4High>("textures_l4a4_hi.bmp", textures, 2048, 2048, false);
+    bmp_write("textures_l4a4_hi.bmp", BMP_FORMAT_L4A4_HIGH, textures, 2048, 2048, false);
     printf("Wrote textures as L4A4 (high) to 'textures_l4a4_hi.bmp'\n");
-    Util::WriteSurfaceToBMP<Util::L8Low>("textures_l8_lo.bmp", textures, 2048, 2048, false);
+    bmp_write("textures_l8_lo.bmp", BMP_FORMAT_L8_LOW, textures, 2048, 2048, false);
     printf("Wrote textures as L8 (low) to 'textures_l8_lo.bmp'\n");
-    Util::WriteSurfaceToBMP<Util::L8High>("textures_l8_hi.bmp", textures, 2048, 2048, false);
+    bmp_write("textures_l8_hi.bmp", BMP_FORMAT_L8_HIGH, textures, 2048, 2048, false);
     printf("Wrote textures as L8 (high) to 'textures_l8_hi.bmp'\n");
-    Util::WriteSurfaceToBMP<Util::RGBA4>("textures_rgba4.bmp", textures, 2048, 2048, false);
+    bmp_write("textures_rgba4.bmp", BMP_FORMAT_RGBA4, textures, 2048, 2048, false);
     printf("Wrote textures as RGBA4 to 'textures_rgba4.bmp'\n");
-    Util::WriteSurfaceToBMP<Util::L4Channel0>("textures_l4_0.bmp", textures, 2048, 2048, false);
+    bmp_write("textures_l4_0.bmp", BMP_FORMAT_L4_0, textures, 2048, 2048, false);
     printf("Wrote textures as L4 (channel 0) to 'textures_l4_0.bmp'\n");
-    Util::WriteSurfaceToBMP<Util::L4Channel1>("textures_l4_1.bmp", textures, 2048, 2048, false);
+    bmp_write("textures_l4_1.bmp", BMP_FORMAT_L4_1, textures, 2048, 2048, false);
     printf("Wrote textures as L4 (channel 1) to 'textures_l4_1.bmp'\n");
-    Util::WriteSurfaceToBMP<Util::L4Channel2>("textures_l4_2.bmp", textures, 2048, 2048, false);
+    bmp_write("textures_l4_2.bmp", BMP_FORMAT_L4_2, textures, 2048, 2048, false);
     printf("Wrote textures as L4 (channel 2) to 'textures_l4_2.bmp'\n");
-    Util::WriteSurfaceToBMP<Util::L4Channel3>("textures_l4_3.bmp", textures, 2048, 2048, false);
+    bmp_write("textures_l4_3.bmp", BMP_FORMAT_L4_3, textures, 2048, 2048, false);
     printf("Wrote textures as L4 (channel 3) to 'textures_l4_3.bmp'\n");
   }
   real3d_free(&GPU);

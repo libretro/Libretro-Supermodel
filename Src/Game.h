@@ -1,73 +1,71 @@
 #ifndef INCLUDED_GAME_H
 #define INCLUDED_GAME_H
 
-#include <string>
-#include <memory>
-#include <cstdint>
+#include <stdint.h>
 
-struct Game
+#include <boolean.h>
+
+/*
+ * How the channels of the DSB and of the two SCSPs go to the speakers, with the
+ * first being what the first SCSP and the DSB play and the second the other SCSP
+ */
+enum game_audio
 {
-  std::string name;
-  std::string parent;
-  std::string title;
-  std::string version;
-  std::string manufacturer;
-  unsigned year = 0;
-  std::string stepping;
-  std::string mpeg_board;
-  enum AudioTypes
-  {
-      MONO = 0,             // Merge DSB+SCSP1+SCSP2 to 1 channel mono
-      STEREO_LR,            // Merge DSP+SCSP1+SCSP2 to 2 channels stereo Left/Right (most common)
-      STEREO_RL,            // Merge DSP+SCSP1+SCSP2 to 2 channels stereo reversed Right/Left
-      QUAD_1_FLR_2_RLR,     // Split DSB+SCSP1 to FrontLeft/FrontRight and SCSP2 to RearLeft/RearRight (Daytona2)
-      QUAD_1_FRL_2_RRL,     // Split DSB+SCSP1 to FrontRight/FrontLeft and SCSP2 to RearRight/RearLeft
-      QUAD_1_RLR_2_FLR,     // Split DSB+SCSP1 to RearLeft/RearRight and SCSP2 to FrontLeft/FrontRight 
-      QUAD_1_RRL_2_FRL,     // Split DSB+SCSP1 to RearRight/RearLeft and SCSP2 to FrontRight/FrontLeft
-      QUAD_1_LR_2_FR_MIX,   // Specific srally2: Split SCSP2 and mix first channel to DSB+SCP11 Front Left/Right and second to Read Left/Right
-  };
-  AudioTypes audio = STEREO_LR;
-  uint32_t encryption_key = 0;
-  bool netboard_present = false;
-
-  enum Inputs
-  {
-    INPUT_UI              = 0,          // special code reserved for Supermodel UI inputs
-    INPUT_COMMON          = 0x00000001, // common controls (coins, service, test)
-    INPUT_VEHICLE         = 0x00000002, // vehicle controls
-    INPUT_JOYSTICK1       = 0x00000004, // joystick 1
-    INPUT_JOYSTICK2       = 0x00000008, // joystick 2
-    INPUT_FIGHTING        = 0x00000010, // fighting game controls
-    INPUT_VR4             = 0x00000020, // four VR view buttons
-    INPUT_VIEWCHANGE      = 0x00000040, // single view change button
-    INPUT_SHIFT4          = 0x00000080, // 4-speed shifter
-    INPUT_SHIFTUPDOWN     = 0x00000100, // up/down shifter
-    INPUT_HANDBRAKE       = 0x00000200, // handbrake
-    INPUT_HARLEY          = 0x00000400, // Harley Davidson controls
-    INPUT_GUN1            = 0x00000800, // light gun 1
-    INPUT_GUN2            = 0x00001000, // light gun 2
-    INPUT_ANALOG_JOYSTICK = 0x00002000, // analog joystick
-    INPUT_TWIN_JOYSTICKS  = 0x00004000, // twin joysticks
-    INPUT_SOCCER          = 0x00008000, // soccer controls
-    INPUT_SPIKEOUT        = 0x00010000, // Spikeout buttons
-    INPUT_ANALOG_GUN1     = 0x00020000, // analog gun 1
-    INPUT_ANALOG_GUN2     = 0x00040000, // analog gun 2
-    INPUT_SKI             = 0x00080000, // ski controls
-    INPUT_MAGTRUCK        = 0x00100000, // magical truck controls
-    INPUT_FISHING         = 0x00200000, // fishing controls
-    INPUT_ALL             = 0x003FFFFF
-  };
-  uint32_t inputs = 0;
-
-  enum DriveBoardType
-  {
-    DRIVE_BOARD_NONE = 0,
-    DRIVE_BOARD_WHEEL,
-    DRIVE_BOARD_JOYSTICK,
-    DRIVE_BOARD_SKI,
-    DRIVE_BOARD_BILLBOARD
-  };
-  DriveBoardType driveboard_type = DriveBoardType::DRIVE_BOARD_NONE;
+   GAME_AUDIO_MONO = 0,             /* everything on one channel */
+   GAME_AUDIO_STEREO_LR,            /* left and right (most common) */
+   GAME_AUDIO_STEREO_RL,            /* right and left */
+   GAME_AUDIO_QUAD_1_FLR_2_RLR,     /* front left, right; rear left, right */
+   GAME_AUDIO_QUAD_1_FRL_2_RRL,     /* front right, left; rear right, left */
+   GAME_AUDIO_QUAD_1_RLR_2_FLR,     /* rear left, right; front left, right */
+   GAME_AUDIO_QUAD_1_RRL_2_FRL,     /* rear right, left; front right, left */
+   GAME_AUDIO_QUAD_1_LR_2_FR_MIX    /* left and right; one channel to the front, one to the rear */
 };
 
-#endif  // INCLUDED_GAME_H
+/* The controls a game has */
+enum game_inputs
+{
+   GAME_INPUT_UI              = 0,          /* the emulator's own, which no game has */
+   GAME_INPUT_COMMON          = 0x00000001, /* coins, service, test */
+   GAME_INPUT_VEHICLE         = 0x00000002,
+   GAME_INPUT_JOYSTICK1       = 0x00000004,
+   GAME_INPUT_JOYSTICK2       = 0x00000008,
+   GAME_INPUT_FIGHTING        = 0x00000010,
+   GAME_INPUT_VR4             = 0x00000020, /* four VR view buttons */
+   GAME_INPUT_VIEWCHANGE      = 0x00000040, /* a single view change button */
+   GAME_INPUT_SHIFT4          = 0x00000080, /* 4-speed shifter */
+   GAME_INPUT_SHIFTUPDOWN     = 0x00000100,
+   GAME_INPUT_HANDBRAKE       = 0x00000200,
+   GAME_INPUT_HARLEY          = 0x00000400,
+   GAME_INPUT_GUN1            = 0x00000800,
+   GAME_INPUT_GUN2            = 0x00001000,
+   GAME_INPUT_ANALOG_JOYSTICK = 0x00002000,
+   GAME_INPUT_TWIN_JOYSTICKS  = 0x00004000,
+   GAME_INPUT_SOCCER          = 0x00008000,
+   GAME_INPUT_SPIKEOUT        = 0x00010000,
+   GAME_INPUT_ANALOG_GUN1     = 0x00020000,
+   GAME_INPUT_ANALOG_GUN2     = 0x00040000,
+   GAME_INPUT_SKI             = 0x00080000,
+   GAME_INPUT_MAGTRUCK        = 0x00100000,
+   GAME_INPUT_FISHING         = 0x00200000,
+   GAME_INPUT_ALL             = 0x003FFFFF
+};
+
+/* What Games.xml says of a game. No game has all of it zero. */
+typedef struct game
+{
+   uint32_t encryption_key;
+   uint32_t inputs;         /* enum game_inputs */
+   unsigned year;
+   int      audio;          /* enum game_audio */
+   int      drive_board;    /* enum drive_board_type */
+   char     name[64];
+   char     parent[64];     /* empty if the game is not a variant of another */
+   char     title[128];
+   char     version[128];
+   char     manufacturer[64];
+   char     stepping[8];
+   char     mpeg_board[16]; /* empty without one */
+   bool     netboard_present;
+} game_t;
+
+#endif  /* INCLUDED_GAME_H */

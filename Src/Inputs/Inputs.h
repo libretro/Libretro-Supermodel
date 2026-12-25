@@ -1,288 +1,233 @@
-/**
- ** Supermodel
- ** A Sega Model 3 Arcade Emulator.
- ** Copyright 2011 Bart Trzynadlowski, Nik Henson
- **
- ** This file is part of Supermodel.
- **
- ** Supermodel is free software: you can redistribute it and/or modify it under
- ** the terms of the GNU General Public License as published by the Free 
- ** Software Foundation, either version 3 of the License, or (at your option)
- ** any later version.
- **
- ** Supermodel is distributed in the hope that it will be useful, but WITHOUT
- ** ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
- ** FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License for
- ** more details.
- **
- ** You should have received a copy of the GNU General Public License along
- ** with Supermodel.  If not, see <http://www.gnu.org/licenses/>.
- **/
-
-/*
- * Inputs.h
- *
- * Header file for CInputs, a class which manages all individual inputs.
- */
- 
 #ifndef INCLUDED_INPUTS_H
 #define INCLUDED_INPUTS_H
 
-#include "InputTypes.h"
-#include "Types.h"
-#include "Util/NewConfig.h"
-#include <vector>
-#include <memory>
+#include <stddef.h>
+#include <stdint.h>
 
-class CInputSystem;
-class CInput;
-struct Game;
+#include <boolean.h>
+#include <retro_common_api.h>
+
+#include "Inputs/InputDevices.h"
+#include "Util/Config.h"
+
+RETRO_BEGIN_DECLS
 
 /*
- * Represents the collection of Model3 inputs.
+ * A control of a cabinet. Its value is one of a switch (0 or 1), of a pedal and
+ * the like, from 0 when it is not used, or of an axis with a centre.
  */
-class CInputs
+typedef struct input
 {
-private:
-  // Assigned input system
-  std::shared_ptr<CInputSystem> m_system;
+   uint16_t value;
+   uint16_t previous;       /* at the poll before */
+   uint16_t first_term;     /* what it is mapped to */
+   uint16_t num_terms;
+} input_t;
 
-  // Vector of all created inputs
-  std::vector<std::shared_ptr<CInput>> m_inputs;
+typedef struct inputs
+{
+   /* The emulator's own */
+   input_t ui_exit;
+   input_t ui_reset;
+   input_t ui_pause;
+   input_t ui_save_state;
+   input_t ui_change_slot;
+   input_t ui_load_state;
+   input_t ui_music_vol_up;
+   input_t ui_music_vol_down;
+   input_t ui_sound_vol_up;
+   input_t ui_sound_vol_down;
+   input_t ui_clear_nvram;
+   input_t ui_select_crosshairs;
+   input_t ui_screenshot;
 
-  /*
-   * Adds a switch input (eg button) to this collection.
-   */ 
-  std::shared_ptr<CSwitchInput> AddSwitchInput(const char *id, const char *label, unsigned gameFlags, const char *defaultMapping,
-    UINT16 offVal = 0x00, UINT16 onVal = 0x01);
+   /* Every game */
+   input_t start[2];
+   input_t coin[2];
+   input_t service[2];
+   input_t test[2];
 
-  /*
-   * Adds an analog input (eg pedal) to this collection.
-   */
-  std::shared_ptr<CAnalogInput> AddAnalogInput(const char *id, const char *label, unsigned gameFlags, const char *defaultMapping,
-    UINT16 minVal = 0x00, UINT16 maxVal = 0xFF);
+   /* Joysticks (players 1 and 2) */
+   input_t up[2];
+   input_t down[2];
+   input_t left[2];
+   input_t right[2];
 
-  /*
-   * Adds an axis input (eg jostick axis, light gun axis or steering wheel) to this collection.
-   */
-  std::shared_ptr<CAxisInput> AddAxisInput(const char *id, const char *label, unsigned gameFlags, const char *defaultMapping,
-      std::shared_ptr<CAnalogInput> axisNeg, std::shared_ptr<CAnalogInput> axisPos, UINT16 minVal = 0x00, UINT16 offVal = 0x80, UINT16 maxVal = 0xFF);
+   /* Fighting games */
+   input_t punch[2];
+   input_t kick[2];
+   input_t guard[2];
+   input_t escape[2];
 
-  /*
-   * Adds a 4-gear shifter input to this collection.
-   */
-  std::shared_ptr<CGearShift4Input> AddGearShift4Input(const char *id, const char *label, unsigned gameFlags,
-      std::shared_ptr<CSwitchInput> shift1, std::shared_ptr<CSwitchInput> shift2, std::shared_ptr<CSwitchInput> shift3, std::shared_ptr<CSwitchInput> shift4, std::shared_ptr<CSwitchInput> shiftN, std::shared_ptr<CSwitchInput> shiftUp, std::shared_ptr<CSwitchInput> shiftDown);
+   /* Spikeout */
+   input_t shift;
+   input_t beat;
+   input_t charge;
+   input_t jump;
 
-  /*
-   * Adds a lightgun trigger input to this collection.
-   */
-  std::shared_ptr<CTriggerInput> AddTriggerInput(const char *id, const char *label, unsigned gameFlags,
-      std::shared_ptr<CSwitchInput> trigger, std::shared_ptr<CSwitchInput> offscreen, UINT16 offVal = 0x00, UINT16 onVal = 0x01);
+   /* Soccer games */
+   input_t short_pass[2];
+   input_t long_pass[2];
+   input_t shoot[2];
 
-  void PrintHeader(const char *fmt, ...);
+   /* Vehicles; the parts of an axis are inputs too */
+   input_t steering_left;
+   input_t steering_right;
+   input_t steering;
+   input_t accelerator;
+   input_t brake;
+   input_t gear_shift_up;
+   input_t gear_shift_down;
 
-public:
-  // UI controls
-  std::shared_ptr<CSwitchInput> uiExit;
-  std::shared_ptr<CSwitchInput> uiReset;
-  std::shared_ptr<CSwitchInput> uiPause;
-  std::shared_ptr<CSwitchInput> uiFullScreen;
-  std::shared_ptr<CSwitchInput> uiSaveState;
-  std::shared_ptr<CSwitchInput> uiChangeSlot;
-  std::shared_ptr<CSwitchInput> uiLoadState;
-  std::shared_ptr<CSwitchInput> uiMusicVolUp;
-  std::shared_ptr<CSwitchInput> uiMusicVolDown;
-  std::shared_ptr<CSwitchInput> uiSoundVolUp;
-  std::shared_ptr<CSwitchInput> uiSoundVolDown;
-  std::shared_ptr<CSwitchInput> uiClearNVRAM;
-  std::shared_ptr<CSwitchInput> uiSelectCrosshairs;
-  std::shared_ptr<CSwitchInput> uiToggleFrLimit;
-  std::shared_ptr<CSwitchInput> uiDumpInpState;
-  std::shared_ptr<CSwitchInput> uiScreenshot;
+   /* 4-speed shifter: the value of gear_shift4 is 0 for neutral, else the gear */
+   input_t gear_shift[4];
+   input_t gear_shift_neutral;
+   input_t gear_shift4;
 
-  // Common controls between all games
-  std::shared_ptr<CSwitchInput> coin[2];
-  std::shared_ptr<CSwitchInput> start[2];
-  std::shared_ptr<CSwitchInput> test[2];
-  std::shared_ptr<CSwitchInput> service[2];
+   /* View buttons: VR1 red, VR2 blue, VR3 yellow, VR4 green */
+   input_t vr[4];
+   input_t view_change;
+   input_t hand_brake;
 
-  // Joysticks (players 1 and 2)
-  std::shared_ptr<CSwitchInput> up[2];
-  std::shared_ptr<CSwitchInput> down[2];
-  std::shared_ptr<CSwitchInput> left[2];
-  std::shared_ptr<CSwitchInput> right[2];
+   /* Harley Davidson */
+   input_t rear_brake;
+   input_t music_select;
 
-  // Fighting game controls (players 1 and 2)
-  std::shared_ptr<CSwitchInput> punch[2];
-  std::shared_ptr<CSwitchInput> kick[2];
-  std::shared_ptr<CSwitchInput> guard[2];
-  std::shared_ptr<CSwitchInput> escape[2];
-  
-  // Spikeout controls
-  std::shared_ptr<CSwitchInput> shift;
-  std::shared_ptr<CSwitchInput> beat;
-  std::shared_ptr<CSwitchInput> charge;
-  std::shared_ptr<CSwitchInput> jump;
+   /* Twin joysticks: what one stick can do of both, then each (1 left, 2 right) */
+   input_t twin_joy_turn_left;
+   input_t twin_joy_turn_right;
+   input_t twin_joy_forward;
+   input_t twin_joy_reverse;
+   input_t twin_joy_strafe_left;
+   input_t twin_joy_strafe_right;
+   input_t twin_joy_jump;
+   input_t twin_joy_crouch;
+   input_t twin_joy_left1;
+   input_t twin_joy_left2;
+   input_t twin_joy_right1;
+   input_t twin_joy_right2;
+   input_t twin_joy_up1;
+   input_t twin_joy_up2;
+   input_t twin_joy_down1;
+   input_t twin_joy_down2;
+   input_t twin_joy_shot1;
+   input_t twin_joy_shot2;
+   input_t twin_joy_turbo1;
+   input_t twin_joy_turbo2;
 
-  // Soccer game controls (players 1 and 2)
-  std::shared_ptr<CSwitchInput> shortPass[2];
-  std::shared_ptr<CSwitchInput> longPass[2];
-  std::shared_ptr<CSwitchInput> shoot[2];
+   /* Analog joystick */
+   input_t analog_joy_left;
+   input_t analog_joy_right;
+   input_t analog_joy_up;
+   input_t analog_joy_down;
+   input_t analog_joy_x;
+   input_t analog_joy_y;
+   input_t analog_joy_trigger1;
+   input_t analog_joy_trigger2;
+   input_t analog_joy_event1;
+   input_t analog_joy_event2;
 
-  // Vehicle controls
-  std::shared_ptr<CAxisInput> steering;
-  std::shared_ptr<CAnalogInput> accelerator;
-  std::shared_ptr<CAnalogInput> brake;
+   /* Light guns (players 1 and 2) */
+   input_t gun_left[2];
+   input_t gun_right[2];
+   input_t gun_up[2];
+   input_t gun_down[2];
+   input_t gun_x[2];
+   input_t gun_y[2];
+   input_t gun_trigger[2];
+   input_t gun_offscreen[2];
+   input_t trigger[2];
 
-  // VR view buttons: VR1 Red, VR2 Blue, VR3 Yellow, VR4 Green
-  std::shared_ptr<CSwitchInput> vr[4];
- 
-  // Up/down gear shift
-  std::shared_ptr<CSwitchInput> gearShiftUp;
-  std::shared_ptr<CSwitchInput> gearShiftDown;
-  
-  // 4-speed gear shift
-  std::shared_ptr<CGearShift4Input> gearShift4;
+   /* Analog guns (players 1 and 2) */
+   input_t analog_gun_left[2];
+   input_t analog_gun_right[2];
+   input_t analog_gun_up[2];
+   input_t analog_gun_down[2];
+   input_t analog_gun_x[2];
+   input_t analog_gun_y[2];
+   input_t analog_trigger_left[2];
+   input_t analog_trigger_right[2];
 
-  // Rally controls
-  std::shared_ptr<CSwitchInput> viewChange;
-  std::shared_ptr<CSwitchInput> handBrake;
+   /* Ski Champ */
+   input_t ski_left;
+   input_t ski_right;
+   input_t ski_up;
+   input_t ski_down;
+   input_t ski_x;
+   input_t ski_y;
+   input_t ski_poll_left;
+   input_t ski_poll_right;
+   input_t ski_select1;
+   input_t ski_select2;
+   input_t ski_select3;
 
-  // Harley Davidson controls
-  std::shared_ptr<CAnalogInput> rearBrake;
-  std::shared_ptr<CSwitchInput> musicSelect;
+   /* Magical Truck Adventure */
+   input_t magical_lever_up1;
+   input_t magical_lever_down1;
+   input_t magical_lever_up2;
+   input_t magical_lever_down2;
+   input_t magical_lever1;
+   input_t magical_lever2;
+   input_t magical_pedal1;
+   input_t magical_pedal2;
 
-  // Twin joysticks (individually mapped version; 1 = left stick, 2 = right stick)
-  std::shared_ptr<CSwitchInput> twinJoyLeft1;
-  std::shared_ptr<CSwitchInput> twinJoyLeft2;
-  std::shared_ptr<CSwitchInput> twinJoyRight1;
-  std::shared_ptr<CSwitchInput> twinJoyRight2;
-  std::shared_ptr<CSwitchInput> twinJoyUp1;
-  std::shared_ptr<CSwitchInput> twinJoyUp2;
-  std::shared_ptr<CSwitchInput> twinJoyDown1;
-  std::shared_ptr<CSwitchInput> twinJoyDown2;
-  std::shared_ptr<CSwitchInput> twinJoyShot1;
-  std::shared_ptr<CSwitchInput> twinJoyShot2;
-  std::shared_ptr<CSwitchInput> twinJoyTurbo1;
-  std::shared_ptr<CSwitchInput> twinJoyTurbo2;
-  
-  // Twin joysticks (macro mapping, for users w/out dual joysticks) 
-  std::shared_ptr<CSwitchInput> twinJoyTurnLeft;
-  std::shared_ptr<CSwitchInput> twinJoyTurnRight;
-  std::shared_ptr<CSwitchInput> twinJoyStrafeLeft;
-  std::shared_ptr<CSwitchInput> twinJoyStrafeRight;
-  std::shared_ptr<CSwitchInput> twinJoyForward;
-  std::shared_ptr<CSwitchInput> twinJoyReverse;
-  std::shared_ptr<CSwitchInput> twinJoyJump;
-  std::shared_ptr<CSwitchInput> twinJoyCrouch;
-  
-  // Analog joystick
-  std::shared_ptr<CAxisInput> analogJoyX;
-  std::shared_ptr<CAxisInput> analogJoyY;
-  std::shared_ptr<CSwitchInput> analogJoyTrigger1;
-  std::shared_ptr<CSwitchInput> analogJoyTrigger2;
-  std::shared_ptr<CSwitchInput> analogJoyEvent1;
-  std::shared_ptr<CSwitchInput> analogJoyEvent2;
+   /* Sega Bass Fishing */
+   input_t fishing_rod_left;
+   input_t fishing_rod_right;
+   input_t fishing_rod_up;
+   input_t fishing_rod_down;
+   input_t fishing_stick_left;
+   input_t fishing_stick_right;
+   input_t fishing_stick_up;
+   input_t fishing_stick_down;
+   input_t fishing_rod_x;
+   input_t fishing_rod_y;
+   input_t fishing_reel;
+   input_t fishing_stick_x;
+   input_t fishing_stick_y;
+   input_t fishing_cast;
+   input_t fishing_select;
+   input_t fishing_tension;
 
-  // Light gun controls (players 1 and 2)
-  std::shared_ptr<CAxisInput> gunX[2];
-  std::shared_ptr<CAxisInput> gunY[2];
-  std::shared_ptr<CTriggerInput> trigger[2];
-  
-  // Analog gun controls (players 1 and 2)
-  std::shared_ptr<CAxisInput> analogGunX[2];
-  std::shared_ptr<CAxisInput> analogGunY[2];
-  std::shared_ptr<CSwitchInput> analogTriggerLeft[2];
-  std::shared_ptr<CSwitchInput> analogTriggerRight[2];
+   /* What follows is no input */
+   input_devices_t      devices;
+   struct input_term   *terms;         /* what the inputs are mapped to */
+   struct input_part   *parts;         /* the parts of devices these are */
+   struct input_source *sources;       /* and one of each for every device */
+   size_t               num_terms;
+   size_t               num_parts;
+   size_t               num_sources;
+   uint16_t             trigger_offscreen[2];
+   uint8_t              offscreen_count[2];
+   bool                 auto_trigger[2];
+} inputs_t;
 
-  // Ski Champ controls
-  std::shared_ptr<CAxisInput> skiX;
-  std::shared_ptr<CAxisInput> skiY;
-  std::shared_ptr<CSwitchInput> skiPollLeft;
-  std::shared_ptr<CSwitchInput> skiPollRight;
-  std::shared_ptr<CSwitchInput> skiSelect1;
-  std::shared_ptr<CSwitchInput> skiSelect2;
-  std::shared_ptr<CSwitchInput> skiSelect3;
+/* If a switch was off at the poll before and is on now */
+#define INPUT_PRESSED(input) (!(input).previous && (input).value)
 
-  // Magical Truck Adventure controls
-  std::shared_ptr<CAxisInput> magicalLever1;
-  std::shared_ptr<CAxisInput> magicalLever2;
-  std::shared_ptr<CSwitchInput> magicalPedal1;
-  std::shared_ptr<CSwitchInput> magicalPedal2;
+void inputs_init(inputs_t *inputs);
+void inputs_free(inputs_t *inputs);
 
-  // Sega Bass Fishing controls
-  std::shared_ptr<CAxisInput> fishingRodX;
-  std::shared_ptr<CAxisInput> fishingRodY;
-  std::shared_ptr<CAnalogInput> fishingReel;
-  std::shared_ptr<CAxisInput> fishingStickX;
-  std::shared_ptr<CAxisInput> fishingStickY;
-  std::shared_ptr<CSwitchInput> fishingCast;
-  std::shared_ptr<CSwitchInput> fishingSelect;
-  std::shared_ptr<CAnalogInput> fishingTension;
+/*
+ * Maps the inputs to devices as the settings have it: Input and the name of the
+ * input is a list with commas of what it is mapped to, the first that is used
+ * counting. With + between, all of them have to be, with ! one must not. If it is
+ * called again the values stay what they are.
+ */
+void inputs_load(inputs_t *inputs, const config_t *config);
 
-  /*
-   * Creates a set of inputs with the given input system.
-   */
-  CInputs(std::shared_ptr<CInputSystem> system);
-  
-  /*
-   * CInputs destructor.
-   */
-  ~CInputs();
+/*
+ * Reads the devices, then sets the values of the inputs a game has (enum
+ * game_inputs) and of the emulator's own. The rectangle is where the picture of
+ * the game is for what points at it.
+ */
+bool inputs_poll(inputs_t *inputs, uint32_t game_inputs, unsigned x, unsigned y,
+      unsigned width, unsigned height);
 
-  /*
-   * Returns the number of available inputs.
-   */
-  unsigned Count();
+/* Has the devices the input is mapped to make an effect of the drive board (enum
+ * drive_effect) */
+void inputs_effect(inputs_t *inputs, const input_t *input, int effect, float force);
 
-  /*
-   * Returns the input with the given index.
-   */
-  std::shared_ptr<CInput> operator[](const unsigned index);
+RETRO_END_DECLS
 
-  /*
-   * Returns the input with the given id or label.
-   */
-  std::shared_ptr<CInput> operator[](const char *idOrLabel);
-
-  /*
-   * Returns the assigned input system.
-   */
-  std::shared_ptr<CInputSystem> GetInputSystem();
-
-  /*
-   * Initializes the inputs.  Must be called before any other methods are used.
-   */ 
-  bool Initialize();
-
-  /*
-   * Loads the input mapping assignments from the given config object.
-   */
-  void LoadFromConfig(const Util::Config::Node &config);
-  
-  /*
-   * Stores the current input mapping assignments to the given config object.
-   */
-  void StoreToConfig(Util::Config::Node *config);
-
-  std::vector<std::shared_ptr<CInput>> GetGameInputs(const Game& game);
-
-  /*
-   * Prints to stdout the current input mapping assignments for the given game, or all inputs if game is NULL.
-   */
-  void PrintInputs(const Game *game);
-
-  /*
-   * Polls (updates) the inputs for the given game, or all inputs if game is NULL, updating their values from their respective input sources.
-   * First the input system is polled (CInputSystem.Poll()) and then each input is polled (CInput.Poll()).
-   */
-  bool Poll(const Game *game, unsigned dispX, unsigned dispY, unsigned dispW, unsigned dispH);
-
-  /*
-   * Prints the current values of the inputs for the given game, or all inputs if game is NULL, to stdout for debugging purposes.
-   */
-  void DumpState(const Game *game);
-};
-
-#endif  // INCLUDED_INPUTS_H
+#endif  /* INCLUDED_INPUTS_H */

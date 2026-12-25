@@ -11,7 +11,6 @@
 #include <algorithm>
 #include <iterator>
 #include "Inputs/Inputs.h"
-#include "Util/Format.h"
 
 // Reads the pixels of an uncompressed 32-bit BMP, the kind the crosshairs come in
 static uint8_t* LoadBMPRaw(const std::string& filename, int& w, int& h) {
@@ -44,19 +43,13 @@ static uint8_t* LoadBMPRaw(const std::string& filename, int& w, int& h) {
 
 Result CCrosshair::Init()
 {
-  const std::string p1CrosshairFile = Util::Format() << LibretroWrapper::GetAssetsPath() << "p1crosshair.bmp";
-  const std::string p2CrosshairFile = Util::Format() << LibretroWrapper::GetAssetsPath() << "p2crosshair.bmp";
+  const std::string p1CrosshairFile = LibretroWrapper::GetAssetsPath() + "p1crosshair.bmp";
+  const std::string p2CrosshairFile = LibretroWrapper::GetAssetsPath() + "p2crosshair.bmp";
 
-  m_crosshairStyle = Util::ToLower(m_config["CrosshairStyle"].ValueAs<std::string>());
-  if (m_crosshairStyle == "bmp")
-    m_isBitmapCrosshair = true;
-  else if (m_crosshairStyle == "vector")
-    m_isBitmapCrosshair = false;
-  else
-  {
-    ErrorLog("Invalid crosshair style '%s', must be 'vector' or 'bmp'. Reverting to 'vector'.\n", m_crosshairStyle.c_str());
-    m_isBitmapCrosshair = false;
-  }
+  const char *style = config_get(&m_config, "CrosshairStyle", "vector");
+  m_isBitmapCrosshair = !strcasecmp(style, "bmp");
+  if (!m_isBitmapCrosshair && strcasecmp(style, "vector"))
+    ErrorLog("Invalid crosshair style '%s', must be 'vector' or 'bmp'. Reverting to 'vector'.", style);
 
   // For now, let's use the bitmap metadata
   int w1, h1, w2, h2;
@@ -261,19 +254,12 @@ void CCrosshair::DrawCrosshair(float x, float y, int player, unsigned int xRes, 
   glUseProgram(0);
 }
 
-void CCrosshair::Update(uint32_t currentInputs, CInputs* Inputs, unsigned int xOffset, unsigned int yOffset, unsigned int xRes, unsigned int yRes, unsigned int totalYRes)
+void CCrosshair::Update(uint32_t currentInputs, const inputs_t* Inputs, unsigned int xOffset, unsigned int yOffset, unsigned int xRes, unsigned int yRes, unsigned int totalYRes)
 {
   bool offscreenTrigger[2]{false};
   float x[2]{ 0.0f }, y[2]{ 0.0f };
 
-  // Use the safe iterator logic we established for config to prevent range_error
-  unsigned crosshairs = 3; // Default both on
-  for (auto it = m_config.begin(); it != m_config.end(); ++it) {
-      if (it->Key() == "Crosshairs") {
-          crosshairs = it->ValueAs<unsigned>() & 3;
-          break;
-      }
-  }
+  const unsigned crosshairs = config_get_unsigned(&m_config, "Crosshairs", 3) & 3;
 
   if (!crosshairs) return;
 
@@ -292,24 +278,24 @@ void CCrosshair::Update(uint32_t currentInputs, CInputs* Inputs, unsigned int xO
   }
 
   // Logic for GunToViewCoords remains exactly as is
-  if (currentInputs & Game::INPUT_ANALOG_GUN1) {
-    x[0] = ((float)Inputs->analogGunX[0]->value / 255.0f);
-    y[0] = ((255.0f - (float)Inputs->analogGunY[0]->value) / 255.0f);
-    offscreenTrigger[0] = Inputs->analogTriggerLeft[0]->value || Inputs->analogTriggerRight[0]->value;
-  } else if (currentInputs & Game::INPUT_GUN1) {
-    x[0] = (float)Inputs->gunX[0]->value; y[0] = (float)Inputs->gunY[0]->value;
+  if (currentInputs & GAME_INPUT_ANALOG_GUN1) {
+    x[0] = ((float)Inputs->analog_gun_x[0].value / 255.0f);
+    y[0] = ((255.0f - (float)Inputs->analog_gun_y[0].value) / 255.0f);
+    offscreenTrigger[0] = Inputs->analog_trigger_left[0].value || Inputs->analog_trigger_right[0].value;
+  } else if (currentInputs & GAME_INPUT_GUN1) {
+    x[0] = (float)Inputs->gun_x[0].value; y[0] = (float)Inputs->gun_y[0].value;
     GunToViewCoords(&x[0], &y[0]);
-    offscreenTrigger[0] = (Inputs->trigger[0]->offscreenValue) > 0;
+    offscreenTrigger[0] = (Inputs->trigger_offscreen[0]) > 0;
   }
   
-  if (currentInputs & Game::INPUT_ANALOG_GUN2) {
-    x[1] = ((float)Inputs->analogGunX[1]->value / 255.0f);
-    y[1] = ((255.0f - (float)Inputs->analogGunY[1]->value) / 255.0f);
-    offscreenTrigger[1] = Inputs->analogTriggerLeft[1]->value || Inputs->analogTriggerRight[1]->value;
-  } else if (currentInputs & Game::INPUT_GUN2) {
-    x[1] = (float)Inputs->gunX[1]->value; y[1] = (float)Inputs->gunY[1]->value;
+  if (currentInputs & GAME_INPUT_ANALOG_GUN2) {
+    x[1] = ((float)Inputs->analog_gun_x[1].value / 255.0f);
+    y[1] = ((255.0f - (float)Inputs->analog_gun_y[1].value) / 255.0f);
+    offscreenTrigger[1] = Inputs->analog_trigger_left[1].value || Inputs->analog_trigger_right[1].value;
+  } else if (currentInputs & GAME_INPUT_GUN2) {
+    x[1] = (float)Inputs->gun_x[1].value; y[1] = (float)Inputs->gun_y[1].value;
     GunToViewCoords(&x[1], &y[1]);
-    offscreenTrigger[1] = (Inputs->trigger[1]->offscreenValue) > 0;
+    offscreenTrigger[1] = (Inputs->trigger_offscreen[1]) > 0;
   }
 
   if (g_rhi) {
@@ -332,7 +318,7 @@ void CCrosshair::GunToViewCoords(float* x, float* y)
   *y = (*y - 80.0f) / (465.0f - 80.0f);
 }
 
-CCrosshair::CCrosshair(const Util::Config::Node& config)
+CCrosshair::CCrosshair(const config_t& config)
   : m_config(config) {}
 
 CCrosshair::~CCrosshair() {}

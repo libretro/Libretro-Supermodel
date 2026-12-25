@@ -25,7 +25,7 @@
 #include "Supermodel.h"
 #include "Graphics/RHI/rhi.h"
 #include "OSD/libretro/gl_api.h"
-#include "Util/NewConfig.h"
+#include "Util/Config.h"
 #include <string>
 #include <vector>
 #include "Inputs/Inputs.h"
@@ -33,9 +33,8 @@
 class CCrosshair
 {
 private:
-  const Util::Config::Node& m_config;
+  const config_t& m_config;
   bool m_isBitmapCrosshair = false;
-  std::string m_crosshairStyle;
   GLuint m_crosshairTexId[2] = { 0 };
   int m_p1CrosshairW = 0, m_p1CrosshairH = 0, m_p2CrosshairW = 0, m_p2CrosshairH = 0;
   float m_diagDpi = 0.0f, m_hDpi = 0.0f, m_vDpi = 0.0f;
@@ -73,11 +72,11 @@ private:
   void GunToViewCoords(float* x, float* y);
 
 public:
-  CCrosshair(const Util::Config::Node& config);
+  CCrosshair(const config_t& config);
   ~CCrosshair();
   Result Init();
   void Free();        // gives back what Init() made of OpenGL objects
-  void Update(uint32_t currentInputs, CInputs* Inputs, unsigned int xOffset, unsigned int yOffset, unsigned int xRes, unsigned int yRes, unsigned int totalYRes);
+  void Update(uint32_t currentInputs, const inputs_t* Inputs, unsigned int xOffset, unsigned int yOffset, unsigned int xRes, unsigned int yRes, unsigned int totalYRes);
 };
 
 #endif

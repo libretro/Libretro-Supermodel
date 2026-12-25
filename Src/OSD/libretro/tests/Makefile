@@ -21,7 +21,7 @@ PPC_SOURCES := ppc_jit_test.c $(ROOT)/Src/CPU/PowerPC/ppc.c $(ROOT)/Src/CPU/Powe
                $(ROOT)/Src/CPU/PowerPC/Jit/JitArm64.c $(ROOT)/Src/CPU/Bus.c $(ROOT)/Src/BlockFile.c
 PPC_HEADERS := $(ROOT)/Src/CPU/PowerPC/ppc.h $(ROOT)/Src/CPU/PowerPC/ppc_regs.h $(ROOT)/Src/CPU/PowerPC/Jit/Jit.h
 
-all: board_thread_test$(EXE) blockfile_test$(EXE) net_board_test$(EXE) scsp_test$(EXE) dsb_test$(EXE) ppc_jit_test$(EXE) real3d_test$(EXE) new3d_test$(EXE) legacy3d_test$(EXE)
+all: board_thread_test$(EXE) blockfile_test$(EXE) net_board_test$(EXE) scsp_test$(EXE) dsb_test$(EXE) ppc_jit_test$(EXE) real3d_test$(EXE) new3d_test$(EXE) legacy3d_test$(EXE) inputs_test$(EXE) game_loader_test$(EXE)
 
 board_thread_test$(EXE): $(SOURCES) ../board_thread.h
 	$(CC) $(CFLAGS) $(SOURCES) $(LDFLAGS) $(LIBS) -o $@
@@ -62,6 +62,22 @@ legacy3d_test$(EXE): CFLAGS += $(if $(EXE),-D_GDI32_)
 legacy3d_test$(EXE): $(LEGACY3D_SOURCES) $(ROOT)/Src/Graphics/Legacy3D/Legacy3D.h
 	$(CC) $(CFLAGS) $(LEGACY3D_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
 
+INPUTS_SOURCES := inputs_test.c $(ROOT)/Src/Inputs/Inputs.c $(ROOT)/Src/Util/Config.c $(ROOT)/Src/OSD/Logger.c \
+                  ../libretroInput.c ../libretroConfig.c $(COMMON)/string/rstrtod.c
+
+inputs_test$(EXE): $(INPUTS_SOURCES) $(ROOT)/Src/Inputs/Inputs.h $(ROOT)/Src/Inputs/InputDevices.h $(ROOT)/Src/Util/Config.h
+	$(CC) $(CFLAGS) $(INPUTS_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
+
+GAME_LOADER_SOURCES := game_loader_test.c $(ROOT)/Src/GameLoader.c $(ROOT)/Src/Util/Config.c $(ROOT)/Src/OSD/Logger.c \
+                       $(ROOT)/Src/Pkgs/unzip.c $(ROOT)/Src/Pkgs/ioapi.c $(COMMON)/string/rstrtod.c \
+                       $(COMMON)/formats/xml/rxml.c $(COMMON)/streams/file_stream.c $(COMMON)/vfs/vfs_implementation.c \
+                       $(COMMON)/file/file_path.c $(COMMON)/file/file_path_io.c $(COMMON)/time/rtime.c \
+                       $(COMMON)/encodings/encoding_utf.c $(COMMON)/compat/compat_strl.c \
+                       $(COMMON)/compat/compat_posix_string.c $(COMMON)/compat/fopen_utf8.c
+
+game_loader_test$(EXE): $(GAME_LOADER_SOURCES) $(ROOT)/Src/GameLoader.h
+	$(CC) $(CFLAGS) $(GAME_LOADER_SOURCES) $(LDFLAGS) $(LIBS) -lz -lm -o $@
+
 check: all
 	./board_thread_test$(EXE)
 	./blockfile_test$(EXE)
@@ -72,8 +88,10 @@ check: all
 	./real3d_test$(EXE)
 	./new3d_test$(EXE)
 	./legacy3d_test$(EXE)
+	./inputs_test$(EXE)
+	./game_loader_test$(EXE)
 
 clean:
-	rm -f board_thread_test board_thread_test.exe blockfile_test blockfile_test.exe net_board_test net_board_test.exe scsp_test scsp_test.exe dsb_test dsb_test.exe ppc_jit_test ppc_jit_test.exe real3d_test real3d_test.exe new3d_test new3d_test.exe legacy3d_test legacy3d_test.exe
+	rm -f board_thread_test board_thread_test.exe blockfile_test blockfile_test.exe net_board_test net_board_test.exe scsp_test scsp_test.exe dsb_test dsb_test.exe ppc_jit_test ppc_jit_test.exe real3d_test real3d_test.exe new3d_test new3d_test.exe legacy3d_test legacy3d_test.exe inputs_test inputs_test.exe game_loader_test game_loader_test.exe
 
 .PHONY: all check clean

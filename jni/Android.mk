@@ -36,6 +36,13 @@ SOURCES_C := \
     $(DEPS_DIR)/ugui/ugui.c \
     $(CORE_DIR)/Src/ugui_tools.c \
     $(CORE_DIR)/Src/BlockFile.c \
+    $(CORE_DIR)/Src/GameLoader.c \
+    $(CORE_DIR)/Src/Inputs/Inputs.c \
+    $(CORE_DIR)/Src/Util/Config.c \
+    $(CORE_DIR)/Src/Util/BMPFile.c \
+    $(CORE_DIR)/Src/Util/ByteSwap.c \
+    $(CORE_DIR)/Src/OSD/libretro/libretroConfig.c \
+    $(CORE_DIR)/Src/OSD/libretro/libretroInput.c \
     $(CORE_DIR)/Src/CPU/Bus.c \
     $(CORE_DIR)/Src/Network/net_board.c \
     $(CORE_DIR)/Src/Sound/SCSP.c \
@@ -80,6 +87,7 @@ SOURCES_C := \
     $(COMM_DIR)/encodings/encoding_utf.c \
     $(COMM_DIR)/time/rtime.c \
     $(COMM_DIR)/formats/mp3/rmp3.c \
+    $(COMM_DIR)/formats/xml/rxml.c \
     $(COMM_DIR)/features/features_cpu.c \
     $(COMM_DIR)/rthreads/rthreads.c \
     $(COMM_DIR)/rthreads/retro_eventcount.c \
@@ -93,26 +101,9 @@ SOURCES_CXX := \
     $(CORE_DIR)/Src/Pkgs/imgui/imgui_widgets.cpp \
     $(CORE_DIR)/Src/Pkgs/imgui/imgui_impl_opengl3.cpp \
     $(CORE_DIR)/Src/Model3/Model3.cpp \
-    $(CORE_DIR)/Src/Inputs/Input.cpp \
-    $(CORE_DIR)/Src/Inputs/Inputs.cpp \
-    $(CORE_DIR)/Src/Inputs/InputSource.cpp \
-    $(CORE_DIR)/Src/Inputs/InputSystem.cpp \
-    $(CORE_DIR)/Src/Inputs/InputTypes.cpp \
-    $(CORE_DIR)/Src/Inputs/MultiInputSource.cpp \
-    $(CORE_DIR)/Src/OSD/Outputs.cpp \
-    $(CORE_DIR)/Src/Util/Format.cpp \
-    $(CORE_DIR)/Src/Util/NewConfig.cpp \
-    $(CORE_DIR)/Src/Util/ByteSwap.cpp \
-    $(CORE_DIR)/Src/Util/ConfigBuilders.cpp \
-    $(CORE_DIR)/Src/GameLoader.cpp \
-    $(CORE_DIR)/Src/Pkgs/tinyxml2.cpp \
-    $(CORE_DIR)/Src/ROMSet.cpp \
     $(CORE_DIR)/Src/OSD/libretro/libretroCrosshair.cpp \
     $(CORE_DIR)/Src/OSD/libretro/libretroGui.cpp \
-    $(CORE_DIR)/Src/OSD/libretro/CLibretroInputSystem.cpp \
-    $(CORE_DIR)/Src/OSD/libretro/CLibretroOutputSystem.cpp \
     $(CORE_DIR)/Src/OSD/libretro/LibretroWrapper.cpp \
-    $(CORE_DIR)/Src/OSD/libretro/vfs_ioapi.cpp \
     $(CORE_DIR)/Src/OSD/libretro/libretro.cpp
 
 include $(CLEAR_VARS)

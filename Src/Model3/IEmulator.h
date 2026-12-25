@@ -29,12 +29,11 @@
 #define INCLUDED_IEMULATOR_H
 
 #include "BlockFile.h"
+#include "GameLoader.h"
 #include "Graphics/Render2D.h"
+#include "Inputs/Inputs.h"
 #include "Model3/Real3D.h"
-struct Game;
-struct ROMSet;
-class CInputs;
-class COutputs;
+#include "OSD/Outputs.h"
 
 /*
  * IEmulator:
@@ -125,7 +124,7 @@ public:
    *    A reference to the presently loaded game's information structure (which
    *    will be blank if no game has yet been loaded).
    */
-  virtual const Game &GetGame(void) const = 0;
+  virtual const game_t &GetGame(void) const = 0;
 
   /*
    * LoadGame(game, rom_set):
@@ -140,7 +139,7 @@ public:
    * Returns:
    *    OKAY if successful, FAIL otherwise. Prints errors.
    */
-  virtual Result LoadGame(const Game &game, const ROMSet &rom_set) = 0;
+  virtual Result LoadGame(const game_t &game, rom_set_t *rom_set) = 0;
   
   /*
    * AttachRenderers(Render2DPtr, Render3DPtr):
@@ -161,7 +160,7 @@ public:
    * Parameters:
    *    InputsPtr Pointer to the object containing input states.
    */
-  virtual void AttachInputs(CInputs *InputsPtr) = 0;
+  virtual void AttachInputs(inputs_t *InputsPtr) = 0;
   
   /*
    * AttachOutputs(InputsPtr):
@@ -171,7 +170,7 @@ public:
    * Parameters:
    *    OutputsPtr  Pointer to the object containing output states.
    */
-  virtual void AttachOutputs(COutputs *OutputsPtr) = 0;
+  virtual void AttachOutputs(outputs_t *OutputsPtr) = 0;
 
   /*
    * Init(void):

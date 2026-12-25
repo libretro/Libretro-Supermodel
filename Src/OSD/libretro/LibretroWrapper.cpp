@@ -21,12 +21,9 @@
 
 #include "Supermodel.h"
 #include "OSD/libretro/CoreOptionsTypes.h"
-#include "Util/Format.h"
-#include "Util/NewConfig.h"
-#include "Util/ConfigBuilders.h"
+#include "Util/Config.h"
 #include "GameLoader.h"
 #include "libretro_cbs.h"
-#include "vfs_ioapi.h"
 #include "Graphics/Legacy3D/Legacy3D.h"
 #include "Graphics/New3D/New3D.h"
 #include "Graphics/RHI/rhi.h"
@@ -34,14 +31,11 @@
 #include "Model3/Model3.h"
 #include "OSD/Audio.h"
 #include "Graphics/Render2D.h"
-#include "Sound/MPEG/MpegAudio.h"
 #include "Util/BMPFile.h"
 #include "libretroCrosshair.h"
 #include "LibretroWrapper.h"
-#include "CLibretroInputSystem.h"
-#include "CLibretroOutputSystem.h"
 #include "libretroGui.h"
-#include "LibretroConfigProvider.h"
+#include "libretroConfig.h"
 #include "CoreOptionsTypes.h"
 #include "BundledGamesXml.h"
 #include "BundledSupermodelIni.h"
@@ -84,82 +78,7 @@ std::string LibretroWrapper::s_musicXMLFilePath;
 std::string LibretroWrapper::s_savePath;
 std::string LibretroWrapper::s_assetsPath;
 
-/*
- * Custom music: tracks that play in place of the MPEG ROM's.
- *
- * <games>
- *  <game name="...">
- *    <track mpeg_rom_start_offset="" file_start_offset="0" filepath="song1.mp3" />
- *    <track mpeg_rom_start_offset="" file_start_offset="0x1000" filepath="song2.mp3" />
- *  </game>
- * </games>
- */
-static void LoadCustomTracks(const std::string &music_filepath, const Game &game)
-{
-  mpeg_audio_clear_custom_tracks();
-
-  // No MPEG board, or no configuration file, which is optional
-  if (game.mpeg_board.empty() || !filestream_exists(music_filepath.c_str()))
-    return;
-
-  Util::Config::Node xml("xml");
-  if (Util::Config::FromXMLFile(&xml, music_filepath))
-  {
-    ErrorLog("Custom music configuration file could not be loaded. Original game tracks will be used.");
-    return;
-  }
-
-  for (auto it = xml.begin(); it != xml.end(); ++it)
-  {
-    auto &root_node = *it;
-    if (root_node.Key() != "games")
-      continue;
-
-    for (auto &game_node: root_node)
-    {
-      if (game_node.Key() != "game" || game_node["name"].Empty() ||
-          game_node["name"].ValueAs<std::string>() != game.name)
-        continue;
-
-      for (auto &track_node: game_node)
-      {
-        if (track_node.Key() != "track")
-          continue;
-
-        size_t file_start_offset = 0;
-        if (track_node["mpeg_rom_start_offset"].Empty())
-        {
-          ErrorLog("%s: Track in '%s' is missing 'mpeg_rom_start_offset' attribute and will be ignored.", music_filepath.c_str(), game.name.c_str());
-          continue;
-        }
-        if (track_node["filepath"].Empty())
-        {
-          ErrorLog("%s: Track in '%s' is missing 'filepath' attribute and will be ignored.", music_filepath.c_str(), game.name.c_str());
-          continue;
-        }
-        if (track_node["file_start_offset"].Exists())
-          file_start_offset = track_node["file_start_offset"].ValueAs<size_t>();
-        const std::string filepath = track_node["filepath"].ValueAs<std::string>();
-        const uint32_t mpeg_rom_start_offset = track_node["mpeg_rom_start_offset"].ValueAs<uint32_t>();
-
-        switch (mpeg_audio_add_custom_track(mpeg_rom_start_offset, filepath.c_str(), file_start_offset))
-        {
-        case MPEG_AUDIO_TRACK_ADDED:
-          InfoLog("Loaded custom track: %s.", filepath.c_str());
-          break;
-        case MPEG_AUDIO_TRACK_DUPLICATE:
-          ErrorLog("%s: Multiple tracks defined for '%s' MPEG ROM offset 0x%08x. Only the first will be used.", music_filepath.c_str(), game.name.c_str(), mpeg_rom_start_offset);
-          break;
-        case MPEG_AUDIO_TRACK_UNREADABLE:
-          ErrorLog("Unable to load music track from disk: %s.", filepath.c_str());
-          break;
-        }
-      }
-    }
-  }
-}
-
-static Util::Config::Node s_runtime_config("Global");
+static config_t s_runtime_config;
 static LibretroWrapper* g_ctx = nullptr;
 
 
@@ -235,16 +154,7 @@ static std::string ResolveSystemAsset(const std::string& systemPath,
 void LibretroWrapper::InitializePaths(const std::string& systemPath, const std::string& savePath)
 {
     // The Supermodel subdirectory is owned by the frontend's system path.
-    // Use the negotiated Libretro VFS instead of relying on filesystem helper
-    // symbols that are not part of the frontend ABI.
-    if (g_vfs_interface && g_vfs_interface->mkdir)
-    {
-        // VFS mkdir is single-level: create the parent first, then the target.
-        const size_t lastSlash = systemPath.rfind('/');
-        if (lastSlash != std::string::npos)
-            g_vfs_interface->mkdir(systemPath.substr(0, lastSlash).c_str());
-        g_vfs_interface->mkdir(systemPath.c_str());
-    }
+    path_mkdir(systemPath.c_str());
 
     // External assets remain authoritative. The official embedded assets are
     // retained as a first-run fallback when neither the native nor legacy
@@ -310,22 +220,23 @@ void LibretroWrapper::SaveFrameBuffer(const std::string& file)
     }
     std::shared_ptr<uint8_t> pixels(new uint8_t[totalXRes * totalYRes * 4], std::default_delete<uint8_t[]>());
     glReadPixels(0, 0, totalXRes, totalYRes, GL_RGBA, GL_UNSIGNED_BYTE, pixels.get());
-    Util::WriteSurfaceToBMP<Util::RGBA8>(file, pixels.get(), totalXRes, totalYRes, true);
+    bmp_write(file.c_str(), BMP_FORMAT_RGBA8, pixels.get(), totalXRes, totalYRes, true);
 }
 
 void LibretroWrapper::Screenshot()
 {
     // The first number that is not taken
+    char name[32];
     std::string file;
     unsigned number = 0;
     do
     {
-        file = Util::Format() << s_savePath
-            << "Screenshot_" << std::setfill('0') << std::setw(4) << number++ << ".bmp";
+        snprintf(name, sizeof(name), "Screenshot_%04u.bmp", number++);
+        file = s_savePath + name;
     }
     while (path_is_valid(file.c_str()));
 
-    std::cout << "Screenshot created: " << file << std::endl;
+    InfoLog("Screenshot created: %s", file.c_str());
     this->SaveFrameBuffer(file);
 }
 
@@ -342,13 +253,13 @@ static void WriteState(IEmulator *Model3, blockfile_t *file)
 
   blockfile_new_block(file, "Supermodel Save State", "Supermodel Version " SUPERMODEL_VERSION);
   blockfile_write(file, &fileVersion, sizeof(fileVersion));
-  blockfile_write_string(file, Model3->GetGame().name.c_str());
+  blockfile_write_string(file, Model3->GetGame().name);
   Model3->SaveState(file);
 }
 
 static void SaveState(IEmulator *Model3, const std::string& savePath)
 {
-  const std::string file_path = Util::Format() << savePath << Model3->GetGame().name << ".st" << s_saveSlot;
+  const std::string file_path = savePath + Model3->GetGame().name + ".st" + std::to_string(s_saveSlot);
   blockfile_t file;
   void *data;
   size_t size;
@@ -379,7 +290,7 @@ static void LoadState(IEmulator *Model3, const std::string& savePath, std::strin
   int32_t fileVersion = 0;
 
   if (file_path.empty())
-    file_path = Util::Format() << savePath << Model3->GetGame().name << ".st" << s_saveSlot;
+    file_path = savePath + Model3->GetGame().name + ".st" + std::to_string(s_saveSlot);
 
   if (!filestream_read_file(file_path.c_str(), &data, &size) || size <= 0)
   {
@@ -405,7 +316,7 @@ static void LoadState(IEmulator *Model3, const std::string& savePath, std::strin
  Video Callbacks
 ******************************************************************************/
 
-static CInputs *videoInputs = NULL;
+static inputs_t *videoInputs = NULL;
 static uint32_t currentInputs = 0;
 
 bool BeginFrameVideo()
@@ -484,8 +395,8 @@ bool LibretroWrapper::InitRenderers()
         config.supersampling = scale;
         config.tile_filter   = static_cast<int>(xRes * scale == 496 && yRes * scale == 384 ? UpscaleMode::Nearest : upscaleMode);
         config.resolve       = scale > 1 || CRTcolors != CRTcolor::None;
-        config.quads         = s_runtime_config["QuadRendering"].ValueAs<bool>() && (g_rhi->caps() & RHI_CAP_QUADS);
-        if (s_runtime_config["QuadRendering"].ValueAs<bool>() && !config.quads)
+        config.quads         = config_get_bool(&s_runtime_config, "QuadRendering", false) && (g_rhi->caps() & RHI_CAP_QUADS);
+        if (config_get_bool(&s_runtime_config, "QuadRendering", false) && !config.quads)
             InfoLog("%s: no quad rendering here, quads are drawn as triangles.", g_rhi->label);
         if (!g_rhi->configure(&config))
         {
@@ -510,28 +421,26 @@ bool LibretroWrapper::InitRenderers()
 #if defined(USE_LEGACY3D)
     const bool legacy = !g_rhi;
 #elif defined(HAVE_LEGACY3D)
-    const bool legacy = !g_rhi && !s_runtime_config["New3DEngine"].ValueAs<bool>();
+    const bool legacy = !g_rhi && !config_get_bool(&s_runtime_config, "New3DEngine", false);
 #endif
 #if defined(HAVE_LEGACY3D) || defined(USE_LEGACY3D)
     if (legacy)
     {
-        const std::string vertexShader   = s_runtime_config["VertexShader"].ValueAs<std::string>();
-        const std::string fragmentShader = s_runtime_config["FragmentShader"].ValueAs<std::string>();
         legacy3d_config_t config;
 
-        config.vertex_shader          = vertexShader.c_str();
-        config.fragment_shader        = fragmentShader.c_str();
-        config.max_texture_maps       = s_runtime_config["MaxTexMaps"].ValueAsDefault<int>(LEGACY3D_MAX_TEXTURE_MAPS);
-        config.max_texture_map_extent = s_runtime_config["MaxTexMapExtent"].ValueAsDefault<int>(4);
-        config.multi_texture          = s_runtime_config["MultiTexture"].ValueAs<bool>();
-        config.wide_screen            = s_runtime_config["WideScreen"].ValueAs<bool>();
-        config.no_white_flash         = s_runtime_config["NoWhiteFlash"].ValueAs<bool>();
+        config.vertex_shader          = config_get(&s_runtime_config, "VertexShader", "");
+        config.fragment_shader        = config_get(&s_runtime_config, "FragmentShader", "");
+        config.max_texture_maps       = config_get_int(&s_runtime_config, "MaxTexMaps", LEGACY3D_MAX_TEXTURE_MAPS);
+        config.max_texture_map_extent = config_get_int(&s_runtime_config, "MaxTexMapExtent", 4);
+        config.multi_texture          = config_get_bool(&s_runtime_config, "MultiTexture", false);
+        config.wide_screen            = config_get_bool(&s_runtime_config, "WideScreen", false);
+        config.no_white_flash         = config_get_bool(&s_runtime_config, "NoWhiteFlash", false);
 #ifdef DEBUG
-        config.highlight_poly_word    = s_runtime_config["Debug/HighlightPolyHeaderIdx"].ValueAsDefault<int>(-1);
-        config.highlight_poly_mask    = s_runtime_config["Debug/HighlightPolyHeaderMask"].ValueAsDefault<uint32_t>(0);
-        config.highlight_node_word    = s_runtime_config["Debug/HighlightCullingNodeIdx"].ValueAsDefault<int>(-1);
-        config.highlight_node_mask    = s_runtime_config["Debug/HighlightCullingNodeMask"].ValueAsDefault<uint32_t>(0);
-        config.flush_models           = s_runtime_config["Debug/ForceFlushModels"].ValueAsDefault<bool>(false);
+        config.highlight_poly_word    = config_get_int(&s_runtime_config, "Debug/HighlightPolyHeaderIdx", -1);
+        config.highlight_poly_mask    = config_get_unsigned(&s_runtime_config, "Debug/HighlightPolyHeaderMask", 0);
+        config.highlight_node_word    = config_get_int(&s_runtime_config, "Debug/HighlightCullingNodeIdx", -1);
+        config.highlight_node_mask    = config_get_unsigned(&s_runtime_config, "Debug/HighlightCullingNodeMask", 0);
+        config.flush_models           = config_get_bool(&s_runtime_config, "Debug/ForceFlushModels", false);
 #endif
         if (!legacy3d_create(&m_render3D, &config))
         {
@@ -545,9 +454,9 @@ bool LibretroWrapper::InitRenderers()
         new3d_config_t config;
 
         config.rhi            = g_rhi;
-        config.quads          = s_runtime_config["QuadRendering"].ValueAs<bool>();
-        config.wide_screen    = s_runtime_config["WideScreen"].ValueAs<bool>();
-        config.no_white_flash = s_runtime_config["NoWhiteFlash"].ValueAs<bool>();
+        config.quads          = config_get_bool(&s_runtime_config, "QuadRendering", false);
+        config.wide_screen    = config_get_bool(&s_runtime_config, "WideScreen", false);
+        config.no_white_flash = config_get_bool(&s_runtime_config, "NoWhiteFlash", false);
         if (!new3d_create(&m_render3D, &config))
         {
             ErrorLog("No memory for the 3D renderer.");
@@ -592,9 +501,9 @@ bool LibretroWrapper::InitRenderers()
     return true;
 }
 
-int LibretroWrapper::SuperModelInit(const Game &game) {
+int LibretroWrapper::SuperModelInit(const game_t &game) {
 
-  initialState = s_runtime_config["InitStateFile"].ValueAs<std::string>();
+  initialState = config_get(&s_runtime_config, "InitStateFile", "");
 
   gameHasLightguns = false;
   quit = false;
@@ -605,20 +514,20 @@ int LibretroWrapper::SuperModelInit(const Game &game) {
     return 1;
   if (Model3->LoadGame(game, rom_set) != Result::OKAY)
     return 1;
-  rom_set = ROMSet();  
+  rom_set_close(rom_set);
+  rom_set = nullptr;
 
-  LoadCustomTracks(s_musicXMLFilePath, game);
+  load_custom_music(s_musicXMLFilePath.c_str(), &game);
 
-  totalXRes = xRes = s_runtime_config["XResolution"].ValueAs<unsigned>();
-  totalYRes = yRes = s_runtime_config["YResolution"].ValueAs<unsigned>();
+  totalXRes = xRes = config_get_unsigned(&s_runtime_config, "XResolution", 0);
+  totalYRes = yRes = config_get_unsigned(&s_runtime_config, "YResolution", 0);
   // A new content load starts with no margins from the previous wide viewport.
   xOffset = yOffset = 0;
-  snprintf(baseTitleStr, sizeof(baseTitleStr), "Supermodel - %s", game.title.c_str());
 
 
   gameHasLightguns = !!(game.inputs &
-    (Game::INPUT_GUN1 | Game::INPUT_GUN2 |
-     Game::INPUT_ANALOG_GUN1 | Game::INPUT_ANALOG_GUN2));
+    (GAME_INPUT_GUN1 | GAME_INPUT_GUN2 |
+     GAME_INPUT_ANALOG_GUN1 | GAME_INPUT_ANALOG_GUN2));
   currentInputs = game.inputs;
   
   if (gameHasLightguns)
@@ -626,29 +535,13 @@ int LibretroWrapper::SuperModelInit(const Game &game) {
   else
     videoInputs = nullptr;
 
-  // --- FORCE FEEDBACK & OUTPUTS INITIALIZATION ---
-  
-  // 1. Initialize the concrete Output system if it hasn't been already
-  if (Outputs == nullptr) {
-      Outputs = new CLibretroOutputSystem();
-  }
-
-  // 2. Fetch the Rumble Interface from the Libretro environment
-  // (Assuming you have access to the environment callback here)
   retro_rumble_interface rumble;
-  if (environ_cb && environ_cb(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble)) {
-      // We must cast the IInputSystem pointer to our specific Libretro implementation
-      // to access the rumble setter.
-      auto* libInput = static_cast<CLibretroInputSystem*>(m_inputSystem.get());
-      if (libInput) {
-          libInput->SetRumbleInterface(rumble);
-          printf("[Supermodel] Libretro Rumble Interface initialized.\n");
-      }
-  }
+  if (environ_cb && environ_cb(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble))
+    m_inputs.devices.set_rumble = rumble.set_rumble_state;
 
-  // 3. Attach everything to the Model 3 Core
+  m_outputs = outputs_t{};
   Model3->AttachInputs(Inputs);
-  Model3->AttachOutputs(Outputs);
+  Model3->AttachOutputs(&m_outputs);
   CModel3* m3 = dynamic_cast<CModel3*>(Model3);
   if (m3 && log_cb)
     log_cb(RETRO_LOG_INFO, "[Supermodel] DriveBoard ptr=%p IsAttached=%d\n", 
@@ -669,7 +562,7 @@ static uint64_t TimingNow()
     return g_options.timing_overlay ? (uint64_t)cpu_features_get_perf_counter() : 0;
 }
 
-int LibretroWrapper::Supermodel(const Game &game, bool skipRender)
+int LibretroWrapper::Supermodel(const game_t &game, bool skipRender)
 {
     (void)game;
     const auto engineStart = TimingNow();
@@ -692,85 +585,80 @@ int LibretroWrapper::Supermodel(const Game &game, bool skipRender)
     PlayAudio(audioFrames);
     lastAudioSubmitTicks = TimingNow() - audioStart;
 
-    if (Inputs->uiExit->Pressed())
+    if (INPUT_PRESSED(Inputs->ui_exit))
     {
       quit = true;
     }
-    else if (Inputs->uiReset->Pressed())
+    else if (INPUT_PRESSED(Inputs->ui_reset))
     {
       Reset();
     }
-    else if (Inputs->uiPause->Pressed())
+    else if (INPUT_PRESSED(Inputs->ui_pause))
     {
       paused = !paused;
       if (paused) Model3->PauseThreads();
       else        Model3->ResumeThreads();
 
-      if (Outputs != NULL)
-        Outputs->SetValue(OutputPause, paused);
+      m_outputs.values[OUTPUT_PAUSE] = paused;
     }
-    else if (Inputs->uiSaveState->Pressed())
+    else if (INPUT_PRESSED(Inputs->ui_save_state))
     {
       if (!paused) Model3->PauseThreads();
       SaveState(Model3, s_savePath);
       if (!paused) Model3->ResumeThreads();
     }
-    else if (Inputs->uiChangeSlot->Pressed())
+    else if (INPUT_PRESSED(Inputs->ui_change_slot))
     {
       ++s_saveSlot;
       s_saveSlot %= 10;
       printf("Save slot: %d\n", s_saveSlot);
     }
-    else if (Inputs->uiLoadState->Pressed())
+    else if (INPUT_PRESSED(Inputs->ui_load_state))
     {
       if (!paused) Model3->PauseThreads();
       LoadState(Model3, s_savePath);
       if (!paused) Model3->ResumeThreads();
     }
-    else if (Inputs->uiMusicVolUp->Pressed())
+    else if (INPUT_PRESSED(Inputs->ui_music_vol_up))
     {
-      if (!Model3->GetGame().mpeg_board.empty()) {
-        int vol = (std::min)(200, s_runtime_config["MusicVolume"].ValueAs<int>() + 10);
-        s_runtime_config.Get("MusicVolume").SetValue(vol);
+      if (*Model3->GetGame().mpeg_board) {
+        int vol = (std::min)(200, config_get_int(&s_runtime_config, "MusicVolume", 0) + 10);
+        config_set_int(&s_runtime_config, "MusicVolume", vol);
       }
     }
-    else if (Inputs->uiMusicVolDown->Pressed())
+    else if (INPUT_PRESSED(Inputs->ui_music_vol_down))
     {
-      if (!Model3->GetGame().mpeg_board.empty()) {
-        int vol = (std::max)(0, s_runtime_config["MusicVolume"].ValueAs<int>() - 10);
-        s_runtime_config.Get("MusicVolume").SetValue(vol);
+      if (*Model3->GetGame().mpeg_board) {
+        int vol = (std::max)(0, config_get_int(&s_runtime_config, "MusicVolume", 0) - 10);
+        config_set_int(&s_runtime_config, "MusicVolume", vol);
       }
     }
-    else if (Inputs->uiSoundVolUp->Pressed())
+    else if (INPUT_PRESSED(Inputs->ui_sound_vol_up))
     {
-      int vol = (std::min)(200, s_runtime_config["SoundVolume"].ValueAs<int>() + 10);
-      s_runtime_config.Get("SoundVolume").SetValue(vol);
+      int vol = (std::min)(200, config_get_int(&s_runtime_config, "SoundVolume", 0) + 10);
+      config_set_int(&s_runtime_config, "SoundVolume", vol);
     }
-    else if (Inputs->uiSoundVolDown->Pressed())
+    else if (INPUT_PRESSED(Inputs->ui_sound_vol_down))
     {
-      int vol = (std::max)(0, s_runtime_config["SoundVolume"].ValueAs<int>() - 10);
-      s_runtime_config.Get("SoundVolume").SetValue(vol);
+      int vol = (std::max)(0, config_get_int(&s_runtime_config, "SoundVolume", 0) - 10);
+      config_set_int(&s_runtime_config, "SoundVolume", vol);
     }
-    else if (Inputs->uiSelectCrosshairs->Pressed() && gameHasLightguns)
+    else if (INPUT_PRESSED(Inputs->ui_select_crosshairs) && gameHasLightguns)
     {
-      int crosshairs = (s_runtime_config["Crosshairs"].ValueAs<unsigned>() + 1) & 3;
-      s_runtime_config.Get("Crosshairs").SetValue(crosshairs);
+      int crosshairs = (config_get_unsigned(&s_runtime_config, "Crosshairs", 0) + 1) & 3;
+      config_set_int(&s_runtime_config, "Crosshairs", crosshairs);
     }
-    else if (Inputs->uiClearNVRAM->Pressed())
+    else if (INPUT_PRESSED(Inputs->ui_clear_nvram))
     {
       Model3->ClearNVRAM();
       puts("NVRAM cleared.");
     }
-    else if (Inputs->uiToggleFrLimit->Pressed())
-    {
-      s_runtime_config.Get("Throttle").SetValue(!s_runtime_config["Throttle"].ValueAs<bool>());
-    }
-    else if (Inputs->uiScreenshot->Pressed())
+    else if (INPUT_PRESSED(Inputs->ui_screenshot))
     {
       Screenshot();
     }
 
-   if (s_runtime_config["ShowFrameRate"].ValueAs<bool>())
+   if (config_get_bool(&s_runtime_config, "ShowFrameRate", false))
     {
       fpsFramesElapsed += 1;
     }
@@ -786,9 +674,8 @@ void LibretroWrapper::ShutDownSupermodel()
   // Stop rumble after the drive-board thread has paused, while the Libretro
   // input interface is still alive. Otherwise the thread can overwrite an
   // earlier stop command during teardown.
-  auto libretroInput = std::static_pointer_cast<CLibretroInputSystem>(m_inputSystem);
-  if (libretroInput)
-    libretroInput->StopAllRumble();
+  if (Inputs)
+    input_devices_stop_effects(&Inputs->devices);
 
   // NOTE: NVRAM is now saved by retro_unload_game() to the libretro buffer
   // Don't call SaveNVRAM() here - it would save to a file, which we don't want
@@ -798,13 +685,10 @@ void LibretroWrapper::ShutDownSupermodel()
   delete Model3;
   Model3 = nullptr;
 
-  delete Inputs;
+  if (Inputs)
+    inputs_free(Inputs);
   Inputs = nullptr;
 
-  delete Outputs;
-  Outputs = nullptr;
-
-  m_inputSystem.reset();
   videoInputs = nullptr;
   currentInputs = 0;
 
@@ -823,8 +707,9 @@ void LibretroWrapper::ShutDownSupermodel()
   delete s_crosshair;
   s_crosshair = nullptr;
 
-  game = Game();
-  rom_set = ROMSet();
+  game = game_t{};
+  rom_set_close(rom_set);
+  rom_set = nullptr;
 }
 
 /******************************************************************************
@@ -851,8 +736,8 @@ void LibretroWrapper::Reset()
         return;
     if (!paused) Model3->PauseThreads();
     // Drive board effects do not survive the reset; neither should the motors.
-    auto libretroInput = std::static_pointer_cast<CLibretroInputSystem>(m_inputSystem);
-    if (libretroInput) libretroInput->StopAllRumble();
+    if (Inputs)
+        input_devices_stop_effects(&Inputs->devices);
     Model3->Reset();
     m_audioFrameRemainder = 0;
     if (!paused) Model3->ResumeThreads();
@@ -864,135 +749,102 @@ int LibretroWrapper::Emulate(const char* romPath)
     SetLogSink(LogToFrontend);
 
     InfoLog("Supermodel Version " SUPERMODEL_VERSION);
-  
-    // Load and Merge Configuration
-    Util::Config::Node fileConfig("Global");
-    {
-        Util::Config::Node fileConfigWithDefaults("Global");
-        // Supermodel.ini is optional: InitializePaths() extracts the bundled
-        // copy on first run, and the core never writes it afterwards. Without
-        // a readable file the built-in defaults apply.
-        if (FileExists(s_configFilePath))
-        {
-            Util::Config::FromINIFile(&fileConfig, s_configFilePath);
-            InfoLog("Using configuration file: %s", s_configFilePath.c_str());
-        }
-        Util::Config::MergeINISections(&fileConfigWithDefaults, LibretroConfigProvider::DefaultConfig(s_gameXMLFilePath), fileConfig); 
 
-        fileConfigWithDefaults.Set("GameXMLFile", s_gameXMLFilePath);
-        {
-            std::string xml_file = fileConfigWithDefaults["GameXMLFile"].ValueAs<std::string>();
-
-            // Set VFS backend for ROM ZIP loading (bypasses Android scoped storage)
-            if (g_vfs_interface) {
-                static zlib_filefunc64_def vfs_filefunc;
-                fill_retro_vfs_filefunc64(&vfs_filefunc, g_vfs_interface);
-                GameLoader::SetZipFilefunc(&vfs_filefunc);
-            }
-
-            // Load Games.xml via VFS when available (Android scoped storage safe),
-            // falling back to the bundled bytes embedded in the binary.
-            std::string xml_text;
-            bool xml_loaded = false;
-            if (g_vfs_interface) {
-                auto *f = g_vfs_interface->open(xml_file.c_str(), RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
-                if (f) {
-                    int64_t size = g_vfs_interface->size(f);
-                    if (size > 0) {
-                        xml_text.resize((size_t)size);
-                        g_vfs_interface->read(f, xml_text.data(), (uint64_t)size);
-                        xml_loaded = true;
-                        log_cb(RETRO_LOG_INFO, "[Supermodel] Loaded Games.xml via VFS (%s)\n", xml_file.c_str());
-                    }
-                    g_vfs_interface->close(f);
-                }
-            }
-            if (!xml_loaded) {
-                log_cb(RETRO_LOG_INFO, "[Supermodel] Using bundled Games.xml\n");
-                xml_text.assign(reinterpret_cast<const char *>(bundled_games_xml), bundled_games_xml_len);
-            }
-
-            GameLoader loader(xml_text.data(), xml_text.size(), xml_file);
-            if (loader.Load(&game, &rom_set, romPath))
-                return 1;
-            Util::Config::MergeINISections(&s_runtime_config, fileConfigWithDefaults, fileConfig[game.name]);
-        }
-
-        // After the merge, so an explicit core option beats the on-disk Supermodel.ini
-        LibretroConfigProvider::ApplyDrivingLayout(s_runtime_config);
-        LibretroConfigProvider::ApplyCabinetLayout(s_runtime_config, game.inputs);
-        LibretroConfigProvider::ApplyGunLayout(s_runtime_config,
-            (game.inputs & (Game::INPUT_ANALOG_GUN1 | Game::INPUT_ANALOG_GUN2)) != 0,
-            (game.inputs & Game::INPUT_ANALOG_JOYSTICK) != 0);
-        s_runtime_config.Get("UpscaleMode").SetValue(g_options.upscale_mode);
-        s_runtime_config.Get("New3DEngine").SetValue(g_options.renderer_3d == Renderer3D::New3D);
-        s_runtime_config.Get("MultiTexture").SetValue(
-            g_options.renderer_3d == Renderer3D::Legacy3D && g_options.legacy_multi_texture);
-        s_runtime_config.Get("QuadRendering").SetValue(
-            g_options.renderer_3d == Renderer3D::New3D && g_options.quad_rendering);
-        s_runtime_config.Get("Supersampling").SetValue(g_options.supersampling);
-        s_runtime_config.Get("NoWhiteFlash").SetValue(g_options.no_white_flash);
-        // Sound emulation is fixed for the session: Model3 reads EmulateSound
-        // when content starts (Sound Enable is restart-dependent).
-        s_runtime_config.Get("EmulateSound").SetValue(g_options.sound_enable);
-        // The drive board only generates force effects when Supermodel's
-        // ForceFeedback is set; it reads this when the board is reset.
-        s_runtime_config.Get("ForceFeedback").SetValue(g_options.force_feedback);
-        // The network board is simulated, over the frontend's netpacket transport.
-        s_runtime_config.Get("Network").SetValue(g_options.network_board);
-        s_runtime_config.Get("NetworkCabinets").SetValue(g_options.network_cabinets);
-        s_runtime_config.Get("CRTcolors").SetValue(
-            g_options.renderer_3d == Renderer3D::New3D ? g_options.crt_colors : 0);
-        s_runtime_config.Get("LegacySoundDSP").SetValue(g_options.legacy_sound_dsp);
-        s_runtime_config.Get("MultiThreaded").SetValue(
-            g_options.emulation_threading != EmulationThreading::SingleThread);
-        s_runtime_config.Get("GPUMultiThreaded").SetValue(
-            g_options.emulation_threading == EmulationThreading::MultiThreadedGPU);
-        InfoLog("Libretro emulation threading: MultiThreaded=%d, GPUMultiThreaded=%d",
-                s_runtime_config["MultiThreaded"].ValueAs<bool>(),
-                s_runtime_config["GPUMultiThreaded"].ValueAs<bool>());
-
-        const bool nativeTiming = g_options.av_timing_mode == AVTimingMode::Native57524Hz;
-        m_frameRateMicroHz = LibretroTiming::FrameRateMicroHz(nativeTiming);
-        m_audioFrameRemainder = 0;
-        // Supermodel's RefreshRate and SoundFreq follow the timing mode
-        const float framesPerSecond = static_cast<float>(GetFramesPerSecond());
-        s_runtime_config.Get("RefreshRate").SetValue(framesPerSecond);
-        s_runtime_config.Get("SoundFreq").SetValue(framesPerSecond);
-        InfoLog("Libretro timing: %.6f Hz video, %u Hz audio", GetFramesPerSecond(),
-                LibretroTiming::kAudioSampleRate);
-    }
-
-    if (Model3 || Inputs || Outputs)
+    if (Model3 || Inputs)
     {
         ErrorLog("A Supermodel session is already active.");
         return 1;
     }
 
-    aaValue   = s_runtime_config["Supersampling"].ValueAs<int>();
-    CRTcolors = (CRTcolor)s_runtime_config["CRTcolors"].ValueAs<int>();   // 0 = None; was never read, left indeterminate
-    upscaleMode = static_cast<UpscaleMode>(s_runtime_config["UpscaleMode"].ValueAs<int>());
-
-    auto inputSystem = std::make_shared<CLibretroInputSystem>();
-    auto inputs = std::make_unique<CInputs>(inputSystem);
-
-    if (!inputs->Initialize())
+    // Games.xml is the one of the system directory, or the bundled one without it
+    char *xml = nullptr;
+    int64_t xmlSize = 0;
+    if (filestream_read_file(s_gameXMLFilePath.c_str(), reinterpret_cast<void**>(&xml), &xmlSize) && xmlSize > 0)
+        InfoLog("Loaded Games.xml (%s)", s_gameXMLFilePath.c_str());
+    else
     {
-      ErrorLog("Failed to initialize input system.");
-      return 1;
+        free(xml);
+        InfoLog("Using bundled Games.xml");
+        xmlSize = bundled_games_xml_len;
+        xml     = static_cast<char*>(malloc(bundled_games_xml_len + 1));
+        if (!xml)
+            return 1;
+        memcpy(xml, bundled_games_xml, bundled_games_xml_len);
+        xml[xmlSize] = '\0';
     }
+    rom_set = rom_set_open(&game, xml, static_cast<size_t>(xmlSize), s_gameXMLFilePath.c_str(), romPath);
+    if (!rom_set)
+        return 1;
+
+    // The settings: the defaults, then those of Supermodel.ini for all games and
+    // for this one. The file is optional: InitializePaths() extracts the bundled
+    // copy on first run, and the core never writes it afterwards.
+    {
+        void *ini = nullptr;
+        int64_t iniSize = 0;
+        config_free(&s_runtime_config);
+        config_set_defaults(&s_runtime_config);
+        if (filestream_exists(s_configFilePath.c_str()) &&
+            filestream_read_file(s_configFilePath.c_str(), &ini, &iniSize))
+        {
+            InfoLog("Using configuration file: %s", s_configFilePath.c_str());
+            config_set_ini(&s_runtime_config, static_cast<char*>(ini), "Global", s_configFilePath.c_str());
+            config_set_ini(&s_runtime_config, static_cast<char*>(ini), game.name, nullptr);
+        }
+        free(ini);
+
+        // After the file, so an explicit core option beats the on-disk Supermodel.ini
+        config_apply_layouts(&s_runtime_config, game.inputs);
+        config_set_int(&s_runtime_config, "UpscaleMode", g_options.upscale_mode);
+        config_set_bool(&s_runtime_config, "New3DEngine", g_options.renderer_3d == RENDERER_3D_NEW3D);
+        config_set_bool(&s_runtime_config, "MultiTexture", g_options.renderer_3d == RENDERER_3D_LEGACY3D && g_options.legacy_multi_texture);
+        config_set_bool(&s_runtime_config, "QuadRendering", g_options.renderer_3d == RENDERER_3D_NEW3D && g_options.quad_rendering);
+        config_set_int(&s_runtime_config, "Supersampling", g_options.supersampling);
+        config_set_bool(&s_runtime_config, "NoWhiteFlash", g_options.no_white_flash);
+        // Sound emulation is fixed for the session: Model3 reads EmulateSound
+        // when content starts (Sound Enable is restart-dependent).
+        config_set_bool(&s_runtime_config, "EmulateSound", g_options.sound_enable);
+        // The drive board only generates force effects when Supermodel's
+        // ForceFeedback is set; it reads this when the board is reset.
+        config_set_bool(&s_runtime_config, "ForceFeedback", g_options.force_feedback);
+        // The network board is simulated, over the frontend's netpacket transport.
+        config_set_bool(&s_runtime_config, "Network", g_options.network_board);
+        config_set_int(&s_runtime_config, "NetworkCabinets", g_options.network_cabinets);
+        config_set_int(&s_runtime_config, "CRTcolors", g_options.renderer_3d == RENDERER_3D_NEW3D ? g_options.crt_colors : 0);
+        config_set_bool(&s_runtime_config, "LegacySoundDSP", g_options.legacy_sound_dsp);
+        config_set_bool(&s_runtime_config, "MultiThreaded", g_options.emulation_threading != EMULATION_SINGLE_THREAD);
+        config_set_bool(&s_runtime_config, "GPUMultiThreaded", g_options.emulation_threading == EMULATION_MULTI_THREADED_GPU);
+        InfoLog("Libretro emulation threading: MultiThreaded=%d, GPUMultiThreaded=%d",
+                config_get_bool(&s_runtime_config, "MultiThreaded", false),
+                config_get_bool(&s_runtime_config, "GPUMultiThreaded", false));
+
+        const bool nativeTiming = g_options.av_timing_mode == AV_TIMING_NATIVE;
+        m_frameRateMicroHz = LibretroTiming::FrameRateMicroHz(nativeTiming);
+        m_audioFrameRemainder = 0;
+        // Supermodel's RefreshRate and SoundFreq follow the timing mode
+        const float framesPerSecond = static_cast<float>(GetFramesPerSecond());
+        config_set_float(&s_runtime_config, "RefreshRate", framesPerSecond);
+        config_set_float(&s_runtime_config, "SoundFreq", framesPerSecond);
+        InfoLog("Libretro timing: %.6f Hz video, %u Hz audio", GetFramesPerSecond(),
+                LibretroTiming::kAudioSampleRate);
+    }
+
+    aaValue   = config_get_int(&s_runtime_config, "Supersampling", 0);
+    CRTcolors = (CRTcolor)config_get_int(&s_runtime_config, "CRTcolors", 0);   // 0 = None; was never read, left indeterminate
+    upscaleMode = static_cast<UpscaleMode>(config_get_int(&s_runtime_config, "UpscaleMode", 0));
+
+    inputs_init(&m_inputs);
+    Inputs = &m_inputs;
 
     // Allocate crosshair object (Initialization deferred to InitRenderers)
     if (s_crosshair) delete s_crosshair;
     s_crosshair = new CCrosshair(s_runtime_config);
 
     auto model3 = std::make_unique<CModel3>(s_runtime_config);
-    inputs->LoadFromConfig(s_runtime_config);
+    inputs_load(Inputs, &s_runtime_config);
 
     // Fire up Supermodel
-    m_inputSystem = std::move(inputSystem);
     Model3 = model3.release();
-    Inputs = inputs.release();
     return 0;
 }
 
@@ -1042,26 +894,16 @@ void LibretroWrapper::SetFrameTarget(GLuint fbo)
 void LibretroWrapper::SetWidescreen(bool enabled, bool wideBackground)
 {
     // WideBackground is read by Render2D every frame, so it applies live.
-    try {
-        s_runtime_config.Get("WideBackground").SetValue(enabled && wideBackground);
-    }
-    catch (const std::range_error&) {
-        s_runtime_config.Add("WideBackground").SetValue(enabled && wideBackground);
-    }
+    config_set_bool(&s_runtime_config, "WideBackground", enabled && wideBackground);
 
     // Check if the value actually changed
-    bool current_value = s_runtime_config["WideScreen"].ValueAsDefault<bool>(false);
+    bool current_value = config_get_bool(&s_runtime_config, "WideScreen", false);
     if (current_value == enabled) {
         // No change, skip reinitialization
         return;
     }
 
-    try {
-        s_runtime_config.Get("WideScreen").SetValue(enabled);
-    }
-    catch (const std::range_error&) {
-        s_runtime_config.Add("WideScreen").SetValue(enabled);
-    }
+    config_set_bool(&s_runtime_config, "WideScreen", enabled);
 
     // Only reinit renderers if they already exist (i.e. GL context is live).
     // On initial load, InitRenderers() will be called later by context_reset()
@@ -1077,9 +919,8 @@ void LibretroWrapper::SetWidescreen(bool enabled, bool wideBackground)
 
 void LibretroWrapper::SetServiceOnSticks(bool enabled)
 {
-    auto* libretroInput = dynamic_cast<CLibretroInputSystem*>(m_inputSystem.get());
-    if (libretroInput)
-        libretroInput->SetServiceOnSticks(enabled);
+    if (Inputs)
+        Inputs->devices.service_on_sticks = enabled;
 }
 
 // Re-applies the Driving Controls Layout to a running game: rewrite the gear/pedal
@@ -1088,14 +929,14 @@ void LibretroWrapper::SetServiceOnSticks(bool enabled)
 // board, so without this a layout change needed the content to be closed and reloaded.
 void LibretroWrapper::ApplyDrivingLayout()
 {
-    LibretroConfigProvider::ApplyDrivingLayout(s_runtime_config);
+    config_apply_driving_layout(&s_runtime_config);
     if (!Inputs)
         return;
 
     const bool pauseThreads = Model3 && !paused;
     if (pauseThreads)
         Model3->PauseThreads();
-    Inputs->LoadFromConfig(s_runtime_config);
+    inputs_load(Inputs, &s_runtime_config);
     if (pauseThreads)
         Model3->ResumeThreads();
 }
@@ -1103,41 +944,26 @@ void LibretroWrapper::ApplyDrivingLayout()
 void LibretroWrapper::SetCrosshairs(unsigned mask)
 {
     mask &= 3u;
-    try {
-        s_runtime_config.Get("Crosshairs").SetValue(static_cast<int>(mask));
-    }
-    catch (const std::range_error&) {
-        s_runtime_config.Add("Crosshairs").SetValue(static_cast<int>(mask));
-    }
+    config_set_int(&s_runtime_config, "Crosshairs", static_cast<int>(mask));
 }
 
 void LibretroWrapper::SetNetworkBoard(bool connected)
 {
-    try {
-        s_runtime_config.Get("Network").SetValue(connected);
-    }
-    catch (const std::range_error&) {
-        s_runtime_config.Add("Network").SetValue(connected);
-    }
+    config_set_bool(&s_runtime_config, "Network", connected);
 }
 
 void LibretroWrapper::SetNetworkCabinets(unsigned cabinets)
 {
     cabinets = std::max(1u, std::min(17u, cabinets));
-    try {
-        s_runtime_config.Get("NetworkCabinets").SetValue(cabinets);
-    }
-    catch (const std::range_error&) {
-        s_runtime_config.Add("NetworkCabinets").SetValue(cabinets);
-    }
+    config_set_int(&s_runtime_config, "NetworkCabinets", cabinets);
 }
 
 void LibretroWrapper::SetSoundVolume(int volume)
 {
-    s_runtime_config.Get("SoundVolume").SetValue(volume);
+    config_set_int(&s_runtime_config, "SoundVolume", volume);
 }
 
 void LibretroWrapper::SetMusicVolume(int volume)
 {
-    s_runtime_config.Get("MusicVolume").SetValue(volume);
+    config_set_int(&s_runtime_config, "MusicVolume", volume);
 }

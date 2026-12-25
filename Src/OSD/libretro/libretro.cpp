@@ -27,7 +27,7 @@
 #include "OSD/libretro/gl_api.h"
 #include "../../Graphics/Render2D.h"
 #include "libretro_core_options.h"
-#include "CLibretroInputSystem.h"
+#include "libretroInput.h"
 #include "CPU/PowerPC/ppc.h"
 #include "libretroGui.h"
 #include "../../Graphics/GLSLVersion.h"
@@ -43,8 +43,6 @@ retro_input_state_t input_state_cb = NULL;
 retro_log_printf_t log_cb;
 
 struct retro_hw_render_callback hw_render;
-struct retro_rumble_interface rumble;
-struct retro_vfs_interface *g_vfs_interface = nullptr;
 static LibretroWrapper wrapper = LibretroWrapper();
 // Star Wars Trilogy Upright cabinets wire the yoke's horizontal axis the
 // opposite way to Deluxe. Set from the game's NVRAM on the first frame.
@@ -104,10 +102,10 @@ static void append_nvram_core_options(void)
    const auto *games = LibretroNvramSettings::GetSupportedGames(game_count);
    for (size_t game_index = 0; game_index < game_count; ++game_index)
    {
-      Game game;
-      game.name = games[game_index].name;
+      game_t game = {};
+      strlcpy(game.name, games[game_index].name, sizeof(game.name));
       if (games[game_index].parent)
-         game.parent = games[game_index].parent;
+         strlcpy(game.parent, games[game_index].parent, sizeof(game.parent));
 
       NvramCoreOptionSet option_set;
       option_set.game_name = games[game_index].name;
@@ -129,7 +127,7 @@ static void append_nvram_core_options(void)
          g_nvram_option_key_storage.emplace_back(128, '\0');
          auto &key = g_nvram_option_key_storage.back();
          snprintf(key.data(), key.size(), "supermodel_nvram_%s_%s",
-                  game.name.c_str(),
+                  game.name,
                   LibretroNvramSettings::OptionSuffix(setting));
 
          struct retro_core_option_v2_definition definition = {};
@@ -251,13 +249,13 @@ static void append_linked_cabinet_core_options(void)
                                        g_registered_option_definitions.size() });
       g_registered_option_definitions.push_back(definition);
 
-      Game game;
-      game.name = spec.game_name;
+      game_t game = {};
+      strlcpy(game.name, spec.game_name, sizeof(game.name));
       size_t count = 0;
       const auto *games = LibretroNvramSettings::GetSupportedGames(count);
       for (size_t i = 0; i < count; ++i)
-         if (game.name == games[i].name && games[i].parent)
-            game.parent = games[i].parent;
+         if (!strcmp(game.name, games[i].name) && games[i].parent)
+            strlcpy(game.parent, games[i].parent, sizeof(game.parent));
       using namespace LibretroNvramSettings;
       const unsigned cabinets = AutomaticNetworkCabinets(&game);
       definition = {};
@@ -281,14 +279,14 @@ static void append_linked_cabinet_core_options(void)
             std::string label = i == 1 ? "Master" : "Slave";
             if (identity && i - 1 < identity->valueCount)
                label = std::string(identity->values[i - 1].label) + " (" + label + ")";
-            else if (game.name == "srally2")
+            else if (!strcmp(game.name, "srally2"))
                label = "Car " + std::to_string(i) + " (" + label + ")";
             definition.values[i + 1] = { network_string(std::to_string(i)), network_string(label) };
          }
          if (AutomaticNetworkRelay(&game))
          {
-            const char *label = game.name == "daytona2" || game.name == "dayto2pe"
-               ? "Live" : game.name == "srally2" ? "Relay" : "Satellite";
+            const char *label = !strcmp(game.name, "daytona2") || !strcmp(game.name, "dayto2pe")
+               ? "Live" : !strcmp(game.name, "srally2") ? "Relay" : "Satellite";
             definition.values[cabinets + 2] = { "r", label };
          }
       }
@@ -308,10 +306,10 @@ static void build_core_option_definitions(void)
    size_t nvram_option_count = 0;
    for (size_t game_index = 0; game_index < game_count; ++game_index)
    {
-      Game game;
-      game.name = games[game_index].name;
+      game_t game = {};
+      strlcpy(game.name, games[game_index].name, sizeof(game.name));
       if (games[game_index].parent)
-         game.parent = games[game_index].parent;
+         strlcpy(game.parent, games[game_index].parent, sizeof(game.parent));
       for (unsigned i = 0; i < kNvramSettingCount; ++i)
       {
          if (LibretroNvramSettings::GetSettingInfo(&game,
@@ -476,7 +474,7 @@ static std::string configured_network_role(void)
     * order. Games without cabinet numbers only tell the master from the rest. */
    if (link_in_session() && role != "-1")
    {
-      const Game &game        = wrapper.getGame();
+      const game_t &game        = wrapper.getGame();
       const unsigned index    = net_link_index();
       const unsigned roles    = LibretroNvramSettings::AutomaticNetworkCabinets(&game);
 
@@ -503,18 +501,18 @@ static void configure_network_topology(void)
 static bool lost_world_loaded(void)
 {
    if (wrapper.getEmulator() == nullptr) return false;
-   const Game &game = wrapper.getGame();
-   return game.name == "lostwsga" || game.parent == "lostwsga";
+   const game_t &game = wrapper.getGame();
+   return !strcmp(game.name, "lostwsga") || !strcmp(game.parent, "lostwsga");
 }
 
 /* The bus takes any console that can be linked, whatever its options say */
 static void open_link(void)
 {
-   const Game &game   = wrapper.getGame();
+   const game_t &game   = wrapper.getGame();
    const auto *set    = active_linked_cabinet_option_set();
-   const char *family = net_board_family_name(game.name.c_str(), game.parent.c_str());
+   const char *family = net_board_family_name(game.name, game.parent);
 
-   if (family && set && game.netboard_present && game.stepping != "1.0")
+   if (family && set && game.netboard_present && strcmp(game.stepping, "1.0"))
       net_link_open(environ_cb, family, wrapper.GetFrameRateMicroHz(), set->max_cabinets);
 }
 
@@ -620,12 +618,12 @@ CoreOptions g_options = {
    /* initial_nvram_setup */ true,
    /* nvram_settings_enabled */ false,
    /* resolution_multiplier */ 1,
-   /* aspect_ratio         */ AspectRatioMode::Auto,
+   /* aspect_ratio         */ ASPECT_RATIO_AUTO,
    /* widescreen           */ false,
    /* wide_background      */ false,
    /* upscale_mode         */ 2,
    /* no_white_flash       */ false,
-   /* av_timing_mode       */ AVTimingMode::Default60Hz,
+   /* av_timing_mode       */ AV_TIMING_60_HZ,
    /* crosshairs           */ CROSSHAIRS_AUTOMATIC,
    /* force_feedback       */ true,
    /* steering_progressive */ false,
@@ -638,7 +636,7 @@ CoreOptions g_options = {
    /* service_on_sticks    */ true,
    /* ppc_frequency        */ 0,
    /* frameskip            */ 0,
-   /* emulation_threading  */ EmulationThreading::MultiThreadedGPU,
+   /* emulation_threading  */ EMULATION_MULTI_THREADED_GPU,
    /* sound_enable         */ true,
    /* jit_enable           */
 #ifdef PPC_JIT
@@ -647,13 +645,13 @@ CoreOptions g_options = {
                               false,
 #endif
    /* timing_overlay      */ false,
-   /* driving_layout      */ DrivingLayout::TriggersHGate,
-   /* gun_input           */ GunInput::Hybrid,
+   /* driving_layout      */ DRIVING_LAYOUT_H_GATE,
+   /* gun_input           */ GUN_INPUT_HYBRID,
    /* offscreen_trigger_reload */ true,
    /* mouse_edge_offscreen_reload */ false,
-   /* star_wars_input     */ StarWarsInput::Hybrid,
+   /* star_wars_input     */ STAR_WARS_INPUT_HYBRID,
    /* star_wars_upright_x_inversion */ true,
-   /* renderer_3d         */ Renderer3D::New3D,
+   /* renderer_3d         */ RENDERER_3D_NEW3D,
    /* legacy_multi_texture */ false,
    /* quad_rendering      */ false,
    /* crt_colors          */ 0,
@@ -702,7 +700,7 @@ static void get_maximum_video_dimensions(unsigned &max_width, unsigned &max_heig
 // Hack) or when the 4:3 frame is to be stretched (Aspect Ratio 16:9).
 static float effective_aspect_ratio(void)
 {
-   return g_options.aspect_ratio == AspectRatioMode::SixteenNine || g_options.widescreen
+   return g_options.aspect_ratio == ASPECT_RATIO_16_9 || g_options.widescreen
       ? (16.0f / 9.0f) : (4.0f / 3.0f);
 }
 
@@ -715,8 +713,8 @@ static unsigned effective_crosshair_mask(void)
       return g_options.crosshairs & 3u;
    if (wrapper.getEmulator() == nullptr)
       return 0u;
-   const Game &game = wrapper.getGame();
-   return game.name == "lostwsga" || game.parent == "lostwsga" ? 1u : 0u;
+   const game_t &game = wrapper.getGame();
+   return !strcmp(game.name, "lostwsga") || !strcmp(game.parent, "lostwsga") ? 1u : 0u;
 }
 
 static unsigned last_width = 0;
@@ -761,9 +759,9 @@ static uint64_t timing_now(bool enabled)
 static bool   s_driving_raw_valid = false;
 static UINT16 s_raw_steering = 0, s_raw_accelerator = 0, s_raw_brake = 0;
 
-static bool is_driving_game(const Game &game)
+static bool is_driving_game(const game_t &game)
 {
-   return (game.inputs & Game::INPUT_VEHICLE) != 0;
+   return (game.inputs & GAME_INPUT_VEHICLE) != 0;
 }
 
 static int scale_driving_pedal(UINT16 value, int output_range_per_mille)
@@ -773,53 +771,48 @@ static int scale_driving_pedal(UINT16 value, int output_range_per_mille)
    return std::clamp((input * output_range + 500) / 1000, 0, 0xff);
 }
 
-static void restore_driving_raw_inputs(const Game &game)
+static void restore_driving_raw_inputs(const game_t &game)
 {
    if (!s_driving_raw_valid || !is_driving_game(game) || !wrapper.Inputs)
       return;
-   if (wrapper.Inputs->steering)    wrapper.Inputs->steering->value = s_raw_steering;
-   if (wrapper.Inputs->accelerator) wrapper.Inputs->accelerator->value = s_raw_accelerator;
-   if (wrapper.Inputs->brake)       wrapper.Inputs->brake->value = s_raw_brake;
+   wrapper.Inputs->steering.value = s_raw_steering;
+   wrapper.Inputs->accelerator.value = s_raw_accelerator;
+   wrapper.Inputs->brake.value = s_raw_brake;
 }
 
-static void apply_driving_analog_ranges(const Game &game)
+static void apply_driving_analog_ranges(const game_t &game)
 {
    if (!is_driving_game(game) || !wrapper.Inputs)
       return;
 
-   if (wrapper.Inputs->steering)    s_raw_steering = wrapper.Inputs->steering->value;
-   if (wrapper.Inputs->accelerator) s_raw_accelerator = wrapper.Inputs->accelerator->value;
-   if (wrapper.Inputs->brake)       s_raw_brake = wrapper.Inputs->brake->value;
+   s_raw_steering = wrapper.Inputs->steering.value;
+   s_raw_accelerator = wrapper.Inputs->accelerator.value;
+   s_raw_brake = wrapper.Inputs->brake.value;
    s_driving_raw_valid = true;
 
-   if (wrapper.Inputs->steering)
+   int target = std::clamp(static_cast<int>(wrapper.Inputs->steering.value), 0, 0xff);
+
+   if (g_options.steering_progressive)
    {
-      int target = std::clamp(static_cast<int>(wrapper.Inputs->steering->value), 0, 0xff);
-
-      if (g_options.steering_progressive)
-      {
-         const int offset = target - 0x80;
-         const int magnitude = std::abs(offset);
-         const int side_range = offset < 0 ? 0x80 : 0x7f;
-         const int curved = (magnitude * magnitude + side_range / 2) / side_range;
-         target = 0x80 + (offset < 0 ? -curved : curved);
-      }
-
-      // Below 100% this limits the emulated wheel range. Above 100% it acts as
-      // saturation: full lock is reached before the physical stick's end stop.
-      const int output_range = std::clamp(g_options.steering_output_range, 50, 150);
-      target = std::clamp(0x80 + ((target - 0x80) * output_range) / 100, 0, 0xff);
-
-      wrapper.Inputs->steering->value = static_cast<UINT16>(target);
+      const int offset = target - 0x80;
+      const int magnitude = std::abs(offset);
+      const int side_range = offset < 0 ? 0x80 : 0x7f;
+      const int curved = (magnitude * magnitude + side_range / 2) / side_range;
+      target = 0x80 + (offset < 0 ? -curved : curved);
    }
 
-   if (wrapper.Inputs->accelerator)
-      wrapper.Inputs->accelerator->value = static_cast<UINT16>(
-         scale_driving_pedal(wrapper.Inputs->accelerator->value,
+   // Below 100% this limits the emulated wheel range. Above 100% it acts as
+   // saturation: full lock is reached before the physical stick's end stop.
+   const int output_range = std::clamp(g_options.steering_output_range, 50, 150);
+   target = std::clamp(0x80 + ((target - 0x80) * output_range) / 100, 0, 0xff);
+
+   wrapper.Inputs->steering.value = static_cast<UINT16>(target);
+
+   wrapper.Inputs->accelerator.value = static_cast<UINT16>(
+         scale_driving_pedal(wrapper.Inputs->accelerator.value,
                              g_options.accelerator_output_range_per_mille));
-   if (wrapper.Inputs->brake)
-      wrapper.Inputs->brake->value = static_cast<UINT16>(
-         scale_driving_pedal(wrapper.Inputs->brake->value,
+   wrapper.Inputs->brake.value = static_cast<UINT16>(
+         scale_driving_pedal(wrapper.Inputs->brake.value,
                              g_options.brake_output_range_per_mille));
 }
 
@@ -833,7 +826,7 @@ static void serialize_nvram(void)
    blockfile_open_write(&file, g_nvram_buffer, NVRAM_BUFFER_SIZE);
    blockfile_new_block(&file, NVRAM_HEADER_BLOCK, "Supermodel Version " SUPERMODEL_VERSION);
    blockfile_write(&file, &NVRAM_FILE_VERSION, sizeof(NVRAM_FILE_VERSION));
-   blockfile_write_string(&file, wrapper.getGame().name.c_str());
+   blockfile_write_string(&file, wrapper.getGame().name);
    wrapper.getEmulator()->SaveNVRAM(&file);
    blockfile_finish(&file);
 }
@@ -884,7 +877,7 @@ static NvramPatchResult apply_nvram_selection(
 {
    if (!selection.HasAny() || wrapper.getEmulator() == nullptr)
       return NvramPatchResult::NotApplicable;
-   const Game &game = wrapper.getGame();
+   const game_t &game = wrapper.getGame();
 
    // Use Supermodel's public NVRAM block interface so backup RAM and all
    // EEPROM device state remain intact. The patcher changes only controlled
@@ -918,7 +911,7 @@ static NvramPatchResult apply_nvram_selection(
    {
       log_cb(RETRO_LOG_WARN,
              "[Supermodel] %s skipped: unexpected NVRAM layout for %s\n",
-             source, game.name.c_str());
+             source, game.name);
       return NvramPatchResult::Error;
    }
    if (result == LibretroNvramSettings::ApplyResult::Unchanged)
@@ -936,7 +929,7 @@ static NvramPatchResult apply_nvram_selection(
    {
       log_cb(RETRO_LOG_ERROR,
              "[Supermodel] Unable to apply %s for %s\n",
-             source, game.name.c_str());
+             source, game.name);
       return NvramPatchResult::Error;
    }
    return NvramPatchResult::Changed;
@@ -948,7 +941,7 @@ static NvramPatchResult apply_initial_nvram_settings(void)
 {
    if (wrapper.getEmulator() == nullptr)
       return NvramPatchResult::NotApplicable;
-   const Game &game = wrapper.getGame();
+   const game_t &game = wrapper.getGame();
 
    LibretroNvramSettings::Selection selection;
    const auto country = LibretroNvramSettings::Setting::Country;
@@ -961,7 +954,7 @@ static NvramPatchResult apply_initial_nvram_settings(void)
       selection.values[static_cast<unsigned>(link_mode)] =
          LibretroNvramSettings::GetDefaultValue(&game, link_mode);
 
-   const std::string &name = game.name;
+   const std::string name = game.name;
    if (name == "lamachin" || name == "lostwsga" ||
        name == "oceanhun" || name == "oceanhuna" ||
        name == "swtrilgy" || name == "swtrilgya")
@@ -983,7 +976,7 @@ static NvramPatchResult apply_initial_nvram_settings(void)
    {
       log_cb(RETRO_LOG_INFO,
              "[Supermodel] Applied automatic initial NVRAM setup for %s\n",
-             game.name.c_str());
+             game.name);
    }
    return result;
 }
@@ -997,7 +990,7 @@ static void initialize_new_nvram(void)
    if (!g_options.initial_nvram_setup)
       return;
 
-   const Game &game = wrapper.getGame();
+   const game_t &game = wrapper.getGame();
    const auto *initial = LibretroInitialNvram::Find(game.name);
    if (!initial)
       return;
@@ -1012,7 +1005,7 @@ static void initialize_new_nvram(void)
    {
       log_cb(RETRO_LOG_WARN,
              "[Supermodel] Unable to seed initial EEPROM for %s\n",
-             game.name.c_str());
+             game.name);
       return;
    }
    blockfile_write(&writer, initial->eeprom.data(), sizeof(uint16_t) * initial->eeprom.size());
@@ -1021,7 +1014,7 @@ static void initialize_new_nvram(void)
    {
       log_cb(RETRO_LOG_WARN,
              "[Supermodel] Unable to load initial EEPROM seed for %s\n",
-             game.name.c_str());
+             game.name);
       return;
    }
 
@@ -1029,7 +1022,7 @@ static void initialize_new_nvram(void)
    if (result == NvramPatchResult::Error)
       log_cb(RETRO_LOG_WARN,
              "[Supermodel] Automatic initial NVRAM setup failed for %s\n",
-             game.name.c_str());
+             game.name);
 }
 
 // Writes the values of the visible NVRAM Settings options, and the link role
@@ -1039,7 +1032,7 @@ static bool apply_configured_nvram_settings(void)
 {
    if (wrapper.getEmulator() == nullptr)
       return false;
-   const Game &game = wrapper.getGame();
+   const game_t &game = wrapper.getGame();
 
    LibretroNvramSettings::Selection selection;
    if (g_options.nvram_settings_enabled)
@@ -1076,16 +1069,16 @@ static bool apply_configured_nvram_settings(void)
    if (result == NvramPatchResult::Changed)
       log_cb(RETRO_LOG_INFO,
              "[Supermodel] Applied configured NVRAM settings for %s\n",
-             game.name.c_str());
+             game.name);
    return result == NvramPatchResult::Changed;
 }
 
 static void update_star_wars_cabinet_orientation(void)
 {
    g_star_wars_invert_x = false;
-   const Game &game = wrapper.getGame();
+   const game_t &game = wrapper.getGame();
    if (wrapper.getEmulator() == nullptr ||
-       (game.name != "swtrilgy" && game.parent != "swtrilgy"))
+       (strcmp(game.name, "swtrilgy") && strcmp(game.parent, "swtrilgy")))
       return;
 
    // The cabinet type is stored in the 93C46 EEPROM: Genibus header
@@ -1126,7 +1119,7 @@ static bool file_readable(const char* path)
 static bool native_nvram_exists(char* path, size_t path_size)
 {
    char filename[1024];
-   snprintf(filename, sizeof(filename), "%s.nv", wrapper.getGame().name.c_str());
+   snprintf(filename, sizeof(filename), "%s.nv", wrapper.getGame().name);
    fill_pathname_join(path, retro_save_directory, filename, path_size);
    if (file_readable(path))
       return true;
@@ -1258,7 +1251,7 @@ void retro_init(void)
    // This must happen before retro_load_game.
    struct retro_vfs_interface_info vfs_info = { 3, nullptr };
    if (environ_cb(RETRO_ENVIRONMENT_GET_VFS_INTERFACE, &vfs_info))
-       g_vfs_interface = vfs_info.iface;
+       path_vfs_init(&vfs_info);
 }
 
 void retro_deinit(void)
@@ -1399,7 +1392,7 @@ void context_destroy(void)
 // Asks the frontend for the context @rhi draws with, or for the OpenGL one.
 static bool request_context(const rhi_backend_t *rhi)
 {
-   const bool legacy = !rhi && g_options.renderer_3d == Renderer3D::Legacy3D;
+   const bool legacy = !rhi && g_options.renderer_3d == RENDERER_3D_LEGACY3D;
 
    hw_render.context_reset      = context_reset;
    hw_render.context_destroy    = context_destroy;
@@ -1433,7 +1426,7 @@ static bool request_context(const rhi_backend_t *rhi)
    }
    g_rhi = rhi;
    if (rhi)
-      g_options.renderer_3d = Renderer3D::New3D;
+      g_options.renderer_3d = RENDERER_3D_NEW3D;
    log_cb(RETRO_LOG_INFO, "[Supermodel] Renderer: %s, 3D engine: %s, context version %u.%u%s\n",
           rhi ? rhi->label : "OpenGL", legacy ? "Legacy3D" : "New3D",
           hw_render.version_major, hw_render.version_minor,
@@ -1445,7 +1438,7 @@ static bool request_context(const rhi_backend_t *rhi)
 static bool select_renderer(void)
 {
    const bool automatic = strcmp(g_options.renderer, "auto") == 0;
-   const bool legacy = g_options.renderer_3d == Renderer3D::Legacy3D;
+   const bool legacy = g_options.renderer_3d == RENDERER_3D_LEGACY3D;
    const rhi_backend_t *tried[3];
    unsigned count = 0;
 
@@ -1513,22 +1506,6 @@ bool retro_load_game(const struct retro_game_info *info)
        return false;
    }
 
-   // 1. Attempt to get the Rumble Interface from the frontend
-   if (environ_cb(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble))
-   {
-      // Cast the base shared_ptr to the specific derived shared_ptr
-      auto libretroInput = std::static_pointer_cast<CLibretroInputSystem>(wrapper.getInputSystem());
-      
-      if (libretroInput) {
-         libretroInput->SetRumbleInterface(rumble);
-         libretroInput->SetFFBEnabled(g_options.force_feedback);
-      }
-   }
-   else
-   {
-        // Optional: Log that rumble is not supported by this frontend/controller
-   }
-
    ppc_set_jit_enabled(g_options.jit_enable);
    wrapper.InitializePaths(retro_base_directory, retro_save_directory);
    wrapper.setHwRender(hw_render); 
@@ -1547,17 +1524,8 @@ bool retro_load_game(const struct retro_game_info *info)
    configure_network_topology();
    open_link();
    update_core_option_visibility();
-   {
-      auto libretro_input =
-         std::static_pointer_cast<CLibretroInputSystem>(wrapper.getInputSystem());
-      if (libretro_input)
-      {
-         using GunSecondaryInput = CLibretroInputSystem::GunSecondaryInput;
-         libretro_input->SetGunSecondaryInput(
-            lost_world_loaded() ? GunSecondaryInput::Reload
-                                : GunSecondaryInput::AuxAOrReload);
-      }
-   }
+   wrapper.Inputs->devices.gun_reloads_offscreen = lost_world_loaded();
+   wrapper.Inputs->devices.effects_enabled       = g_options.force_feedback;
    wrapper.SetWidescreen(g_options.widescreen, g_options.wide_background);
    wrapper.SetCrosshairs(effective_crosshair_mask());
    wrapper.SetServiceOnSticks(g_options.service_on_sticks);
@@ -1567,13 +1535,6 @@ bool retro_load_game(const struct retro_game_info *info)
       net_link_close();
       wrapper.ShutDownSupermodel();
       return false;
-   }
-
-   // Re-apply FFB state after full DriveBoard initialization
-   auto libretroInput2 = std::static_pointer_cast<CLibretroInputSystem>(wrapper.getInputSystem());
-   if (libretroInput2 && g_options.force_feedback) {
-      libretroInput2->SetFFBEnabled(false);   // force a state transition
-      libretroInput2->SetFFBEnabled(true);
    }
 
    return true;
@@ -1767,13 +1728,11 @@ static void run_frame(void)
       wrapper.SetMusicVolume(g_options.music_volume);
 
 
-      auto libretroInput = std::static_pointer_cast<CLibretroInputSystem>(wrapper.getInputSystem());
-      if (libretroInput) {
-         libretroInput->SetFFBEnabled(g_options.force_feedback);
-         
-         // If we just disabled it, kill any active vibration immediately
+      if (wrapper.Inputs)
+      {
+         wrapper.Inputs->devices.effects_enabled = g_options.force_feedback;
          if (!g_options.force_feedback)
-            libretroInput->StopAllRumble();
+            input_devices_stop_effects(&wrapper.Inputs->devices);
       }
 
       // Turning it off applies immediately; turning it on needs the drive
@@ -1895,10 +1854,10 @@ static void run_frame(void)
       last_aspect_ratio = target_aspect;
    }
 
-   const Game &game = wrapper.getGame();
+   const game_t &game = wrapper.getGame();
    restore_driving_raw_inputs(game);
    // Absolute pointers (mouse, light gun) map onto the 4:3 game area.
-   wrapper.Inputs->Poll(&game, wrapper.getXOffset(), wrapper.getYOffset(), view_w, view_h);
+   inputs_poll(wrapper.Inputs, game.inputs, wrapper.getXOffset(), wrapper.getYOffset(), view_w, view_h);
    apply_driving_analog_ranges(game);
 
    // The frame is rendered straight into the frontend's framebuffer. It is queried
@@ -2084,7 +2043,7 @@ static void write_save_state(blockfile_t *state,
         blockfile_new_block(state, SAVE_STATE_HEADER_BLOCK,
                             "Supermodel Version " SUPERMODEL_VERSION);
         blockfile_write(state, &SAVE_STATE_FILE_VERSION, sizeof(SAVE_STATE_FILE_VERSION));
-        blockfile_write_string(state, wrapper.getGame().name.c_str());
+        blockfile_write_string(state, wrapper.getGame().name);
     }
     wrapper.getEmulator()->SaveState(state);
     if (includeIntegrity)
@@ -2205,7 +2164,7 @@ static bool unserialize_state(const void* data, size_t size)
             return false;
 
         int32_t fileVersion = -1;
-        const std::string& expectedGame = wrapper.getGame().name;
+        const std::string expectedGame = wrapper.getGame().name;
         std::vector<char> storedGame(expectedGame.size() + 1, '\0');
         if (!blockfile_read(&mem, &fileVersion, sizeof(fileVersion)) ||
             !blockfile_read(&mem, storedGame.data(), storedGame.size()) ||

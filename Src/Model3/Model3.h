@@ -37,18 +37,18 @@
 #include "MPC10x.h"
 #include "Real3D.h"
 #include "PCI.h"
-#include "Util/NewConfig.h"
+#include "Util/Config.h"
 #include "RTC72421.h"
 #include "SoundBoard.h"
 #include "TileGen.h"
 #include "Graphics/Render2D.h"
 #include "DriveBoard/DriveBoard.h"
 #include "Game.h"
+#include "GameLoader.h"
 #include "Inputs/Inputs.h"
 #include "OSD/Outputs.h"
 #include "CPU/PowerPC/ppc.h"
 #include "Network/net_board.h"
-#include "Util/NewConfig.h"
 #include "OSD/libretro/board_thread.h"
 
 /*
@@ -91,13 +91,12 @@ public:
   void RunFrame(bool skipRender, INT16 *audio, unsigned audioFrames);
   void RenderFrame(void);
   void Reset(void);
-  const Game &GetGame(void) const;
+  const game_t &GetGame(void) const;
   void AttachRenderers(render2d_t *Render2DPtr, const real3d_renderer_t *Render3DPtr, super_aa_t *superAA);
-  void AttachInputs(CInputs *InputsPtr);
-  void AttachOutputs(COutputs *OutputsPtr);
+  void AttachInputs(inputs_t *InputsPtr);
+  void AttachOutputs(outputs_t *OutputsPtr);
   Result Init(void);
   // For Scripting tweaks
-  Util::Config::Node& GetConfig() { return this->m_config; }
 
   // PCI configuration space handlers
   static UINT32 ReadPCIConfigSpace(void *object, unsigned device, unsigned reg, unsigned bits, unsigned offset);
@@ -126,7 +125,7 @@ public:
    * Returns:
    *    OKAY if successful, FAIL otherwise. Prints errors.
    */
-  Result LoadGame(const Game &game, const ROMSet &rom_set);
+  Result LoadGame(const game_t &game, rom_set_t *rom_set);
 
   /*
    * GetDriveBoard(void):
@@ -158,7 +157,7 @@ public:
    *    config  Run-time configuration. The reference should be held because
    *            this changes at run-time.
    */
-  CModel3(Util::Config::Node &config);
+  CModel3(const config_t &config);
   ~CModel3(void);
 
   /*
@@ -167,6 +166,7 @@ public:
    */
 private:
   // Private member functions
+  bool      LoadROMs(rom_set_t *roms);
   UINT8     ReadInputs(unsigned reg);
   void      WriteInputs(unsigned reg, UINT8 data);
   static UINT16 ReadSecurityRAM(void *object, UINT32 addr);
@@ -195,18 +195,18 @@ private:
 
 
   // Runtime configuration
-  Util::Config::Node &m_config;
+  const config_t &m_config;
   bool m_multiThreaded;
   bool m_gpuMultiThreaded;
   bool m_skipRender;        // Frame skip hint passed to PPC thread
 
   // Game and hardware information
-  Game m_game;
+  game_t m_game;
   int m_stepping;
 
   // Game inputs and outputs
-  CInputs   *Inputs;
-  COutputs  *Outputs;
+  inputs_t  *Inputs;
+  outputs_t *Outputs;
 
   // Input registers (game controls)
   UINT8   inputBank;
