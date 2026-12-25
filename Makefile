@@ -109,25 +109,17 @@ SOURCES_C := $(CORE_DIR)/Src/Pkgs/unzip.c \
              $(CORE_DIR)/Src/OSD/Logger.c \
              $(CORE_DIR)/Src/Graphics/RHI/rhi.c \
              $(LIBRETRO_COMM_DIR)/streams/file_stream.c \
-             $(LIBRETRO_COMM_DIR)/streams/file_stream_transforms.c \
              $(LIBRETRO_COMM_DIR)/file/file_path.c \
              $(LIBRETRO_COMM_DIR)/file/file_path_io.c \
-             $(LIBRETRO_COMM_DIR)/file/retro_dirent.c \
              $(LIBRETRO_COMM_DIR)/vfs/vfs_implementation.c \
-             $(LIBRETRO_COMM_DIR)/lists/dir_list.c \
-             $(LIBRETRO_COMM_DIR)/lists/string_list.c \
-             $(LIBRETRO_COMM_DIR)/string/stdstring.c \
+             $(LIBRETRO_COMM_DIR)/string/rstrtod.c \
              $(LIBRETRO_COMM_DIR)/compat/compat_strl.c \
              $(LIBRETRO_COMM_DIR)/compat/fopen_utf8.c \
-             $(LIBRETRO_COMM_DIR)/compat/compat_strcasestr.c \
              $(LIBRETRO_COMM_DIR)/compat/compat_posix_string.c \
              $(LIBRETRO_COMM_DIR)/encodings/encoding_utf.c \
-             $(LIBRETRO_COMM_DIR)/memmap/memalign.c \
              $(LIBRETRO_COMM_DIR)/time/rtime.c \
-             $(LIBRETRO_COMM_DIR)/hash/rhash.c \
              $(LIBRETRO_COMM_DIR)/formats/mp3/rmp3.c \
              $(LIBRETRO_COMM_DIR)/features/features_cpu.c \
-             $(LIBRETRO_COMM_DIR)/queues/retro_spsc.c \
              $(LIBRETRO_COMM_DIR)/rthreads/rthreads.c \
              $(LIBRETRO_COMM_DIR)/rthreads/retro_eventcount.c \
              $(CORE_DIR)/Src/OSD/libretro/board_thread.c
@@ -860,9 +852,7 @@ MUSASHI_OBJECTS := $(CORE_DIR)/Src/CPU/68K/Musashi/m68kcpu.o \
                    $(CORE_DIR)/Src/CPU/68K/Musashi/generated/m68kopdm.o \
                    $(CORE_DIR)/Src/CPU/68K/Musashi/generated/m68kopnz.o
 LIBRETRO_COMMON_WARNING_OBJECTS := $(LIBRETRO_COMM_DIR)/file/file_path.o \
-                                   $(LIBRETRO_COMM_DIR)/file/retro_dirent.o \
-                                   $(LIBRETRO_COMM_DIR)/vfs/vfs_implementation.o \
-                                   $(LIBRETRO_COMM_DIR)/string/stdstring.o
+                                   $(LIBRETRO_COMM_DIR)/vfs/vfs_implementation.o
 
 $(MUSASHI_OBJECTS): CFLAGS += -Wno-unused-parameter
 $(DEPS_DIR)/ugui/ugui.o: CFLAGS += -Wno-sign-compare -Wno-bitwise-op-parentheses -Wno-unused-but-set-variable

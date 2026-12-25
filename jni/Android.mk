@@ -67,25 +67,17 @@ SOURCES_C := \
     $(CORE_DIR)/Src/Graphics/RHI/rhi.c \
     $(CORE_DIR)/Src/Graphics/RHI/rhi_vulkan.c \
     $(COMM_DIR)/streams/file_stream.c \
-    $(COMM_DIR)/streams/file_stream_transforms.c \
     $(COMM_DIR)/file/file_path.c \
     $(COMM_DIR)/file/file_path_io.c \
-    $(COMM_DIR)/file/retro_dirent.c \
     $(COMM_DIR)/vfs/vfs_implementation.c \
-    $(COMM_DIR)/lists/dir_list.c \
-    $(COMM_DIR)/lists/string_list.c \
-    $(COMM_DIR)/string/stdstring.c \
+    $(COMM_DIR)/string/rstrtod.c \
     $(COMM_DIR)/compat/compat_strl.c \
     $(COMM_DIR)/compat/fopen_utf8.c \
-    $(COMM_DIR)/compat/compat_strcasestr.c \
     $(COMM_DIR)/compat/compat_posix_string.c \
     $(COMM_DIR)/encodings/encoding_utf.c \
-    $(COMM_DIR)/memmap/memalign.c \
     $(COMM_DIR)/time/rtime.c \
-    $(COMM_DIR)/hash/rhash.c \
     $(COMM_DIR)/formats/mp3/rmp3.c \
     $(COMM_DIR)/features/features_cpu.c \
-    $(COMM_DIR)/queues/retro_spsc.c \
     $(COMM_DIR)/rthreads/rthreads.c \
     $(COMM_DIR)/rthreads/retro_eventcount.c \
     $(CORE_DIR)/Src/OSD/libretro/board_thread.c \
