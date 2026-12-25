@@ -42,6 +42,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <retro_inline.h>
+
 #include "TileGen.h"
 #include "OSD/Logger.h"
 
@@ -77,21 +79,51 @@ static void update_colour_offset(tilegen_colour_offset_t *offset, UINT32 reg)
 static UINT32 colour32(const tilegen_colour_offset_t *offset, UINT32 data)
 {
    const UINT32 opaque = ((data >> 15) & 1) - 1;   /* all bits set if opaque */
-   data &= opaque;
-   return (opaque & 0xFF000000) | offset->table_b[(data >> 10) & 0x1F] | offset->table_g[(data >> 5) & 0x1F]
-      | offset->table_r[data & 0x1F];
+   return opaque & (0xFF000000 | offset->table_b[(data >> 10) & 0x1F] | offset->table_g[(data >> 5) & 0x1F]
+      | offset->table_r[data & 0x1F]);
 }
 
-static void recompute_palette(tilegen_t *tilegen, int pair)
+/* The colours have changed: they are made again when something is drawn with them */
+static void forget_palette(tilegen_t *tilegen, int pair)
+{
+   if (!++tilegen->pal_version[pair])
+   {
+      memset(tilegen->pal16_version[pair], 0, sizeof(tilegen->pal16_version[pair]));
+      memset(tilegen->pal256_version[pair], 0, sizeof(tilegen->pal256_version[pair]));
+      tilegen->pal_version[pair] = 1;
+   }
+}
+
+static void make_colours(tilegen_t *tilegen, int pair, unsigned first)
 {
    const tilegen_colour_offset_t *offset = &tilegen->colour_offset[pair];
-   const UINT32 *src                     = (const UINT32 *)(tilegen->vram + 0x100000);
-   UINT32 *dst                           = tilegen->pal[pair];
+   const UINT32 *src                     = (const UINT32 *)(tilegen->vram + 0x100000) + first;
+   UINT32 *dst                           = tilegen->pal[pair] + first;
    int i;
 
-   for (i = 0; i < PALETTE_SIZE; i++)
+   for (i = 0; i < 16; i++)
       dst[i] = colour32(offset, src[i]);
-   tilegen->pal_dirty[pair] = false;
+   tilegen->pal16_version[pair][first / 16] = tilegen->pal_version[pair];
+}
+
+/* The 16 colours from @first on, or the 256 */
+static INLINE const UINT32 *colours_16(tilegen_t *tilegen, int pair, unsigned first)
+{
+   if (tilegen->pal16_version[pair][first / 16] != tilegen->pal_version[pair])
+      make_colours(tilegen, pair, first);
+   return tilegen->pal[pair] + first;
+}
+
+static INLINE const UINT32 *colours_256(tilegen_t *tilegen, int pair, unsigned first)
+{
+   if (tilegen->pal256_version[pair][first / 256] != tilegen->pal_version[pair])
+   {
+      unsigned i;
+      for (i = 0; i < 256; i += 16)
+         colours_16(tilegen, pair, first + i);
+      tilegen->pal256_version[pair][first / 256] = tilegen->pal_version[pair];
+   }
+   return tilegen->pal[pair] + first;
 }
 
 /*
@@ -121,12 +153,16 @@ void tilegen_write_ram8(tilegen_t *tilegen, unsigned addr, UINT8 data)
 
 void tilegen_write_ram16(tilegen_t *tilegen, unsigned addr, UINT16 data)
 {
-   /* As before: the word at the address without its last bit, and that bit
-    * choosing its half */
-   const UINT32 shift = (addr & 1) * 16;
-   UINT32 word        = tilegen_read_ram32(tilegen, addr & ~1u);
-   word               = (word & ~((UINT32)0xffff << shift)) | ((UINT32)data << shift);
-   tilegen_write_ram32(tilegen, addr & ~1u, word);
+   /* As before, an odd address is that of the half after it */
+   const unsigned at  = (addr & 1) ? addr + 1 : addr;
+   const UINT32 shift = (at & 2) * 8;
+   UINT32 word;
+
+   if (at >= VRAM_SIZE)
+      return;
+   word = tilegen_read_ram32(tilegen, at & ~3u);
+   word = (word & ~((UINT32)0xffff << shift)) | ((UINT32)data << shift);
+   tilegen_write_ram32(tilegen, at & ~3u, word);
 }
 
 void tilegen_write_register(tilegen_t *tilegen, unsigned reg, UINT32 data)
@@ -140,7 +176,7 @@ void tilegen_write_register(tilegen_t *tilegen, unsigned reg, UINT32 data)
          if (tilegen->regs[reg / 4] != data)
          {
             update_colour_offset(&tilegen->colour_offset[(reg - 0x40) / 4], data);
-            tilegen->pal_dirty[(reg - 0x40) / 4] = true;
+            forget_palette(tilegen, (int)(reg - 0x40) / 4);
          }
          break;
       case 0x10:  /* IRQ acknowledge */
@@ -158,12 +194,18 @@ void tilegen_write_register(tilegen_t *tilegen, unsigned reg, UINT32 data)
  * Drawing
  */
 
+/* A pixel over another: that one stays if the colour is transparent, which is 0. There is
+ * no saying which it will be, so this does not jump. */
+#define PUT_PIXEL(dest, colour) \
+   (*(dest) = (colour) | (*(dest) & ~(UINT32)((INT32)(colour) >> 31)))
+
 /* Two 4-bit tiles, from pixel @h_start to @h_end of their 16. Gives all the
  * colours drawn in one. */
-static UINT32 draw_4bit_pair(const UINT32 *vram, UINT32 tile_data, int h_start, int h_end, int v_fine,
-      UINT32 *dest, const UINT32 *pal)
+static UINT32 draw_4bit_pair(tilegen_t *tilegen, int pair, UINT32 tile_data, int h_start, int h_end, int v_fine,
+      UINT32 *dest)
 {
-   UINT32 drawn = 0;
+   const UINT32 *vram = (const UINT32 *)tilegen->vram;
+   UINT32 drawn       = 0;
    int tile;
 
    for (tile = 0; tile < 2; tile++)
@@ -180,28 +222,39 @@ static UINT32 draw_4bit_pair(const UINT32 *vram, UINT32 tile_data, int h_start, 
 
       /* Each pattern word has the 8 pixels of a line of a tile, 4 bits each */
       pattern = vram[(((name & 0x3FFF) << 1) | (name >> 15)) * 8 + v_fine];
-      colours = &pal[name & 0x7FF0];
+      colours = colours_16(tilegen, pair, name & 0x7FF0);
       if (pattern == 0 && colours[0] < OPAQUE)   /* blank tile */
          continue;
 
+      if (end - start == 8)      /* nearly always all of it */
+      {
+         UINT32 *to = dest + start - h_start;
+         for (i = 0; i < 8; i++)
+         {
+            const UINT32 colour = colours[(pattern >> (28 - i * 4)) & 15];
+            drawn |= colour;
+            PUT_PIXEL(&to[i], colour);
+         }
+         continue;
+      }
       pattern <<= (start & 7) * 4;
       for (i = start; i < end; i++)
       {
          const UINT32 colour = colours[pattern >> 28];
          pattern <<= 4;
          drawn   |= colour;
-         if (colour >= OPAQUE)
-            dest[i - h_start] = colour;
+         PUT_PIXEL(&dest[i - h_start], colour);
       }
    }
    return drawn;
 }
 
 /* The same of 8-bit tiles */
-static UINT32 draw_8bit_pair(const UINT32 *vram, UINT32 tile_data, int h_start, int h_end, int v_fine,
-      UINT32 *dest, const UINT32 *pal)
+static UINT32 draw_8bit_pair(tilegen_t *tilegen, int pair, UINT32 tile_data, int h_start, int h_end, int v_fine,
+      UINT32 *dest)
 {
-   UINT32 drawn = 0;
+   const UINT32 *vram = (const UINT32 *)tilegen->vram;
+   UINT32 drawn       = 0;
    int part;
 
    for (part = 0; part < 4; part++)    /* each pattern word contains 4 pixels, two of them make a tile */
@@ -217,18 +270,28 @@ static UINT32 draw_8bit_pair(const UINT32 *vram, UINT32 tile_data, int h_start, 
          continue;
 
       pattern = vram[(name & 0x3FFF) * 16 + v_fine * 2 + (part & 1)];
-      colours = &pal[name & 0x7F00];
+      colours = colours_256(tilegen, pair, name & 0x7F00);
       if (pattern == 0 && colours[0] < OPAQUE)   /* blank */
          continue;
 
+      if (end - start == 4)
+      {
+         UINT32 *to = dest + start - h_start;
+         for (i = 0; i < 4; i++)
+         {
+            const UINT32 colour = colours[(pattern >> (24 - i * 8)) & 0xFF];
+            drawn |= colour;
+            PUT_PIXEL(&to[i], colour);
+         }
+         continue;
+      }
       pattern <<= (start & 3) * 8;
       for (i = start; i < end; i++)
       {
          const UINT32 colour = colours[pattern >> 24];
          pattern <<= 8;
          drawn   |= colour;
-         if (colour >= OPAQUE)
-            dest[i - h_start] = colour;
+         PUT_PIXEL(&dest[i - h_start], colour);
       }
    }
    return drawn;
@@ -245,15 +308,11 @@ void tilegen_draw_line(tilegen_t *tilegen, int line)
 
    for (pair = 2; pair-- > 0;)
    {
-      const UINT32 *pal;
       UINT32 *dest[2];
       UINT32 drawn[2];
       bool has_layer[2], is_4bit[2];
       int above_3d[2], scroll_x[2], scroll_y[2];
       int line_mask, i, x;
-
-      if (tilegen->pal_dirty[pair])
-         recompute_palette(tilegen, pair);
 
       /* The primary layer of the pair and its alternate */
       for (i = 0; i < 2; i++)
@@ -274,7 +333,6 @@ void tilegen_draw_line(tilegen_t *tilegen, int line)
       if (!has_layer[0] && !has_layer[1])
          continue;      /* both off: the next pair */
 
-      pal       = tilegen->pal[pair];
       line_mask = (int)((vram[0xF7000 / 4 + line] >> (pair < 1 ? 16 : 0)) & 0xFFFF);
 
       for (x = 0; x < 496; )
@@ -295,9 +353,9 @@ void tilegen_draw_line(tilegen_t *tilegen, int line)
                   + ((tile_y / 8) & 0x3F) * 32 + ((tile_x / 16) & 0x1F)];
 
             if (is_4bit[layer])
-               drawn[layer] |= draw_4bit_pair(vram, data, h_start, h_end, tile_y & 7, dest[layer] + x, pal);
+               drawn[layer] |= draw_4bit_pair(tilegen, pair, data, h_start, h_end, tile_y & 7, dest[layer] + x);
             else
-               drawn[layer] |= draw_8bit_pair(vram, data, h_start, h_end, tile_y & 7, dest[layer] + x, pal);
+               drawn[layer] |= draw_8bit_pair(tilegen, pair, data, h_start, h_end, tile_y & 7, dest[layer] + x);
             x += h_end - h_start;
          }
          else
@@ -362,9 +420,9 @@ void tilegen_load_state(tilegen_t *tilegen, blockfile_t *file)
 
    /* The palettes with their colour offsets */
    update_colour_offset(&tilegen->colour_offset[0], tilegen->regs[0x40 / 4]);
-   recompute_palette(tilegen, 0);
+   forget_palette(tilegen, 0);
    update_colour_offset(&tilegen->colour_offset[1], tilegen->regs[0x44 / 4]);
-   recompute_palette(tilegen, 1);
+   forget_palette(tilegen, 1);
 
    /* And the frame that was on the screen */
    clear_surface(tilegen->draw[0]);
@@ -380,6 +438,14 @@ void tilegen_load_state(tilegen_t *tilegen, blockfile_t *file)
 
 void tilegen_reset(tilegen_t *tilegen)
 {
+   unsigned i;
+
+   /* The decoded palettes stay as they are */
+   for (i = 0; i < PALETTE_SIZE; i += 256)
+   {
+      colours_256(tilegen, 0, i);
+      colours_256(tilegen, 1, i);
+   }
    memset(tilegen->vram, 0, VRAM_SIZE);
    memset(tilegen->regs, 0, sizeof(tilegen->regs));
 }

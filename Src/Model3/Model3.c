@@ -1557,6 +1557,7 @@ static void model3_write16(void *object, UINT32 addr, UINT16 data)
       {
          /* Tile generator accesses its RAM as little endian, no adjustment needed here */
          tilegen_write_ram16(&m->tilegen, addr&0x1FFFFF, SWAP16(data));
+         break;
       }
       goto Unknown16;
 

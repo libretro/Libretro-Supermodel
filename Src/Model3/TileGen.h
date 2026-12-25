@@ -69,7 +69,11 @@ typedef struct tilegen
    tilegen_buffer_t *shown[2];      /* the last finished ones, for the renderer, which may be in another thread */
    tilegen_colour_offset_t colour_offset[2];
    UINT32 regs[64];
-   bool pal_dirty[2];               /* a colour offset has changed: recompute before drawing */
+   /* A changed colour offset changes a whole palette. Its colours are only made again when
+    * they are drawn with: those of 16 or 256 are current if they have the palette's version. */
+   UINT32 pal_version[2];
+   UINT32 pal16_version[2][0x8000 / 16];
+   UINT32 pal256_version[2][0x8000 / 256];
 } tilegen_t;
 
 /* False if there is no memory */
