@@ -30,9 +30,9 @@
 
 #include "BlockFile.h"
 #include "Graphics/Render2D.h"
+#include "Model3/Real3D.h"
 struct Game;
 struct ROMSet;
-class IRender3D;
 class CInputs;
 class COutputs;
 
@@ -151,7 +151,7 @@ public:
    *    Render2DPtr   Pointer to a tile renderer object.
    *    Render3DPtr   Same as above but for a 3D renderer.
    */
-  virtual void AttachRenderers(render2d_t *Render2DPtr, IRender3D *Render3DPtr, super_aa_t *superAA) = 0;
+  virtual void AttachRenderers(render2d_t *Render2DPtr, const real3d_renderer_t *Render3DPtr, super_aa_t *superAA) = 0;
   
   /*
    * AttachInputs(InputsPtr):

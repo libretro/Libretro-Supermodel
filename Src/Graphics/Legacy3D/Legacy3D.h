@@ -30,8 +30,8 @@
 #define INCLUDED_LEGACY3D_H
 
 #include "TextureRefs.h"
-#include "Graphics/IRender3D.h"
-#include "Graphics/New3D/Mat4.h"	// matrix stack: replaces the fixed-function one
+#include "Graphics/Render3D.h"
+#include "Graphics/Mat4.h"	// replaces the fixed-function matrices
 #include "OSD/libretro/gl_api.h"
 #include "Util/NewConfig.h"
 #include "Types.h"
@@ -234,7 +234,7 @@ struct TexSheet
  *
  * 3D renderer. Lots of work to do here :)
  */
-class CLegacy3D final : public IRender3D
+class CLegacy3D final
 {
 	friend class CTextureRefs;
 
@@ -242,27 +242,10 @@ public:
 	/*
 	 * RenderFrame(void):
 	 *
-	 * Renders the complete scene database. Must be called between BeginFrame() and
-	 * EndFrame(). This function traverses the scene database and builds up display 
+	 * Renders the complete scene database. This function traverses the scene database and builds up display 
 	 * lists.
 	 */
 	void RenderFrame(void);
-	
-	/*
-	 * BeginFrame(void):
-	 *
-	 * Prepare to render a new frame. Must be called once per frame prior to
-	 * drawing anything.
-	 */
-	void BeginFrame(void);
-	
-	/*
-	 * EndFrame(void):
-	 *
-	 * Signals the end of rendering for this frame. Must be called last during
-	 * the frame.
-	 */
-	void EndFrame(void);
 	
 	/*
 	 * UploadTextures(x, y, width, height):
@@ -545,8 +528,8 @@ private:
 	// Replaces the fixed-function matrix stack. Models.cpp used to read these
 	// back with glGetFloatv(GL_PROJECTION_MATRIX/GL_MODELVIEW_MATRIX) to feed
 	// the shader uniforms; now it reads them straight from here.
-	New3D::Mat4 m_modelView;
-	New3D::Mat4 m_projection;
+	float m_modelView[16];
+	float m_projection[16];
 
 
 	// Model caching
@@ -564,6 +547,9 @@ private:
 	// JTAG configuration settings
 	bool blockCulling;
 };
+
+// Fills in @render with a CLegacy3D
+void Create(render3d_t *render, const Util::Config::Node &config);
 
 } // Legacy3D
 

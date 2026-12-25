@@ -1,6 +1,7 @@
 #include <Supermodel.h>
 #include <Model3/IEmulator.h>
 #include <Model3/Model3.h>
+#include "Graphics/Render3D.h"
 #include <libretro.h>
 #include "ROMSet.h"
 #include <Inputs/Input.h>
@@ -121,7 +122,8 @@ private:
     render2d_t *Render2D = nullptr;     // &m_render2D
     super_aa_t m_superAA;
     render2d_t m_render2D;
-    IRender3D *Render3D = nullptr;
+    render3d_t *Render3D = nullptr;     // &m_render3D
+    render3d_t m_render3D;
     std::string initialState;
     uint64_t    prevFPSTicks;
     unsigned    fpsFramesElapsed;

@@ -35,7 +35,6 @@
 #include "Model3/IEmulator.h"
 #include "Model3/Model3.h"
 #include "OSD/Audio.h"
-#include "Graphics/New3D/VBO.h"
 #include "Graphics/Render2D.h"
 #include "Sound/MPEG/MpegAudio.h"
 #include "Util/BMPFile.h"
@@ -449,9 +448,11 @@ void LibretroWrapper::DestroyGLScreen()
 
     if (Render2D) render2d_free(Render2D);
     Render2D = nullptr;
-    delete Render3D; Render3D = nullptr;
+    if (Render3D) Render3D->free(Render3D->real3d.object);
+    Render3D = nullptr;
     if (superAA) super_aa_free(superAA);
     superAA  = nullptr;
+    if (s_crosshair) s_crosshair->Free();
     // Nothing renders until context_reset re-creates the renderers (retro_run
     // skips the engine while the context is not ready); the game's textures must
     // be uploaded into the new ones.
@@ -469,9 +470,11 @@ bool LibretroWrapper::InitRenderers()
     m_glObjectsReleased = false;
     if (Render2D) render2d_free(Render2D);
     Render2D = nullptr;
-    delete Render3D; Render3D = nullptr;
+    if (Render3D) Render3D->free(Render3D->real3d.object);
+    Render3D = nullptr;
     if (superAA) super_aa_free(superAA);
     superAA  = nullptr;
+    if (s_crosshair) s_crosshair->Free();
 
     if (g_rhi)
     {
@@ -506,21 +509,32 @@ bool LibretroWrapper::InitRenderers()
     // Builds that include both renderers (HAVE_LEGACY3D, from the Makefile) select
     // one at runtime through the 3D Renderer option. Where Legacy3D is not built in,
     // New3D is the only choice; RENDERER=legacy builds are fixed to Legacy3D.
-    if (g_rhi)
-        Render3D = new New3D::CNew3D(s_runtime_config, Model3->GetGame().name, g_rhi);
-    else
-        Render3D =
 #if defined(USE_LEGACY3D)
-        (IRender3D*)new Legacy3D::CLegacy3D(s_runtime_config);
+    const bool legacy = !g_rhi;
 #elif defined(HAVE_LEGACY3D)
-        s_runtime_config["New3DEngine"].ValueAs<bool>()
-        ? (IRender3D*)new New3D::CNew3D(s_runtime_config, Model3->GetGame().name)
-        : (IRender3D*)new Legacy3D::CLegacy3D(s_runtime_config);
-#else
-        (IRender3D*)new New3D::CNew3D(s_runtime_config, Model3->GetGame().name);
+    const bool legacy = !g_rhi && !s_runtime_config["New3DEngine"].ValueAs<bool>();
 #endif
+#if defined(HAVE_LEGACY3D) || defined(USE_LEGACY3D)
+    if (legacy)
+        Legacy3D::Create(&m_render3D, s_runtime_config);
+    else
+#endif
+    {
+        new3d_config_t config;
 
-     unsigned render_xRes = xRes;
+        config.rhi            = g_rhi;
+        config.quads          = s_runtime_config["QuadRendering"].ValueAs<bool>();
+        config.wide_screen    = s_runtime_config["WideScreen"].ValueAs<bool>();
+        config.no_white_flash = s_runtime_config["NoWhiteFlash"].ValueAs<bool>();
+        if (!new3d_create(&m_render3D, &config))
+        {
+            ErrorLog("No memory for the 3D renderer.");
+            return false;
+        }
+    }
+    Render3D = &m_render3D;
+
+    unsigned render_xRes = xRes;
     unsigned render_xOffset = xOffset;
 
     render2d_configure(Render2D,
@@ -529,7 +543,7 @@ bool LibretroWrapper::InitRenderers()
             totalXRes*aaValue, totalYRes*aaValue,
             renderTarget, static_cast<int>(upscaleMode));
 
-    if (Result::OKAY != Render3D->Init(
+    if (!Render3D->configure(Render3D->real3d.object,
             render_xOffset*aaValue, yOffset*aaValue,
             render_xRes*aaValue, yRes*aaValue,
             totalXRes*aaValue, totalYRes*aaValue,
@@ -545,14 +559,14 @@ bool LibretroWrapper::InitRenderers()
         }
     }
 
-    Model3->AttachRenderers(Render2D, Render3D, superAA);
+    Model3->AttachRenderers(Render2D, &Render3D->real3d, superAA);
 
     // A renderer created while a game is running starts with an empty texture sheet
     // although the emulated texture RAM still holds the game's textures, so every model
     // already in memory renders black until the game writes its textures again. Re-upload
     // the whole sheet, as CReal3D::LoadState does after a state load.
     if (recreated)
-        Render3D->UploadTextures(0, 0, 0, 2048, 2048);
+        Render3D->real3d.upload_textures(Render3D->real3d.object, 0, 0, 0, 2048, 2048);
     return true;
 }
 
@@ -775,11 +789,14 @@ void LibretroWrapper::ShutDownSupermodel()
   if (Render2D)
     render2d_free(Render2D);
   Render2D = nullptr;
-  delete Render3D;
+  if (Render3D)
+    Render3D->free(Render3D->real3d.object);
   Render3D = nullptr;
   if (superAA)
     super_aa_free(superAA);
   superAA = nullptr;
+  if (s_crosshair)
+    s_crosshair->Free();
 
   delete s_crosshair;
   s_crosshair = nullptr;
@@ -996,7 +1013,7 @@ void LibretroWrapper::SetFrameTarget(GLuint fbo)
     else
     {
         render2d_set_render_target(Render2D, fbo);
-        Render3D->SetRenderTarget(fbo);
+        Render3D->set_render_target(Render3D->real3d.object, fbo);
     }
 }
 

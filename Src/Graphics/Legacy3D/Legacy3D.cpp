@@ -475,7 +475,7 @@ void CLegacy3D::MultMatrix(UINT32 matrixOffset)
   m[CMINDEX(3, 1)] = 0.0;
   m[CMINDEX(3, 2)] = 0.0;
   m[CMINDEX(3, 3)] = 1.0;
-  m_modelView.MultMatrix(m);
+  mat4_mult(m_modelView, m);
 }
 
 /*
@@ -519,14 +519,14 @@ void CLegacy3D::InitMatrixStack(UINT32 matrixBaseAddr)
   m[CMINDEX(3,0)]=0.0;  m[CMINDEX(3,1)]=0.0;  m[CMINDEX(3,2)]=0.0;  m[CMINDEX(3,3)]=1.0;
   
   if (step > 0x10)
-    m_modelView.LoadMatrix(m);
+    mat4_copy(m_modelView, m);
   else
   {
     // Scaling seems to help w/ Step 1.0's extremely large coordinates
     GLfloat s = 1.0f/2048.0f;
-    m_modelView.LoadIdentity();
-    m_modelView.Scale(s,s,s);
-    m_modelView.MultMatrix(m);
+    mat4_identity(m_modelView);
+    mat4_scale(m_modelView, s, s, s);
+    mat4_mult(m_modelView, m);
   }
   
   // Set matrix base address and apply matrix #0 (coordinate system matrix)
@@ -696,9 +696,10 @@ void CLegacy3D::DescendCullingNode(UINT32 addr)
   }
   
   // Apply matrix and translation
-  m_modelView.PushMatrix();
+  float savedModelView[16];
+  mat4_copy(savedModelView, m_modelView);
   if ((node[0x00]&0x10))  // apply translation vector
-    m_modelView.Translate(x,y,z);
+    mat4_translate(m_modelView, x, y, z);
   else if (matrixOffset)  // multiply matrix, if specified
     MultMatrix(matrixOffset);
     
@@ -718,7 +719,7 @@ void CLegacy3D::DescendCullingNode(UINT32 addr)
     DescendNodePtr(node1Ptr);
 
   // Proceed to second link
-  m_modelView.PopMatrix();
+  mat4_copy(m_modelView, savedModelView);
 #ifdef DEBUG
   m_debugHighlightAll = oldDebugHighlightAll;
 #endif
@@ -853,7 +854,6 @@ void CLegacy3D::RenderViewport(UINT32 addr, int pri, bool wideScreen)
   // TO-DO: investigate clipping planes
   
   // Set up viewport and projection (TO-DO: near and far clipping)
-  m_projection.LoadIdentity();
   if (wideScreen && (vpX==0) && (vpWidth>=495) && (vpY==0) && (vpHeight >= 383))  // only expand viewports that occupy whole screen
   {
     // Wide screen hack only modifies X axis and not the Y FOV
@@ -861,7 +861,7 @@ void CLegacy3D::RenderViewport(UINT32 addr, int pri, bool wideScreen)
     viewportY      = yOffs + (GLint) ((float)(384-(vpY+vpHeight))*yRatio);
     viewportWidth  = totalXRes;
     viewportHeight = (GLint) ((float)vpHeight*yRatio);
-    m_projection.Perspective(fovYDegrees,(GLfloat)viewportWidth/(GLfloat)viewportHeight,0.1f,1e5f);  // use actual full screen ratio to get proper X FOV
+    mat4_perspective(m_projection, fovYDegrees,(GLfloat)viewportWidth/(GLfloat)viewportHeight,0.1f,1e5f);  // use actual full screen ratio to get proper X FOV
     //printf("viewportX=%d, viewportY=%d, viewportWidth=%d, viewportHeight=%d\tvpY=%d vpHeight=%d\n", viewportX, viewportY, viewportWidth, viewportHeight, vpY,vpHeight);
   }
   else
@@ -870,7 +870,7 @@ void CLegacy3D::RenderViewport(UINT32 addr, int pri, bool wideScreen)
     viewportY      = yOffs + (GLint) ((float)(384-(vpY+vpHeight))*yRatio);
     viewportWidth  = (GLint) ((float)vpWidth*xRatio);
     viewportHeight = (GLint) ((float)vpHeight*yRatio);
-    m_projection.Perspective(fovYDegrees,(GLfloat)vpWidth/(GLfloat)vpHeight,0.1f,1e5f);        // use Model 3 viewport ratio
+    mat4_perspective(m_projection, fovYDegrees,(GLfloat)vpWidth/(GLfloat)vpHeight,0.1f,1e5f);        // use Model 3 viewport ratio
   }
   
   // Lighting (note that sun vector points toward sun -- away from vertex)
@@ -1070,15 +1070,6 @@ void CLegacy3D::RenderFrame(void)
   if (m_aaTarget) {
       glBindFramebuffer(GL_FRAMEBUFFER, 0);			// restore target if needed
   }
-}
-
-void CLegacy3D::EndFrame(void)
-{
-}
-
-void CLegacy3D::BeginFrame(void)
-{
-  //printf("--- BEGIN FRAME ---\n");
 }
 
 
@@ -1317,7 +1308,8 @@ Result CLegacy3D::SetupGLObjects()
     glClearDepth(1.0);
     // glEnable(GL_TEXTURE_2D) was fixed-function texturing state; meaningless
     // once every draw goes through a shader, and invalid in GLES.
-    m_modelView.LoadIdentity();
+    mat4_identity(m_modelView);
+    mat4_identity(m_projection);
 
     // Mark all textures as dirty
     UploadTextures(0, 0, 0, 2048, 2048);
@@ -1432,6 +1424,75 @@ CLegacy3D::~CLegacy3D(void)
   textureBuffer = nullptr;
 
   DebugLog("Destroyed Legacy3D\n");
+}
+
+/******************************************************************************
+ As a render3d_t
+******************************************************************************/
+
+static void AttachMemory(void *object, const UINT32 *cullingRAMLo, const UINT32 *cullingRAMHi, const UINT32 *polyRAM, const UINT32 *vrom, const UINT16 *textureRAM)
+{
+  ((CLegacy3D *)object)->AttachMemory(cullingRAMLo, cullingRAMHi, polyRAM, vrom, textureRAM);
+}
+
+static void SetStepping(void *object, int stepping)
+{
+  ((CLegacy3D *)object)->SetStepping(stepping);
+}
+
+static void UploadTextures(void *object, unsigned level, unsigned x, unsigned y, unsigned width, unsigned height)
+{
+  ((CLegacy3D *)object)->UploadTextures(level, x, y, width, height);
+}
+
+static void SetSunClamp(void *object, bool enable)
+{
+  ((CLegacy3D *)object)->SetSunClamp(enable);
+}
+
+static void SetBlockCulling(void *object, bool enable)
+{
+  ((CLegacy3D *)object)->SetBlockCulling(enable);
+}
+
+static float LosValue(void *object, int layer)
+{
+  return ((CLegacy3D *)object)->GetLosValue(layer);
+}
+
+static void RenderFrame(void *object)
+{
+  ((CLegacy3D *)object)->RenderFrame();
+}
+
+static bool Configure(void *object, unsigned xOffset, unsigned yOffset, unsigned xRes, unsigned yRes, unsigned totalXRes, unsigned totalYRes, unsigned target)
+{
+  return ((CLegacy3D *)object)->Init(xOffset, yOffset, xRes, yRes, totalXRes, totalYRes, target) == Result::OKAY;
+}
+
+static void SetRenderTarget(void *object, unsigned target)
+{
+  ((CLegacy3D *)object)->SetRenderTarget(target);
+}
+
+static void Free(void *object)
+{
+  delete (CLegacy3D *)object;
+}
+
+void Create(render3d_t *render, const Util::Config::Node &config)
+{
+  render->real3d.object = new CLegacy3D(config);
+  render->real3d.attach_memory = AttachMemory;
+  render->real3d.set_stepping = SetStepping;
+  render->real3d.upload_textures = UploadTextures;
+  render->real3d.set_sun_clamp = SetSunClamp;
+  render->real3d.set_block_culling = SetBlockCulling;
+  render->real3d.los_value = LosValue;
+  render->real3d.render_frame = RenderFrame;
+  render->configure = Configure;
+  render->set_render_target = SetRenderTarget;
+  render->free = Free;
 }
 
 } // Legacy3D

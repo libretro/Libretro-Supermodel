@@ -374,17 +374,11 @@ void real3d_begin_frame(real3d_t *gpu)
       }
       gpu->uploads_ro.count = 0;
    }
-   gpu->renderer.begin_frame(gpu->renderer.object);
 }
 
 void real3d_render_frame(real3d_t *gpu)
 {
    gpu->renderer.render_frame(gpu->renderer.object);
-}
-
-void real3d_end_frame(real3d_t *gpu)
-{
-   gpu->renderer.end_frame(gpu->renderer.object);
 }
 
 /******************************************************************************

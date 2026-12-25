@@ -58,9 +58,7 @@ typedef struct real3d_renderer
    void  (*set_sun_clamp)(void *object, bool enable);
    void  (*set_block_culling)(void *object, bool enable);
    float (*los_value)(void *object, int layer);    /* line of sight of a priority level */
-   void  (*begin_frame)(void *object);
    void  (*render_frame)(void *object);
-   void  (*end_frame)(void *object);
 } real3d_renderer_t;
 
 typedef struct real3d_upload
@@ -158,7 +156,6 @@ UINT32 real3d_sync_snapshots(real3d_t *gpu);
 /* The renderer's side */
 void   real3d_begin_frame(real3d_t *gpu);
 void   real3d_render_frame(real3d_t *gpu);
-void   real3d_end_frame(real3d_t *gpu);
 
 /* Registers and memory. Data is as the little endian host has it. */
 void   real3d_flush(real3d_t *gpu);

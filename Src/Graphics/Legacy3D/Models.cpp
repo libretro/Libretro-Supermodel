@@ -355,7 +355,7 @@ Result CLegacy3D::AppendDisplayList(ModelCache *Cache, bool isViewport, const st
       memcpy(Cache->List[lm].Data.Viewport.spotColor, spotColor, sizeof(spotColor));
       
       // Copy projection matrix (was glGetFloatv(GL_PROJECTION_MATRIX))
-      memcpy(Cache->List[lm].Data.Viewport.projectionMatrix, m_projection.currentMatrix, 16*sizeof(float));
+      memcpy(Cache->List[lm].Data.Viewport.projectionMatrix, m_projection, 16*sizeof(float));
     }
     else if (Model->numVerts[i] > 0)  // vertices exist for this state
     { 
@@ -370,7 +370,7 @@ Result CLegacy3D::AppendDisplayList(ModelCache *Cache, bool isViewport, const st
       Cache->List[lm].Data.Model.useStencil = Model->useStencil;
       
       // Copy modelview matrix (was glGetFloatv(GL_MODELVIEW_MATRIX))
-      memcpy(Cache->List[lm].Data.Model.modelViewMatrix, m_modelView.currentMatrix, 16*sizeof(float));
+      memcpy(Cache->List[lm].Data.Model.modelViewMatrix, m_modelView, 16*sizeof(float));
       
       /*
        * Determining if winding was reversed (but not polygon normal):

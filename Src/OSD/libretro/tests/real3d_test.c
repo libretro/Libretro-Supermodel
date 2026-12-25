@@ -58,9 +58,7 @@ static void start(bool multi_threaded)
    renderer.set_sun_clamp     = set_flag;
    renderer.set_block_culling = set_flag;
    renderer.los_value         = los_value;
-   renderer.begin_frame       = frame;
    renderer.render_frame      = frame;
-   renderer.end_frame         = frame;
 
    real3d_free(&gpu);
    irq_reset(&irq);

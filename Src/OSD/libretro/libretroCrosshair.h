@@ -23,7 +23,11 @@
 #define INCLUDED_CROSSHAIR_H
 
 #include "Supermodel.h"
-#include "Graphics/New3D/New3D.h"
+#include "Graphics/RHI/rhi.h"
+#include "OSD/libretro/gl_api.h"
+#include "Util/NewConfig.h"
+#include <string>
+#include <vector>
 #include "Inputs/Inputs.h"
 
 class CCrosshair
@@ -57,22 +61,22 @@ private:
   std::vector<BasicVertex> m_verts;
   std::vector<UVCoords> m_uvCoord;
 
-  GLSLShader m_shader;
-  VBO m_vbo;
-  VBO m_textvbo;
+  GLuint m_program = 0;
+  GLint m_mvpLoc = -1, m_colourLoc = -1, m_isBitmapLoc = -1;
+  GLuint m_vbo = 0;
+  GLuint m_textvbo = 0;
   GLuint m_vao = 0;
-
-  const int MaxVerts = 1024;  // per draw call
 
   void BuildCrosshairVertices();
   void DrawCrosshairRhi(float x, float y, int player, const rhi_rect_t& viewport);
-  void DrawCrosshair(New3D::Mat4 matrix, float x, float y, int player, unsigned int xRes, unsigned int yRes);
+  void DrawCrosshair(float x, float y, int player, unsigned int xRes, unsigned int yRes);
   void GunToViewCoords(float* x, float* y);
 
 public:
   CCrosshair(const Util::Config::Node& config);
   ~CCrosshair();
   Result Init();
+  void Free();        // gives back what Init() made of OpenGL objects
   void Update(uint32_t currentInputs, CInputs* Inputs, unsigned int xOffset, unsigned int yOffset, unsigned int xRes, unsigned int yRes, unsigned int totalYRes);
 };
 

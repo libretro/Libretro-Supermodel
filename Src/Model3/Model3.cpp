@@ -2180,7 +2180,6 @@ void CModel3::RenderFrame(void)
     render2d_render_frame_bottom(Render2D);
     real3d_render_frame(&GPU);
     render2d_render_frame_top(Render2D);
-    real3d_end_frame(&GPU);
     super_aa_draw(m_superAA);
   }
 
@@ -2541,72 +2540,10 @@ Result CModel3::LoadGame(const Game &game, const ROMSet &rom_set)
   return Result::OKAY;
 }
 
-/*
- * The 3D renderer as the Real3D calls it
- */
-void CModel3::Render3DAttachMemory(void *object, const UINT32 *cullingRAMLo, const UINT32 *cullingRAMHi,
-    const UINT32 *polyRAM, const UINT32 *vrom, const UINT16 *textureRAM)
-{
-  static_cast<IRender3D *>(object)->AttachMemory(cullingRAMLo, cullingRAMHi, polyRAM, vrom, textureRAM);
-}
-
-void CModel3::Render3DSetStepping(void *object, int stepping)
-{
-  static_cast<IRender3D *>(object)->SetStepping(stepping);
-}
-
-void CModel3::Render3DUploadTextures(void *object, unsigned level, unsigned x, unsigned y, unsigned width, unsigned height)
-{
-  static_cast<IRender3D *>(object)->UploadTextures(level, x, y, width, height);
-}
-
-void CModel3::Render3DSetSunClamp(void *object, bool enable)
-{
-  static_cast<IRender3D *>(object)->SetSunClamp(enable);
-}
-
-void CModel3::Render3DSetBlockCulling(void *object, bool enable)
-{
-  static_cast<IRender3D *>(object)->SetBlockCulling(enable);
-}
-
-float CModel3::Render3DLosValue(void *object, int layer)
-{
-  return static_cast<IRender3D *>(object)->GetLosValue(layer);
-}
-
-void CModel3::Render3DBeginFrame(void *object)
-{
-  static_cast<IRender3D *>(object)->BeginFrame();
-}
-
-void CModel3::Render3DRenderFrame(void *object)
-{
-  static_cast<IRender3D *>(object)->RenderFrame();
-}
-
-void CModel3::Render3DEndFrame(void *object)
-{
-  static_cast<IRender3D *>(object)->EndFrame();
-}
-
-void CModel3::AttachRenderers(render2d_t *Render2DPtr, IRender3D *Render3DPtr, super_aa_t *superAA)
+void CModel3::AttachRenderers(render2d_t *Render2DPtr, const real3d_renderer_t *Render3DPtr, super_aa_t *superAA)
 {
   Render2D = Render2DPtr;
-  {
-    real3d_renderer_t renderer;
-    renderer.object = Render3DPtr;
-    renderer.attach_memory = Render3DAttachMemory;
-    renderer.set_stepping = Render3DSetStepping;
-    renderer.upload_textures = Render3DUploadTextures;
-    renderer.set_sun_clamp = Render3DSetSunClamp;
-    renderer.set_block_culling = Render3DSetBlockCulling;
-    renderer.los_value = Render3DLosValue;
-    renderer.begin_frame = Render3DBeginFrame;
-    renderer.render_frame = Render3DRenderFrame;
-    renderer.end_frame = Render3DEndFrame;
-    real3d_attach_renderer(&GPU, &renderer);
-  }
+  real3d_attach_renderer(&GPU, Render3DPtr);
   m_superAA = superAA;
 }
 
