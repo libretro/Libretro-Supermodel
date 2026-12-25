@@ -1,12 +1,12 @@
 /**
  ** Supermodel
  ** A Sega Model 3 Arcade Emulator.
- ** Copyright 2011 Bart Trzynadlowski, Nik Henson 
+ ** Copyright 2011 Bart Trzynadlowski, Nik Henson
  **
  ** This file is part of Supermodel.
  **
  ** Supermodel is free software: you can redistribute it and/or modify it under
- ** the terms of the GNU General Public License as published by the Free 
+ ** the terms of the GNU General Public License as published by the Free
  ** Software Foundation, either version 3 of the License, or (at your option)
  ** any later version.
  **
@@ -18,544 +18,170 @@
  ** You should have received a copy of the GNU General Public License along
  ** with Supermodel.  If not, see <http://www.gnu.org/licenses/>.
  **/
- 
+
 /*
  * Real3D.h
- * 
- * Header file defining the CReal3D class: the Model 3's Real3D-based graphics
- * hardware.
+ *
+ * The Real3D graphics hardware: its memories, the texture FIFO and the
+ * decoding of textures, the DMA device, and what of it is kept back for a
+ * renderer running in another thread.
  */
 
 #ifndef INCLUDED_REAL3D_H
 #define INCLUDED_REAL3D_H
 
+#include <boolean.h>
+
+#include "BlockFile.h"
+#include "CPU/Bus.h"
 #include "IRQ.h"
 #include "JTAG.h"
-#include "PCI.h"
-#include "CPU/Bus.h"
-#include "Graphics/IRender3D.h"
-#include "Util/NewConfig.h"
+#include "Types.h"
 
-#include <cstdint>
-#include <unordered_map>
+#ifdef __cplusplus
+extern "C" {
+#endif
 
-/* 
- * QueuedUploadTextures:
- *
- * When rendering is multi-threaded, this struct is used to represent a postponed
- * call to CRender3D::UploadTextures that will be performed by the render thread
- * at the beginning of the next frame, rather than directly in the PPC thread.
- */
-struct QueuedUploadTextures
+/* PCI vendor and device IDs */
+#define REAL3D_PCI_ID_STEP_1X 0x16C311DB
+#define REAL3D_PCI_ID_STEP_2X 0x178611DB
+
+/* The renderer, as the Real3D sees it */
+typedef struct real3d_renderer
 {
-  unsigned level;	// mipmap level of the texture, saves calculating this later
-  unsigned x;
-  unsigned y;
-  unsigned width;
-  unsigned height;
-};
+   void *object;
+   void  (*attach_memory)(void *object, const UINT32 *culling_ram_lo, const UINT32 *culling_ram_hi,
+            const UINT32 *poly_ram, const UINT32 *vrom, const UINT16 *texture_ram);
+   void  (*set_stepping)(void *object, int stepping);
+   /* A rectangle of the texture sheet has changed, at a mipmap level */
+   void  (*upload_textures)(void *object, unsigned level, unsigned x, unsigned y, unsigned width, unsigned height);
+   void  (*set_sun_clamp)(void *object, bool enable);
+   void  (*set_block_culling)(void *object, bool enable);
+   float (*los_value)(void *object, int layer);    /* line of sight of a priority level */
+   void  (*begin_frame)(void *object);
+   void  (*render_frame)(void *object);
+   void  (*end_frame)(void *object);
+} real3d_renderer_t;
 
-/*
- * CReal3D:
- *
- * Model 3 Real3D-based graphics hardware. This class manages the hardware
- * state and drives the rendering process (scene database traversal). Actual
- * rasterization and matrix transformations are carried out by the graphics
- * engine.
- */
-class CReal3D
+typedef struct real3d_upload
 {
-public:
-  /*
-   * PCI IDs
-   *
-   * The CReal3D object must be configured with the PCI ID of the ASIC directly
-   * connected to the PCI slot; 0x16c311db for Step 1.x, 0x178611db for Step
-   * 2.x. Requesting PCI ID via the DMA device on Step 2.x appears to return
-   * the PCI ID of Mercury which is the ASIC connected to the PCI slot on Step
-   * 1.x, hence why some Step 2.x games appear to expect the 1.x ID.
-   *
-   * The vendor ID code 0x11db is Sega's.
-   */
-  enum PCIID: uint32_t
-  {
-    Step1x = 0x16C311DB,  // Step 1.x
-    Step2x = 0x178611DB   // Step 2.x
-  };
+   unsigned level;   /* mipmap level of the texture, saves calculating this later */
+   unsigned x, y;
+   unsigned width, height;
+} real3d_upload_t;
 
-  /*
-   * SaveState(SaveState):
-   *
-   * Saves an image of the current device state.
-   *
-   * Parameters:
-   *    SaveState   Block file to save state information to.
-   */
-  void SaveState(blockfile_t *SaveState);
+typedef struct real3d_upload_queue
+{
+   real3d_upload_t *items;
+   unsigned count, capacity;
+} real3d_upload_queue_t;
 
-  /*
-   * LoadState(SaveState):
-   *
-   * Loads and a state image.
-   *
-   * Parameters:
-   *    SaveState   Block file to load state information from.
-   */
-  void LoadState(blockfile_t *SaveState);
+typedef struct real3d
+{
+   real3d_renderer_t renderer;
+   const bus_t  *bus;            /* for the DMA device */
+   irq_t        *irq;
+   const UINT32 *vrom;           /* video ROM */
 
-  /*
-   * BeginVBlank(void):
-   *
-   * Must be called before the VBlank starts.
-   */
-  void BeginVBlank(void);
-  
-  /*
-   * EndVBlank(void)
-   *
-   * Must be called after the VBlank finishes.
-   */
-  void EndVBlank(void);
+   UINT8  *memory_pool;          /* all memory allocated here */
+   UINT32 *culling_ram_lo;       /* 4 MB of culling RAM at 8C000000 */
+   UINT32 *culling_ram_hi;       /* 1 MB of culling RAM at 8E000000 */
+   UINT32 *poly_ram;             /* 4 MB of polygon RAM at 98000000 */
+   UINT16 *texture_ram;          /* 8 MB of internal texture RAM */
+   UINT32 *texture_fifo;         /* 1 MB texture FIFO at 0x94000000 */
 
-  /*
-   * FlipPingPongBit(void)
-   *
-   * Any writes that happen after the ping_pong bit flips but before v-blank are buffered.
-   * During v-blank these buffered writes are then copied to the normal memory destinations. 
-   * The ping_pong flip time comes from the tilegen.
-   * The point of this is so the CPU can be calculating the data for the next frame whilst the GPU is rendering
-   */
-  void FlipPingPongBit(void);
+   /* With the renderer in its own thread: what it reads, brought up to date
+    * between frames from the pages marked dirty */
+   UINT32 *culling_ram_lo_ro;
+   UINT32 *culling_ram_hi_ro;
+   UINT32 *poly_ram_ro;
+   UINT16 *texture_ram_ro;
+   UINT8  *culling_ram_lo_dirty;
+   UINT8  *culling_ram_hi_dirty;
+   UINT8  *poly_ram_dirty;
+   UINT8  *texture_ram_dirty;
+   real3d_upload_queue_t uploads;      /* texture uploads of the frame being emulated */
+   real3d_upload_queue_t uploads_ro;   /* and of the one to be rendered */
 
-  /*
-   * SyncSnapshots(void):
-   *
-   * Syncs the read-only memory snapshots with the real ones so that rendering
-   * of the current frame can begin in the render thread.  Must be called at the
-   * end of each frame when both the render thread and the PPC thread have finished
-   * their work.  If multi-threaded rendering is not enabled, then this method does
-   * nothing.
-   */
-  uint32_t SyncSnapshots(void);
+   /* Writes that came after the ping-pong bit flipped wait in the unused part
+    * of the low culling RAM until the vertical blank. Each points at the last
+    * block of its updates, NULL if there is none. */
+   UINT32 *poly_update_block;
+   UINT32 *high_ram_update_block;
 
-  /*
-   * BeginFrame(void):
-   *
-   * Prepares to render a new frame.  Must be called once per frame prior to
-   * drawing anything and must only access read-only snapshots and variables
-   * since it may be running in a separate thread.
-   */
-  void BeginFrame(void);
-  
-  /*
-   * RenderFrame(void):
-   *
-   * Traverses the scene database and renders a frame.  Must be called after
-   * BeginFrame() but before EndFrame() and must only access read-only snapshots
-   * and variables since it may be running in a separate thread.
-   */
-  void RenderFrame(void);
+   UINT64 internal_render_config[2];
+   UINT32 config_regs[4];        /* [0] ping-pong memory size, in 32-bit words; [1] flags; [2] ping-pong and update memory size */
+   UINT32 modeword[5];           /* of the ASICs, set through JTAG */
+   UINT32 vrom_texture_fifo[2];
+   UINT32 vrom_texture_fifo_idx;
+   UINT32 fifo_idx;              /* index into the texture FIFO */
+   UINT32 pci_id;
+   UINT32 dma_irq;               /* IRQ bit of the DMA device */
+   UINT32 dma_src;
+   UINT32 dma_dest;
+   UINT32 dma_length;
+   UINT32 dma_data;
+   UINT32 dma_unknown_reg;
+   UINT32 ping_pong;
+   UINT32 ping_pong_copy;        /* taken during the vertical blank, to see if ping_pong has flipped during the frame */
+   int    step;                  /* hardware stepping (0x10, 0x15, 0x20, 0x21) */
+   UINT8  dma_status;
+   UINT8  dma_config;
+   UINT8  command_port_written;  /* 1 byte in save states */
+   bool   tilegen_draw_frame;
+   bool   block_culling_ro;      /* really just disables rendering */
+   bool   error;                 /* an error occurred this frame */
+   bool   multi_threaded;        /* the renderer has its own thread */
+} real3d_t;
 
-  /*
-   * EndFrame(void):
-   *
-   * Signals the end of rendering for this frame.  Must be called last during
-   * the frame and must only access read-only snapshots and variables since it
-   * may be running in a separate thread.
-   */
-  void EndFrame(void);
-  
-  /*
-   * Flush(void):
-   *
-   * Triggers the beginning of a new frame. All textures in the texture FIFO
-   * are uploaded and the FIFO is reset. On the real device, this seems to 
-   * cause a frame to be rendered as well but this is not performed here.
-   *
-   * This should be called when the command port is written.
-   */
-  void Flush(void);
+/* @dma_irq_bit is the bit the DMA device has at the IRQ controller. False if
+ * there is no memory. */
+bool   real3d_init(real3d_t *gpu, const UINT8 *vrom, const bus_t *bus, irq_t *irq, unsigned dma_irq_bit,
+         bool multi_threaded);
+void   real3d_free(real3d_t *gpu);
+void   real3d_reset(real3d_t *gpu);
+void   real3d_set_stepping(real3d_t *gpu, int stepping);
+void   real3d_attach_renderer(real3d_t *gpu, const real3d_renderer_t *renderer);
 
-  /*
-   * ReadDMARegister8(reg):
-   * ReadDMARegister32(reg):
-   *
-   * Reads from a DMA register. Multi-byte reads are returned as little
-   * endian and must be flipped if called by a big endian device.
-   *
-   * Parameters:
-   *    reg   Register number to read from (0-0xFF only).
-   *
-   * Returns:
-   *    Data of the requested size, in little endian.
-   */
-  uint8_t ReadDMARegister8(unsigned reg) const;
-  uint32_t ReadDMARegister32(unsigned reg) const;
+void   real3d_save_state(real3d_t *gpu, blockfile_t *file);
+void   real3d_load_state(real3d_t *gpu, blockfile_t *file);
 
-  /*
-   * WriteDMARegister8(reg, data):
-   * WriteDMARegister32(reg, data);
-   *
-   * Write to a DMA register. Multi-byte writes by big endian devices must be
-   * byte reversed (this is a little endian device).
-   *
-   * Parameters:
-   *    reg   Register number to read from (0-0xFF only).
-   *    data  Data to write.
-   */
-  void WriteDMARegister8(unsigned reg, uint8_t data);
-  void WriteDMARegister32(unsigned reg, uint32_t data);
+/* The frame as the main board sees it */
+void   real3d_begin_vblank(real3d_t *gpu);
+void   real3d_end_vblank(real3d_t *gpu);
+void   real3d_flip_ping_pong_bit(real3d_t *gpu);
+/* The tile generator's write that has a frame drawn */
+void   real3d_tilegen_draw_frame(real3d_t *gpu, UINT32 flags);
 
+/* Brings what the renderer's thread reads up to date; gives the bytes copied */
+UINT32 real3d_sync_snapshots(real3d_t *gpu);
+/* The renderer's side */
+void   real3d_begin_frame(real3d_t *gpu);
+void   real3d_render_frame(real3d_t *gpu);
+void   real3d_end_frame(real3d_t *gpu);
 
-  /*
-   * WriteConfigurationRegister(reg, data):
-   *
-   * Write to a configuration register. Written data must be
-   * byte reversed (this is a little endian device).
-   *
-   * Parameters:
-   *    reg   Register number to write to(0-0x3 only).
-   *    data  Data to write.
-   */
-  void WriteConfigurationRegister(unsigned reg, uint32_t data);
+/* Registers and memory. Data is as the little endian host has it. */
+void   real3d_flush(real3d_t *gpu);
+UINT8  real3d_read_dma_register8(const real3d_t *gpu, unsigned reg);
+UINT32 real3d_read_dma_register32(const real3d_t *gpu, unsigned reg);
+void   real3d_write_dma_register8(real3d_t *gpu, unsigned reg, UINT8 data);
+void   real3d_write_dma_register32(real3d_t *gpu, unsigned reg, UINT32 data);
+void   real3d_write_configuration_register(real3d_t *gpu, unsigned reg, UINT32 data);
+void   real3d_write_low_culling_ram(real3d_t *gpu, UINT32 addr, UINT32 data);
+void   real3d_write_high_culling_ram(real3d_t *gpu, UINT32 addr, UINT32 data);
+void   real3d_write_texture_fifo(real3d_t *gpu, UINT32 data);
+void   real3d_write_texture_port(real3d_t *gpu, unsigned reg, UINT32 data);
+void   real3d_write_polygon_ram(real3d_t *gpu, UINT32 addr, UINT32 data);
+UINT32 real3d_read_register(real3d_t *gpu, unsigned reg);
 
-  /*
-   * WriteLowCullingRAM(addr, data):
-   *
-   * Writes the low culling RAM region. Because this is a little endian
-   * device, big endian devices/buses have to take care to manually reverse
-   * the data before writing. 
-   * 
-   * Parameters:
-   *    addr  Word (32-bit) aligned address ranging from 0 to 0x3FFFFC.
-   *          User must ensure address is properly clamped.
-   *    data  Data to write.
-   */
-  void WriteLowCullingRAM(uint32_t addr, uint32_t data);
-  
-  /*
-   * WriteHighCullingRAM(addr, data):
-   *
-   * Writes the high culling RAM region. Because this is a little endian
-   * device, big endian devices/buses have to take care to manually reverse
-   * the data before writing. 
-   * 
-   * Parameters:
-   *    addr  Word (32-bit) aligned address ranging from 0 to 0xFFFFC.
-   *          User must ensure address is properly clamped.
-   *    data  Data to write.
-   */
-  void WriteHighCullingRAM(uint32_t addr, uint32_t data);
-  
-  /*
-   * WriteTextureFIFO(data):
-   *
-   * Writes to the 1MB texture FIFO. Because this is a little endian device,
-   * big endian devices/buses have to take care to manually reverse the data
-   * before writing.
-   *
-   * Parameters:
-   *    data  Data to write.
-   */
-  void WriteTextureFIFO(uint32_t data);
-  
-  /*
-   * WriteTexturePort(reg, data):
-   *
-   * Writes to the VROM texture ports. Register 0 is the word-granular VROM
-   * address of the texture, register 4 is the texture information header,
-   * and register 8 is the size of the texture in words.
-   *
-   * Parameters:
-   *    reg   Register number: must be 0, 4, 8, 0xC, 0x10, or 0x14 only.
-   *    data  The 32-bit word to write to the register. A write to
-   *          register 8 triggers the upload.
-   */
-  void WriteTexturePort(unsigned reg, uint32_t data);
-  
-  /*
-   * WritePolygonRAM(addr, data):
-   *
-   * Writes the polygon RAM region. Because this is a little endian device,
-   * big endian devices/buses have to take care to manually reverse the data
-   * before writing. 
-   * 
-   * Parameters:
-   *    addr  Word (32-bit) aligned address ranging from 0 to 0x3FFFFC.
-   *          User must ensure address is properly clamped.
-   *    data  Data to write.
-   */
-  void WritePolygonRAM(uint32_t addr, uint32_t data);
-  
-  /*
-  * WriteJTAGModeword(device, data):
-  *
-  * Write to an internal modeword register using the JTAG interface. This is
-  * intended to be called from the JTAG emulation to poke the internal state
-  * of Real3D ASICs.
-  *
-  * Parameters:
-  *    device   Name of the Real3D ASIC whose modeword is being accessed.
-  *    data     Data written.
-  */
-  static void WriteJTAGModeword(void *object, enum jtag_asic device, UINT32 data);
+/* For jtag_init() and pci_bus_attach(), with the real3d_t as their object */
+void   real3d_write_jtag_modeword(void *object, enum jtag_asic device, UINT32 data);
+UINT32 real3d_read_pci_config_space(void *object, unsigned device, unsigned reg, unsigned bits, unsigned offset);
+void   real3d_write_pci_config_space(void *object, unsigned device, unsigned reg, unsigned bits, unsigned offset,
+         UINT32 data);
 
-  /*
-   * ReadRegister(reg):
-   *
-   * Reads one of the status registers.
-   *
-   * Parameters:
-   *    reg   Register offset (32-bit aligned). From 0x00 to 0x3C.
-   *
-   * Returns:
-   *    The 32-bit status register.
-   */
-  uint32_t ReadRegister(unsigned reg);
+#ifdef __cplusplus
+}
+#endif
 
-  /*
-   * ReadPCIConfigSpace(device, reg, bits, offset):
-   *
-   * Reads a PCI configuration space register. See CPCIDevice definition for
-   * more details.
-   *
-   * Parameters:
-   *    device  Device number (ignored, not needed).
-   *    reg     Register number.
-   *    bits    Bit width of access (8, 16, or 32 only).;
-   *    offset  Byte offset within register, aligned to the specified bit
-   *            width, and offset from the 32-bit aligned base of the
-   *            register number.
-   *
-   * Returns:
-   *    Register data.
-   */
-  static UINT32 ReadPCIConfigSpace(void *object, unsigned device, unsigned reg, unsigned bits, unsigned offset);
-
-  /*
-   * WritePCIConfigSpace(device, reg, bits, offset, data):
-   *
-   * Writes to a PCI configuration space register. See CPCIDevice definition
-   * for more details.
-   *
-   * Parameters:
-   *    device  Device number (ignored, not needed).
-   *    reg     Register number.
-   *    bits    Bit width of access (8, 16, or 32 only).
-   *    offset  Byte offset within register, aligned to the specified bit
-   *            width, and offset from the 32-bit aligned base of the
-   *            register number.
-   *    data    Data.
-   */
-  static void WritePCIConfigSpace(void *object, unsigned device, unsigned reg, unsigned bits, unsigned offset, UINT32 data);
-
-  /*
-   * TilegenDrawFrame(flags):
-   * 
-   * The tilegen controls the frame timing. When reg 0x0C is written to it seems to trigger the 3d h/w to draw the frame.
-   * For a frame to actually draw Flush or 0x88 must have been called. This can happen before or after 0x0C has been written to.
-   * Flush signifies a transfer has been completed and the database has been updated. Some games call this multiple times per frame.
-   * 0xC can be called before or after the ping_pong bit has flipped. If it's called after, the frame will start to draw when v-blank starts.
-   *
-   * Parameters:
-   *    flags   A bitmask controlling behavior. Unknown what it does exactly.
-   *            3 binary (11) or 7 binary (111) are written by games.
-   */
-  void TilegenDrawFrame(uint32_t flags);
-
-  /*
-   * Reset(void):
-   *
-   * Resets the Real3D device. Must be called before reading/writing the
-   * device.
-   */
-  void Reset(void);
-
-  /*
-   * AttachRenderer(render3DPtr):
-   *
-   * Attaches a 3D renderer for the Real3D to use. This function will
-   * immediately pass along the information that a CRender3D object needs to
-   * work with.
-   *
-   * Parameters:
-   *    Render3DPtr   Pointer to a 3D renderer object.
-   */
-  void AttachRenderer(IRender3D *Render3DPtr);
-
-  /*
-   * SetStepping(stepping):
-   *
-   * Sets the Model 3 hardware stepping, which also determines the Real3D
-   * functionality. The default is Step 1.0. This should be called prior to 
-   * any other emulation functions and after Init().
-   *
-   * Parameters:
-   *    stepping    0x10 for Step 1.0, 0x15 for Step 1.5, 0x20 for Step 2.0, or
-   *                0x21 for Step 2.1. Anything else defaults to 1.0.
-   */
-  void SetStepping(int stepping);
-
-  
-  /*
-   * Init(vromPtr, BusObjectPtr, IRQObjectPtr, dmaIRQBit):
-   *
-   * One-time initialization of the context. Must be called prior to all
-   * other members. Connects the Real3D device to its video ROM and allocates
-   * memory for RAM regions.
-   *
-   * Parameters:
-   *    vromPtr       A pointer to video ROM (with each 32-bit word in
-   *                  its native little endian format).
-   *    BusObjectPtr  Pointer to the bus that the 53C810 has control
-   *                  over. Used to read/write memory.
-   *    IRQObjectPtr  Pointer to the IRQ controller. Used to trigger SCSI
-   *                  and DMA interrupts.
-   *    dmaIRQBit     IRQ identifier bit to pass along to IRQ controller
-   *                  when asserting interrupts.
-   *
-   * Returns:
-   *    OKAY if successful otherwise FAIL (not enough memory). Prints own
-   *    errors.
-   */
-  Result Init(const uint8_t *vromPtr, const bus_t *BusObjectPtr, irq_t *IRQObjectPtr, unsigned dmaIRQBit);
-   
-  /*
-   * CReal3D(config):
-   * ~CReal3D(void):
-   *
-   * Constructor and destructor.
-   *
-   * Paramters:
-   *    config  Run-time configuration. The reference should be held because
-   *            this changes at run-time.
-   */
-  CReal3D(const Util::Config::Node &config);
-  ~CReal3D(void);
-  
-private:
-
-    struct UpdateBlock
-    {
-        uint32_t startAddr;
-        uint32_t lastAddr;
-        uint32_t data[1];     // this will be expandable 
-
-        uint32_t Count() const
-        {
-            return lastAddr - startAddr + 1;    // container will always contain at least 1 element
-        }
-
-        constexpr uint32_t HeaderSize()
-        {
-            return 2;     // startAddr + lastAddr in 32bit words
-        }
-
-        UpdateBlock* Next()
-        {
-            return (UpdateBlock*)((uint32_t*)this + HeaderSize() + Count());
-        }
-    };
-
-  // Private member functions
-  void      DMACopy(void);
-  void      StoreTexture(unsigned level, unsigned xPos, unsigned yPos, unsigned width, unsigned height, const uint16_t *texData, bool sixteenBit, bool writeLSB, bool writeMSB, uint32_t &texDataOffset);
-
-  void      UploadTexture(uint32_t header, const uint16_t *texData);
-  uint32_t  UpdateSnapshots(bool copyWhole);
-  uint32_t  UpdateSnapshot(bool copyWhole, uint8_t *src, uint8_t *dst, unsigned size, uint8_t *dirty);
-  void      SyncBufferedMem(UpdateBlock* updateBlock, uint32_t* updateBuffer, uint32_t* dst, uint8_t* dirty);
-  void      FlushTextures();
-  bool      PollPingPong();
-  void      DrawFrame();
-
-  // Config 
-  const Util::Config::Node &m_config;
-  const bool                m_gpuMultiThreaded;
-
-  // Renderer attached to the Real3D
-  IRender3D *Render3D;
-  
-  // Data passed from Model 3 object
-  const uint32_t  *vrom;  // Video ROM
-  int             step;   // hardware stepping (as in GameInfo structure)
-  uint32_t        pciID;  // PCI vendor and device ID
-  
-  // Error flag (to limit errors to once per frame)
-  bool error; // true if an error occurred this frame
-
-  // Real3D memory
-  uint8_t   *memoryPool;        // all memory allocated here
-  uint32_t  *cullingRAMLo;      // 4MB of culling RAM at 8C000000
-  uint32_t  *cullingRAMHi;      // 1MB of culling RAM at 8E000000
-  uint32_t  *polyRAM;           // 4MB of polygon RAM at 98000000
-  uint16_t  *textureRAM;        // 8MB of internal texture RAM
-  uint32_t  *textureFIFO;       // 1MB texture FIFO at 0x94000000
-  uint32_t  fifoIdx;            // index into texture FIFO
-  uint32_t  m_vromTextureFIFO[2];
-  uint32_t  m_vromTextureFIFOIdx;
-
-  union ConfigRegisters {
-      uint32_t regs[4];
-      struct {
-          uint32_t pingPongMemSize;             // in 32bit words
-          uint32_t flags;
-          uint32_t pingPongAndUpdateMemSize;    // in 32bit words
-          uint32_t unused;
-      };
-  } m_configRegisters;
-
-  
-  // Read-only snapshots
-  uint32_t  *cullingRAMLoRO;    // 4MB of culling RAM at 8C000000 [read-only snapshot]
-  uint32_t  *cullingRAMHiRO;    // 1MB of culling RAM at 8E000000 [read-only snapshot]
-  uint32_t  *polyRAMRO;         // 4MB of polygon RAM at 98000000 [read-only snapshot]
-  uint16_t  *textureRAMRO;      // 8MB of internal texture RAM    [read-only snapshot]
-  
-  // Arrays to keep track of dirty pages in memory regions
-  uint8_t   *cullingRAMLoDirty;
-  uint8_t   *cullingRAMHiDirty;
-  uint8_t   *polyRAMDirty;
-  uint8_t   *textureRAMDirty;
-
-  // Queued texture uploads
-  std::vector<QueuedUploadTextures> queuedUploadTextures;
-  std::vector<QueuedUploadTextures> queuedUploadTexturesRO;  // Read-only copy of queue
-  
-  // Big endian bus object for DMA memory access
-  const bus_t *Bus;
-  
-  // IRQ handling
-  irq_t    *IRQ;   // IRQ controller
-  uint32_t  dmaIRQ; // IRQ bit to use when calling IRQ handler
-  
-  // DMA device
-  uint32_t  dmaSrc;
-  uint32_t  dmaDest;
-  uint32_t  dmaLength;
-  uint32_t  dmaData;
-  uint32_t  dmaUnknownReg;
-  uint8_t   dmaStatus;
-  uint8_t   dmaConfig;
-  
-  // Command port
-  bool  commandPortWritten;
-  bool  m_tilegenDrawFrame;
-  
-  // Status and command registers
-  uint32_t m_pingPong;
-  uint32_t m_pingPongCopy;      // we copy the value during v-blank to see if ping_pong has flipped during the frame
-  bool m_blockCullingRO;        // really just disables rendering
-
-  // Internal ASIC state
-  uint64_t m_internalRenderConfig[2];
-  uint32_t m_modeword[5];
-
-  // pointers to our buffered memory
-  UpdateBlock* m_polyUpdateBlock;
-  UpdateBlock* m_highRamUpdateBlock;
-
-};
-
-
-#endif  // INCLUDED_REAL3D_H
+#endif  /* INCLUDED_REAL3D_H */

@@ -221,6 +221,7 @@
 #include <cstring>
 #include "Supermodel.h"
 #include "Game.h"
+#include "Util/BMPFile.h"
 #include "ROMSet.h"
 #include "Network/net_board.h"
 #include "OSD/libretro/net_link.h"
@@ -959,7 +960,7 @@ UINT8 CModel3::Read8(UINT32 addr)
 
   // Real3D DMA
   case 0xC2:
-    return GPU.ReadDMARegister8(addr & 0xFF);
+    return real3d_read_dma_register8(&GPU, addr & 0xFF);
 
   // Various
   case 0xF0:
@@ -1195,12 +1196,12 @@ UINT32 CModel3::Read32(UINT32 addr)
 
   // Real3D registers
   case 0x84:
-    data = GPU.ReadRegister(addr&0x3F);
+    data = real3d_read_register(&GPU, addr&0x3F);
     return FLIPENDIAN32(data);
 
   // Real3D DMA
   case 0xC2:
-    data = GPU.ReadDMARegister32(addr&0xFF);
+    data = real3d_read_dma_register32(&GPU, addr&0xFF);
     return FLIPENDIAN32(data);
 
   // Various
@@ -1386,7 +1387,7 @@ void CModel3::Write8(UINT32 addr, UINT8 data)
   {
   // Real3D DMA
   case 0xC2:
-    GPU.WriteDMARegister8(addr&0xFF,data);
+    real3d_write_dma_register8(&GPU, addr&0xFF,data);
     break;
 
   // Various
@@ -1620,42 +1621,42 @@ void CModel3::Write32(UINT32 addr, UINT32 data)
   {
   // Real3D trigger
   case 0x88:  // 88000000
-    GPU.Flush();
+    real3d_flush(&GPU);
     break;
 
   // Real3D low culling RAM
   case 0x8C:  // 8C000000-8C400000
-    GPU.WriteLowCullingRAM(addr&0x3FFFFF,FLIPENDIAN32(data));
+    real3d_write_low_culling_ram(&GPU, addr&0x3FFFFF,FLIPENDIAN32(data));
     break;
 
   // Real3D high culling RAM
   case 0x8E:  // 8E000000-8E100000
-    GPU.WriteHighCullingRAM(addr&0xFFFFF,FLIPENDIAN32(data));
+    real3d_write_high_culling_ram(&GPU, addr&0xFFFFF,FLIPENDIAN32(data));
     break;
 
   // Real3D texture port
   case 0x90:  // 90000000-90??????
-    GPU.WriteTexturePort(addr&0xFF,FLIPENDIAN32(data));
+    real3d_write_texture_port(&GPU, addr&0xFF,FLIPENDIAN32(data));
     break;
 
   // Real3D texture FIFO
   case 0x94:  // 94000000-94100000
-    GPU.WriteTextureFIFO(FLIPENDIAN32(data));
+    real3d_write_texture_fifo(&GPU, FLIPENDIAN32(data));
     break;
 
   // Real3D polygon RAM
   case 0x98:  // 98000000-98400000
-    GPU.WritePolygonRAM(addr&0x3FFFFF,FLIPENDIAN32(data));
+    real3d_write_polygon_ram(&GPU, addr&0x3FFFFF,FLIPENDIAN32(data));
     break;
 
   // Real3D configuration registers
   case 0x9C:  // 9Cxxxxxx
-    GPU.WriteConfigurationRegister(addr, FLIPENDIAN32(data));
+    real3d_write_configuration_register(&GPU, addr, FLIPENDIAN32(data));
     break;
 
   // Real3D DMA
   case 0xC2:  // C2000000-C2000100
-    GPU.WriteDMARegister32(addr&0xFF,FLIPENDIAN32(data));
+    real3d_write_dma_register32(&GPU, addr&0xFF,FLIPENDIAN32(data));
     break;
 
   // Various
@@ -1759,7 +1760,7 @@ void CModel3::Write32(UINT32 addr, UINT32 data)
     {
       tilegen_write_register(&TileGen, addr&0xFF,FLIPENDIAN32(data));
       if (addr == 0xf118000c) {
-        GPU.TilegenDrawFrame(FLIPENDIAN32(data));
+        real3d_tilegen_draw_frame(&GPU, FLIPENDIAN32(data));
       }
       break;
     }
@@ -1867,7 +1868,7 @@ void CModel3::SaveState(blockfile_t *SaveState)
   scsi_save_state(&SCSI, SaveState);
   eeprom_save_state(&EEPROM, SaveState);
   tilegen_save_state(&TileGen, SaveState);
-  GPU.SaveState(SaveState);
+  real3d_save_state(&GPU, SaveState);
   sound_board_save_state(&SoundBoard, SaveState);  // also saves DSB state
   drive_board_save_state(&DriveBoard, SaveState);
   crypto_save_state(&m_cryptoDevice, SaveState);
@@ -1904,7 +1905,7 @@ void CModel3::LoadState(blockfile_t *SaveState)
   m_securityFirstRead = securityFirstRead != 0;
 
   // All devices...
-  GPU.LoadState(SaveState);
+  real3d_load_state(&GPU, SaveState);
   tilegen_load_state(&TileGen, SaveState);
   if (Render2D)
     Render2D->AttachDrawBuffers(TileGen.shown[0], TileGen.shown[1]);
@@ -2082,7 +2083,7 @@ void CModel3::RunMainBoardFrame(bool skipRender)
 	if (gpusReady)
 	{
         tilegen_begin_vblank(&TileGen);
-		GPU.BeginVBlank();
+		real3d_begin_vblank(&GPU);
         
 		// keep running cycles until IRQ2 is acknowledged
 		// Ski Champ can hang if we check the MIDI control port too early
@@ -2129,7 +2130,7 @@ void CModel3::RunMainBoardFrame(bool skipRender)
 		irq_assert(&IRQ, 0x0D);
 
 		// End VBlank
-		GPU.EndVBlank();
+		real3d_end_vblank(&GPU);
 	}
 
     auto pingPongFlipLine = tilegen_read_register(&TileGen, 0x08);
@@ -2138,7 +2139,7 @@ void CModel3::RunMainBoardFrame(bool skipRender)
     for (int i = 0; i < 384; i++)
     {
         if (static_cast<UINT32>(i) == pingPongFlipLine) {
-            GPU.FlipPingPongBit();
+            real3d_flip_ping_pong_bit(&GPU);
         }
 
         if (i == 383) {
@@ -2157,7 +2158,7 @@ void CModel3::SyncGPUs(void)
 {
   UINT64 start = TimingTicks();
 
-  timings.syncSize = GPU.SyncSnapshots();
+  timings.syncSize = real3d_sync_snapshots(&GPU);
   tilegen_sync_snapshots(&TileGen);
   Render2D->AttachDrawBuffers(TileGen.shown[0], TileGen.shown[1]);
   gpusReady = true;
@@ -2174,12 +2175,12 @@ void CModel3::RenderFrame(void)
   {
     // Render frame
     Render2D->BeginFrame();
-    GPU.BeginFrame();
+    real3d_begin_frame(&GPU);
     Render2D->PreRenderFrame();
     Render2D->RenderFrameBottom();
-    GPU.RenderFrame();
+    real3d_render_frame(&GPU);
     Render2D->RenderFrameTop();
-    GPU.EndFrame();
+    real3d_end_frame(&GPU);
     Render2D->EndFrame();
     m_superAA->Draw();
   }
@@ -2314,7 +2315,7 @@ void CModel3::Reset(void)
   scsi_reset(&SCSI);
   eeprom_reset(&EEPROM);
   tilegen_reset(&TileGen);
-  GPU.Reset();
+  real3d_reset(&GPU);
   sound_board_reset(&SoundBoard);
   jtag_reset(&m_jtag);
 
@@ -2457,7 +2458,7 @@ Result CModel3::LoadGame(const Game &game, const ROMSet &rom_set)
 
   // Initialize Real3D
   m_stepping = ((game.stepping[0] - '0') << 4) | (game.stepping[2] - '0');
-  GPU.SetStepping(m_stepping);
+  real3d_set_stepping(&GPU, m_stepping);
   jtag_set_stepping(&m_jtag, m_stepping);
 
   // MPEG board (if present)
@@ -2541,12 +2542,74 @@ Result CModel3::LoadGame(const Game &game, const ROMSet &rom_set)
   return Result::OKAY;
 }
 
+/*
+ * The 3D renderer as the Real3D calls it
+ */
+void CModel3::Render3DAttachMemory(void *object, const UINT32 *cullingRAMLo, const UINT32 *cullingRAMHi,
+    const UINT32 *polyRAM, const UINT32 *vrom, const UINT16 *textureRAM)
+{
+  static_cast<IRender3D *>(object)->AttachMemory(cullingRAMLo, cullingRAMHi, polyRAM, vrom, textureRAM);
+}
+
+void CModel3::Render3DSetStepping(void *object, int stepping)
+{
+  static_cast<IRender3D *>(object)->SetStepping(stepping);
+}
+
+void CModel3::Render3DUploadTextures(void *object, unsigned level, unsigned x, unsigned y, unsigned width, unsigned height)
+{
+  static_cast<IRender3D *>(object)->UploadTextures(level, x, y, width, height);
+}
+
+void CModel3::Render3DSetSunClamp(void *object, bool enable)
+{
+  static_cast<IRender3D *>(object)->SetSunClamp(enable);
+}
+
+void CModel3::Render3DSetBlockCulling(void *object, bool enable)
+{
+  static_cast<IRender3D *>(object)->SetBlockCulling(enable);
+}
+
+float CModel3::Render3DLosValue(void *object, int layer)
+{
+  return static_cast<IRender3D *>(object)->GetLosValue(layer);
+}
+
+void CModel3::Render3DBeginFrame(void *object)
+{
+  static_cast<IRender3D *>(object)->BeginFrame();
+}
+
+void CModel3::Render3DRenderFrame(void *object)
+{
+  static_cast<IRender3D *>(object)->RenderFrame();
+}
+
+void CModel3::Render3DEndFrame(void *object)
+{
+  static_cast<IRender3D *>(object)->EndFrame();
+}
+
 void CModel3::AttachRenderers(CRender2D *Render2DPtr, IRender3D *Render3DPtr, SuperAA *superAA)
 {
   Render2D = Render2DPtr;
   Render2D->AttachVRAM(TileGen.vram);
   Render2D->AttachRegisters(TileGen.regs);
-  GPU.AttachRenderer(Render3DPtr);
+  {
+    real3d_renderer_t renderer;
+    renderer.object = Render3DPtr;
+    renderer.attach_memory = Render3DAttachMemory;
+    renderer.set_stepping = Render3DSetStepping;
+    renderer.upload_textures = Render3DUploadTextures;
+    renderer.set_sun_clamp = Render3DSetSunClamp;
+    renderer.set_block_culling = Render3DSetBlockCulling;
+    renderer.los_value = Render3DLosValue;
+    renderer.begin_frame = Render3DBeginFrame;
+    renderer.render_frame = Render3DRenderFrame;
+    renderer.end_frame = Render3DEndFrame;
+    real3d_attach_renderer(&GPU, &renderer);
+  }
   m_superAA = superAA;
 }
 
@@ -2654,19 +2717,19 @@ Result CModel3::Init(void)
   scsi_init(&SCSI, &m_bus, &IRQ, 0x100);  // SCSI is actually a non-maskable interrupt, so we give it a bit number outside of 8-bit range
   rtc_init(&RTC);
   eeprom_init(&EEPROM);
-  jtag_init(&m_jtag, &GPU, CReal3D::WriteJTAGModeword);
+  jtag_init(&m_jtag, &GPU, real3d_write_jtag_modeword);
   crypto_init(&m_cryptoDevice, 0, this, ReadSecurityRAM);
   tilegen_free(&TileGen);
   if (!tilegen_init(&TileGen, &IRQ))
     return Result::FAIL;
-  if (Result::OKAY != GPU.Init(vrom,&m_bus,&IRQ,0x100)) // same for Real3D DMA interrupt
+  if (!real3d_init(&GPU, vrom, &m_bus, &IRQ, 0x100, m_gpuMultiThreaded)) // same for Real3D DMA interrupt
     return Result::FAIL;
   if (!sound_board_init(&SoundBoard, soundROM, sampleROM, m_config["Balance"].ValueAs<float>(),
       m_config["BalanceLeftRight"].ValueAs<float>(), m_config["BalanceFrontRear"].ValueAs<float>(),
       m_config["LegacySoundDSP"].ValueAs<bool>()))
     return ErrorLog("Insufficient memory for sound board.");
 
-  pci_bus_attach(&PCIBus, 13, &GPU, CReal3D::ReadPCIConfigSpace, CReal3D::WritePCIConfigSpace);
+  pci_bus_attach(&PCIBus, 13, &GPU, real3d_read_pci_config_space, real3d_write_pci_config_space);
   pci_bus_attach(&PCIBus, 14, &SCSI, scsi_pci_read, scsi_pci_write);
   pci_bus_attach(&PCIBus, 16, this, ReadPCIConfigSpace, WritePCIConfigSpace);
 
@@ -2739,13 +2802,13 @@ CModel3::CModel3(Util::Config::Node &config)
   : m_config(config),
     m_multiThreaded(config["MultiThreaded"].ValueAs<bool>()),
     m_gpuMultiThreaded(config["GPUMultiThreaded"].ValueAs<bool>()),
-    GPU(config),
     m_superAA(nullptr)
 {
   // Initialize pointers so dtor can know whether to free them
   memoryPool = NULL;
 
   // Various uninitialized pointers
+  memset(&GPU, 0, sizeof(GPU));
   memset(&TileGen, 0, sizeof(TileGen));
   Render2D = NULL;
   Inputs = NULL;
@@ -2843,6 +2906,39 @@ CModel3::~CModel3(void)
 
   drive_board_free(&DriveBoard);
   tilegen_free(&TileGen);
+
+  // The texture sheet as pictures, in every format it is read in
+  if (GPU.texture_ram && m_config["DumpTextures"].ValueAsDefault<bool>(false))
+  {
+    const uint8_t *textures = reinterpret_cast<const uint8_t *>(GPU.texture_ram);
+    Util::WriteSurfaceToBMP<Util::T1RGB5ContourEnabled>("textures_t1rgb5_contour.bmp", textures, 2048, 2048, false);
+    printf("Wrote textures as T1RGB5 (contour bit enabled) to 'textures_t1rgb5_contour.bmp'\n");
+    Util::WriteSurfaceToBMP<Util::T1RGB5ContourIgnored>("textures_t1rgb5_opaque.bmp", textures, 2048, 2048, false);
+    printf("Wrote textures as T1RGB5 (contour bit ignored) to 'textures_t1rgb5_opaque.bmp'\n");
+    Util::WriteSurfaceToBMP<Util::A4L4Low>("textures_a4l4_lo.bmp", textures, 2048, 2048, false);
+    printf("Wrote textures as A4L4 (low) to 'textures_a4l4_lo.bmp'\n");
+    Util::WriteSurfaceToBMP<Util::L4A4Low>("textures_l4a4_lo.bmp", textures, 2048, 2048, false);
+    printf("Wrote textures as L4A4 (low) to 'textures_l4a4_lo.bmp'\n");
+    Util::WriteSurfaceToBMP<Util::A4L4High>("textures_a4l4_hi.bmp", textures, 2048, 2048, false);
+    printf("Wrote textures as A4L4 (high) to 'textures_a4l4_hi.bmp'\n");
+    Util::WriteSurfaceToBMP<Util::L4A4High>("textures_l4a4_hi.bmp", textures, 2048, 2048, false);
+    printf("Wrote textures as L4A4 (high) to 'textures_l4a4_hi.bmp'\n");
+    Util::WriteSurfaceToBMP<Util::L8Low>("textures_l8_lo.bmp", textures, 2048, 2048, false);
+    printf("Wrote textures as L8 (low) to 'textures_l8_lo.bmp'\n");
+    Util::WriteSurfaceToBMP<Util::L8High>("textures_l8_hi.bmp", textures, 2048, 2048, false);
+    printf("Wrote textures as L8 (high) to 'textures_l8_hi.bmp'\n");
+    Util::WriteSurfaceToBMP<Util::RGBA4>("textures_rgba4.bmp", textures, 2048, 2048, false);
+    printf("Wrote textures as RGBA4 to 'textures_rgba4.bmp'\n");
+    Util::WriteSurfaceToBMP<Util::L4Channel0>("textures_l4_0.bmp", textures, 2048, 2048, false);
+    printf("Wrote textures as L4 (channel 0) to 'textures_l4_0.bmp'\n");
+    Util::WriteSurfaceToBMP<Util::L4Channel1>("textures_l4_1.bmp", textures, 2048, 2048, false);
+    printf("Wrote textures as L4 (channel 1) to 'textures_l4_1.bmp'\n");
+    Util::WriteSurfaceToBMP<Util::L4Channel2>("textures_l4_2.bmp", textures, 2048, 2048, false);
+    printf("Wrote textures as L4 (channel 2) to 'textures_l4_2.bmp'\n");
+    Util::WriteSurfaceToBMP<Util::L4Channel3>("textures_l4_3.bmp", textures, 2048, 2048, false);
+    printf("Wrote textures as L4 (channel 3) to 'textures_l4_3.bmp'\n");
+  }
+  real3d_free(&GPU);
 
   net_packet_connect(NULL, 1);
   net_link_connect(NULL);

@@ -36,6 +36,9 @@
 #include "JTAG.h"
 #include "MPC10x.h"
 #include "Real3D.h"
+#include "PCI.h"
+#include "Graphics/IRender3D.h"
+#include "Util/NewConfig.h"
 #include "RTC72421.h"
 #include "SoundBoard.h"
 #include "TileGen.h"
@@ -188,6 +191,16 @@ private:
   static void RunMainBoardThread(void *data);         // Runs PPC main board for a frame, in step with render thread
   static void RunSoundBoardThread(void *data);        // Runs sound board for a frame, once the main board has run its own
   static void RunDriveBoardThread(void *data);        // Runs drive board for a frame, in step with render thread
+  static void Render3DAttachMemory(void *object, const UINT32 *cullingRAMLo, const UINT32 *cullingRAMHi,
+      const UINT32 *polyRAM, const UINT32 *vrom, const UINT16 *textureRAM);   // the Real3D's renderer
+  static void Render3DSetStepping(void *object, int stepping);
+  static void Render3DUploadTextures(void *object, unsigned level, unsigned x, unsigned y, unsigned width, unsigned height);
+  static void Render3DSetSunClamp(void *object, bool enable);
+  static void Render3DSetBlockCulling(void *object, bool enable);
+  static float Render3DLosValue(void *object, int layer);
+  static void Render3DBeginFrame(void *object);
+  static void Render3DRenderFrame(void *object);
+  static void Render3DEndFrame(void *object);
   static UINT8 DrivePosition(void *object, unsigned axis);   // the drive board's host
   static void DriveEffect(void *object, unsigned axis, int effect, float force);
   static void DriveDigit(void *object, unsigned index, UINT8 data);
@@ -266,7 +279,7 @@ private:
   eeprom_t    EEPROM;         // 93C46 EEPROM
   tilegen_t   TileGen;        // Sega 2D tile generator
   CRender2D   *Render2D;      // and the renderer its surfaces go to
-  CReal3D     GPU;            // Real3D graphics hardware
+  real3d_t    GPU;            // Real3D graphics hardware
   sound_board_t SoundBoard;     // Sound board
   dsb_t       *DSB;           // Digital Sound Board (type determined dynamically at load time)
   drive_board_t DriveBoard;   // Drive board
