@@ -291,9 +291,12 @@ ifeq ($(HAVE_VULKAN),1)
     INCFLAGS += -isystem $(DEPS_DIR)/vulkan/include
 endif
 # assembly programs on a compatibility context; not OpenGL ES
+# (webOS is found by its toolchain and comes as unix: it is OpenGL ES)
 ifneq ($(filter $(platform),unix win),)
 ifneq ($(GLES),1)
+ifeq (,$(findstring webos,$(CROSS_COMPILE))$(findstring starfish,$(CROSS_COMPILE)))
 HAVE_ARB2 ?= 1
+endif
 endif
 endif
 ifeq ($(HAVE_ARB2),1)
