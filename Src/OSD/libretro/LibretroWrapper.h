@@ -54,6 +54,7 @@ public:
     {
         return LibretroTiming::FramesPerSecond(m_frameRateMicroHz);
     }
+    uint64_t GetFrameRateMicroHz() const { return m_frameRateMicroHz; }
     // Native timing was selected but Single Thread emulation forced 60 Hz.
     bool NativeTimingUnavailable() const { return m_nativeTimingUnavailable; }
     uint64_t GetLastEngineTicks() const { return lastEngineTicks; }

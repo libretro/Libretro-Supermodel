@@ -51,6 +51,14 @@ enum net_board_state
    NET_BOARD_ERROR
 };
 
+/* How the board gets to other cabinets */
+enum net_board_transport
+{
+   NET_BOARD_NO_TRANSPORT = 0,
+   NET_BOARD_NETPACKET,    /* exchanges when the board runs, and waits for the peers */
+   NET_BOARD_LINK          /* the link gives and takes the segments before the machine runs */
+};
+
 struct net_board_family;
 
 /* A cabinet of the ring */
@@ -73,7 +81,10 @@ typedef struct net_board
    unsigned cabinets;
    unsigned hello_interval;
    unsigned ready_delay;
+   unsigned piece_left;                   /* of the segment that comes in over the link */
+   UINT8 *piece;                          /* where it goes, or NULL */
    enum net_board_state state;
+   enum net_board_transport transport;
    UINT16 irq2_ack;
    UINT16 status0;
    UINT16 status1;
@@ -81,10 +92,13 @@ typedef struct net_board
    UINT16 segment_size;
    UINT16 role;
    UINT16 index;                          /* in the ring */
+   UINT16 id;                             /* the transport's, of this cabinet */
    bool attached;
    bool running;
-   bool transport;                        /* there is a way to other cabinets */
    bool hello_reply;                      /* a peer has asked for a hello */
+   bool hello_due;                        /* over the link, the cabinets say hello together */
+   bool hello_sent;
+   bool stepped;                          /* has run in this frame */
 } net_board_t;
 
 /* @name, @parent: the game's. @cabinets: 1 closes the ring on this one. The
@@ -107,6 +121,21 @@ void net_board_receive(net_board_t *board, const UINT8 *data, size_t size, UINT1
 
 UINT16 net_board_read_register(net_board_t *board, unsigned reg);
 void net_board_write_register(net_board_t *board, unsigned reg, UINT16 data);
+
+/* The name games share whose boards can be linked, or NULL */
+const char *net_board_family_name(const char *name, const char *parent);
+
+/* The link's side, before the machine runs a frame:
+ * begin starts it and gives the message to send first, of the size returned (0
+ * for none) at most NET_BOARD_HEADER_SIZE, and the segment that is to follow
+ * it. receive takes a message, and says where it goes if it is a piece of a
+ * segment. */
+#define NET_BOARD_HEADER_SIZE 24
+size_t net_board_link_begin(net_board_t *board, UINT8 *header, const UINT8 **segment,
+      size_t *size);
+UINT8 *net_board_link_receive(net_board_t *board, const UINT8 *data, size_t size, UINT16 sender);
+/* The cabinets on the link are not those of the ring anymore */
+void net_board_link_lost(net_board_t *board);
 
 #define net_board_running(board) ((board)->attached && (board)->running)
 

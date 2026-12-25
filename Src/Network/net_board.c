@@ -37,6 +37,7 @@
 
 #include "OSD/Logger.h"
 #include "OSD/libretro/board_thread.h"
+#include "OSD/libretro/net_link.h"
 #include "OSD/libretro/net_packet.h"
 #include "net_board.h"
 
@@ -45,6 +46,9 @@
 #define PACKET_FRAME          2
 #define PACKET_HELLO_REQUEST  3
 #define PACKET_HEADER_SIZE    18
+/* Over the link the messages have the same header. A hello says the size of the
+ * segments, too, and a segment follows its header in messages of its own. */
+#define LINK_HELLO_SIZE       (PACKET_HEADER_SIZE + 4)
 
 /* Waiting for a peer's segment is bounded by the number of polls */
 #define FRAME_WAIT_POLLS      250
@@ -144,29 +148,54 @@ static void enter_error(net_board_t *board, const char *message)
    board->state = NET_BOARD_ERROR;
 }
 
-void net_board_init(net_board_t *board, UINT8 *ram, UINT8 *buffer, const char *name,
-      const char *parent, bool connected, unsigned cabinets)
+static const struct net_board_family *find_family(const char *name, const char *parent)
 {
    unsigned i;
 
-   board->ram      = ram;
-   board->buffer   = buffer;
-   board->family   = NULL;
-   board->cabinets = MAX(1, MIN(NET_BOARD_MAX_CABINETS, cabinets));
    for (i = 0; i < sizeof(families) / sizeof(families[0]); i++)
       if (!strcmp(name, families[i].name) || !strcmp(parent, families[i].name))
-         board->family = &families[i];
+         return &families[i];
+   return NULL;
+}
+
+const char *net_board_family_name(const char *name, const char *parent)
+{
+   const struct net_board_family *family = find_family(name, parent);
+   return family ? family->name : NULL;
+}
+
+void net_board_init(net_board_t *board, UINT8 *ram, UINT8 *buffer, const char *name,
+      const char *parent, bool connected, unsigned cabinets)
+{
+   static const char *const transports[] = { "not connected to others", "netplay", "link cable" };
+
+   board->ram      = ram;
+   board->buffer   = buffer;
+   board->family   = find_family(name, parent);
+   board->cabinets = MAX(1, MIN(NET_BOARD_MAX_CABINETS, cabinets));
+   board->id       = 0;
    if (connected && !board->family)
       InfoLog("Network Board is not recognized for %s; ignoring the request", name);
 
    board->attached  = connected && board->family;
-   board->transport = board->attached && board->cabinets >= 2 && net_packet_supported();
+   board->transport = NET_BOARD_NO_TRANSPORT;
+   if (board->attached && board->cabinets >= 2)
+   {
+      if (net_link_cabinets() >= 2)
+      {
+         board->transport = NET_BOARD_LINK;
+         board->cabinets  = net_link_cabinets();
+         board->id        = (UINT16)net_link_index();
+      }
+      else if (net_packet_supported())
+         board->transport = NET_BOARD_NETPACKET;
+   }
    net_board_reset(board);
-   net_packet_attach(board->transport ? board : NULL, board->cabinets);
+   net_link_connect(board);
+   net_packet_connect(board->transport == NET_BOARD_NETPACKET ? board : NULL, board->cabinets);
    if (board->attached)
-      InfoLog("Network Board connected (%s family; %u cabinets%s)", board->family->name,
-            board->cabinets, board->cabinets == 1 ? ", local loopback"
-            : board->transport ? "" : ", frontend netpacket transport unavailable");
+      InfoLog("Network Board connected (%s family; %u cabinets, %s)", board->family->name,
+            board->cabinets, transports[board->transport]);
 }
 
 void net_board_reset(net_board_t *board)
@@ -188,6 +217,9 @@ void net_board_reset(net_board_t *board)
    board->index          = 0;
    board->running        = false;
    board->hello_reply    = false;
+   board->hello_due      = false;
+   board->hello_sent     = false;
+   board->piece_left     = 0;
 }
 
 static void build_header(const net_board_t *board, UINT8 *packet, UINT8 type, UINT32 frame,
@@ -205,6 +237,11 @@ static void build_header(const net_board_t *board, UINT8 *packet, UINT8 type, UI
    write16(packet + 16, (UINT16)payload);
 }
 
+static UINT16 segment_setting(const net_board_t *board)
+{
+   return ram16(board, board->family->type == BOARD_TYPE1 ? 0x404 : 0x204);
+}
+
 static void send_hello(net_board_t *board, UINT8 type)
 {
    UINT8 packet[PACKET_HEADER_SIZE + 2];
@@ -220,7 +257,7 @@ static void enter_ready(net_board_t *board)
    unsigned i;
    const UINT16 others = (UINT16)(board->cabinets - 1);
 
-   board->segment_size = ram16(board, board->family->type == BOARD_TYPE1 ? 0x404 : 0x204);
+   board->segment_size = segment_setting(board);
    if (!board->segment_size
          || SEGMENTS + (board->cabinets + 1) * board->segment_size > BANK_SIZE)
    {
@@ -274,8 +311,9 @@ static void enter_ready(net_board_t *board)
    board->received[0] = 0;
    board->received[1] = 0;
    /* Lets the other cabinets finish the frame in which they become ready
-    * before one of them starts to wait for them in an exchange */
-   board->ready_delay = 4;
+    * before one of them starts to wait for them in an exchange. Over the
+    * link they all become ready in the same frame. */
+   board->ready_delay = board->transport == NET_BOARD_LINK ? 0 : 4;
    board->state       = NET_BOARD_READY;
    InfoLog("Network Board link ready: %s, cabinet %u of %u, segment 0x%X bytes",
          role_name(board, board->role), board->index + 1, board->cabinets, board->segment_size);
@@ -301,7 +339,9 @@ static void try_ready(net_board_t *board)
    if (masters != 1)
       return;
 
-   node.id   = board->cabinets == 1 ? 0 : net_packet_local_id();
+   if (board->transport == NET_BOARD_NETPACKET)
+      board->id = net_packet_local_id();
+   node.id   = board->id;
    node.role = board->role;
    board->nodes[board->node_count++] = node;
 
@@ -316,7 +356,7 @@ static void try_ready(net_board_t *board)
    }
    board->index = 0;
    for (i = 0; i < board->node_count; i++)
-      if (board->nodes[i].id == (board->cabinets == 1 ? 0 : net_packet_local_id()))
+      if (board->nodes[i].id == board->id)
          board->index = (UINT16)i;
    enter_ready(board);
 }
@@ -362,7 +402,7 @@ static void receive_segment(net_board_t *board, UINT32 frame, UINT16 role, const
 {
    unsigned i, next, step;
 
-   if (board->state != NET_BOARD_READY || sender == net_packet_local_id())
+   if (board->state != NET_BOARD_READY || sender == board->id)
       return;
    for (i = 0; i < board->cabinets && board->nodes[i].id != sender; i++);
    if (i == board->cabinets)
@@ -388,12 +428,17 @@ static void receive_segment(net_board_t *board, UINT32 frame, UINT16 role, const
    board->received[next] |= 1u << i;
 }
 
+static bool is_packet(const net_board_t *board, const UINT8 *data, size_t size)
+{
+   return board->running && size >= PACKET_HEADER_SIZE && !memcmp(data, "SM3N", 4)
+      && data[4] == PROTOCOL_VERSION && read32(data + 8) == family_hash(board->family);
+}
+
 void net_board_receive(net_board_t *board, const UINT8 *data, size_t size, UINT16 sender)
 {
    const UINT8 *payload = data + PACKET_HEADER_SIZE;
 
-   if (!board->running || size < PACKET_HEADER_SIZE || memcmp(data, "SM3N", 4)
-         || data[4] != PROTOCOL_VERSION || read32(data + 8) != family_hash(board->family))
+   if (!is_packet(board, data, size))
       return;
    if (size != PACKET_HEADER_SIZE + (size_t)read16(data + 16))
       return;
@@ -434,7 +479,15 @@ static void exchange(net_board_t *board)
    unsigned poll;
 
    comm16(board, 0x6, SWAP16(frame));
-   if (peers)
+   if (board->transport == NET_BOARD_LINK)
+   {
+      if (board->received[0] != peers)
+      {
+         enter_error(board, "A linked cabinet did not send its frame");
+         return;
+      }
+   }
+   else if (peers)
    {
       if (!net_packet_active())
       {
@@ -467,11 +520,108 @@ static void exchange(net_board_t *board)
    board->external    = swap;
 }
 
+size_t net_board_link_begin(net_board_t *board, UINT8 *header, const UINT8 **segment,
+      size_t *size)
+{
+   *size              = 0;
+   board->stepped     = false;
+   board->piece_left  = 0;
+   board->received[0] = 0;
+   board->hello_sent  = false;
+   if (!net_board_running(board))
+      return 0;
+   if (board->state == NET_BOARD_READY)
+   {
+      /* The game has written it in the frame before the last one */
+      build_header(board, header, PACKET_FRAME, (UINT16)(board->counter + 1),
+            board->segment_size);
+      *segment = board->comm + SEGMENTS;
+      *size    = board->segment_size;
+      return PACKET_HEADER_SIZE;
+   }
+   if (board->state == NET_BOARD_TESTING)
+   {
+      /* Whoever is there says hello in every frame */
+      board->node_count = 0;
+      if (board->hello_due)
+      {
+         board->hello_due  = false;
+         board->hello_sent = true;
+         build_header(board, header, PACKET_HELLO, 0, LINK_HELLO_SIZE - PACKET_HEADER_SIZE);
+         write16(header + PACKET_HEADER_SIZE, (UINT16)board->cabinets);
+         write16(header + PACKET_HEADER_SIZE + 2, segment_setting(board));
+         return LINK_HELLO_SIZE;
+      }
+   }
+   return 0;
+}
+
+UINT8 *net_board_link_receive(net_board_t *board, const UINT8 *data, size_t size, UINT16 sender)
+{
+   unsigned i;
+
+   if (board->piece_left)
+   {
+      UINT8 *piece = board->piece;
+
+      if (size > board->piece_left)
+      {
+         board->piece_left = 0;
+         return NULL;
+      }
+      board->piece_left -= (unsigned)size;
+      if (!piece)
+         return NULL;
+      board->piece += size;
+      if (!board->piece_left)
+         for (i = 0; i < board->cabinets; i++)
+            if (board->nodes[i].id == sender)
+               board->received[0] |= 1u << i;
+      return piece;
+   }
+
+   if (size < PACKET_HEADER_SIZE)
+      return NULL;
+   if (data[5] == PACKET_FRAME)
+   {
+      /* Its pieces follow, whether there is a place for them or not */
+      board->piece      = NULL;
+      board->piece_left = read16(data + 16);
+      if (!is_packet(board, data, size) || board->state != NET_BOARD_READY
+            || board->piece_left != board->segment_size
+            || (UINT16)read32(data + 12) != (UINT16)(board->counter + 1))
+         return NULL;
+      for (i = 0; i < board->cabinets; i++)
+         if (i != board->index && board->nodes[i].id == sender
+               && board->nodes[i].role == read16(data + 6))
+            board->piece = board->comm + SEGMENTS + board->segment_size
+               * ((board->index + board->cabinets - i) % board->cabinets);
+   }
+   /* All cabinets have to know the same peers, so one that has not said hello
+    * in this frame does not listen either */
+   else if (is_packet(board, data, size) && size == LINK_HELLO_SIZE && board->hello_sent
+         && read16(data + PACKET_HEADER_SIZE) == board->cabinets
+         && read16(data + PACKET_HEADER_SIZE + 2) == segment_setting(board)
+         && board->node_count < board->cabinets - 1)
+   {
+      board->nodes[board->node_count].id     = sender;
+      board->nodes[board->node_count++].role = read16(data + 6);
+   }
+   return NULL;
+}
+
+void net_board_link_lost(net_board_t *board)
+{
+   if (net_board_running(board) && board->state == NET_BOARD_READY)
+      enter_error(board, "A cabinet has left the link");
+}
+
 void net_board_run_frame(net_board_t *board)
 {
+   board->stepped = true;
    if (!net_board_running(board) || board->state == NET_BOARD_ERROR)
       return;
-   if (board->transport)
+   if (board->transport == NET_BOARD_NETPACKET)
       poll_peers(board);
 
    switch (board->state)
@@ -524,6 +674,12 @@ void net_board_run_frame(net_board_t *board)
          }
          if (board->cabinets == 1)
             try_ready(board);
+         else if (board->transport == NET_BOARD_LINK)
+         {
+            if (board->hello_sent)
+               try_ready(board);
+            board->hello_due = true;
+         }
          else if (board->transport && net_packet_active())
          {
             if (board->hello_interval++ == 0 || board->hello_interval >= 15)
@@ -610,6 +766,9 @@ enum
    STATE_INDEX,
    STATE_HELLO_INTERVAL,
    STATE_READY_DELAY,
+   STATE_HELLO_DUE,
+   STATE_LINK_TICK_LOW,    /* the link's clock */
+   STATE_LINK_TICK_HIGH,
    STATE_NODES
 };
 
@@ -623,7 +782,7 @@ void net_board_save_state(const net_board_t *board, blockfile_t *file)
    words[STATE_RUNNING]        = board->running;
    words[STATE_TRANSPORT]      = board->transport;
    words[STATE_CABINETS]       = board->cabinets;
-   words[STATE_ID]             = net_packet_local_id();
+   words[STATE_ID]             = board->id;
    words[STATE_NODE_COUNT]     = board->node_count;
    words[STATE_IRQ2_ACK]       = board->irq2_ack;
    words[STATE_STATUS0]        = board->status0;
@@ -634,6 +793,9 @@ void net_board_save_state(const net_board_t *board, blockfile_t *file)
    words[STATE_INDEX]          = board->index;
    words[STATE_HELLO_INTERVAL] = board->hello_interval;
    words[STATE_READY_DELAY]    = board->ready_delay;
+   words[STATE_HELLO_DUE]      = board->hello_due;
+   words[STATE_LINK_TICK_LOW]  = (UINT32)net_link_tick();
+   words[STATE_LINK_TICK_HIGH] = (UINT32)(net_link_tick() >> 32);
    for (i = 0; i < NET_BOARD_MAX_CABINETS; i++)
    {
       const bool used = i < board->node_count;
@@ -651,7 +813,7 @@ void net_board_load_state(net_board_t *board, blockfile_t *file)
    UINT32 words[STATE_NODES + 2 * NET_BOARD_MAX_CABINETS];
    unsigned i;
 
-   if (board->transport)
+   if (board->transport == NET_BOARD_NETPACKET)
       return;
    net_board_reset(board);
    if (!blockfile_find_block(file, NET_BOARD_STATE_BLOCK)
@@ -661,6 +823,7 @@ void net_board_load_state(net_board_t *board, blockfile_t *file)
       return;
    blockfile_read(file, board->ram, RAM_SIZE);
    blockfile_read(file, board->buffer, 2 * BANK_SIZE);
+   net_link_set_tick(words[STATE_LINK_TICK_LOW] | ((UINT64)words[STATE_LINK_TICK_HIGH] << 32));
    if (!board->attached)
       return;
 
@@ -676,6 +839,7 @@ void net_board_load_state(net_board_t *board, blockfile_t *file)
    board->index          = (UINT16)words[STATE_INDEX];
    board->hello_interval = words[STATE_HELLO_INTERVAL];
    board->ready_delay    = words[STATE_READY_DELAY];
+   board->hello_due      = words[STATE_HELLO_DUE] != 0;
    if (words[STATE_BANK])
    {
       board->comm     = board->buffer + BANK_SIZE;
@@ -691,8 +855,8 @@ void net_board_load_state(net_board_t *board, blockfile_t *file)
     * the cabinets look for each other again. */
    if (board->state == NET_BOARD_TESTING)
       board->node_count = 0;
-   if (board->state == NET_BOARD_READY && (words[STATE_TRANSPORT] != board->transport
-            || words[STATE_CABINETS] != board->cabinets
+   if (board->state == NET_BOARD_READY && (words[STATE_TRANSPORT] != (UINT32)board->transport
+            || words[STATE_ID] != board->id || words[STATE_CABINETS] != board->cabinets
             || board->node_count != board->cabinets || board->index >= board->cabinets
             || SEGMENTS + (board->cabinets + 1) * board->segment_size > BANK_SIZE))
       enter_error(board, "The save state is of another cabinet link");

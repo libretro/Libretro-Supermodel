@@ -21,6 +21,7 @@
 #include "LibretroNvramSettings.h"
 #include "LibretroWrapper.h"
 #include "LibretroTiming.h"
+#include "net_link.h"
 #include "net_packet.h"
 #include "Network/net_board.h"
 #include "OSD/libretro/gl_api.h"
@@ -215,9 +216,9 @@ static const char *network_string(const std::string &text)
 static void append_linked_cabinet_core_options(void)
 {
    static constexpr const char *kInfo =
-      "Total number of cabinets in the RetroArch Netplay session, including a relay or satellite where the game has one. 1 Cabinet / Disabled disconnects the network board. The host waits for this exact number before starting the emulated link; every instance must use the same value and the host starts first. Two- and three-cabinet sessions have been tested. Changing it resets the machine.";
+      "Total number of cabinets in the RetroArch Netplay session, including a relay or satellite where the game has one. 1 Cabinet / Disabled disconnects the network board. The host waits for this exact number before starting the emulated link; every instance must use the same value and the host starts first. Two- and three-cabinet sessions have been tested. Consoles that run in one session of the frontend are linked by Link Cable instead, whatever is set here. Changing it resets the machine.";
    static constexpr const char *kRoleInfo =
-      "Write this cabinet's link role and number into the game's NVRAM, whatever NVRAM Settings says, so no Service Menu visit is needed: the RetroArch host is the Master, clients are Slaves with their own number. Disabled leaves the NVRAM alone. Changing it resets the machine.";
+      "Write this cabinet's link role and number into the game's NVRAM, whatever NVRAM Settings says, so no Service Menu visit is needed: the RetroArch host is the Master, clients are Slaves with their own number. In a session of linked consoles it goes by their order, and the last one becomes the relay if that is chosen. Disabled leaves the NVRAM alone. Changing it resets the machine.";
    // One visible pair also exists for games without a network board.
    for (bool role : { false, true })
    {
@@ -445,8 +446,19 @@ static std::string configured_network_value(size_t index)
    return definition.default_value;
 }
 
+/* What this console is linked as. A machine's board joins the cabinets that are
+ * there when it is reset; cabinets that come later have it reset again. */
+static unsigned g_link_cabinets = 0;
+
+static bool link_in_session(void)
+{
+   return net_link_cabinets() >= 2;
+}
+
 static unsigned configured_network_cabinets(void)
 {
+   if (link_in_session())
+      return g_options.link_cable ? net_link_cabinets() : 1;
    const auto *set = active_linked_cabinet_option_set();
    if (!set) return 1;
    const std::string value = configured_network_value(set->definition_index);
@@ -458,13 +470,30 @@ static unsigned configured_network_cabinets(void)
 static std::string configured_network_role(void)
 {
    const auto *set = active_linked_cabinet_option_set();
-   return set ? configured_network_value(set->automatic_definition_index) : "-1";
+   std::string role = set ? configured_network_value(set->automatic_definition_index) : "-1";
+
+   /* The consoles of a session have the same options, so it goes by their
+    * order. Games without cabinet numbers only tell the master from the rest. */
+   if (link_in_session() && role != "-1")
+   {
+      const Game &game        = wrapper.getGame();
+      const unsigned index    = net_link_index();
+      const unsigned roles    = LibretroNvramSettings::AutomaticNetworkCabinets(&game);
+
+      if (!g_options.link_cable)
+         return "0";
+      if (role == "r" && index && index == net_link_cabinets() - 1)
+         return role;
+      role = std::to_string(index < roles ? index + 1 : roles);
+   }
+   return role;
 }
 
 // The network board is connected exactly when the session has more than one
 // cabinet. The role is a separate, NVRAM-side choice.
 static void configure_network_topology(void)
 {
+   g_link_cabinets = net_link_cabinets();
    g_options.network_cabinets = configured_network_cabinets();
    g_options.network_board = g_options.network_cabinets >= 2;
    wrapper.SetNetworkBoard(g_options.network_board);
@@ -476,6 +505,17 @@ static bool lost_world_loaded(void)
    if (wrapper.getEmulator() == nullptr) return false;
    const Game &game = wrapper.getGame();
    return game.name == "lostwsga" || game.parent == "lostwsga";
+}
+
+/* The bus takes any console that can be linked, whatever its options say */
+static void open_link(void)
+{
+   const Game &game   = wrapper.getGame();
+   const auto *set    = active_linked_cabinet_option_set();
+   const char *family = net_board_family_name(game.name.c_str(), game.parent.c_str());
+
+   if (family && set && game.netboard_present && game.stepping != "1.0")
+      net_link_open(environ_cb, family, wrapper.GetFrameRateMicroHz(), set->max_cabinets);
 }
 
 // Shows the loaded game's generated options (NVRAM settings, Linked Cabinets, the
@@ -618,6 +658,7 @@ CoreOptions g_options = {
    /* quad_rendering      */ false,
    /* crt_colors          */ 0,
    /* supersampling       */ 1,
+   /* link_cable          */ true,
    /* network_board       */ false,
    /* network_cabinets    */ 1,
    /* renderer            */ "auto",
@@ -1503,6 +1544,7 @@ bool retro_load_game(const struct retro_game_info *info)
    g_nvram_game = wrapper.getGame().name;
    // Known only now that the game is loaded, before the machine is built.
    configure_network_topology();
+   open_link();
    update_core_option_visibility();
    {
       auto libretro_input =
@@ -1528,6 +1570,7 @@ bool retro_load_game(const struct retro_game_info *info)
    if (wrapper.SuperModelInit(wrapper.getGame()) != 0)
    {
       log_cb(RETRO_LOG_ERROR, "[Supermodel] Emulator initialization failed.\n");
+      net_link_close();
       wrapper.ShutDownSupermodel();
       return false;
    }
@@ -1551,6 +1594,7 @@ void retro_unload_game(void)
        serialize_nvram();
    }
    
+   net_link_close();
    wrapper.ShutDownSupermodel();
    g_cached_serialize_size = 0;
    g_first_run = true;
@@ -1565,7 +1609,7 @@ void retro_unload_game(void)
    update_core_option_visibility();
    pgo_flush();   // RetroArch may never call retro_deinit before exiting
 }
-void retro_run(void)
+static void run_frame(void)
 {
    const bool timing = g_options.timing_overlay;
    const auto t_frame_start = timing_now(timing);
@@ -1613,6 +1657,7 @@ void retro_run(void)
       bool old_star_wars_upright_x_inversion =
          g_options.star_wars_upright_x_inversion;
       bool old_force_feedback = g_options.force_feedback;
+      bool old_link_cable = g_options.link_cable;
       bool old_network_board = g_options.network_board;
       unsigned old_network_cabinets = g_options.network_cabinets;
 
@@ -1626,6 +1671,7 @@ void retro_run(void)
       // reset: do it now, as the standalone emulator would need a restart.
       const bool network_changed =
          g_options.network_board != old_network_board ||
+         (link_in_session() && g_options.link_cable != old_link_cable) ||
          (g_options.network_board &&
           g_options.network_cabinets != old_network_cabinets);
       const bool nvram_changed =
@@ -1804,6 +1850,18 @@ void retro_run(void)
       apply_configured_nvram_settings();
       update_star_wars_cabinet_orientation();
    }
+
+   /* Who is linked is known since this frame started */
+   if (net_link_cabinets() > g_link_cabinets && !net_link_ready())
+   {
+      configure_network_topology();
+      apply_configured_nvram_settings();
+      wrapper.Reset();
+      serialize_nvram();
+      update_star_wars_cabinet_orientation();
+   }
+   if (net_link_failed())
+      notify_frontend("The link between the cabinets has ended. Restart to link them again.");
 
     if (input_poll_cb) input_poll_cb();
 
@@ -2012,6 +2070,13 @@ void retro_run(void)
          acc_ppc = acc_render = 0;
       }
    }
+}
+
+void retro_run(void)
+{
+   net_link_begin_frame();
+   run_frame();
+   net_link_end_frame();
 }
 
 // --- Save States ---
@@ -2346,6 +2411,7 @@ void retro_reset(void)
    if (wrapper.getEmulator() == nullptr) return;
    // Restart applies the pending option changes too, then resets once.
    update_core_options();
+   net_link_refresh();
    configure_network_topology();
    update_core_option_visibility();
    if (g_nvram_initialized) apply_configured_nvram_settings();

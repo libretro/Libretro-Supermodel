@@ -690,6 +690,20 @@ static struct retro_core_option_v2_definition option_defs[] = {
       },
       "multi_gpu"
    },
+   {
+      "supermodel_link_cable",
+      "Link Cable",
+      NULL,
+      "Connect the network boards of the cabinets that run together in one session of the frontend. Each console is one cabinet and the first is the Master. Linked Cabinets does not count then: it is for netplay between machines. Off runs every cabinet on its own. Changing it resets the machine.",
+      NULL,
+      "system",
+      {
+         { "enabled",  "Enabled" },
+         { "disabled", "Disabled" },
+         { NULL, NULL },
+      },
+      "enabled"
+   },
 #ifdef HAVE_PPC_JIT
    {
       "supermodel_jit_enable",
@@ -732,6 +746,7 @@ void update_core_options(void)
       strcmp(option_get("supermodel_nvram_settings", "disabled"),
              "enabled") == 0;
 
+   g_options.link_cable = strcmp(option_get("supermodel_link_cable", "enabled"), "disabled") != 0;
    // network_board and network_cabinets are derived from the per-game Linked
    // Cabinets option in libretro.cpp (configure_network_topology).
 

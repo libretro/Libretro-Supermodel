@@ -7,6 +7,7 @@
 #include "Network/net_board.h"
 #include "OSD/Logger.h"
 #include "board_thread.h"
+#include "net_link.h"
 #include "net_packet.h"
 
 #define HEADER   18
@@ -67,7 +68,15 @@ static void deliver(unsigned id, UINT8 type, UINT16 role, UINT32 frame, unsigned
 bool net_packet_supported(void) { return true; }
 bool net_packet_active(void) { return true; }
 uint16_t net_packet_local_id(void) { return SELF; }
-void net_packet_attach(struct net_board *b, unsigned cabinets) { (void)b; (void)cabinets; }
+
+/* The bus the boards below are initialised on */
+static unsigned link_count, link_self;
+unsigned net_link_cabinets(void) { return link_count; }
+unsigned net_link_index(void) { return link_self; }
+void net_link_connect(struct net_board *b) { (void)b; }
+uint64_t net_link_tick(void) { return 0; }
+void net_link_set_tick(uint64_t tick) { (void)tick; }
+void net_packet_connect(struct net_board *b, unsigned cabinets) { (void)b; (void)cabinets; }
 
 void net_packet_send(const void *data, size_t size)
 {
@@ -235,6 +244,108 @@ static void test_state(void)
    CHECK(board.state <= NET_BOARD_ERROR);
 }
 
+#define LINKED 4
+
+static net_board_t boards[LINKED];
+static UINT16 rams[LINKED][0x8000];
+static UINT16 buffers[LINKED][0x10000];
+
+/* What the link driver does at the start of a frame, for all cabinets, in
+ * pieces of @piece bytes. Those from @present on are not there. */
+static void link_frame(unsigned present, size_t piece)
+{
+   UINT8 header[LINKED][NET_BOARD_HEADER_SIZE];
+   const UINT8 *segment[LINKED];
+   size_t size[LINKED], left[LINKED];
+   unsigned from, to;
+
+   for (from = 0; from < present; from++)
+      size[from] = net_board_link_begin(&boards[from], header[from], &segment[from],
+            &left[from]);
+   for (to = 0; to < present; to++)
+      for (from = 0; from < present; from++)
+      {
+         size_t at, n;
+
+         if (from == to || !size[from])
+            continue;
+         CHECK(!net_board_link_receive(&boards[to], header[from], size[from], (UINT16)from));
+         for (at = 0; at < left[from]; at += n)
+         {
+            UINT8 *place;
+
+            n     = left[from] - at < piece ? left[from] - at : piece;
+            place = net_board_link_receive(&boards[to], segment[from] + at, n, (UINT16)from);
+            if (place)
+               memcpy(place, segment[from] + at, n);
+         }
+      }
+}
+
+static void link_start(unsigned id)
+{
+   memset(rams[id], 0, sizeof(rams[id]));
+   rams[id][0x400 / 2] = id != 0;
+   rams[id][0x402 / 2] = 0x2000;
+   rams[id][0x404 / 2] = SEGMENT;
+   link_self           = id;
+   net_board_init(&boards[id], (UINT8 *)rams[id], (UINT8 *)buffers[id], "scud", "", true, 2);
+   CHECK(boards[id].transport == NET_BOARD_LINK && boards[id].cabinets == LINKED);
+   net_board_write_register(&boards[id], 0xc0, 1);
+}
+
+static void test_link(void)
+{
+   unsigned frame, id, slot, i, ready;
+
+   link_count = LINKED;
+   for (frame = 0; frame < 60; frame++)
+   {
+      /* They are switched on one after the other */
+      for (id = 0; id < LINKED; id++)
+         if (frame == id * 5)
+            link_start(id);
+      link_frame(LINKED, 24);
+      ready = 0;
+      for (id = 0; id < LINKED; id++)
+      {
+         net_board_t *b = &boards[id];
+         int bad        = 0;
+
+         if (net_board_read_register(b, 0x8a) == 0xe000)
+            net_board_write_register(b, 0x88, 0xf000);
+         if (b->state != NET_BOARD_READY)
+         {
+            if (b->running)
+               net_board_run_frame(b);
+            continue;
+         }
+         ready++;
+         if (b->counter > 3)
+            for (slot = 1; slot < LINKED; slot++)
+               for (i = 0; i < SEGMENT; i++)
+                  bad += b->external[0x100 + slot * SEGMENT + i]
+                     != pattern((id + LINKED - slot) % LINKED, frame - 2, i);
+         CHECK(!bad);
+         for (i = 0; i < SEGMENT; i++)
+            b->external[0x100 + i] = pattern(id, frame, i);
+         net_board_run_frame(b);
+      }
+      /* All or nobody */
+      CHECK(ready == 0 || ready == LINKED);
+   }
+   CHECK(ready == LINKED);
+
+   /* One does not send its frame */
+   net_board_write_register(&boards[2], 0xc0, 0);
+   link_frame(LINKED, 4096);
+   for (id = 0; id < LINKED; id++)
+      net_board_run_frame(&boards[id]);
+   CHECK(boards[0].state == NET_BOARD_ERROR && boards[3].state == NET_BOARD_ERROR);
+   CHECK(boards[2].state == NET_BOARD_START);
+   link_count = 0;
+}
+
 int main(void)
 {
    /* The counter of exchanges has 16 bits */
@@ -269,6 +380,7 @@ int main(void)
    CHECK(!board.attached);
 
    test_state();
+   test_link();
 
    printf("net_board_test: %s\n", failures ? "FAILED" : "ok");
    return failures != 0;

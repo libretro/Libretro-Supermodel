@@ -39,6 +39,7 @@ SOURCES_C := \
     $(CORE_DIR)/Src/CPU/Bus.c \
     $(CORE_DIR)/Src/Network/net_board.c \
     $(CORE_DIR)/Src/OSD/libretro/net_packet.c \
+    $(CORE_DIR)/Src/OSD/libretro/net_link.c \
     $(CORE_DIR)/Src/CPU/PowerPC/ppc.c \
     $(CORE_DIR)/Src/CPU/PowerPC/Jit/JitArm64.c \
     $(CORE_DIR)/Src/CPU/Z80/Z80.c \

@@ -102,7 +102,7 @@ void net_packet_deinit(void)
    session.client_count = 0;
 }
 
-void net_packet_attach(net_board_t *board, unsigned cabinets)
+void net_packet_connect(net_board_t *board, unsigned cabinets)
 {
    session.board    = board;
    session.cabinets = cabinets;

@@ -227,6 +227,7 @@
 #include "Game.h"
 #include "ROMSet.h"
 #include "Network/net_board.h"
+#include "OSD/libretro/net_link.h"
 #include "OSD/libretro/net_packet.h"
 #include <features/features_cpu.h>
 #include "OSD/Audio.h"
@@ -2822,7 +2823,8 @@ CModel3::~CModel3(void)
       DriveBoard = NULL;
   }
 
-  net_packet_attach(NULL, 1);
+  net_packet_connect(NULL, 1);
+  net_link_connect(NULL);
 
   Inputs = NULL;
   Outputs = NULL;

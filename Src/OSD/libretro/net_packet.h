@@ -24,7 +24,7 @@ bool net_packet_supported(void);
 void net_packet_deinit(void);
 
 /* The board that gets the packets, or NULL */
-void net_packet_attach(struct net_board *board, unsigned cabinets);
+void net_packet_connect(struct net_board *board, unsigned cabinets);
 
 bool net_packet_active(void);
 uint16_t net_packet_local_id(void);
