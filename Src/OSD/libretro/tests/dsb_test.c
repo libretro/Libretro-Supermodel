@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <streams/file_stream.h>
+
 #include "BlockFile.h"
 #include "Model3/DSB.h"
 #include "CPU/68K/68K.h"
@@ -33,7 +35,18 @@ void M68KSaveState(blockfile_t *file, const char *name) { blockfile_new_block(fi
 void M68KLoadState(blockfile_t *file, const char *name) { (void)file; (void)name; }
 enum Result ErrorLog(const char *fmt, ...) { (void)fmt; failures++; return FAIL; }
 void DebugLogMessage(const char *fmt, ...) { (void)fmt; }
-int64_t filestream_read_file(const char *path, void **buf, int64_t *len) { (void)path; (void)buf; (void)len; return 0; }
+int filestream_close(RFILE *stream) { (void)stream; return 0; }
+
+int64_t filestream_read_file_or_map(const char *path, void **buf, int64_t *len,
+      unsigned hints, RFILE **mapped)
+{
+   (void)path;
+   (void)buf;
+   (void)len;
+   (void)hints;
+   (void)mapped;
+   return 0;
+}
 
 /* A stream of MPEG-1 layer II frames at 128 kbit/s that decode to silence.
  * @rate_index: 1 for 48 kHz, 2 for 32 kHz. Returns its size. */

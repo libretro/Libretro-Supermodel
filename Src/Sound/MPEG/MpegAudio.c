@@ -40,6 +40,7 @@ struct custom_file
    char *path;
    uint8_t *data;
    size_t size;
+   RFILE *mapped;               /* whose mapping the data is, NULL if it is not */
 };
 
 struct custom_track
@@ -66,7 +67,10 @@ void mpeg_audio_clear_custom_tracks(void)
    for (i = 0; i < custom_file_count; i++)
    {
       free(custom_files[i].path);
-      free(custom_files[i].data);
+      if (custom_files[i].mapped)
+         filestream_close(custom_files[i].mapped);
+      else
+         free(custom_files[i].data);
    }
    free(custom_files);
    free(custom_tracks);
@@ -109,9 +113,11 @@ enum mpeg_audio_custom_track mpeg_audio_add_custom_track(uint32_t rom_offset,
 
       if (!files)
          return MPEG_AUDIO_TRACK_UNREADABLE;
-      custom_files     = files;
+      custom_files       = files;
+      files[file].mapped = NULL;
       files[file].path = (char *)malloc(path_size);
-      if (!files[file].path || !filestream_read_file(path, &data, &size))
+      if (!files[file].path || !filestream_read_file_or_map(path, &data, &size,
+               RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS, &files[file].mapped))
       {
          free(files[file].path);
          return MPEG_AUDIO_TRACK_UNREADABLE;
