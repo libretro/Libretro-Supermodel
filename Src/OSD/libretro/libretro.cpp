@@ -641,7 +641,7 @@ CoreOptions g_options = {
    /* emulation_threading  */ EmulationThreading::MultiThreadedGPU,
    /* sound_enable         */ true,
    /* jit_enable           */
-#ifdef __aarch64__
+#ifdef PPC_JIT
                               true,
 #else
                               false,

@@ -1,0 +1,434 @@
+/* The PowerPC recompiler against the interpreter. Random programs, single
+ * random instructions and a loop are run twice, in time slices of random
+ * lengths and with interrupts in between: once by the interpreter and once with
+ * the recompiler on. After every slice the registers, memory, cycle count and
+ * bus accesses have to be the same.
+ *
+ * ppc_jit_test [seeds [first seed]]
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "CPU/PowerPC/ppc.h"
+#include "CPU/Bus.h"
+#include "BlockFile.h"
+#include "OSD/Logger.h"
+
+void InfoLog(const char *fmt, ...) { (void)fmt; }
+enum Result ErrorLog(const char *fmt, ...) { (void)fmt; return FAIL; }
+void DebugLogMessage(const char *fmt, ...) { (void)fmt; }
+
+#define RAM_SIZE     0x800000
+#define MAX_SLICES   64
+
+static const struct { int code, sub; } ops[] = {
+   {31,266}, {31,778}, {31,10}, {31,522}, {31,138}, {31,650}, {14,-1}, {12,-1}, {13,-1},
+   {15,-1}, {31,234}, {31,746}, {31,202}, {31,714}, {31,28}, {31,540}, {31,60}, {28,-1},
+   {29,-1}, {18,-1}, {16,-1}, {19,528}, {19,16}, {31,0}, {11,-1}, {31,32}, {10,-1},
+   {31,26}, {19,257}, {19,129}, {19,289}, {19,225}, {19,33}, {19,449}, {19,417},
+   {19,193}, {31,86}, {31,470}, {31,54}, {31,278}, {31,246}, {31,1014}, {31,491},
+   {31,1003}, {31,459}, {31,971}, {31,854}, {31,284}, {31,954}, {31,922}, {31,982},
+   {19,150}, {34,-1}, {35,-1}, {31,119}, {31,87}, {42,-1}, {43,-1}, {31,375}, {31,343},
+   {31,790}, {40,-1}, {41,-1}, {31,311}, {31,279}, {46,-1}, {31,597}, {31,533}, {31,20},
+   {31,534}, {32,-1}, {33,-1}, {31,55}, {31,23}, {19,0}, {31,512}, {31,19}, {31,83},
+   {31,339}, {31,144}, {31,146}, {31,467}, {31,75}, {31,11}, {7,-1}, {31,235}, {31,747},
+   {31,476}, {31,104}, {31,616}, {31,124}, {31,444}, {31,412}, {24,-1}, {25,-1},
+   {19,50}, {20,-1}, {21,-1}, {23,-1}, {17,-1}, {31,24}, {31,792}, {31,824}, {31,536},
+   {38,-1}, {39,-1}, {31,247}, {31,215}, {44,-1}, {31,918}, {45,-1}, {31,439}, {31,407},
+   {47,-1}, {31,725}, {31,661}, {36,-1}, {31,662}, {31,150}, {37,-1}, {31,183},
+   {31,151}, {31,40}, {31,552}, {31,8}, {31,520}, {31,136}, {31,648}, {8,-1}, {31,232},
+   {31,744}, {31,200}, {31,712}, {31,598}, {31,4}, {3,-1}, {31,316}, {26,-1}, {27,-1}
+};
+
+static UINT32 *ram;
+static UINT32 rs_hi, rs_lo;         /* generator */
+static UINT32 bus_hash, bus_count;
+
+static UINT32 mix(UINT32 x)
+{
+   x ^= x >> 16;
+   x *= 0x7FEB352Du;
+   x ^= x >> 15;
+   x *= 0x846CA68Bu;
+   return x ^ (x >> 16);
+}
+
+static UINT32 rnd(void)
+{
+   rs_lo = rs_lo * 1664525u + 1013904223u;
+   rs_hi = mix(rs_hi + rs_lo);
+   return rs_hi;
+}
+
+/* What is not RAM: reads give a value made from the address, writes are hashed */
+static UINT32 bus_value(UINT32 addr, unsigned size)
+{
+   bus_count++;
+   return mix((addr << 3) | size);
+}
+
+static void bus_note(UINT32 addr, UINT32 data, unsigned size)
+{
+   bus_count++;
+   bus_hash = mix(bus_hash ^ data ^ mix(addr + size));
+}
+
+#define IN_RAM(a, n) ((a) < RAM_SIZE - (n))
+
+static UINT8 read8(void *o, UINT32 a)
+{
+   (void)o;
+   return IN_RAM(a, 0) ? ((UINT8 *)ram)[a ^ 3] : (UINT8)bus_value(a, 1);
+}
+
+static UINT16 read16(void *o, UINT32 a)
+{
+   if (a & 1)
+      return (UINT16)((read8(o, a) << 8) | read8(o, a + 1));
+   if (IN_RAM(a, 1))
+   {
+      UINT16 v;
+      memcpy(&v, (UINT8 *)ram + (a ^ 2), 2);
+      return v;
+   }
+   return (UINT16)bus_value(a, 2);
+}
+
+static UINT32 read32(void *o, UINT32 a)
+{
+   if (a & 3)
+      return ((UINT32)read16(o, a) << 16) | read16(o, a + 2);
+   return IN_RAM(a, 3) ? ram[a / 4] : bus_value(a, 4);
+}
+
+static UINT64 read64(void *o, UINT32 a)
+{
+   UINT64 v = read32(o, a);
+   return (v << 32) | read32(o, a + 4);
+}
+
+static void write8(void *o, UINT32 a, UINT8 d)
+{
+   (void)o;
+   if (IN_RAM(a, 0))
+      ((UINT8 *)ram)[a ^ 3] = d;
+   else
+      bus_note(a, d, 1);
+}
+
+static void write16(void *o, UINT32 a, UINT16 d)
+{
+   if (a & 1)
+   {
+      write8(o, a, (UINT8)(d >> 8));
+      write8(o, a + 1, (UINT8)d);
+   }
+   else if (IN_RAM(a, 1))
+      memcpy((UINT8 *)ram + (a ^ 2), &d, 2);
+   else
+      bus_note(a, d, 2);
+}
+
+static void write32(void *o, UINT32 a, UINT32 d)
+{
+   if (a & 3)
+   {
+      write16(o, a, (UINT16)(d >> 16));
+      write16(o, a + 2, (UINT16)d);
+   }
+   else if (IN_RAM(a, 3))
+      ram[a / 4] = d;
+   else
+      bus_note(a, d, 4);
+}
+
+static void write64(void *o, UINT32 a, UINT64 d)
+{
+   write32(o, a, (UINT32)(d >> 32));
+   write32(o, a + 4, (UINT32)d);
+}
+
+static UINT32 hash_words(const void *data, size_t size, UINT32 h)
+{
+   const UINT8 *p = (const UINT8 *)data;
+   size_t i;
+   for (i = 0; i + 4 <= size; i += 4)
+   {
+      UINT32 w;
+      memcpy(&w, p + i, 4);
+      h = (h ^ w) * 0x01000193u;
+      h ^= h >> 15;
+   }
+   return h;
+}
+
+static UINT8 state[65536], fresh[65536];
+
+static void save_state(UINT8 *to)
+{
+   blockfile_t file;
+   memset(to, 0, sizeof(state));
+   blockfile_open_write(&file, to, sizeof(state));
+   ppc_save_state(&file);
+   blockfile_finish(&file);
+}
+
+static UINT32 state_hash(void)
+{
+   save_state(state);
+   return hash_words(state, sizeof(state), 1);
+}
+
+static UINT32 instruction(int fp)
+{
+   UINT32 k = rnd() % 100;
+   if (k < 8)     /* bc, mostly a little way forward */
+   {
+      int d = (int)(rnd() % 12) + 1;
+      UINT32 bo;
+      if (rnd() % 60 == 0)
+         d = -(int)(rnd() % 8);
+      bo = (rnd() % 3 == 0) ? (rnd() & 0x1e) : ((rnd() & 1) ? 12 : 4);
+      return 16u << 26 | bo << 21 | (rnd() & 31) << 16 | ((UINT32)(d * 4) & 0xfffc) | (rnd() % 10 == 0);
+   }
+   if (k < 9)     /* b, bl */
+   {
+      int d = (int)(rnd() % 12) + 1;
+      return 18u << 26 | (UINT32)(d * 4) | (rnd() % 4 == 0);
+   }
+   for (;;)
+   {
+      int j = (int)(rnd() % (sizeof(ops) / sizeof(ops[0])));
+      UINT32 c = (UINT32)ops[j].code;
+      int s = ops[j].sub;
+      UINT32 r;
+      if (c == 17 || c == 16 || c == 18 || c == 3 || (c == 19 && s == 50))
+         continue;
+      if ((c == 59 || c == 63) && !fp)
+         continue;
+      /* No mtmsr, tw, mtsr, mtsrin; little of mtspr, mfsr, mfsrin */
+      if (c == 31 && (s == 146 || s == 4 || s == 210 || s == 242))
+         continue;
+      if (c == 31 && (s == 467 || s == 595 || s == 659) && rnd() % 20)
+         continue;
+      /* Not many bclr and bcctr: they tend to leave the program */
+      if (c == 19 && (s == 16 || s == 528) && rnd() % 6)
+         continue;
+      r = rnd();
+      if (s < 0)
+         return c << 26 | (r & 0x3ffffff);
+      if (c == 31 && (s == 467 || s == 339))
+      {
+         static const int spr[] = { 1, 8, 9, 272, 273, 22, 287 };
+         UINT32 x = (UINT32)spr[rnd() % (s == 467 ? 6 : 7)];
+         return c << 26 | (r & 0x3e00000) | (x & 31) << 16 | (x >> 5) << 11 | (UINT32)s << 1;
+      }
+      if (c == 59 || (c == 63 && s < 32))
+         return c << 26 | (r & 0x3ffffc0) | ((UINT32)(s & 31) << 1) | (r & 1);
+      return c << 26 | (r & 0x3fff800) | (UINT32)s << 1 | (r & 1);
+   }
+}
+
+/* kind: 0 a random program, 1 one random instruction, 2 a loop over memory */
+static void make_program(UINT32 seed, int kind, int fp)
+{
+   static const UINT32 loop[] = {
+      0x3c600010, 0x38800000, 0x38a04000, 0x7ca903a6, 0x7cc3202e, 0x7ce73214, 0x54e7283e,
+      0x7ce72278, 0x7ce3212e, 0x38840004, 0x2c070000, 0x41820008, 0x39080001, 0x4200ffdc,
+      0x4bffffcc
+   };
+   UINT32 i, v, p, first, count = kind == 1 ? 1 : 2048;
+   int r;
+
+   rs_hi = mix(seed + 1);
+   rs_lo = seed;
+   bus_hash  = 0;
+   bus_count = 0;
+
+   for (i = 0; i < 0x200000; i++)
+      ram[i] = mix(seed * 0x9E3779B1u + i);
+   for (i = 0; i < 0x4000; i++)
+      ram[i] = 18u << 26 | 0x3000 | 2;              /* around the program: ba 0x3000 */
+   for (v = 0x100; v < 0x1800; v += 0x100)         /* the vectors: a few nops and rfi */
+   {
+      for (i = 0; i < 4; i++)
+         ram[v / 4 + i] = 0x60000000;
+      ram[v / 4 + 4] = 19u << 26 | 50 << 1;
+   }
+   ram[0x100 / 4]   = 18u << 26 | 0x3000 | 2;       /* reset: ba 0x3000 */
+
+   p = 0x3000 / 4;
+   for (r = 0; r < 32; r++)                        /* registers: addresses and numbers */
+   {
+      v = rnd();
+      switch (r % 4)
+      {
+         case 0: v = 0x100000 + (v & 0x3ffffc); break;
+         case 1: v = (UINT32)((int)(v % 512) - 256); break;
+         case 2: v = 0x700000 + (v & 0x1fffff); break;
+         default:
+            if (v & 1)    /* the values instructions have special cases for */
+            {
+               static const UINT32 edge[] = { 0, 1, 0xffffffff, 0x80000000, 0x7fffffff, 31, 32, 33 };
+               v = edge[(v >> 1) & 7];
+            }
+            break;
+      }
+      ram[p++] = 15u << 26 | (UINT32)r << 21 | v >> 16;
+      ram[p++] = 24u << 26 | (UINT32)r << 21 | (UINT32)r << 16 | (v & 0xffff);
+   }
+   if (fp)
+   {
+      for (r = 0; r < 32; r++)
+      {
+         float x = (float)((int)(rnd() % 20000) - 10000) / (float)(1 + rnd() % 97);
+         memcpy(&ram[0x2000 / 4 + r], &x, 4);
+         ram[p++] = 48u << 26 | (UINT32)r << 21 | (UINT32)(0x2000 + r * 4);   /* lfs */
+      }
+   }
+   ram[p++] = 15u << 26;                           /* lis r0, 0 */
+   ram[p++] = 24u << 26 | 0xb000;                  /* ori r0, r0, EE | FP | ME */
+   ram[p++] = 31u << 26 | 146 << 1;                /* mtmsr r0 */
+   first    = p;
+   if (kind == 2)
+   {
+      memcpy(&ram[0x3000 / 4], loop, sizeof(loop));
+      return;
+   }
+   for (i = 0; i < count; i++)
+      ram[p++] = instruction(fp);
+   /* Around again, or for the single instruction: stay */
+   ram[p] = 18u << 26 | ((kind == 1 ? 0 : (first - p) * 4) & 0x3fffffc);
+}
+
+typedef struct
+{
+   int    executed;
+   UINT32 pc, state, ram, bus_hash, bus_count;
+} result_t;
+
+static void run(UINT32 seed, int kind, int fp, bool jit, result_t *results, int slices)
+{
+   int k, executed = 0;
+   make_program(seed, kind, fp);
+   ppc_set_jit_enabled(jit);
+   {
+      /* What a reset leaves as it was is not to come from the run before */
+      blockfile_t file;
+      blockfile_open_read(&file, fresh, sizeof(fresh));
+      ppc_load_state(&file);
+   }
+   ppc_reset();
+   for (k = 0; k < slices; k++)
+   {
+      result_t *r = &results[k];
+      int cycles   = ppc_execute((int)(rnd() % (kind == 1 ? 40 : 3000)) + 1);
+      executed    += cycles;
+      if (!cycles)                  /* it stopped at something invalid: from the start again */
+         ppc_reset();
+      if (rnd() % 6 == 0)           /* an interrupt, which is there for a few cycles */
+      {
+         ppc_set_irq_line(1);
+         executed += ppc_execute((int)(rnd() % 4) + 1);
+         ppc_set_irq_line(0);
+      }
+      r->executed  = executed;
+      r->pc        = ppc_get_pc();
+      r->state     = state_hash();
+      r->ram       = (k % 8 == 7 || k == slices - 1) ? hash_words(ram, RAM_SIZE, 2) : 0;
+      r->bus_hash  = bus_hash;
+      r->bus_count = bus_count;
+   }
+}
+
+int main(int argc, char **argv)
+{
+   static result_t a[MAX_SLICES], b[MAX_SLICES];
+   static const struct { int kind, fp, slices, share; const char *name; } sets[] = {
+      { 0, 0, 32,  1, "programs" },
+      { 0, 1, 32,  1, "programs with floating point" },
+      { 1, 0, 4,  40, "single instructions" },
+      { 1, 1, 4,  40, "single instructions with floating point" },
+      { 2, 0, 64,  0, "loop" }
+   };
+   PPC_FETCH_REGION fetch[3];
+   PPC_CONFIG config;
+   bus_t bus;
+   UINT32 seeds = argc > 1 ? (UINT32)strtoul(argv[1], NULL, 0) : 10;
+   UINT32 first = argc > 2 ? (UINT32)strtoul(argv[2], NULL, 0) : 0;
+   unsigned set, failures = 0;
+
+   ram = (UINT32 *)calloc(1, RAM_SIZE + 64);
+   if (!ram)
+      return 1;
+
+   bus_init(&bus, NULL);
+   bus.read8   = read8;
+   bus.read16  = read16;
+   bus.read32  = read32;
+   bus.read64  = read64;
+   bus.write8  = write8;
+   bus.write16 = write16;
+   bus.write32 = write32;
+   bus.write64 = write64;
+
+   memset(&config, 0, sizeof(config));
+   config.pvr                      = PPC_MODEL_603R;
+   config.bus_frequency            = BUS_FREQUENCY_66MHZ;
+   config.bus_frequency_multiplier = 0x25;
+   ppc_attach_bus(&bus);
+   ppc_set_ram_ptr((UINT8 *)ram);
+   ppc_init(&config);
+
+   memset(fetch, 0, sizeof(fetch));
+   fetch[0].start = 0;
+   fetch[0].end   = RAM_SIZE - 1;
+   fetch[0].ptr   = ram;
+   fetch[1].start = 0xfff00000;
+   fetch[1].end   = 0xffffffff;
+   fetch[1].ptr   = ram;
+   ppc_set_fetch(fetch);
+   ppc_reset();
+   save_state(fresh);
+
+   for (set = 0; set < sizeof(sets) / sizeof(sets[0]); set++)
+   {
+      UINT32 count = sets[set].share ? seeds * (UINT32)sets[set].share : 1;
+      UINT32 seed;
+      unsigned bad = 0;
+      for (seed = first; seed < first + count; seed++)
+      {
+         int k;
+         run(seed, sets[set].kind, sets[set].fp, false, a, sets[set].slices);
+         run(seed, sets[set].kind, sets[set].fp, true,  b, sets[set].slices);
+         for (k = 0; k < sets[set].slices; k++)
+         {
+            if (!memcmp(&a[k], &b[k], sizeof(a[k])))
+               continue;
+            if (bad++ < 5)
+               printf("  seed %u slice %d: cycles %d/%d pc %08x/%08x state %s memory %s bus %u/%u\n",
+                     (unsigned)seed, k, a[k].executed, b[k].executed,
+                     (unsigned)a[k].pc, (unsigned)b[k].pc,
+                     a[k].state == b[k].state ? "same" : "differs",
+                     a[k].ram == b[k].ram ? "same" : "differs",
+                     (unsigned)a[k].bus_count, (unsigned)b[k].bus_count);
+            break;
+         }
+      }
+      printf("%s: %u of %u differ\n", sets[set].name, bad, (unsigned)count);
+      failures += bad;
+   }
+#ifndef PPC_JIT
+   printf("(no recompiler in this build: the interpreter against itself)\n");
+#endif
+   free(ram);
+   if (failures)
+   {
+      printf("FAILED\n");
+      return 1;
+   }
+   printf("ppc_jit_test: ok\n");
+   return 0;
+}

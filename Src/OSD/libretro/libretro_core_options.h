@@ -5,6 +5,7 @@
 #include <OSD/Audio.h>
 #include "CoreOptionsTypes.h"   // renderer capability flags used by option_defs
 #include "../../Graphics/RHI/rhi.h"
+#include "../../CPU/PowerPC/ppc_regs.h"   // PPC_JIT
 #include <compat/strl.h>
 
 // --- Core Options ---
@@ -704,12 +705,12 @@ static struct retro_core_option_v2_definition option_defs[] = {
       },
       "enabled"
    },
-#ifdef HAVE_PPC_JIT
+#ifdef PPC_JIT
    {
       "supermodel_jit_enable",
-      "JIT Recompiler (ARM64)",
+      "JIT Recompiler",
       NULL,
-      "Enable the ARM64 JIT recompiler for the PowerPC CPU. Disable to use the interpreter, the reference for correctness and debugging.",
+      "Run the PowerPC CPU through the recompiler (ARM64 and x86-64). Disable to use the interpreter, the reference for correctness and debugging.",
       NULL,
       "cpu",
       {
@@ -908,7 +909,7 @@ void update_core_options(void)
          : EmulationThreading::MultiThreadedGPU;
    }
 
-#ifdef HAVE_PPC_JIT
+#ifdef PPC_JIT
    g_options.jit_enable = strcmp(option_get("supermodel_jit_enable", "enabled"), "enabled") == 0;
 #else
    g_options.jit_enable = false;

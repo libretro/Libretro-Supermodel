@@ -37,9 +37,7 @@
 
 #include "ppc.h"
 #include "ppc_regs.h"
-#ifdef HAVE_PPC_JIT
-#include "Jit/JitArm64.h"
-#endif
+#include "Jit/Jit.h"
 #include "OSD/Logger.h"
 
 /* because of fesetround */
@@ -247,7 +245,7 @@ static INLINE UINT64 READ64(UINT32 address)
 
 static INLINE void WRITE8(UINT32 address, UINT8 data)
 {
-#ifdef HAVE_PPC_JIT
+#ifdef PPC_JIT
 	jit_smc_write(address);
 #endif
 	if (IS_RAM(address, 0))
@@ -260,7 +258,7 @@ static INLINE void WRITE8(UINT32 address, UINT8 data)
 
 static INLINE void WRITE16(UINT32 address, UINT16 data)
 {
-#ifdef HAVE_PPC_JIT
+#ifdef PPC_JIT
 	jit_smc_write(address);
 #endif
 	if (IS_RAM(address, 1))
@@ -273,7 +271,7 @@ static INLINE void WRITE16(UINT32 address, UINT16 data)
 
 static INLINE void WRITE32(UINT32 address, UINT32 data)
 {
-#ifdef HAVE_PPC_JIT
+#ifdef PPC_JIT
 	jit_smc_write(address);
 #endif
 	if (IS_RAM(address, 3))
@@ -286,7 +284,7 @@ static INLINE void WRITE32(UINT32 address, UINT32 data)
 
 static INLINE void WRITE64(UINT32 address, UINT64 data)
 {
-#ifdef HAVE_PPC_JIT
+#ifdef PPC_JIT
 	jit_smc_write(address);
 #endif
 	if (IS_RAM(address, 7))
@@ -607,6 +605,7 @@ static void *s_jit_ram_base = NULL;
 
 void ppc603_exception(int exception)
 {
+	ppc.jit_exit = 1;
 
 	switch( exception )
 	{
@@ -818,7 +817,7 @@ static void ppc603_check_interrupts(void)
 
 void ppc_shutdown(void)
 {
-#ifdef HAVE_PPC_JIT
+#ifdef PPC_JIT
 	jit_shutdown();
 #endif
 }
@@ -843,7 +842,7 @@ void ppc_reset(void)
 	ppc.cur_cycles = 0;
 	ppc.icount = 0;
 
-#ifdef HAVE_PPC_JIT
+#ifdef PPC_JIT
 	jit_flush();
 #endif
 }
@@ -877,7 +876,7 @@ int ppc_execute(int cycles)
 
 	ppc603_check_interrupts();
 
-#ifdef HAVE_PPC_JIT
+#ifdef PPC_JIT_ARM64
 	/* Look up or compile a block and execute it. The interpreter below takes over
 	 * where the JIT is not available. */
 	if (s_ppc_jit_enabled && jit_init())
@@ -921,6 +920,20 @@ int ppc_execute(int cycles)
 
 	while (!jit_done && ppc.icount > 0 && !ppc.fatalError)
 	{
+#ifdef PPC_JIT_X64
+		/* Blocks, for as long as whole ones fit; then, or for what there is no
+		 * block for, an instruction below. Not while the opcode pointer is not
+		 * where npc is (it has run off the end of a region). */
+		if (s_ppc_jit_enabled && jit_init()
+				&& ppc.npc - ppc.cur_fetch.start <= ppc.cur_fetch.end - ppc.cur_fetch.start
+				&& ppc.op == &ppc.cur_fetch.ptr[(ppc.npc - ppc.cur_fetch.start) / 4]
+				&& jit_run(&ppc))
+		{
+			if (ppc.icount <= 0 || ppc.fatalError)
+				break;
+			ppc_change_pc(ppc.npc);
+		}
+#endif
 		ppc.pc = ppc.npc;
 
 		opcode = *ppc.op++;	/* Supermodel byte reverses each aligned word (converting them to little endian) so they can be fetched directly */
@@ -4107,14 +4120,14 @@ void ppc_load_state(blockfile_t *file)
 		blockfile_read(file, (UINT8 *)&ppc + ppc_state_fields[i].offset, ppc_state_fields[i].size);
 	ppc.xer_ca = (ppc.xer >> 29) & 1;
 	ppc_change_pc(ppc.npc);
-#ifdef HAVE_PPC_JIT
+#ifdef PPC_JIT
 	jit_flush();	/* the memory comes from the file as well */
 #endif
 }
 
 void ppc_memory_written(UINT32 address, UINT32 size)
 {
-#ifdef HAVE_PPC_JIT
+#ifdef PPC_JIT
 	UINT32 page;
 	if (!size)
 		return;
@@ -4131,7 +4144,7 @@ UINT32 ppc_get_lr(void)
 	return ppc.lr;
 }
 
-#ifdef HAVE_PPC_JIT
+#ifdef PPC_JIT
 
 /* ---------------------------------------------------------------------------
  * JIT support functions
@@ -4163,6 +4176,19 @@ UINT32 ppc_read_opcode_at(UINT32 pc)
 	return 0;
 }
 
+bool ppc_fetch_continues(UINT32 pc)
+{
+	int i;
+	for (i = 0; ppc.fetch[i].ptr != NULL; i++)
+	{
+		const UINT32 offset = pc - ppc.fetch[i].start;
+		const UINT32 range  = ppc.fetch[i].end - ppc.fetch[i].start;
+		if (offset <= range)
+			return range - offset >= 4;
+	}
+	return false;
+}
+
 void ppc_check_interrupts_jit(void)
 {
 	ppc603_check_interrupts();
@@ -4191,4 +4217,4 @@ double jit_frsp(double x)    { return (double)(float)x; }
  * it back (mffs/mcrfs) and misbehaves without it. Call after a JIT FP op stores FPR[rD]. */
 void jit_set_fprf(UINT32 rD) { set_fprf(FPR(rD)); }
 
-#endif	/* HAVE_PPC_JIT */
+#endif	/* PPC_JIT */

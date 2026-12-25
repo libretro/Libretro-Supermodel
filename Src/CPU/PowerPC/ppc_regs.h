@@ -2,6 +2,17 @@
 
 #include "Types.h"
 
+/* Which PowerPC recompiler this build has, if any */
+#if defined(HAVE_PPC_JIT) && defined(__aarch64__)
+#define PPC_JIT_ARM64
+#elif !defined(NO_PPC_JIT) && (defined(__x86_64__) || defined(_M_X64)) \
+   && (defined(_WIN32) || defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__))
+#define PPC_JIT_X64
+#endif
+#if defined(PPC_JIT_ARM64) || defined(PPC_JIT_X64)
+#define PPC_JIT
+#endif
+
 /* --------------------------------------------------------------------------- */
 /* Types shared between the interpreter (ppc.c) and the JIT (Jit/JitArm64.c)     */
 /* --------------------------------------------------------------------------- */
@@ -30,6 +41,7 @@ typedef struct
 
 typedef struct {
     bool    fatalError;     /* halt PowerPC until hard reset */
+    UINT8   jit_exit;       /* a recompiled block is to return once its instruction is done */
 
     UINT32  r[32];
     UINT32  pc;
@@ -126,6 +138,11 @@ typedef struct {
     /* JIT fast RAM pointer: set to the 8MB PowerPC RAM base so the JIT can */
     /* inline RAM reads/writes without a C++ function call. */
     UINT8   *ram_ptr;
+
+    /* The x86-64 recompiler's: the least icount a block may leave, and which 4 KB
+     * pages of RAM have blocks in them */
+    int     jit_limit;
+    UINT8   jit_code_pages[4096];
 
 #if HAS_PPC603
     int is603;

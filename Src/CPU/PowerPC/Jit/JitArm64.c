@@ -1,6 +1,8 @@
 /* The PowerPC recompiler of 64-bit ARM hosts */
 
-#ifdef HAVE_PPC_JIT
+#include "Jit.h"
+
+#ifdef PPC_JIT_ARM64
 
 #include <errno.h>
 #include <stddef.h>
@@ -17,7 +19,6 @@
 
 #include <boolean.h>
 
-#include "JitArm64.h"
 #include "Arm64Emitter.h"
 #include "OSD/Logger.h"
 
@@ -3288,4 +3289,4 @@ jit_block_fn jit_get_block(UINT32 pc)
     return (jit_block_fn)(uintptr_t)block->code;
 }
 
-#endif	/* HAVE_PPC_JIT */
+#endif	/* PPC_JIT_ARM64 */
