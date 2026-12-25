@@ -33,5 +33,13 @@ void main()
    pos      = (view.projMat * modelMat) * inVertex;
    v_tex    = vec4(inTexCoord, back * -view.fogParams.w * inTextureNP, pos.w);
    pos.y   *= view.viewMisc.z;
+#ifdef METAL
+   /* No depth is written by scene.frag, so that a tile GPU can drop hidden
+    * fragments before it shades them. The projection puts the near plane's
+    * distance in z and nothing else: z / w is the reverse z that StoredDepth()
+    * gets, and a layered polygon is as much nearer as it makes it. */
+   if (HAS(BIT_LAYERED))
+      pos.z *= 1.0 + 1.0 / 512.0;
+#endif
    gl_Position = pos;
 }

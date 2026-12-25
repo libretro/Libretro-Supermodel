@@ -9,7 +9,7 @@ layout(location = 3) in vec4 v_tex;
 
 void main()
 {
-#ifdef DIRECTX
+#if defined(DIRECTX) || defined(METAL)
    /* the last component of SV_Position is w, or its reciprocal, depending on who
     * runs the bytecode */
    float w = 1.0 / v_tex.w;
@@ -18,6 +18,9 @@ void main()
 #endif
    if (v_view.w > 0.0)
       discard;                            /* back faces */
+#ifndef METAL
+   /* (Metal: the rasterizer's own depth is this number, see scene.vert) */
    gl_FragDepth = StoredDepth(view.projMat[3][2] * w);
+#endif
    ShadeFragment(v_view.xyz, v_normal.xyz, v_tex.xy, v_colour, v_normal.w, v_tex.z, gl_FragCoord.xy, w);
 }

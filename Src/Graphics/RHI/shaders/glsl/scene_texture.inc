@@ -1,5 +1,14 @@
 /* Sampling the Real3D's texture memory: 16-bit texels, decoded by format */
+#ifdef METAL
+/* Metal: one sheet with the second page below the first, of normalized values,
+ * which hold the sixteen bits exactly */
+layout(set = 0, binding = 1) uniform sampler2D textureBank;
+#define BANK_TEXEL(at, page, level) \
+   uint(texelFetch(textureBank, (at) + ivec2(0, (page) * (1024 >> (level))), level).r * 65535.0 + 0.5)
+#else
 layout(set = 0, binding = 1) uniform usampler2DArray textureBank;
+#define BANK_TEXEL(at, page, level) texelFetch(textureBank, ivec3(at, page), level).r
+#endif
 
 vec4 ExtractColour(int type, uint value)
 {
@@ -79,10 +88,10 @@ vec4 texBiLinear(int type, int page, ivec2 wrapMode, vec2 texSize, ivec2 texPos,
    vec3 b    = LinearTexLocations(wrapMode.y, texSize.y, texCoord.y);
    ivec2 mask = ivec2(2047 >> level, 1023 >> level);
    vec2 base = vec2(texPos);
-   vec4 p0q0 = ExtractColour(type, texelFetch(textureBank, ivec3(ivec2(vec2(a.x, b.x) * texSize + base) & mask, page), level).r);
-   vec4 p1q0 = ExtractColour(type, texelFetch(textureBank, ivec3(ivec2(vec2(a.y, b.x) * texSize + base) & mask, page), level).r);
-   vec4 p0q1 = ExtractColour(type, texelFetch(textureBank, ivec3(ivec2(vec2(a.x, b.y) * texSize + base) & mask, page), level).r);
-   vec4 p1q1 = ExtractColour(type, texelFetch(textureBank, ivec3(ivec2(vec2(a.y, b.y) * texSize + base) & mask, page), level).r);
+   vec4 p0q0 = ExtractColour(type, BANK_TEXEL(ivec2(vec2(a.x, b.x) * texSize + base) & mask, page, level));
+   vec4 p1q0 = ExtractColour(type, BANK_TEXEL(ivec2(vec2(a.y, b.x) * texSize + base) & mask, page, level));
+   vec4 p0q1 = ExtractColour(type, BANK_TEXEL(ivec2(vec2(a.x, b.y) * texSize + base) & mask, page, level));
+   vec4 p1q1 = ExtractColour(type, BANK_TEXEL(ivec2(vec2(a.y, b.y) * texSize + base) & mask, page, level));
 
    if (HAS(BIT_ALPHA_TEST))
    {
