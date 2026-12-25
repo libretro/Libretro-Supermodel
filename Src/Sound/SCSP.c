@@ -39,7 +39,6 @@
  */
 
 #include <math.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include <retro_atomic.h>
@@ -591,7 +590,8 @@ static void SCSPDSP_Start(struct _SCSPDSP *DSP)
 
 static void LFO_Init(void)
 {
-	int i, s;
+	UINT32 lfsr = 1;	/* the noise is the same wherever and whenever it is made */
+	int i, s, n;
 	for (i = 0; i < 256; ++i)
 	{
 		int a, p;
@@ -636,7 +636,9 @@ static void LFO_Init(void)
 		PLFO_TRI[i] = p;
 
 		/* noise */
-		a = rand() & 0xff;
+		for (n = 0; n < 8; ++n)
+			lfsr = (lfsr >> 1) | ((((lfsr >> 5) ^ lfsr) & 1) << 16);
+		a = lfsr & 0xff;
 		p = a ? 128 - a : 127;
 		ALFO_NOI[i] = a;
 		PLFO_NOI[i] = p;

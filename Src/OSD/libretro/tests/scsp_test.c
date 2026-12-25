@@ -322,6 +322,34 @@ static void test_first_key_on(void)
    }
 }
 
+/* The noise of the LFOs does not depend on what the C library's rand() gives */
+static void test_lfo_noise(void)
+{
+   static float first[FRAME];
+   int pass, i;
+
+   for (pass = 0; pass < 2; pass++)
+   {
+      srand(pass ? 12345 : 1);
+      init(false);
+      ramp(0x400, 64);
+      /* pitch LFO: noise at depth 7 */
+      key_on(0, 0, 0, 0x1000, 0, 0x3f0, 0, 0x7fe0);
+      run();
+      if (!pass)
+         memcpy(first, out[0], sizeof(first));
+   }
+   CHECK(!memcmp(first, out[0], sizeof(first)));
+
+   /* and it is noise: steps of many sizes */
+   {
+      int sizes = 0;
+      for (i = 2; i < FRAME; i++)
+         sizes += (out[0][i] - out[0][i - 1]) != (out[0][i - 1] - out[0][i - 2]);
+      CHECK(sizes > FRAME / 2);
+   }
+}
+
 int main(void)
 {
    ram = (UINT8 *)malloc(4 * RAM_SIZE);
@@ -336,6 +364,7 @@ int main(void)
    test_pitch_lfo_high_octave();
    test_master();
    test_first_key_on();
+   test_lfo_noise();
 
    free(ram);
    if (failures)
