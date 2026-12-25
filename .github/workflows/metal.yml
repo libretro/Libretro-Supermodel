@@ -1,0 +1,170 @@
+---
+name: Metal
+
+# The Metal renderer (Src/Graphics/RHI/rhi_metal.c) and the AIR it draws with
+# (Src/Graphics/RHI/shaders/air.h).
+#
+# stand-in: on Linux, over a stand-in for Metal (Tools/rhitest/metal) that runs
+# the shipped AIR and holds the renderer to Metal's rules. Its pictures of a
+# synthetic machine are compared with the OpenGL renderer's on Mesa's software
+# rasterizer, over the core's video options; then once more under ASan and UBSan.
+#
+# mac: the real thing. Whether Apple's Metal takes that AIR, and draws with it
+# what the OpenGL renderer drew in the first job.
+
+on:
+  push:
+    paths:
+      - 'Src/Graphics/**'
+      - 'Src/OSD/libretro/**'
+      - 'Tools/rhitest/**'
+      - 'Tools/shaders/**'
+      - 'Makefile'
+      - '.github/workflows/metal.yml'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: metal-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  stand-in:
+    name: On a stand-in for Metal, against OpenGL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install what the core, the test frontend and the stand-in need
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes build-essential clang llvm libgl-dev libegl-dev libegl1 libgl1-mesa-dri \
+            zlib1g-dev python3-numpy xxd
+
+      - name: Build the core with Metal and no other renderer beside OpenGL
+        run: JOBS="$(nproc)" sh Tools/rhitest/metal/build.sh "$PWD/out"
+
+      # The end of what went wrong goes on the run's page as an annotation: the
+      # log itself cannot be read without signing in.
+      - name: Compare with the OpenGL renderer
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          rc=0
+          WORK="$PWD/work" sh Tools/rhitest/run.sh out/supermodel_metal.so metal > run.txt 2>&1 || rc=$?
+          cat run.txt
+          if [ "$rc" != 0 ]; then
+            echo "::error title=rhitest metal, exit $rc::$(tail -n 40 run.txt | cut -c1-240 \
+              | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')"
+          fi
+          exit "$rc"
+
+      - name: Once more under ASan and UBSan
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          rc=0
+          sh Tools/rhitest/metal/sanitize.sh "$PWD/out-san" "$PWD/work" > san.txt 2>&1 || rc=$?
+          cat san.txt
+          if [ "$rc" != 0 ]; then
+            echo "::error title=rhitest metal sanitized, exit $rc::$(tail -n 40 san.txt | cut -c1-240 \
+              | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')"
+          fi
+          exit "$rc"
+
+      # A few frames of the reference, for the Mac to be held to
+      - name: The OpenGL renderer's pictures for the Mac
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: |
+          mkdir -p reference && cd reference
+          python3 ../Tools/rhitest/make_rom.py .
+          ../Tools/rhitest/rhitest ../out/supermodel_metal.so glcore 12 reference.ppm
+          ../Tools/rhitest/rhitest ../out/supermodel_metal.so glcore 12 reference_ss.ppm supersampling=2 crosshairs=3
+          gzip -9 reference.ppm reference_ss.ppm
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: metal-reference
+          path: reference/*.ppm.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  mac:
+    name: On a Mac's GPU
+    needs: stand-in
+    runs-on: macos-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build the core
+        run: make -j"$(sysctl -n hw.ncpu)" platform=osx
+
+      - name: The core links the Objective-C runtime, and not Metal
+        run: |
+          otool -L supermodel_libretro.dylib | tee imports.txt
+          grep -q libobjc imports.txt
+          ! grep -i 'Metal' imports.txt
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: metal-reference
+          path: reference
+
+      - name: Draw, under Metal's API validation
+        run: |
+          make -C Tools/rhitest
+          mkdir -p work && cd work
+          python3 ../Tools/rhitest/make_rom.py .
+          rc=0
+          {
+            MTL_DEBUG_LAYER=1 ../Tools/rhitest/rhitest ../supermodel_libretro.dylib metal 12 metal.ppm \
+              && MTL_DEBUG_LAYER=1 ../Tools/rhitest/rhitest ../supermodel_libretro.dylib metal 12 metal_ss.ppm \
+                 supersampling=2 crosshairs=3
+          } > ../mac.txt 2>&1 || rc=$?
+          cat ../mac.txt
+          if [ "$rc" = 3 ]; then
+            echo "::warning::no Metal device on this runner; nothing was drawn"
+            exit 0
+          fi
+          if [ "$rc" != 0 ]; then
+            echo "::error title=rhitest metal on a Mac, exit $rc::$(tail -n 40 ../mac.txt | cut -c1-240 \
+              | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')"
+          fi
+          exit "$rc"
+
+      # A GPU rounds where a software rasterizer does not: half a percent of a
+      # picture may be off by more than two.
+      - name: The OpenGL renderer's picture of the same frames
+        run: |
+          [ -f work/metal.ppm ] || exit 0
+          python3 -m venv venv
+          venv/bin/pip install --quiet numpy
+          gunzip reference/*.ppm.gz
+          rc=0
+          for name in '' _ss; do
+            venv/bin/python Tools/rhitest/compare.py "reference/reference$name.ppm" "work/metal$name.ppm" 2 0.5 \
+              > near.txt 2>&1 || { rc=1; echo "::error title=metal$name.ppm::$(tr '\n' ' ' < near.txt)"; }
+            cat near.txt
+          done
+          exit "$rc"
+
+      - name: Keep the pictures
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: metal-pictures
+          path: work/*.ppm
+          if-no-files-found: ignore
+          retention-days: 7
