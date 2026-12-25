@@ -35,7 +35,7 @@
 #include "New3D/GLSLShader.h"
 #include "FBO.h"
 #include "RHI/rhi.h"
-#include "../Model3/TileGenBuffer.h"
+#include "../Model3/TileGen.h"
 
   /*
    * CRender2D:
@@ -151,7 +151,7 @@ public:
 	*    bottom		Bottom surface
 	*    top		Top surface	
 	*/
-	void AttachDrawBuffers(std::shared_ptr<TileGenBuffer> bottom, std::shared_ptr<TileGenBuffer> top);
+	void AttachDrawBuffers(const tilegen_buffer_t *bottom, const tilegen_buffer_t *top);
 
 	/*
 	 * Init(xOffset, yOffset, xRes, yRes, totalXRes, totalYRes);
@@ -218,7 +218,7 @@ private:
 	GLuint m_vao;
 	GLuint m_textureIDs[2];
 	GLSLShader m_drawShader;
-	std::shared_ptr<TileGenBuffer> m_drawBuffers[2];
+	const tilegen_buffer_t *m_drawBuffers[2] = { NULL, NULL };
 };
 
 

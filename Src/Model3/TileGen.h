@@ -1,12 +1,12 @@
 /**
  ** Supermodel
  ** A Sega Model 3 Arcade Emulator.
- ** Copyright 2011-2012 Bart Trzynadlowski, Nik Henson
+ ** Copyright 2011-2012 Bart Trzynadlowski, Nik Henson 
  **
  ** This file is part of Supermodel.
  **
  ** Supermodel is free software: you can redistribute it and/or modify it under
- ** the terms of the GNU General Public License as published by the Free
+ ** the terms of the GNU General Public License as published by the Free 
  ** Software Foundation, either version 3 of the License, or (at your option)
  ** any later version.
  **
@@ -18,344 +18,88 @@
  ** You should have received a copy of the GNU General Public License along
  ** with Supermodel.  If not, see <http://www.gnu.org/licenses/>.
  **/
-
- /*
-  * TileGen.h
-  *
-  * Header file defining the CTileGen (tile generator device) class.
-  */
+ 
+/*
+ * TileGen.h
+ *
+ * The tile generator: the Model 3's 2D layers, a variant of the System 24's.
+ * Four layers in two pairs, drawn a line at a time into two surfaces, one
+ * below the 3D graphics and one above them.
+ */
 
 #ifndef INCLUDED_TILEGEN_H
 #define INCLUDED_TILEGEN_H
 
+#include <boolean.h>
+
+#include "BlockFile.h"
 #include "IRQ.h"
-#include "Graphics/Render2D.h"
-#include "TileGenBuffer.h"
+#include "Types.h"
 
-  /*
-   * CTileGen:
-   *
-   * Tile generator device. The Model 3's tile generator handles not only the 2D
-   * tile map layers but also seems to control video output and VBL IRQs.
-   */
-class CTileGen
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define TILEGEN_WIDTH   512   /* of which 496 are shown */
+#define TILEGEN_HEIGHT  384
+
+/* A surface the layers are drawn to, ABGR with the alpha 0 or 255 */
+typedef struct tilegen_buffer
 {
-public:
-	/*
-	 * SaveState(SaveState):
-	 *
-	 * Saves an image of the current device state.
-	 *
-	 * Parameters:
-	 *		SaveState	Block file to save state information to.
-	 */
-	void SaveState(blockfile_t* SaveState);
+   UINT32 data[TILEGEN_WIDTH * TILEGEN_HEIGHT];
+   bool used;        /* has visible pixels. If not, it is all zero and does not have to be cleared, uploaded or drawn. */
+} tilegen_buffer_t;
 
-	/*
-	 * LoadState(SaveState):
-	 *
-	 * Loads and a state image.
-	 *
-	 * Parameters:
-	 *		SaveState	Block file to load state information from.
-	 */
-	void LoadState(blockfile_t* SaveState);
+/* A colour offset register, and what it makes of each 5-bit component: the
+ * 8-bit one at its position in the output colour */
+typedef struct tilegen_colour_offset
+{
+   INT32 r, g, b;
+   UINT32 table_r[32];
+   UINT32 table_g[32];
+   UINT32 table_b[32];
+} tilegen_colour_offset_t;
 
-	/*
-	 * BeginVBlank(void):
-	 *
-	 * Must be called before the VBlank starts.
-	 */
-	void BeginVBlank(void);
+typedef struct tilegen
+{
+   irq_t  *irq;                     /* IRQ controller the tile generator is attached to */
+   UINT8  *vram;                    /* 1.125 MB: 1 MB of VRAM and the palette after it */
+   UINT32 *pal[2];                  /* decoded palettes: 0 for layers 0 and 1, 1 for layers 2 and 3 */
+   tilegen_buffer_t *draw[2];       /* drawn to: 0 below the 3D graphics, 1 above */
+   tilegen_buffer_t *shown[2];      /* the last finished ones, for the renderer, which may be in another thread */
+   tilegen_colour_offset_t colour_offset[2];
+   UINT32 regs[64];
+   bool pal_dirty[2];               /* a colour offset has changed: recompute before drawing */
+} tilegen_t;
 
-	/*
-	 * EndVBlank(void)
-	 *
-	 * Must be called after the VBlank finishes.
-	 */
-	void EndVBlank(void);
+/* False if there is no memory */
+bool   tilegen_init(tilegen_t *tilegen, irq_t *irq);
+void   tilegen_free(tilegen_t *tilegen);
+void   tilegen_reset(tilegen_t *tilegen);
 
-	/*
-	 * SyncSnapshots(void):
-	 *
-	 * Syncs the read-only memory snapshots with the real ones so that rendering
-	 * of the current frame can begin in the render thread.  Must be called at the
-	 * end of each frame when both the render thread and the PPC thread have finished
-	 * their work.  If multi-threaded rendering is not enabled, then this method does
-	 * nothing.
-	 */
-	UINT32 SyncSnapshots(void);
+void   tilegen_save_state(tilegen_t *tilegen, blockfile_t *file);
+void   tilegen_load_state(tilegen_t *tilegen, blockfile_t *file);
 
-	/*
-	 * BeginFrame(void):
-	 *
-	 * Prepares to render a new frame.  Must be called once per frame prior to
-	 * drawing anything and must only access read-only snapshots and variables
-   * since it may be running in a separate thread.
-   *
-   * Invokes the underlying 2D renderer.
-	 */
-	void BeginFrame(void);
+/* Start of the vertical blank: a new frame is drawn from here on */
+void   tilegen_begin_vblank(tilegen_t *tilegen);
+/* A line, 0 to 383, of every layer that is on */
+void   tilegen_draw_line(tilegen_t *tilegen, int line);
+/* The frame is drawn: its surfaces become the ones shown */
+void   tilegen_sync_snapshots(tilegen_t *tilegen);
 
-	/*
-	 * PreRenderFrame(void):
-	 *
-	 * Draws the all top layers (above 3D graphics) and bottom layers (below 3D
-	 * graphics) but does not yet display them. May send data to the GPU.
-	 *
-	 * Invokes the equivalent method in the underlying 2D renderer.
-	 */
-	void PreRenderFrame(void);
+/* VRAM, with addresses from its start. Data is as the little endian host has it. */
+#define tilegen_read_ram8(tilegen, addr)   ((tilegen)->vram[addr])
+#define tilegen_read_ram16(tilegen, addr)  (*(const UINT16 *)&(tilegen)->vram[addr])
+#define tilegen_read_ram32(tilegen, addr)  (*(const UINT32 *)&(tilegen)->vram[addr])
+void   tilegen_write_ram8(tilegen_t *tilegen, unsigned addr, UINT8 data);
+void   tilegen_write_ram16(tilegen_t *tilegen, unsigned addr, UINT16 data);
+void   tilegen_write_ram32(tilegen_t *tilegen, unsigned addr, UINT32 data);
 
-	/*
-	 * RenderFrameBottom(void):
-	 *
-	 * Overwrites the color buffer with bottom surface that was pre-rendered by
-	 * the last call to PreRenderFrame().
-	 *
-	 * Invokes the equivalent method in the underlying 2D renderer.
-	 */
-	void RenderFrameBottom(void);
+#define tilegen_read_register(tilegen, reg) ((tilegen)->regs[((reg) & 0xFF) / 4])
+void   tilegen_write_register(tilegen_t *tilegen, unsigned reg, UINT32 data);
 
-	/*
-	 * RenderFrameTop(void):
-	 *
-	 * Draws the top surface (if it exists) that was pre-rendered by the last
-	 * call to PreRenderFrame(). Previously drawn graphics layers will be visible
-	 * through transparent regions.
-	 *
-	 * Invokes the equivalent method in the underlying 2D renderer.
-	 */
-	void RenderFrameTop(void);
+#ifdef __cplusplus
+}
+#endif
 
-	/*
-	 * EndFrame(void):
-	 *
-	 * Signals the end of rendering for this frame.  Must be called last during
-	 * the frame and must only access read-only snapshots and variables since it
-	 * may be running in a separate thread.
-	 *
-	 * Invokes the equivalent method in the underlying 2D renderer.
-	 */
-	void EndFrame(void);
-
-	/*
-	 * ReadRAM8(addr):
-	 * ReadRAM16(addr):
-	 * ReadRAM32(addr):
-	 *
-	 * Reads the tile generator's little endian RAM (the word is returned with
-	 * the MSB read from addr+3). If a big endian device is reading (PowerPC),
-	 * the result must be manually adjusted.
-	 *
-	 * Parameters:
-	 *		addr	Address in tile generator RAM. Caller must ensure it is
-	 *				clamped to the range 0x000000 to 0x11FFFF because this
-	 *				function does not.
-	 *
-	 * Returns:
-	 *		Data from the RAM address.
-	 */
-	uint8_t  ReadRAM8(unsigned addr) const;
-	uint16_t ReadRAM16(unsigned addr) const;
-	uint32_t ReadRAM32(unsigned addr) const;
-
-	/*
-	 * WriteRAM8(addr, data):
-	 * WriteRAM16(addr, data):
-	 * WriteRAM32(addr, data):
-	 *
-	 * Writes to the tile generator's little endian RAM (the word's MSB is
-	 * written to addr+3). If a big endian device is writing, the address and
-	 * data must be adjusted manually before passing it to this function.
-	 *
-	 * Parameters:
-	 *		addr	Address in tile generator RAM. Caller must ensure it is
-	 *				clamped to the range 0x000000 to 0x11FFFF because this
-	 *				function does not.
-	 *		data	The data to write.
-	 */
-	void WriteRAM8(unsigned addr, uint8_t data);
-	void WriteRAM16(unsigned addr, uint16_t data);
-	void WriteRAM32(unsigned addr, uint32_t data);
-
-	/*
-	 * ReadRegister(reg):
-	 *
-	 * Reads 32 bits of data from a (little endian) register. If a big endian
-	 * device is reading, the word must be flipped.
-	 *
-	 * Parameters:
-	 *		reg		Aligned (32 bits) register offset (0x00-0xFC).
-	 *
-	 * Returns:
-	 *    Data read as little endian from the register.
-	 */
-	UINT32 ReadRegister(unsigned reg) const;
-
-	/*
-	 * WriteRegister(reg, data):
-	 *
-	 * Writes 32 bits of data to a (little endian) register. If a big endian
-	 * device is writing, the word must be flipped.
-	 *
-	 * Parameters:
-	 *		reg		Aligned (32 bits) register offset (0x00-0xFC).
-	 *		data	Data to write.
-	 */
-	void WriteRegister(unsigned reg, UINT32 data);
-
-	/*
-	 * Reset(void):
-	 *
-	 * Resets the device.
-	 */
-	void Reset(void);
-
-	/*
-	 * AttachRenderer(render2DPtr):
-	 *
-	 * Attaches a 2D renderer for the tile generator to use. This function will
-	 * immediately pass along the information that a CRender2D object needs to
-	 * work with.
-	 *
-	 * Parameters:
-	 *		Render2DPtr		Pointer to a 2D renderer object.
-	 */
-	void AttachRenderer(CRender2D* Render2DPtr);
-
-	/*
-	 * Init(IRQObjectPtr):
-	 *
-	 * One-time initialization of the context. Must be called prior to all
-	 * other members. Links the tile generator to an IRQ controller and
-	 * allocates memory for tile generator RAM.
-	 *
-	 * Parameters:
-	 *		IRQObjectPtr	Pointer to the IRQ controller object.
-	 *
-	 * Returns:
-	 *		OKAY is successful, otherwise FAILED if a non-recoverable error
-	 *		occurred. Prints own error messages.
-	 */
-	Result Init(irq_t* IRQObjectPtr);
-
-
-	/*
-	 * DrawLine(line):
-	 *
-	 * Draw a line for the tilegen
-	 *
-	 * Parameters:
-	 *		line	The line number to draw (from 0-383)
-	 */
-	void DrawLine(int line);	// from 0-383
-
-	/*
-	 * CTileGen(config):
-	 * ~CTileGen(void):
-	 *
-	 * Constructor and destructor.
-	 *
-   * Paramters:
-   *    config  Run-time configuration. The reference should be held because
-   *            this changes at run-time.
-	 */
-	CTileGen(const Util::Config::Node& config);
-	~CTileGen(void);
-
-private:
-
-	struct ColourOffsetRegister
-	{
-		void Reset()
-		{
-			r = 0; g = 0; b = 0;
-		}
-
-		void Update(UINT32 reg)
-		{
-			b = (INT32)(INT8)((reg >> 16) & 0xFF);
-			g = (INT32)(INT8)((reg >> 8) & 0xFF);
-			r = (INT32)(INT8)((reg >> 0) & 0xFF);
-			b *= 2;
-			g *= 2;
-			r *= 2;
-			UpdateTables();
-		}
-
-		// 5-bit component -> offset 8-bit component, at its position in the output colour
-		void UpdateTables()
-		{
-			for (int i = 0; i < 32; i++) {
-				const int c = (i * 255) / 31;
-				tableR[i] = (UINT32)Clamp(r + c);
-				tableG[i] = (UINT32)Clamp(g + c) << 8;
-				tableB[i] = (UINT32)Clamp(b + c) << 16;
-			}
-		}
-
-		static int Clamp(int c)
-		{
-			return (c > 255) ? 255 : (c < 0) ? 0 : c;
-		}
-
-		ColourOffsetRegister()
-		{
-			UpdateTables();
-		}
-
-		INT32 r = 0;
-		INT32 g = 0;
-		INT32 b = 0;
-		UINT32 tableR[32];
-		UINT32 tableG[32];
-		UINT32 tableB[32];
-	};
-
-	ColourOffsetRegister m_colourOffsetRegs[2];
-
-	bool	IsEnabled			(int layerNumber) const;
-	bool	Above3D				(int layerNumber) const;
-	bool	Is4Bit				(int layerNumber) const;
-	int		GetYScroll			(int layerNumber) const;
-	int		GetXScroll			(int layerNumber) const;
-	bool	LineScrollMode		(int layerNumber) const;
-	int		GetLineScroll		(int layerNumber, int yCoord) const;
-	int		GetTilePairNumber	(int xCoord, int yCoord, int xScroll, int yScroll) const;
-	int		GetTileData			(int layerNum, int tilePairNumber) const;
-	int		GetVFine			(int yCoord, int yScroll) const;
-	int		GetHFine			(int xCoord, int xScroll) const;
-	int		GetLineMask			(int layerNumber, int yCoord) const;
-	int		GetPixelMask		(int lineMask, int xCoord) const;
-	UINT32	GetColour32			(int layer, UINT32 data) const;
-	UINT32	Draw4BitTilePair	(const UINT32* const vram, int tileData, int hStart, int hEnd, int vFine, UINT32* const dest, const UINT32* const pal) const;
-	UINT32	Draw8BitTilePair	(const UINT32* const vram, int tileData, int hStart, int hEnd, int vFine, UINT32* const dest, const UINT32* const pal) const;
-
-	void	WritePalette		(int layer, int address, UINT32 data);
-	void	RecomputePalettes	(int layer);	// 0 = bottom, 1 = top
-
-	//const Util::Config::Node& m_config;
-	const bool m_gpuMultiThreaded;
-
-	irq_t*		IRQ;		// IRQ controller the tile generator is attached to
-	CRender2D*	Render2D;	// 2D renderer the tile generator is attached to
-
-	UINT8*		memoryPool;		// all memory allocated here
-	UINT8*		m_vram;			// 1.125MB of VRAM
-	UINT32*		m_vramP;		// vram pointer but integer size
-	UINT32*		m_palP;			// just a pointer to the palette ram which comes after the vram
-
-	UINT32*		m_pal[2];		// cached decoded pallettes. 0 = layer 0&1, 1 = layer 2&3
-	bool		m_palDirty[2] = { false, false };	// colour offset has changed, recompute before drawing
-
-	// Registers
-	UINT32	m_regs[64];
-
-	// buffers we draw to
-	std::shared_ptr<TileGenBuffer> m_drawSurface[2];	// drawing surfaces 0 = bottom, 1 = top
-	std::shared_ptr<TileGenBuffer> m_drawSurfaceRO[2];	// read only version for threading, we can swap between the 2. Maybe not needed.
-};
-
-
-#endif	// INCLUDED_TILEGEN_H
+#endif  /* INCLUDED_TILEGEN_H */

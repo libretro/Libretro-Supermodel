@@ -39,6 +39,7 @@
 #include "RTC72421.h"
 #include "SoundBoard.h"
 #include "TileGen.h"
+#include "Graphics/Render2D.h"
 #include "DriveBoard/DriveBoard.h"
 #include "Game.h"
 #include "Inputs/Inputs.h"
@@ -263,7 +264,8 @@ private:
   scsi_t      SCSI;           // NCR 53C810 SCSI controller
   rtc_t       RTC;            // Epson RTC-72421 real-time clock
   eeprom_t    EEPROM;         // 93C46 EEPROM
-  CTileGen    TileGen;        // Sega 2D tile generator
+  tilegen_t   TileGen;        // Sega 2D tile generator
+  CRender2D   *Render2D;      // and the renderer its surfaces go to
   CReal3D     GPU;            // Real3D graphics hardware
   sound_board_t SoundBoard;     // Sound board
   dsb_t       *DSB;           // Digital Sound Board (type determined dynamically at load time)

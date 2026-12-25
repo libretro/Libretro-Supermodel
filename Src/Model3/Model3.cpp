@@ -1009,7 +1009,7 @@ UINT8 CModel3::Read8(UINT32 addr)
     if (addr < 0xF1120000)
     {
       // Tile generator accesses its RAM as little endian, no adjustment needed here
-      return TileGen.ReadRAM8(addr & 0x1FFFFF);
+      return tilegen_read_ram8(&TileGen, addr & 0x1FFFFF);
     }
     break;
 
@@ -1136,7 +1136,7 @@ UINT16 CModel3::Read16(UINT32 addr)
     if (addr < 0xF1120000)
     {
       // Tile generator accesses its RAM as little endian, no adjustment needed here
-      data = TileGen.ReadRAM16(addr&0x1FFFFF);
+      data = tilegen_read_ram16(&TileGen, addr&0x1FFFFF);
       return FLIPENDIAN16(data);
     }
     break;
@@ -1290,12 +1290,12 @@ UINT32 CModel3::Read32(UINT32 addr)
     // Tile generator accesses its RAM as little endian, must flip for big endian PowerPC
     if (addr < 0xF1120000)
     {
-      data = TileGen.ReadRAM32(addr&0x1FFFFF);
+      data = tilegen_read_ram32(&TileGen, addr&0x1FFFFF);
       return FLIPENDIAN32(data);
     }
     else if ((addr>=0xF1180000) && (addr<0xF1180100))
     {
-      data = TileGen.ReadRegister(addr & 0xFF);
+      data = tilegen_read_register(&TileGen, addr & 0xFF);
       return FLIPENDIAN32(data);
     }
 
@@ -1445,7 +1445,7 @@ void CModel3::Write8(UINT32 addr, UINT8 data)
     if (addr < 0xF1120000)
     {
       // Tile generator accesses its RAM as little endian, no adjustment needed here
-      TileGen.WriteRAM8(addr&0x1FFFFF, data);
+      tilegen_write_ram8(&TileGen, addr&0x1FFFFF, data);
       break;
     }
     goto Unknown8;
@@ -1560,7 +1560,7 @@ void CModel3::Write16(UINT32 addr, UINT16 data)
     if (addr < 0xF1120000)
     {
       // Tile generator accesses its RAM as little endian, no adjustment needed here
-      TileGen.WriteRAM16(addr&0x1FFFFF, FLIPENDIAN16(data));
+      tilegen_write_ram16(&TileGen, addr&0x1FFFFF, FLIPENDIAN16(data));
     }
     goto Unknown16;
 
@@ -1752,12 +1752,12 @@ void CModel3::Write32(UINT32 addr, UINT32 data)
     {
       // Tile generator accesses its RAM as little endian, must flip for big endian PowerPC
       data = FLIPENDIAN32(data);
-      TileGen.WriteRAM32(addr&0x1FFFFF,data);
+      tilegen_write_ram32(&TileGen, addr&0x1FFFFF,data);
       break;
     }
     else if ((addr>=0xF1180000) && (addr<0xF1180100))
     {
-      TileGen.WriteRegister(addr&0xFF,FLIPENDIAN32(data));
+      tilegen_write_register(&TileGen, addr&0xFF,FLIPENDIAN32(data));
       if (addr == 0xf118000c) {
         GPU.TilegenDrawFrame(FLIPENDIAN32(data));
       }
@@ -1866,7 +1866,7 @@ void CModel3::SaveState(blockfile_t *SaveState)
   mpc10x_save_state(&PCIBridge, SaveState);
   scsi_save_state(&SCSI, SaveState);
   eeprom_save_state(&EEPROM, SaveState);
-  TileGen.SaveState(SaveState);
+  tilegen_save_state(&TileGen, SaveState);
   GPU.SaveState(SaveState);
   sound_board_save_state(&SoundBoard, SaveState);  // also saves DSB state
   drive_board_save_state(&DriveBoard, SaveState);
@@ -1905,7 +1905,9 @@ void CModel3::LoadState(blockfile_t *SaveState)
 
   // All devices...
   GPU.LoadState(SaveState);
-  TileGen.LoadState(SaveState);
+  tilegen_load_state(&TileGen, SaveState);
+  if (Render2D)
+    Render2D->AttachDrawBuffers(TileGen.shown[0], TileGen.shown[1]);
   eeprom_load_state(&EEPROM, SaveState);
   scsi_load_state(&SCSI, SaveState);
   mpc10x_load_state(&PCIBridge, SaveState);
@@ -2079,7 +2081,7 @@ void CModel3::RunMainBoardFrame(bool skipRender)
 	// VBlank
 	if (gpusReady)
 	{
-        TileGen.BeginVBlank();
+        tilegen_begin_vblank(&TileGen);
 		GPU.BeginVBlank();
         
 		// keep running cycles until IRQ2 is acknowledged
@@ -2128,10 +2130,9 @@ void CModel3::RunMainBoardFrame(bool skipRender)
 
 		// End VBlank
 		GPU.EndVBlank();
-		TileGen.EndVBlank();
 	}
 
-    auto pingPongFlipLine = TileGen.ReadRegister(0x08);
+    auto pingPongFlipLine = tilegen_read_register(&TileGen, 0x08);
 
 	// Run the PowerPC for the active display part of the frame
     for (int i = 0; i < 384; i++)
@@ -2145,7 +2146,7 @@ void CModel3::RunMainBoardFrame(bool skipRender)
         }
 
         if (!skipRender)
-            TileGen.DrawLine(i);
+            tilegen_draw_line(&TileGen, i);
         ppc_execute(lineCycles);
     }
 
@@ -2156,7 +2157,9 @@ void CModel3::SyncGPUs(void)
 {
   UINT64 start = TimingTicks();
 
-  timings.syncSize = GPU.SyncSnapshots() + TileGen.SyncSnapshots();
+  timings.syncSize = GPU.SyncSnapshots();
+  tilegen_sync_snapshots(&TileGen);
+  Render2D->AttachDrawBuffers(TileGen.shown[0], TileGen.shown[1]);
   gpusReady = true;
 
   timings.syncTicks = TimingTicks() - start;
@@ -2170,14 +2173,14 @@ void CModel3::RenderFrame(void)
   if (BeginFrameVideo() && gpusReady)
   {
     // Render frame
-    TileGen.BeginFrame();
+    Render2D->BeginFrame();
     GPU.BeginFrame();
-    TileGen.PreRenderFrame();
-    TileGen.RenderFrameBottom();
+    Render2D->PreRenderFrame();
+    Render2D->RenderFrameBottom();
     GPU.RenderFrame();
-    TileGen.RenderFrameTop();
+    Render2D->RenderFrameTop();
     GPU.EndFrame();
-    TileGen.EndFrame();
+    Render2D->EndFrame();
     m_superAA->Draw();
   }
 
@@ -2310,7 +2313,7 @@ void CModel3::Reset(void)
   mpc10x_reset(&PCIBridge);
   scsi_reset(&SCSI);
   eeprom_reset(&EEPROM);
-  TileGen.Reset();
+  tilegen_reset(&TileGen);
   GPU.Reset();
   sound_board_reset(&SoundBoard);
   jtag_reset(&m_jtag);
@@ -2540,7 +2543,9 @@ Result CModel3::LoadGame(const Game &game, const ROMSet &rom_set)
 
 void CModel3::AttachRenderers(CRender2D *Render2DPtr, IRender3D *Render3DPtr, SuperAA *superAA)
 {
-  TileGen.AttachRenderer(Render2DPtr);
+  Render2D = Render2DPtr;
+  Render2D->AttachVRAM(TileGen.vram);
+  Render2D->AttachRegisters(TileGen.regs);
   GPU.AttachRenderer(Render3DPtr);
   m_superAA = superAA;
 }
@@ -2651,7 +2656,8 @@ Result CModel3::Init(void)
   eeprom_init(&EEPROM);
   jtag_init(&m_jtag, &GPU, CReal3D::WriteJTAGModeword);
   crypto_init(&m_cryptoDevice, 0, this, ReadSecurityRAM);
-  if (Result::OKAY != TileGen.Init(&IRQ))
+  tilegen_free(&TileGen);
+  if (!tilegen_init(&TileGen, &IRQ))
     return Result::FAIL;
   if (Result::OKAY != GPU.Init(vrom,&m_bus,&IRQ,0x100)) // same for Real3D DMA interrupt
     return Result::FAIL;
@@ -2733,7 +2739,6 @@ CModel3::CModel3(Util::Config::Node &config)
   : m_config(config),
     m_multiThreaded(config["MultiThreaded"].ValueAs<bool>()),
     m_gpuMultiThreaded(config["GPUMultiThreaded"].ValueAs<bool>()),
-    TileGen(config),
     GPU(config),
     m_superAA(nullptr)
 {
@@ -2741,6 +2746,8 @@ CModel3::CModel3(Util::Config::Node &config)
   memoryPool = NULL;
 
   // Various uninitialized pointers
+  memset(&TileGen, 0, sizeof(TileGen));
+  Render2D = NULL;
   Inputs = NULL;
   Outputs = NULL;
   ram = NULL;
@@ -2835,6 +2842,7 @@ CModel3::~CModel3(void)
   memset(&SoundBoard, 0, sizeof(SoundBoard));
 
   drive_board_free(&DriveBoard);
+  tilegen_free(&TileGen);
 
   net_packet_connect(NULL, 1);
   net_link_connect(NULL);

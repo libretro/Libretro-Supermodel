@@ -449,7 +449,7 @@ void CRender2D::AttachVRAM(const uint8_t* vramPtr)
 {
 }
 
-void CRender2D::AttachDrawBuffers(std::shared_ptr<TileGenBuffer> bottom, std::shared_ptr<TileGenBuffer> top)
+void CRender2D::AttachDrawBuffers(const tilegen_buffer_t *bottom, const tilegen_buffer_t *top)
 {
 	m_drawBuffers[0] = bottom;
 	m_drawBuffers[1] = top;

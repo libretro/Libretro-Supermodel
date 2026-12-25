@@ -1,0 +1,427 @@
+/**
+ ** Supermodel
+ ** A Sega Model 3 Arcade Emulator.
+ ** Copyright 2011-2012 Bart Trzynadlowski, Nik Henson 
+ **
+ ** This file is part of Supermodel.
+ **
+ ** Supermodel is free software: you can redistribute it and/or modify it under
+ ** the terms of the GNU General Public License as published by the Free 
+ ** Software Foundation, either version 3 of the License, or (at your option)
+ ** any later version.
+ **
+ ** Supermodel is distributed in the hope that it will be useful, but WITHOUT
+ ** ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ ** FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License for
+ ** more details.
+ **
+ ** You should have received a copy of the GNU General Public License along
+ ** with Supermodel.  If not, see <http://www.gnu.org/licenses/>.
+ **/
+ 
+/*
+ * TileGen.c
+ *
+ * Sega Model 3 tile generator device: its memory and registers, and the
+ * drawing of its layers.
+ *
+ * The four layers are A, A', B and B'. Each pair shares a colour offset
+ * register and a palette decoded with it; a mask, a bit for every 32 pixels
+ * of every line, chooses between the primary layer of a pair and its
+ * alternate. A layer has 8x8 tiles of 4 or 8 bits per pixel, named two to a
+ * word, and is scrolled as a whole or line by line.
+ *
+ * VRAM:
+ *    0x00000-0xF5FFF  Tile patterns
+ *    0xF6000-0xF6FFF  Line scroll tables, 0x400 bytes per layer
+ *    0xF7000-0xF77FF  Line masks
+ *    0xF8000-0xFFFFF  Name tables, 0x2000 bytes per layer
+ *    0x100000-0x11FFFF Palette, 32768 colours of 15 bits and a transparency bit
+ */
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "TileGen.h"
+#include "OSD/Logger.h"
+
+#define VRAM_SIZE       0x120000
+#define PALETTE_SIZE    0x8000
+#define OPAQUE          0x1000000   /* a colour of at least this has alpha */
+
+/*
+ * Colours
+ */
+
+static void update_colour_offset(tilegen_colour_offset_t *offset, UINT32 reg)
+{
+   int i;
+
+   offset->b = 2 * (INT32)(INT8)((reg >> 16) & 0xFF);
+   offset->g = 2 * (INT32)(INT8)((reg >> 8) & 0xFF);
+   offset->r = 2 * (INT32)(INT8)((reg >> 0) & 0xFF);
+
+   for (i = 0; i < 32; i++)
+   {
+      const int c = (i * 255) / 31;
+      const int r = offset->r + c;
+      const int g = offset->g + c;
+      const int b = offset->b + c;
+      offset->table_r[i] = (UINT32)(r > 255 ? 255 : r < 0 ? 0 : r);
+      offset->table_g[i] = (UINT32)(g > 255 ? 255 : g < 0 ? 0 : g) << 8;
+      offset->table_b[i] = (UINT32)(b > 255 ? 255 : b < 0 ? 0 : b) << 16;
+   }
+}
+
+/* A palette entry as the colour that is drawn: 0 if it is transparent */
+static UINT32 colour32(const tilegen_colour_offset_t *offset, UINT32 data)
+{
+   const UINT32 opaque = ((data >> 15) & 1) - 1;   /* all bits set if opaque */
+   data &= opaque;
+   return (opaque & 0xFF000000) | offset->table_b[(data >> 10) & 0x1F] | offset->table_g[(data >> 5) & 0x1F]
+      | offset->table_r[data & 0x1F];
+}
+
+static void recompute_palette(tilegen_t *tilegen, int pair)
+{
+   const tilegen_colour_offset_t *offset = &tilegen->colour_offset[pair];
+   const UINT32 *src                     = (const UINT32 *)(tilegen->vram + 0x100000);
+   UINT32 *dst                           = tilegen->pal[pair];
+   int i;
+
+   for (i = 0; i < PALETTE_SIZE; i++)
+      dst[i] = colour32(offset, src[i]);
+   tilegen->pal_dirty[pair] = false;
+}
+
+/*
+ * Memory and registers
+ */
+
+void tilegen_write_ram32(tilegen_t *tilegen, unsigned addr, UINT32 data)
+{
+   *(UINT32 *)&tilegen->vram[addr] = data;
+
+   if (addr >= 0x100000)
+   {
+      /* A colour: into both decoded palettes */
+      const unsigned colour       = (addr - 0x100000) / 4;
+      tilegen->pal[0][colour]     = colour32(&tilegen->colour_offset[0], data);
+      tilegen->pal[1][colour]     = colour32(&tilegen->colour_offset[1], data);
+   }
+}
+
+void tilegen_write_ram8(tilegen_t *tilegen, unsigned addr, UINT8 data)
+{
+   const UINT32 shift = (addr & 3) * 8;
+   UINT32 word        = tilegen_read_ram32(tilegen, addr & ~3u);
+   word               = (word & ~((UINT32)0xff << shift)) | ((UINT32)data << shift);
+   tilegen_write_ram32(tilegen, addr & ~3u, word);
+}
+
+void tilegen_write_ram16(tilegen_t *tilegen, unsigned addr, UINT16 data)
+{
+   /* As before: the word at the address without its last bit, and that bit
+    * choosing its half */
+   const UINT32 shift = (addr & 1) * 16;
+   UINT32 word        = tilegen_read_ram32(tilegen, addr & ~1u);
+   word               = (word & ~((UINT32)0xffff << shift)) | ((UINT32)data << shift);
+   tilegen_write_ram32(tilegen, addr & ~1u, word);
+}
+
+void tilegen_write_register(tilegen_t *tilegen, unsigned reg, UINT32 data)
+{
+   reg &= 0xFF;
+
+   switch (reg)
+   {
+      case 0x40:  /* layer A/A' colour offset */
+      case 0x44:  /* layer B/B' colour offset */
+         if (tilegen->regs[reg / 4] != data)
+         {
+            update_colour_offset(&tilegen->colour_offset[(reg - 0x40) / 4], data);
+            tilegen->pal_dirty[(reg - 0x40) / 4] = true;
+         }
+         break;
+      case 0x10:  /* IRQ acknowledge */
+         irq_deassert(tilegen->irq, data & 0xFF);
+         break;
+      default:    /* 0x08 the line of the ping-pong flip, 0x0C, 0x20 layer modes, 0x60-0x6C scrolling */
+         break;
+   }
+
+   /* Modify register */
+   tilegen->regs[reg / 4] = data;
+}
+
+/*
+ * Drawing
+ */
+
+/* Two 4-bit tiles, from pixel @h_start to @h_end of their 16. Gives all the
+ * colours drawn in one. */
+static UINT32 draw_4bit_pair(const UINT32 *vram, UINT32 tile_data, int h_start, int h_end, int v_fine,
+      UINT32 *dest, const UINT32 *pal)
+{
+   UINT32 drawn = 0;
+   int tile;
+
+   for (tile = 0; tile < 2; tile++)
+   {
+      const UINT32 name = (tile ? tile_data : tile_data >> 16) & 0xFFFF;  /* first 8 pixels use the upper half */
+      const int start   = h_start > tile * 8 ? h_start : tile * 8;
+      const int end     = h_end < tile * 8 + 8 ? h_end : tile * 8 + 8;
+      const UINT32 *colours;
+      UINT32 pattern;
+      int i;
+
+      if (start >= end)
+         continue;
+
+      /* Each pattern word has the 8 pixels of a line of a tile, 4 bits each */
+      pattern = vram[(((name & 0x3FFF) << 1) | (name >> 15)) * 8 + v_fine];
+      colours = &pal[name & 0x7FF0];
+      if (pattern == 0 && colours[0] < OPAQUE)   /* blank tile */
+         continue;
+
+      pattern <<= (start & 7) * 4;
+      for (i = start; i < end; i++)
+      {
+         const UINT32 colour = colours[pattern >> 28];
+         pattern <<= 4;
+         drawn   |= colour;
+         if (colour >= OPAQUE)
+            dest[i - h_start] = colour;
+      }
+   }
+   return drawn;
+}
+
+/* The same of 8-bit tiles */
+static UINT32 draw_8bit_pair(const UINT32 *vram, UINT32 tile_data, int h_start, int h_end, int v_fine,
+      UINT32 *dest, const UINT32 *pal)
+{
+   UINT32 drawn = 0;
+   int part;
+
+   for (part = 0; part < 4; part++)    /* each pattern word contains 4 pixels, two of them make a tile */
+   {
+      const UINT32 name = ((part & 2) ? tile_data : tile_data >> 16) & 0xFFFF;
+      const int start   = h_start > part * 4 ? h_start : part * 4;
+      const int end     = h_end < part * 4 + 4 ? h_end : part * 4 + 4;
+      const UINT32 *colours;
+      UINT32 pattern;
+      int i;
+
+      if (start >= end)
+         continue;
+
+      pattern = vram[(name & 0x3FFF) * 16 + v_fine * 2 + (part & 1)];
+      colours = &pal[name & 0x7F00];
+      if (pattern == 0 && colours[0] < OPAQUE)   /* blank */
+         continue;
+
+      pattern <<= (start & 3) * 8;
+      for (i = start; i < end; i++)
+      {
+         const UINT32 colour = colours[pattern >> 24];
+         pattern <<= 8;
+         drawn   |= colour;
+         if (colour >= OPAQUE)
+            dest[i - h_start] = colour;
+      }
+   }
+   return drawn;
+}
+
+/* Whether the mask of a line has the primary layer at @x */
+#define PIXEL_MASK(line_mask, x)  ((((line_mask) >> (15 - ((x) / 32))) & 1) != 0)
+
+void tilegen_draw_line(tilegen_t *tilegen, int line)
+{
+   const UINT32 *vram = (const UINT32 *)tilegen->vram;
+   const UINT32 *regs = tilegen->regs;
+   int pair;
+
+   for (pair = 2; pair-- > 0;)
+   {
+      const UINT32 *pal;
+      UINT32 *dest[2];
+      UINT32 drawn[2];
+      bool has_layer[2], is_4bit[2];
+      int above_3d[2], scroll_x[2], scroll_y[2];
+      int line_mask, i, x;
+
+      if (tilegen->pal_dirty[pair])
+         recompute_palette(tilegen, pair);
+
+      /* The primary layer of the pair and its alternate */
+      for (i = 0; i < 2; i++)
+      {
+         const int layer    = pair * 2 + i;
+         const UINT32 reg   = regs[0x60 / 4 + layer];
+         has_layer[i]       = (reg & 0x80000000) != 0;
+         above_3d[i]        = (int)((regs[0x20 / 4] >> (8 + layer)) & 1);
+         is_4bit[i]         = (regs[0x20 / 4] & (1u << (12 + layer))) != 0;
+         scroll_y[i]        = (int)((reg >> 16) & 0x1FF);
+         if (reg & 0x8000)  /* line scroll: a 16-bit value for each line */
+            scroll_x[i]     = (int)((vram[(0xF6000 + layer * 0x400) / 4 + line / 2] >> ((1 - (line % 2)) * 16)) & 0xFFFF);
+         else
+            scroll_x[i]     = (int)(reg & 0x3FF);
+         dest[i]            = tilegen->draw[above_3d[i]]->data + TILEGEN_WIDTH * line;
+         drawn[i]           = 0;
+      }
+      if (!has_layer[0] && !has_layer[1])
+         continue;      /* both off: the next pair */
+
+      pal       = tilegen->pal[pair];
+      line_mask = (int)((vram[0xF7000 / 4 + line] >> (pair < 1 ? 16 : 0)) & 0xFFFF);
+
+      for (x = 0; x < 496; )
+      {
+         /* Zero in the mask means the alternate layer */
+         const int layer = PIXEL_MASK(line_mask, x) ? 0 : 1;
+
+         if (has_layer[layer])
+         {
+            /* The mask changes every 32 pixels and a pair of tiles is 16 wide:
+             * scrolled, one can lie across the change and is then drawn up to it */
+            const bool mask_switch = PIXEL_MASK(line_mask, x) != PIXEL_MASK(line_mask, x + 15);
+            const int tile_x       = (mask_switch ? x - 16 : x) + scroll_x[layer];
+            const int tile_y       = line + scroll_y[layer];
+            const int h_start      = (x + scroll_x[layer]) & 15;
+            const int h_end        = mask_switch ? 16 - (x & 15) : 16;
+            const UINT32 data      = vram[(0xF8000 + (pair * 2 + layer) * 0x2000) / 4
+                  + ((tile_y / 8) & 0x3F) * 32 + ((tile_x / 16) & 0x1F)];
+
+            if (is_4bit[layer])
+               drawn[layer] |= draw_4bit_pair(vram, data, h_start, h_end, tile_y & 7, dest[layer] + x, pal);
+            else
+               drawn[layer] |= draw_8bit_pair(vram, data, h_start, h_end, tile_y & 7, dest[layer] + x, pal);
+            x += h_end - h_start;
+         }
+         else
+            x += 32 - (x & 15);
+      }
+
+      if (drawn[0] >= OPAQUE)
+         tilegen->draw[above_3d[0]]->used = true;
+      if (drawn[1] >= OPAQUE)
+         tilegen->draw[above_3d[1]]->used = true;
+   }
+}
+
+static void clear_surface(tilegen_buffer_t *surface)
+{
+   if (surface->used)
+      memset(surface->data, 0, sizeof(surface->data));
+   surface->used = false;
+}
+
+void tilegen_begin_vblank(tilegen_t *tilegen)
+{
+   clear_surface(tilegen->draw[0]);
+   clear_surface(tilegen->draw[1]);
+}
+
+void tilegen_sync_snapshots(tilegen_t *tilegen)
+{
+   int i;
+   for (i = 0; i < 2; i++)
+   {
+      tilegen_buffer_t *drawn = tilegen->draw[i];
+      tilegen->draw[i]        = tilegen->shown[i];
+      tilegen->shown[i]       = drawn;
+   }
+}
+
+/*
+ * Save states
+ */
+
+void tilegen_save_state(tilegen_t *tilegen, blockfile_t *file)
+{
+   blockfile_new_block(file, "Tile Generator", "Src/Model3/TileGen.cpp");
+   /* VRAM with the palette; not what is made from them */
+   blockfile_write(file, tilegen->vram, VRAM_SIZE);
+   blockfile_write(file, tilegen->regs, sizeof(tilegen->regs));
+}
+
+void tilegen_load_state(tilegen_t *tilegen, blockfile_t *file)
+{
+   int i;
+
+   if (!blockfile_find_block(file, "Tile Generator"))
+   {
+      ErrorLog("Unable to load tile generator state. Save state file is corrupt.");
+      return;
+   }
+
+   blockfile_read(file, tilegen->vram, VRAM_SIZE);
+   blockfile_read(file, tilegen->regs, sizeof(tilegen->regs));
+
+   /* The palettes with their colour offsets */
+   update_colour_offset(&tilegen->colour_offset[0], tilegen->regs[0x40 / 4]);
+   recompute_palette(tilegen, 0);
+   update_colour_offset(&tilegen->colour_offset[1], tilegen->regs[0x44 / 4]);
+   recompute_palette(tilegen, 1);
+
+   /* And the frame that was on the screen */
+   clear_surface(tilegen->draw[0]);
+   clear_surface(tilegen->draw[1]);
+   for (i = 0; i < TILEGEN_HEIGHT; i++)
+      tilegen_draw_line(tilegen, i);
+   tilegen_sync_snapshots(tilegen);
+}
+
+/*
+ * Set up
+ */
+
+void tilegen_reset(tilegen_t *tilegen)
+{
+   memset(tilegen->vram, 0, VRAM_SIZE);
+   memset(tilegen->regs, 0, sizeof(tilegen->regs));
+}
+
+bool tilegen_init(tilegen_t *tilegen, irq_t *irq)
+{
+   int i;
+
+   memset(tilegen, 0, sizeof(*tilegen));
+   tilegen->irq  = irq;
+   tilegen->vram = (UINT8 *)calloc(1, VRAM_SIZE);
+   for (i = 0; i < 2; i++)
+   {
+      tilegen->pal[i]   = (UINT32 *)calloc(PALETTE_SIZE, sizeof(UINT32));
+      tilegen->draw[i]  = (tilegen_buffer_t *)calloc(1, sizeof(tilegen_buffer_t));
+      tilegen->shown[i] = (tilegen_buffer_t *)calloc(1, sizeof(tilegen_buffer_t));
+      update_colour_offset(&tilegen->colour_offset[i], 0);
+   }
+   if (!tilegen->vram || !tilegen->pal[0] || !tilegen->pal[1] || !tilegen->draw[0] || !tilegen->draw[1]
+         || !tilegen->shown[0] || !tilegen->shown[1])
+   {
+      tilegen_free(tilegen);
+      ErrorLog("Insufficient memory for tile generator object (needs %1.1f MB).",
+            (float)(VRAM_SIZE + 2 * PALETTE_SIZE * 4 + 4 * sizeof(tilegen_buffer_t)) / (float)0x100000);
+      return false;
+   }
+   return true;
+}
+
+void tilegen_free(tilegen_t *tilegen)
+{
+   int i;
+   free(tilegen->vram);
+   tilegen->vram = NULL;
+   for (i = 0; i < 2; i++)
+   {
+      free(tilegen->pal[i]);
+      free(tilegen->draw[i]);
+      free(tilegen->shown[i]);
+      tilegen->pal[i]   = NULL;
+      tilegen->draw[i]  = NULL;
+      tilegen->shown[i] = NULL;
+   }
+   tilegen->irq = NULL;
+}

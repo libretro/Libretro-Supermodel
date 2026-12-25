@@ -57,6 +57,7 @@ SOURCES_C := \
     $(CORE_DIR)/Src/Model3/PCI.c \
     $(CORE_DIR)/Src/Model3/RTC72421.c \
     $(CORE_DIR)/Src/Model3/DriveBoard/DriveBoard.c \
+    $(CORE_DIR)/Src/Model3/TileGen.c \
     $(CORE_DIR)/Src/Model3/DriveBoard/Z80CTC.c \
     $(CORE_DIR)/Src/Model3/MPC10x.c \
     $(CORE_DIR)/Src/Model3/Crypto.c \
@@ -112,7 +113,6 @@ SOURCES_CXX := \
     $(CORE_DIR)/Src/Graphics/FBO.cpp \
     $(CORE_DIR)/Src/Graphics/SuperAA.cpp \
     $(CORE_DIR)/Src/Graphics/Render2D.cpp \
-    $(CORE_DIR)/Src/Model3/TileGen.cpp \
     $(CORE_DIR)/Src/Model3/Model3.cpp \
     $(CORE_DIR)/Src/Inputs/Input.cpp \
     $(CORE_DIR)/Src/Inputs/Inputs.cpp \
