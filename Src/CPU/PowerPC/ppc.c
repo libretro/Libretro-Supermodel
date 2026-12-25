@@ -3389,6 +3389,10 @@ FP_ROUNDED_OP(ppc_fsubsx)
 #define MULTIPLY_SUB(a, c, b)	((a) * (c) - (b))
 #endif
 
+/* What fnmadd and fnmsub do with the rounded result. As bits, as compilers make b - a * c
+ * of -(a * c - b), which is another zero if there is nothing left */
+#define NEGATE(f)		((f).id ^= (UINT64)1 << 63)
+
 FP_ROUNDED_OP(ppc_fmaddx)
 {
 	UINT32 c = RC;
@@ -3459,7 +3463,8 @@ FP_ROUNDED_OP(ppc_fnmaddx)
 	SET_VXSNAN(FPR(a), FPR(b));
 	SET_VXSNAN_1(FPR(c));
 
-	FPR(t).fd = (-MULTIPLY_ADD(FPR(a).fd, FPR(c).fd, FPR(b).fd));
+	FPR(t).fd = MULTIPLY_ADD(FPR(a).fd, FPR(c).fd, FPR(b).fd);
+	NEGATE(FPR(t));
 
 	set_fprf(FPR(t));
 	if( RCBIT ) {
@@ -3479,7 +3484,8 @@ FP_ROUNDED_OP(ppc_fnmsubx)
 	SET_VXSNAN(FPR(a), FPR(b));
 	SET_VXSNAN_1(FPR(c));
 
-	FPR(t).fd = (-MULTIPLY_SUB(FPR(a).fd, FPR(c).fd, FPR(b).fd));
+	FPR(t).fd = MULTIPLY_SUB(FPR(a).fd, FPR(c).fd, FPR(b).fd);
+	NEGATE(FPR(t));
 
 	set_fprf(FPR(t));
 	if( RCBIT ) {
@@ -3573,7 +3579,8 @@ FP_ROUNDED_OP(ppc_fnmaddsx)
 	SET_VXSNAN(FPR(a), FPR(b));
 	SET_VXSNAN_1(FPR(c));
 
-	FPR(t).fd = (float)(-MULTIPLY_ADD(FPR(a).fd, FPR(c).fd, FPR(b).fd));
+	FPR(t).fd = (float)MULTIPLY_ADD(FPR(a).fd, FPR(c).fd, FPR(b).fd);
+	NEGATE(FPR(t));
 
 	set_fprf(FPR(t));
 	if( RCBIT ) {
@@ -3593,7 +3600,8 @@ FP_ROUNDED_OP(ppc_fnmsubsx)
 	SET_VXSNAN(FPR(a), FPR(b));
 	SET_VXSNAN_1(FPR(c));
 
-	FPR(t).fd = (float)(-MULTIPLY_SUB(FPR(a).fd, FPR(c).fd, FPR(b).fd));
+	FPR(t).fd = (float)MULTIPLY_SUB(FPR(a).fd, FPR(c).fd, FPR(b).fd);
+	NEGATE(FPR(t));
 
 	set_fprf(FPR(t));
 	if( RCBIT ) {
