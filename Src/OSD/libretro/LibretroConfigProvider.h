@@ -65,11 +65,9 @@ namespace LibretroConfigProvider {
         config.Set<std::string>("CrosshairStyle", "vector", "Video", "", "", { "bmp","vector" });
         config.Set("NoWhiteFlash", false, "Video");
         config.Set("FlipStereo", false, "Sound");
-        #ifdef NET_BOARD
         // NetBoard: needed on every platform, the network board reads these.
         config.Set("Network", false, "Network");
         config.Set("NetworkCabinets", 1u, "Network", 1u, 17u);
-        #endif
         config.Set<std::string>("Outputs", "none", "Misc", "", "", { "none","win" });
         config.Set("DumpTextures", false, "Misc");
 

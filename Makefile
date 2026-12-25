@@ -62,7 +62,7 @@ INCFLAGS := -I$(CORE_DIR) \
             -I$(CORE_DIR)/Src/CPU/68K/Musashi \
             -I$(CORE_DIR)/Src/CPU/68K/Musashi/generated
 
-COREDEFINES := -D__LIBRETRO__ -DSUPERMODEL_OSD_LIBRETRO -DNET_BOARD
+COREDEFINES := -D__LIBRETRO__ -DSUPERMODEL_OSD_LIBRETRO
 COREDEFINES += -DINLINE=inline
 # Idle threads go to sleep at once instead of spinning first
 COREDEFINES += -DRETRO_EVENTCOUNT_FIXED_SPIN=0
@@ -80,6 +80,8 @@ SOURCES_C := $(CORE_DIR)/Src/Pkgs/unzip.c \
              $(CORE_DIR)/Src/ugui_tools.c \
              $(CORE_DIR)/Src/BlockFile.c \
              $(CORE_DIR)/Src/CPU/Bus.c \
+             $(CORE_DIR)/Src/Network/net_board.c \
+             $(CORE_DIR)/Src/OSD/libretro/net_packet.c \
              $(CORE_DIR)/Src/CPU/PowerPC/ppc.c \
              $(CORE_DIR)/Src/CPU/PowerPC/Jit/JitArm64.c \
              $(CORE_DIR)/Src/CPU/Z80/Z80.c \
@@ -186,7 +188,6 @@ SOURCES_CXX := $(CORE_DIR)/Src/Pkgs/imgui/imgui.cpp \
                $(CORE_DIR)/Src/OSD/libretro/libretroGui.cpp \
                $(CORE_DIR)/Src/OSD/libretro/CLibretroInputSystem.cpp \
                $(CORE_DIR)/Src/OSD/libretro/CLibretroOutputSystem.cpp \
-               $(CORE_DIR)/Src/OSD/libretro/LibretroNetBoard.cpp \
                $(CORE_DIR)/Src/OSD/libretro/LibretroWrapper.cpp \
                $(CORE_DIR)/Src/OSD/libretro/vfs_ioapi.cpp \
                $(CORE_DIR)/Src/OSD/libretro/libretro.cpp

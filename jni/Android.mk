@@ -7,7 +7,7 @@ DEPS_DIR := $(CORE_DIR)/deps
 GIT_VERSION := $(shell git -C $(CORE_DIR) rev-parse --short HEAD 2>/dev/null || echo unknown)
 
 COREFLAGS := \
-    -DANDROID -D__LIBRETRO__ -DSUPERMODEL_OSD_LIBRETRO -DNET_BOARD -DPSS_STYLE=1 -DRETRO_EVENTCOUNT_FIXED_SPIN=0 \
+    -DANDROID -D__LIBRETRO__ -DSUPERMODEL_OSD_LIBRETRO -DPSS_STYLE=1 -DRETRO_EVENTCOUNT_FIXED_SPIN=0 \
     -D_FILE_OFFSET_BITS=64 -D_POSIX_C_SOURCE=200809L -D_GNU_SOURCE \
     -DEGL_EGLEXT_PROTOTYPES \
     -DGLES -Dgles -DHAVE_OPENGLES=1 -DHAVE_OPENGLES3=1 -DCORE_GLES -D__glext_h_ -D__GLEXT_H_ \
@@ -37,6 +37,8 @@ SOURCES_C := \
     $(CORE_DIR)/Src/ugui_tools.c \
     $(CORE_DIR)/Src/BlockFile.c \
     $(CORE_DIR)/Src/CPU/Bus.c \
+    $(CORE_DIR)/Src/Network/net_board.c \
+    $(CORE_DIR)/Src/OSD/libretro/net_packet.c \
     $(CORE_DIR)/Src/CPU/PowerPC/ppc.c \
     $(CORE_DIR)/Src/CPU/PowerPC/Jit/JitArm64.c \
     $(CORE_DIR)/Src/CPU/Z80/Z80.c \
@@ -133,7 +135,6 @@ SOURCES_CXX := \
     $(CORE_DIR)/Src/OSD/libretro/libretroGui.cpp \
     $(CORE_DIR)/Src/OSD/libretro/CLibretroInputSystem.cpp \
     $(CORE_DIR)/Src/OSD/libretro/CLibretroOutputSystem.cpp \
-    $(CORE_DIR)/Src/OSD/libretro/LibretroNetBoard.cpp \
     $(CORE_DIR)/Src/OSD/libretro/LibretroWrapper.cpp \
     $(CORE_DIR)/Src/OSD/libretro/vfs_ioapi.cpp \
     $(CORE_DIR)/Src/OSD/libretro/libretro.cpp

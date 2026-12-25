@@ -226,9 +226,8 @@
 #include "DriveBoard/WheelBoard.h"
 #include "Game.h"
 #include "ROMSet.h"
-#ifdef NET_BOARD
-#include "OSD/libretro/LibretroNetBoard.h"
-#endif // NET_BOARD
+#include "Network/net_board.h"
+#include "OSD/libretro/net_packet.h"
 #include <features/features_cpu.h>
 #include "OSD/Audio.h"
 #include "OSD/Video.h"
@@ -1020,20 +1019,12 @@ UINT8 CModel3::Read8(UINT32 addr)
 
   // 53C810 SCSI
   case 0xC0:  // only on Step 1.x
-#ifndef NET_BOARD
-    if (m_stepping > 0x15 || SCSI.base_address != 0xC0)
-    {
-      //printf("Model3 : Read8 %x\n", addr);
-      break;
-    }
-#endif
-#ifdef NET_BOARD
   if (m_runNetBoard)
   {
     switch ((addr & 0x3ffff) >> 16)
     {
     case 0:
-      return NetBoard->ReadCommRAM8((addr & 0xFFFF) ^ 2);
+      return NetBoard.external[(addr & 0xFFFF) ^ 2];
 
     case 1: // ioreg 32bits access in 16bits environment
       if (addr > 0xc00101ff)
@@ -1041,7 +1032,7 @@ UINT8 CModel3::Read8(UINT32 addr)
         printf("R8 ATTENTION OUT OF RANGE\n");
         ErrorLog("Network board read is out of range");
       }
-      return (UINT8)NetBoard->ReadIORegister((addr & 0x1FF) / 2);
+      return (UINT8)net_board_read_register(&NetBoard, (addr & 0x1FF) / 2);
 
     case 2:
     case 3:
@@ -1054,16 +1045,13 @@ UINT8 CModel3::Read8(UINT32 addr)
     }
   }
   else if (m_stepping > 0x15 || SCSI.base_address != 0xC0) break;
-#endif
   case 0xF9:
   case 0xC1:
     return scsi_read(&SCSI, addr&0xFF);
 
   // Unknown
   default:
-#ifdef NET_BOARD
     DebugLog("CMODEL3 : unknown R8 : %x\n", addr >> 24);
-#endif
     break;
   }
 
@@ -1157,7 +1145,6 @@ UINT16 CModel3::Read16(UINT32 addr)
     }
     break;
 
-#ifdef NET_BOARD
   case 0xc0: // spikeout calls this
   // interesting : poking @4 master to same value as slave (0x100) or simply !=0 -> connected and go in game, but freeze (prints comm error) as soon as players appear after the gate
   // sort of sync ack ? who writes this 16b value ?
@@ -1166,7 +1153,7 @@ UINT16 CModel3::Read16(UINT32 addr)
     switch ((addr & 0x3ffff) >> 16)
     {
     case 0:
-      result = NetBoard->ReadCommRAM16((addr & 0xFFFF) ^ 2);
+      result = *(UINT16 *)&NetBoard.external[(addr & 0xFFFF) ^ 2];
       return FLIPENDIAN16(result); // result
     default:
       DebugLog("CMODEL3 : unknown R16 : %x (C0)\n", addr);
@@ -1174,13 +1161,10 @@ UINT16 CModel3::Read16(UINT32 addr)
     }
   }
   break;
-#endif
   // Unknown
   default:
-#ifdef NET_BOARD
     DebugLog("CMODEL3 : unknown R16 : %x (%x)\n", addr, addr >> 24);
     ErrorLog("Network board received an unknown 16-bit read");
-#endif
     break;
   }
 
@@ -1323,11 +1307,6 @@ UINT32 CModel3::Read32(UINT32 addr)
 
   // 53C810 SCSI
   case 0xC0:  // only on Step 1.x
-#ifndef NET_BOARD
-    if (m_stepping > 0x15 || SCSI.base_address != 0xC0) // check for Step 1.x
-      break;
-#endif
-#ifdef NET_BOARD
     if (m_runNetBoard)
     {
       UINT32 result;
@@ -1335,7 +1314,7 @@ UINT32 CModel3::Read32(UINT32 addr)
       switch ((addr & 0x3ffff) >> 16)
       {
       case 0:
-        result = NetBoard->ReadCommRAM32(addr & 0xFFFF);
+        result = *(UINT32 *)&NetBoard.external[addr & 0xFFFF];
         result = FLIPENDIAN32(result);
         return ((result << 16) | (result >> 16));
 
@@ -1345,7 +1324,7 @@ UINT32 CModel3::Read32(UINT32 addr)
           printf("R32 ATTENTION OUT OF RANGE\n");
         }
 
-        result = NetBoard->ReadIORegister((addr & 0x1FF) / 2);
+        result = net_board_read_register(&NetBoard, (addr & 0x1FF) / 2);
         return FLIPENDIAN32(result);
 
       case 2:
@@ -1360,7 +1339,6 @@ UINT32 CModel3::Read32(UINT32 addr)
 
     }
     else if (m_stepping > 0x15 || SCSI.base_address != 0xC0) break;
-#endif
   case 0xF9:
   case 0xC1:
     data =  (scsi_read(&SCSI, (addr+0)&0xFF) << 24);
@@ -1371,9 +1349,7 @@ UINT32 CModel3::Read32(UINT32 addr)
 
   // Unknown
   default:
-#ifdef NET_BOARD
     DebugLog("CMODEL3 : unknown R32 : %x\n", addr >> 24);
-#endif
     break;
   }
 
@@ -1486,11 +1462,6 @@ void CModel3::Write8(UINT32 addr, UINT8 data)
 
   // 53C810 SCSI
   case 0xC0:  // only on Step 1.x
-#ifndef NET_BOARD
-    if (m_stepping > 0x15 || SCSI.base_address != 0xC0)
-      goto Unknown8;
-#endif
-#ifdef NET_BOARD
     if (m_runNetBoard)
     {
       //printf("CModel 3 : write8 %x<-%x\n", addr, data);
@@ -1498,7 +1469,7 @@ void CModel3::Write8(UINT32 addr, UINT8 data)
       switch ((addr & 0x3ffff) >> 16)
       {
       case 0:
-        NetBoard->WriteCommRAM8((addr & 0xFFFF) ^ 2, data);
+        NetBoard.external[(addr & 0xFFFF) ^ 2] = data;
         break;
 
       case 1: // ioreg 32bits access to 16bits range
@@ -1507,7 +1478,7 @@ void CModel3::Write8(UINT32 addr, UINT8 data)
           printf("W8 ATTENTION OUT OF RANGE\n");
         }
 
-        NetBoard->WriteIORegister((addr & 0x1FF) / 2, data);
+        net_board_write_register(&NetBoard, (addr & 0x1FF) / 2, data);
         break;
 
       case 2:
@@ -1523,7 +1494,6 @@ void CModel3::Write8(UINT32 addr, UINT8 data)
       break;
     }
     else if (m_stepping > 0x15 || SCSI.base_address != 0xC0) break;
-#endif
   case 0xF9:
   case 0xC1:
     scsi_write(&SCSI, addr&0xFF,data);
@@ -1532,9 +1502,7 @@ void CModel3::Write8(UINT32 addr, UINT8 data)
   // Unknown:
   default:
   Unknown8:
-#ifdef NET_BOARD
     //printf("CMODEL3 : unknown W8 : %x\n", addr >> 24); // harleyb unknown 0xF1
-#endif
     DebugLog("PC=%08X\twrite8 : %08X=%02X\n", ppc_get_pc(), addr, data);
     break;
   }
@@ -1610,7 +1578,6 @@ void CModel3::Write16(UINT32 addr, UINT16 data)
     }
     break;
 
-#ifdef NET_BOARD
   case 0xC0: // skichamp only
     //printf("CModel 3 : write16 %x<-%x\n", addr, data);
 
@@ -1618,7 +1585,7 @@ void CModel3::Write16(UINT32 addr, UINT16 data)
     switch ((addr & 0x3ffff) >> 16)
     {
     case 0:
-      NetBoard->WriteCommRAM16((addr & 0xFFFF) ^ 2, FLIPENDIAN16(data));
+      *(UINT16 *)&NetBoard.external[(addr & 0xFFFF) ^ 2] = FLIPENDIAN16(data);
       break;
 
     default:
@@ -1627,7 +1594,6 @@ void CModel3::Write16(UINT32 addr, UINT16 data)
     }
 
     break;
-#endif
 
   // Unknown
   default:
@@ -1818,11 +1784,6 @@ void CModel3::Write32(UINT32 addr, UINT32 data)
 
   // 53C810 SCSI
   case 0xC0:  // step 1.x only
-#ifndef NET_BOARD
-    if (m_stepping > 0x15 || SCSI.base_address != 0xC0)
-      goto Unknown32;
-#endif
-#ifdef NET_BOARD
     if (m_runNetBoard)
     {
       UINT32 temp;
@@ -1830,7 +1791,7 @@ void CModel3::Write32(UINT32 addr, UINT32 data)
       {
       case 0:
         temp = FLIPENDIAN32(data);
-        NetBoard->WriteCommRAM32(addr & 0xFFFF, (temp << 16) | (temp >> 16));
+        *(UINT32 *)&NetBoard.external[addr & 0xFFFF] = (temp << 16) | (temp >> 16);
         break;
 
       case 1: // ioreg 32bits access to 16bits range
@@ -1839,7 +1800,7 @@ void CModel3::Write32(UINT32 addr, UINT32 data)
           printf("W32 ATTENTION OUT OF RANGE\n");
         }
 
-        NetBoard->WriteIORegister((addr & 0x1FF) / 2, FLIPENDIAN16(data >> 16));
+        net_board_write_register(&NetBoard, (addr & 0x1FF) / 2, FLIPENDIAN16(data >> 16));
         break;
 
       case 2:
@@ -1855,7 +1816,6 @@ void CModel3::Write32(UINT32 addr, UINT32 data)
       break;
     }
     else if (m_stepping > 0x15 || SCSI.base_address != 0xC0) break;
-#endif
   case 0xF9:
   case 0xC1:
     scsi_write(&SCSI, (addr&0xFF)+0,(data>>24)&0xFF);
@@ -1867,9 +1827,7 @@ void CModel3::Write32(UINT32 addr, UINT32 data)
   // Unknown
   default:
   Unknown32:
-#ifdef NET_BOARD
       if (m_runNetBoard) DebugLog("CMODEL3 : unknown W32 : %x (%x) data=%d\n", addr,addr >> 24,data);
-#endif
     //printf("PC=%08X\twrite32: %08X=%08X\n", ppc_get_pc(), addr, data);
     DebugLog("PC=%08X\twrite32: %08X=%08X\n", ppc_get_pc(), addr, data);
     break;
@@ -2033,10 +1991,7 @@ void CModel3::RunFrame(bool skipRender)
     if (m_gpuMultiThreaded && !skipRender)
       SyncGPUs();
 
-#ifdef NET_BOARD
-    if (NetBoard->IsRunning())
-        RunNetBoardFrame();
-#endif
+    net_board_run_frame(&NetBoard);
   }
   else
   {
@@ -2050,10 +2005,7 @@ void CModel3::RunFrame(bool skipRender)
     RunSoundBoardFrame();
     if (DriveBoard->IsAttached())
       RunDriveBoardFrame();
-#ifdef NET_BOARD
-    if (NetBoard->IsRunning())
-      RunNetBoardFrame();
-#endif
+    net_board_run_frame(&NetBoard);
   }
 
   timings.frameTicks = TimingTicks() - start;
@@ -2242,13 +2194,6 @@ void CModel3::RunDriveBoardFrame(void)
   timings.drvTicks = TimingTicks() - start;
 }
 
-#ifdef NET_BOARD
-void CModel3::RunNetBoardFrame(void)
-{
-  NetBoard->RunFrame();
-}
-#endif
-
 bool CModel3::StartThreads(void)
 {
   if (startedThreads)
@@ -2388,13 +2333,9 @@ void CModel3::Reset(void)
   timings.renderTicks = 0;
   retro_atomic_store_release_size(&m_soundTicks, 0);
   timings.drvTicks = 0;
-#ifdef NET_BOARD
   timings.netTicks = 0;
   // Apply frontend board/topology changes with the normal machine reset.
-  NetBoard->Init(netRAM, netBuffer);
-  m_runNetBoard = m_game.stepping != "1.0" && NetBoard->IsAttached();
-  NetBoard->Reset();
-#endif
+  AttachNetBoard();
   timings.frameTicks = 0;
   timings.frameId = 0;
 
@@ -2607,15 +2548,7 @@ Result CModel3::LoadGame(const Game &game, const ROMSet &rom_set)
   std::cout << std::endl;
 
   m_game = game;
-#ifdef NET_BOARD
-  NetBoard->GetGame(m_game);
-  if (Result::OKAY != NetBoard->Init(netRAM, netBuffer))
-  {
-    return Result::FAIL;
-  }
-
-  m_runNetBoard = m_game.stepping != "1.0" && NetBoard->IsAttached();
-#endif
+  AttachNetBoard();
   return Result::OKAY;
 }
 
@@ -2749,9 +2682,6 @@ Result CModel3::Init(void)
   pci_bus_attach(&PCIBus, 14, &SCSI, scsi_pci_read, scsi_pci_write);
   pci_bus_attach(&PCIBus, 16, this, ReadPCIConfigSpace, WritePCIConfigSpace);
 
-#ifdef NET_BOARD
-  NetBoard = new CLibretroNetBoard(m_config);
-#endif // NET_BOARD
 
   DebugLog("Initialized Model 3 (allocated %1.1f MB)\n", memSizeMB);
 
@@ -2768,12 +2698,13 @@ CDriveBoard *CModel3::GetDriveBoard(void)
   return DriveBoard;
 }
 
-#ifdef NET_BOARD
-INetBoard *CModel3::GetNetBoard(void)
+void CModel3::AttachNetBoard(void)
 {
-  return NetBoard;
+  net_board_init(&NetBoard, netRAM, netBuffer, m_game.name.c_str(), m_game.parent.c_str(),
+      m_game.netboard_present && m_config["Network"].ValueAs<bool>(),
+      m_config["NetworkCabinets"].ValueAs<unsigned>());
+  m_runNetBoard = m_game.stepping != "1.0" && NetBoard.attached;
 }
-#endif
 
 CModel3::CModel3(Util::Config::Node &config)
   : m_config(config),
@@ -2806,10 +2737,8 @@ CModel3::CModel3(Util::Config::Node &config)
   DSB = NULL;
   DriveBoard = NULL;
 
-#ifdef NET_BOARD
-  NetBoard = NULL;
+  memset(&NetBoard, 0, sizeof(NetBoard));
   m_runNetBoard = false;
-#endif
 
   securityPtr = 0;
 
@@ -2888,13 +2817,7 @@ CModel3::~CModel3(void)
       DriveBoard = NULL;
   }
 
-#ifdef NET_BOARD
-  if (NetBoard != NULL)
-  {
-      delete NetBoard;
-      NetBoard = NULL;
-  }
-#endif
+  net_packet_attach(NULL, 1);
 
   Inputs = NULL;
   Outputs = NULL;

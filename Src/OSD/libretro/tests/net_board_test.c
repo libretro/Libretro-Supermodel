@@ -1,0 +1,210 @@
+/* Checks the network board against cabinets that are scripted here: the
+ * handshake, where the segments of a ring end up, and what ends a link. */
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "Network/net_board.h"
+#include "OSD/Logger.h"
+#include "board_thread.h"
+#include "net_packet.h"
+
+#define HEADER   18
+#define SEGMENT  0x40
+#define CABINETS 3
+#define SELF     1
+
+static int failures;
+static net_board_t board;
+static UINT16 ram[0x8000];
+static UINT16 buffer[0x10000];
+static UINT8 hello[HEADER];        /* the board's own, to answer with */
+static UINT8 sent[HEADER + SEGMENT];
+static size_t sent_size;
+static UINT32 sent_frame;          /* that peers have not answered; 0 is none */
+static UINT32 last_frame;
+static int hello_asked;
+static bool answer = true;
+static bool ahead;                 /* cabinet 0 is one exchange ahead of the other */
+
+#define CHECK(x) \
+   do { if (!(x)) { printf("line %d: %s\n", __LINE__, #x); failures++; } } while (0)
+
+void InfoLog(const char *fmt, ...) { (void)fmt; }
+enum Result ErrorLog(const char *fmt, ...) { (void)fmt; return FAIL; }
+void DebugLogMessage(const char *fmt, ...) { (void)fmt; }
+void board_thread_pause(int64_t timeout_us) { (void)timeout_us; }
+
+/* What cabinet @id has at @at of its segment for @frame */
+static UINT8 pattern(unsigned id, UINT32 frame, unsigned at)
+{
+   return (UINT8)(id * 59 + frame * 7 + at);
+}
+
+static void deliver(unsigned id, UINT8 type, UINT16 role, UINT32 frame, unsigned size)
+{
+   UINT8 packet[HEADER + SEGMENT + 8];
+   unsigned i;
+
+   memcpy(packet, hello, HEADER);
+   packet[5]  = type;
+   packet[6]  = (UINT8)role;
+   packet[7]  = (UINT8)(role >> 8);
+   packet[12] = (UINT8)frame;
+   packet[13] = (UINT8)(frame >> 8);
+   packet[16] = (UINT8)size;
+   packet[17] = 0;
+   for (i = 0; i < size; i++)
+      packet[HEADER + i] = pattern(id, frame, i);
+   if (type != 2)
+   {
+      packet[HEADER]     = CABINETS;
+      packet[HEADER + 1] = 0;
+   }
+   net_board_receive(&board, packet, HEADER + size, (UINT16)id);
+}
+
+bool net_packet_supported(void) { return true; }
+bool net_packet_active(void) { return true; }
+uint16_t net_packet_local_id(void) { return SELF; }
+void net_packet_attach(struct net_board *b, unsigned cabinets) { (void)b; (void)cabinets; }
+
+void net_packet_send(const void *data, size_t size)
+{
+   const UINT8 *packet = (const UINT8 *)data;
+
+   memcpy(hello, packet, HEADER);
+   if (packet[5] == 3)
+      hello_asked++;
+   if (packet[5] == 2)
+   {
+      memcpy(sent, packet, size);
+      sent_size  = size;
+      sent_frame = packet[12] | (packet[13] << 8);
+      last_frame = sent_frame;
+      if (!sent_frame)
+         sent_frame = 0x10000;
+   }
+}
+
+void net_packet_poll(void)
+{
+   if (!answer)
+      return;
+   if (hello_asked)
+   {
+      hello_asked = 0;
+      deliver(0, 1, 1, 0, 2);
+      deliver(2, 1, 0, 0, 2);    /* the master */
+   }
+   if (sent_frame)
+   {
+      const UINT32 frame = sent_frame & 0xffff;
+
+      sent_frame = 0;
+      if (!ahead || frame == 1)
+         deliver(0, 2, 1, frame, SEGMENT);
+      if (ahead)
+         deliver(0, 2, 1, (frame + 1) & 0xffff, SEGMENT);
+      deliver(2, 2, 0, frame, SEGMENT);
+   }
+}
+
+static void link_up(void)
+{
+   unsigned i;
+
+   memset(ram, 0, sizeof(ram));
+   memset(hello, 0, sizeof(hello));
+   ram[0x400 / 2] = 1;           /* a slave */
+   ram[0x402 / 2] = 0x2000;
+   ram[0x404 / 2] = SEGMENT;
+   answer      = true;
+   hello_asked = 0;
+   sent_frame  = 0;
+   net_board_init(&board, (UINT8 *)ram, (UINT8 *)buffer, "clone", "scud", true, CABINETS);
+   CHECK(board.attached && !net_board_running(&board));
+   net_board_write_register(&board, 0xc0, 1);
+   net_board_run_frame(&board);
+   CHECK(net_board_read_register(&board, 0x8a) == 0xe000);
+   net_board_write_register(&board, 0x88, 0xf000);
+   for (i = 0; i < 20 && board.state != NET_BOARD_READY; i++)
+      net_board_run_frame(&board);
+   /* the ring is 2, 0, 1 */
+   CHECK(board.state == NET_BOARD_READY);
+   CHECK(net_board_read_register(&board, 0x8a) == 0x2021 + 2 * 0x20 + 2);
+   while (board.ready_delay)
+      net_board_run_frame(&board);
+}
+
+static bool segment_is(unsigned slot, unsigned id, UINT32 frame)
+{
+   unsigned i;
+
+   for (i = 0; i < SEGMENT; i++)
+      if (board.external[0x100 + slot * SEGMENT + i] != pattern(id, frame, i))
+         return false;
+   return true;
+}
+
+static void run(UINT32 frames)
+{
+   UINT32 n;
+   unsigned i;
+   int bad = 0;
+
+   for (n = 1; n <= frames && !bad; n++)
+   {
+      /* what the game writes now goes out in the next exchange but one */
+      for (i = 0; i < SEGMENT; i++)
+         board.external[0x100 + i] = pattern(SELF, n + 1, i);
+      net_board_run_frame(&board);
+      bad += board.state != NET_BOARD_READY || last_frame != (n & 0xffff)
+         || board.external[6] != (UINT8)(n >> 8) || board.external[7] != (UINT8)n
+         || sent_size != HEADER + SEGMENT
+         || !segment_is(1, 0, n & 0xffff) || !segment_is(2, 2, n & 0xffff);
+      if (n > 1)
+         bad += !segment_is(0, SELF, n) || !segment_is(3, SELF, n)
+            || memcmp(sent + HEADER, board.external + 0x100, SEGMENT);
+      if (bad)
+         printf("exchange %lu\n", (unsigned long)n);
+   }
+   CHECK(!bad);
+}
+
+int main(void)
+{
+   /* The counter of exchanges has 16 bits */
+   link_up();
+   run(0x10010);
+   ahead = true;
+   link_up();
+   run(0x10010);
+   ahead = false;
+
+   /* Peers that go quiet, change their role or their segment */
+   answer = false;
+   net_board_run_frame(&board);
+   CHECK(board.state == NET_BOARD_ERROR && net_board_read_register(&board, 0x8a) == 0x40);
+   link_up();
+   deliver(0, 2, 0, 1, SEGMENT);
+   CHECK(board.state == NET_BOARD_ERROR);
+   link_up();
+   deliver(0, 2, 1, 1, SEGMENT - 2);
+   CHECK(board.state == NET_BOARD_ERROR);
+
+   /* The game starts over */
+   net_board_write_register(&board, 0xc0, 0);
+   CHECK(!net_board_running(&board) && net_board_read_register(&board, 0x8a) == 0);
+
+   /* Loopback, a game without a board, and one that is not connected */
+   net_board_init(&board, (UINT8 *)ram, (UINT8 *)buffer, "scud", "", true, 1);
+   CHECK(board.attached && !board.transport);
+   net_board_init(&board, (UINT8 *)ram, (UINT8 *)buffer, "other", "", true, 2);
+   CHECK(!board.attached);
+   net_board_init(&board, (UINT8 *)ram, (UINT8 *)buffer, "scud", "", false, 2);
+   CHECK(!board.attached);
+
+   printf("net_board_test: %s\n", failures ? "FAILED" : "ok");
+   return failures != 0;
+}

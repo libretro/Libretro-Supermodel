@@ -41,9 +41,7 @@
 #include "TileGen.h"
 #include "DriveBoard/DriveBoard.h"
 #include "CPU/PowerPC/ppc.h"
-#ifdef NET_BOARD
-#include "Network/INetBoard.h"
-#endif // NET_BOARD
+#include "Network/net_board.h"
 #include "Util/NewConfig.h"
 #include "Graphics/SuperAA.h"
 #include "OSD/libretro/board_thread.h"
@@ -61,9 +59,7 @@ struct FrameTimings
   UINT64 renderTicks;
   UINT64 sndTicks;
   UINT64 drvTicks;
-#ifdef NET_BOARD
   UINT64 netTicks;
-#endif
   UINT64 frameTicks;
   UINT64 frameId;
 };
@@ -147,18 +143,6 @@ public:
    */
   CDriveBoard *GetDriveBoard(void);
 
-#ifdef NET_BOARD
-  /*
-  * GetNetBoard(void):
-  *
-  * Returns a reference to the net board.
-
-  * Returns:
-  *    Pointer to CNetBoard or CSimNetBoard object.
-  */
-  INetBoard * GetNetBoard(void);
-#endif
-
   /*
    * GetTimings(void):
    *
@@ -202,9 +186,7 @@ private:
   void SyncGPUs(void);                                // Sync's up GPUs in preparation for rendering - must be called when PPC is not running
   bool RunSoundBoardFrame(void);                      // Runs sound board for a frame
   void RunDriveBoardFrame(void);                      // Runs drive board for a frame
-#ifdef NET_BOARD
-  void RunNetBoardFrame(void);                        // Runs net board for a frame
-#endif
+  void AttachNetBoard(void);                          // Connects or disconnects the net board as configured
 
   bool    StartThreads(void);                         // Starts all threads
   void    StopThreads(void);                          // Stops all threads
@@ -293,11 +275,8 @@ private:
   crypto_t    m_cryptoDevice; // Encryption device
   jtag_t      m_jtag;         // JTAG interface
   SuperAA     *m_superAA;
-#ifdef NET_BOARD
-  INetBoard   *NetBoard;      // Net board
+  net_board_t NetBoard;       // Net board
   bool		m_runNetBoard;
-#endif
 };
-
 
 #endif  // INCLUDED_MODEL3_H

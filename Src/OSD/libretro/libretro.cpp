@@ -21,7 +21,7 @@
 #include "LibretroNvramSettings.h"
 #include "LibretroWrapper.h"
 #include "LibretroTiming.h"
-#include "LibretroNetBoard.h"
+#include "net_packet.h"
 #include "OSD/libretro/gl_api.h"
 #include "../../Graphics/SuperAA.h"
 #include "libretro_core_options.h"
@@ -1201,7 +1201,7 @@ void retro_init(void)
    log_cb(RETRO_LOG_INFO, "[Supermodel] System Path: %s\n", retro_base_directory);
    log_cb(RETRO_LOG_INFO, "[Supermodel] Frontend Save Path: %s\n", retro_save_directory);
 
-   if (CLibretroNetBoard::RegisterNetpacketInterface(environ_cb, log_cb))
+   if (net_packet_register(environ_cb))
       log_cb(RETRO_LOG_INFO,
              "[Supermodel] Libretro netpacket interface available.\n");
    else
@@ -1221,7 +1221,7 @@ void retro_init(void)
 
 void retro_deinit(void)
 {
-    CLibretroNetBoard::ShutdownNetpacketInterface();
+    net_packet_deinit();
     pgo_flush();
 }
 
