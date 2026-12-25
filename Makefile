@@ -204,7 +204,7 @@ LEGACY3D_SOURCES := %/Legacy3D/Error.cpp %/Legacy3D/Legacy3D.cpp %/Legacy3D/Mode
 
 # These platforms always omit the Legacy3D sources (see below). Reject an
 # explicit legacy build up front instead of failing at link time on CLegacy3D.
-ifneq ($(filter $(platform),osx android ios-arm64 tvos-arm64),)
+ifneq ($(filter $(platform),osx android ios-arm64 tvos-arm64 libnx libounce),)
 ifeq ($(RENDERER),legacy)
     $(error RENDERER=legacy is not supported for platform=$(platform))
 endif
@@ -258,6 +258,18 @@ ifdef DROP_LEGACY3D
     SOURCES_CXX := $(filter-out $(LEGACY3D_SOURCES),$(SOURCES_CXX))
 endif
 endif
+endif
+# The Switch: OpenGL is what the frontend links, desktop's on the Switch and ES
+# on the Switch 2
+ifneq ($(filter $(platform),libnx libounce),)
+    SOURCES_CXX := $(filter-out $(LEGACY3D_SOURCES),$(SOURCES_CXX))
+    SOURCES_C   += $(CORE_DIR)/Src/CPU/PowerPC/Jit/switch_jit.c
+    HAVE_VULKAN := 0
+    HAVE_DEKO3D := 1
+endif
+ifeq ($(platform),libounce)
+    SOURCES_C := $(filter-out %/glsym/glsym_gl.c,$(SOURCES_C))
+    SOURCES_C += $(LIBRETRO_COMM_DIR)/glsym/glsym_es3.c
 endif
 # iOS and tvOS are GLES too, and there is no desktop GL on either to fall back
 # on, so Legacy3D goes whatever RENDERER says, as it does for osx and android.
@@ -683,6 +695,38 @@ ifeq ($(platform),aarch64)
     CXXFLAGS += -std=c++17
 endif
 
+# ============ Nintendo Switch (devkitA64, libnx) ============
+# A static library, which RetroArch's Makefile.libnx links in
+ifeq ($(platform),libnx)
+    ifeq ($(strip $(DEVKITPRO)),)
+        $(error Set DEVKITPRO to where devkitPro is installed)
+    endif
+    CC  = $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-gcc
+    CXX = $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-g++
+    AR  = $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-ar
+    TARGET := $(TARGET_NAME)_libretro_libnx.a
+    STATIC_LINKING := 1
+    fpic := -march=armv8-a+crc+fp+simd -mtune=cortex-a57 -mtp=soft -fPIE -ffunction-sections
+    PLATFORM_DEFINES += -D__SWITCH__ -DSWITCH -DHAVE_LIBNX -D_GNU_SOURCE -DLSB_FIRST -DHAVE_PPC_JIT
+    INCFLAGS += -I$(DEVKITPRO)/libnx/include -I$(DEVKITPRO)/portlibs/switch/include
+endif
+
+# ============ Nintendo Switch 2 (devkitA64, libounce) ============
+# A module, which RetroArch loads
+ifeq ($(platform),libounce)
+    include $(DEVKITPRO)/libounce/switch2_rules
+    CC  := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-gcc
+    CXX := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-g++
+    AR  := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-ar
+    TARGET := $(TARGET_NAME)_libretro_libounce.elf
+    fpic := $(SWITCH2_SHARED_ARCH)
+    PLATFORM_DEFINES += -D__SWITCH__ -D__SWITCH2__ -DSWITCH -DHAVE_LIBNX -D_GNU_SOURCE -DLSB_FIRST -DHAVE_PPC_JIT
+    PLATFORM_DEFINES += -DGL_GLEXT_PROTOTYPES -DGLES -Dgles -DHAVE_OPENGLES=1 -DHAVE_OPENGLES3=1 -DCORE_GLES -D__glext_h_ -D__GLEXT_H_
+    INCFLAGS += -I$(DEVKITPRO)/portlibs/switch2/include -I$(DEVKITPRO)/portlibs/switch/include -I$(DEVKITPRO)/libounce/include
+    LDFLAGS += -shared -Wl,-soname,$(TARGET:.elf=.nro) -Wl,--version-script=$(CORE_DIR)/link.T $(fpic)
+    LIBS := -L$(DEVKITPRO)/portlibs/switch2/lib -L$(DEVKITPRO)/portlibs/switch/lib -lGLESv2 -lnx -lm
+endif
+
 # ============ webOS ============
 ifneq (,$(or $(findstring webos,$(CROSS_COMPILE)),$(findstring starfish,$(CROSS_COMPILE))))
     SOURCES_C := $(filter-out %/glsym/glsym_gl.c,$(SOURCES_C))
@@ -770,8 +814,20 @@ $(BUNDLED_SUPERMODEL_H): $(CORE_DIR)/Config/Supermodel.ini
 
 $(TARGET): $(OBJECTS)
 	@echo "Linking $(TARGET)..."
+ifeq ($(STATIC_LINKING),1)
+	rm -f $@
+	$(AR) rcs $@ $(OBJECTS)
+else
 	$(CXX) $(LDFLAGS) $(OBJECTS) $(LIBS) -o $@
+endif
 	@echo "Build complete: $@"
+
+ifeq ($(platform),libounce)
+all: $(TARGET:.elf=.nro)
+
+$(TARGET:.elf=.nro): $(TARGET)
+	$(DEVKITPRO)/tools/bin/elf2nro $< $@
+endif
 
 # Special handling for ppc.o: strip -ffast-math to avoid FENV_ACCESS pragma conflicts
 # ppc.c has #pragma STDC FENV_ACCESS ON which requires precise FP semantics
@@ -785,6 +841,10 @@ $(CORE_DIR)/Src/CPU/PowerPC/ppc.o: CFLAGS += -Wno-unused-parameter
 IEEE_FP_RENDERER_OBJECTS := $(CORE_DIR)/Src/Graphics/New3D/New3D.o \
                             $(CORE_DIR)/Src/Graphics/Legacy3D/Legacy3D.o
 $(IEEE_FP_RENDERER_OBJECTS): CXXFLAGS += -fno-finite-math-only
+# where there is no library to load OpenGL from, the menus have it as the renderer
+ifeq ($(platform),libnx)
+$(CORE_DIR)/Src/Pkgs/imgui/imgui_impl_opengl3.o: CXXFLAGS += -DIMGUI_IMPL_OPENGL_LOADER_CUSTOM -include $(CORE_DIR)/Src/OSD/libretro/gl_api.h
+endif
 ifeq ($(platform),android)
   ifeq ($(DEBUG),1)
     $(CORE_DIR)/Src/CPU/PowerPC/ppc.o: CFLAGS += -fPIC
@@ -816,7 +876,7 @@ $(LIBRETRO_COMMON_WARNING_OBJECTS): CFLAGS += -Wno-unused-parameter -Wno-sign-co
 
 clean:
 	@echo "Cleaning..."
-	@rm -f $(OBJECTS) $(DEPFILES) $(TARGET)
+	@rm -f $(OBJECTS) $(DEPFILES) $(TARGET) $(if $(filter libounce,$(platform)),$(TARGET:.elf=.nro))
 	@echo "Clean complete"
 
 info:

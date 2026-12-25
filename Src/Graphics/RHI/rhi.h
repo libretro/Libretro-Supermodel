@@ -281,6 +281,8 @@ extern const rhi_backend_t rhi_backend_arb2;
 #endif
 #ifdef HAVE_DEKO3D
 extern const rhi_backend_t rhi_backend_deko3d;
+/* Whether the frontend has all of deko3d that the backend calls */
+bool rhi_deko3d_library(void);
 #endif
 
 /* The renderer a core option's value names: a backend, or NULL for the OpenGL

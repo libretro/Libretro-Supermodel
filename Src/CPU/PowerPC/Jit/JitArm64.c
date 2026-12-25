@@ -6,7 +6,11 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#ifdef __SWITCH__
+#include "switch_jit.h"
+#else
 #include <sys/mman.h>
+#endif
 #if defined(__APPLE__)
 #include <pthread.h>
 #endif
@@ -98,11 +102,59 @@ static void set_jit_executable(bool executable)
 #endif
 }
 
+/* What was written there is what runs there */
+static void jit_publish(uint32_t *start, uint32_t *end)
+{
+#ifdef __SWITCH__
+    switch_jit_publish(start, end);
+#else
+    __builtin___clear_cache((char *)start, (char *)end);
+#endif
+}
+
+static void *jit_alloc(void)
+{
+#ifdef __SWITCH__
+    if (!switch_jit_init(CODE_BUF_SIZE))
+    {
+        ErrorLog("[JIT] No executable memory; using the PowerPC interpreter.\n");
+        return NULL;
+    }
+    a64_write_diff = (char *)switch_jit_rw() - (char *)switch_jit_rx();
+    return switch_jit_rx();
+#else
+    int flags = MAP_PRIVATE | MAP_ANONYMOUS;
+    void *p;
+#if defined(__APPLE__)
+    flags |= MAP_JIT;
+#endif
+    p = mmap(NULL, CODE_BUF_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC, flags, -1, 0);
+    if (p == MAP_FAILED)
+    {
+        ErrorLog("[JIT] No executable memory (errno=%d); using the PowerPC interpreter.\n", errno);
+        return NULL;
+    }
+    return p;
+#endif
+}
+
+void jit_shutdown(void)
+{
+    jit_flush();
+    jit.init_attempted = false;
+    if (!jit.code)
+        return;
+#ifdef __SWITCH__
+    switch_jit_close();
+#else
+    munmap(jit.code, CODE_BUF_SIZE);
+#endif
+    jit.code = NULL;
+}
+
 bool jit_init(void)
 {
     jit_fn_t *table;
-    int flags = MAP_PRIVATE | MAP_ANONYMOUS;
-    void *p;
     int i;
 
     if (jit.code)
@@ -111,20 +163,13 @@ bool jit_init(void)
         return false;
     jit.init_attempted = true;
 
-#if defined(__APPLE__)
-    flags |= MAP_JIT;
-#endif
-    p = mmap(NULL, CODE_BUF_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC, flags, -1, 0);
-    if (p == MAP_FAILED)
-    {
-        ErrorLog("[JIT] No executable memory (errno=%d); using the PowerPC interpreter.\n", errno);
+    jit.code = (uint8_t *)jit_alloc();
+    if (!jit.code)
         return false;
-    }
-    jit.code = (uint8_t *)p;
     InfoLog("[JIT] PowerPC recompiler enabled (%d MB code cache).\n", CODE_BUF_SIZE >> 20);
 
     set_jit_executable(false);
-    table = (jit_fn_t *)jit.code;
+    table = (jit_fn_t *)&A64_AT((uint32_t *)jit.code);
     table[FN_JIT_READ8]    = (jit_fn_t)jit_read8;
     table[FN_JIT_READ16]   = (jit_fn_t)jit_read16;
     table[FN_JIT_READ32]   = (jit_fn_t)jit_read32;
@@ -146,11 +191,11 @@ bool jit_init(void)
     for (i = 0; i < FN_COUNT; i++)
     {
         uint32_t *stub = (uint32_t *)(jit.code + FN_TABLE_BYTES + i * STUB_SIZE);
-        stub[0] = 0x90000010u;                          /* ADRP X16, #0 */
-        stub[1] = 0xF9400210u | ((uint32_t)i << 10);    /* LDR  X16, [X16, #i*8] */
-        stub[2] = 0xD61F0200u;                          /* BR   X16 */
+        A64_AT(stub)     = 0x90000010u;                          /* ADRP X16, #0 */
+        A64_AT(stub + 1) = 0xF9400210u | ((uint32_t)i << 10);    /* LDR  X16, [X16, #i*8] */
+        A64_AT(stub + 2) = 0xD61F0200u;                          /* BR   X16 */
     }
-    __builtin___clear_cache((char *)jit.code, (char *)jit.code + BLOCK_START);
+    jit_publish((uint32_t *)jit.code, (uint32_t *)(jit.code + BLOCK_START));
     set_jit_executable(true);
 
     jit.code_pos = BLOCK_START;
@@ -3185,7 +3230,7 @@ static jit_block_t *jit_compile(uint32_t start_pc)
         return jit_compile(start_pc);
     }
 
-    __builtin___clear_cache((char *)e->buf, (char *)a64_ptr(e));
+    jit_publish(e->buf, a64_ptr(e));
     jit.code_pos += e->pos * 4;
 
     block = &jit.blocks[jit.num_blocks];
@@ -3208,7 +3253,7 @@ static jit_block_t *jit_compile(uint32_t start_pc)
         if (fixup->target == start_pc)
         {
             a64_patch_B(e, fixup->site, e->buf);
-            __builtin___clear_cache((char *)fixup->site, (char *)(fixup->site + 1));
+            jit_publish(fixup->site, fixup->site + 1);
             *link = fixup->next;
         }
         else

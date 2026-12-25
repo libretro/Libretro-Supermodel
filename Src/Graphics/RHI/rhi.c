@@ -57,6 +57,18 @@ static const rhi_backend_t *const rhi_backends[] =
    NULL
 };
 
+/* Whether a backend can run in this frontend, as far as that is known without a
+ * context */
+static bool rhi_there(const rhi_backend_t *backend)
+{
+#ifdef HAVE_DEKO3D
+   if (backend == &rhi_backend_deko3d)
+      return rhi_deko3d_library();
+#endif
+   (void)backend;
+   return true;
+}
+
 const rhi_backend_t *rhi_select(const char *option, retro_environment_t env, retro_log_printf_t log)
 {
    unsigned preferred = RETRO_HW_CONTEXT_NONE;
@@ -66,7 +78,7 @@ const rhi_backend_t *rhi_select(const char *option, retro_environment_t env, ret
    {
       for (i = 0; rhi_backends[i]; i++)
       {
-         if (!strcmp(option, rhi_backends[i]->name))
+         if (!strcmp(option, rhi_backends[i]->name) && rhi_there(rhi_backends[i]))
             return rhi_backends[i];
       }
       log(RETRO_LOG_WARN, "[Supermodel] This build has no renderer \"%s\"; choosing one.\n", option);
@@ -80,7 +92,8 @@ const rhi_backend_t *rhi_select(const char *option, retro_environment_t env, ret
    log(RETRO_LOG_INFO, "[Supermodel] Renderer on auto, the frontend prefers context type %u.\n", preferred);
    for (i = 0; rhi_backends[i]; i++)
    {
-      if (rhi_backends[i]->context_type == (enum retro_hw_context_type)preferred)
+      if (rhi_backends[i]->context_type == (enum retro_hw_context_type)preferred
+            && rhi_there(rhi_backends[i]))
          return rhi_backends[i];
    }
    return NULL;

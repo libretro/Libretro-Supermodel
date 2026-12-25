@@ -352,6 +352,7 @@ extern void ppc_set_ram_ptr(UINT8 *ram_base);			/* the 8 MB at address 0, which 
 extern void ppc_init(const PPC_CONFIG *config);			/* must be called after these */
 extern void ppc_set_fetch(PPC_FETCH_REGION *fetch);
 extern void ppc_reset(void);
+extern void ppc_shutdown(void);					/* when the core goes: what it took of the system */
 extern int ppc_execute(int cycles);
 extern void ppc_set_irq_line(int irqline);
 extern int ppc_get_cycles_per_sec(void);

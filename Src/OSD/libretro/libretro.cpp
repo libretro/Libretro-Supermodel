@@ -1264,6 +1264,7 @@ void retro_init(void)
 void retro_deinit(void)
 {
     net_packet_deinit();
+    ppc_shutdown();
     pgo_flush();
 }
 

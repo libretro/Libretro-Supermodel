@@ -11,6 +11,8 @@ typedef void (*jit_block_fn)(PPC_REGS *);
 
 /* Whether there is a recompiler; allocates the code buffer the first time */
 bool jit_init(void);
+/* Gives the code buffer back */
+void jit_shutdown(void);
 /* Forgets all blocks (on reset) */
 void jit_flush(void);
 /* Forgets the blocks if addr is in a page that has any. For every write to memory. */

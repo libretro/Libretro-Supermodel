@@ -53,6 +53,84 @@
 #include "shaders/dksh.h"
 #endif
 
+/* deko3d is the frontend's, which may have been built without it: every
+ * function of it that is called here */
+#define DK_LIBRARY(F) \
+   F(dkCmdBufAddMemory) F(dkCmdBufBarrier) F(dkCmdBufBindBlendStates) \
+   F(dkCmdBufBindColorState) F(dkCmdBufBindColorWriteState) \
+   F(dkCmdBufBindDepthStencilState) F(dkCmdBufBindIdxBuffer) \
+   F(dkCmdBufBindImageDescriptorSet) F(dkCmdBufBindRasterizerState) \
+   F(dkCmdBufBindRenderTargets) F(dkCmdBufBindSamplerDescriptorSet) \
+   F(dkCmdBufBindShaders) F(dkCmdBufBindStorageBuffers) F(dkCmdBufBindTextures) \
+   F(dkCmdBufBindUniformBuffers) F(dkCmdBufBindVtxAttribState) \
+   F(dkCmdBufBindVtxBufferState) F(dkCmdBufBindVtxBuffers) F(dkCmdBufClear) \
+   F(dkCmdBufClearColor) F(dkCmdBufClearDepthStencil) F(dkCmdBufCopyBuffer) \
+   F(dkCmdBufCopyBufferToImage) F(dkCmdBufCopyImage) F(dkCmdBufCopyImageToBuffer) \
+   F(dkCmdBufCreate) F(dkCmdBufDestroy) F(dkCmdBufDraw) F(dkCmdBufDrawIndexed) \
+   F(dkCmdBufFinishList) F(dkCmdBufPushConstants) F(dkCmdBufSetScissors) \
+   F(dkCmdBufSetStencil) F(dkCmdBufSetViewportSwizzles) F(dkCmdBufSetViewports) \
+   F(dkFenceWait) F(dkImageDescriptorInitialize) F(dkImageInitialize) \
+   F(dkImageLayoutGetSize) F(dkImageLayoutInitialize) F(dkMemBlockCreate) \
+   F(dkMemBlockDestroy) F(dkMemBlockGetCpuAddr) F(dkMemBlockGetGpuAddr) F(dkQueueCreate) \
+   F(dkQueueDestroy) F(dkQueueFlush) F(dkQueueIsInErrorState) F(dkQueueSignalFence) \
+   F(dkQueueSubmitCommands) F(dkQueueWaitIdle) F(dkSamplerDescriptorInitialize) \
+   F(dkShaderInitialize) F(dkShaderIsValid)
+
+#pragma weak dkCmdBufAddMemory
+#pragma weak dkCmdBufBarrier
+#pragma weak dkCmdBufBindBlendStates
+#pragma weak dkCmdBufBindColorState
+#pragma weak dkCmdBufBindColorWriteState
+#pragma weak dkCmdBufBindDepthStencilState
+#pragma weak dkCmdBufBindIdxBuffer
+#pragma weak dkCmdBufBindImageDescriptorSet
+#pragma weak dkCmdBufBindRasterizerState
+#pragma weak dkCmdBufBindRenderTargets
+#pragma weak dkCmdBufBindSamplerDescriptorSet
+#pragma weak dkCmdBufBindShaders
+#pragma weak dkCmdBufBindStorageBuffers
+#pragma weak dkCmdBufBindTextures
+#pragma weak dkCmdBufBindUniformBuffers
+#pragma weak dkCmdBufBindVtxAttribState
+#pragma weak dkCmdBufBindVtxBufferState
+#pragma weak dkCmdBufBindVtxBuffers
+#pragma weak dkCmdBufClear
+#pragma weak dkCmdBufClearColor
+#pragma weak dkCmdBufClearDepthStencil
+#pragma weak dkCmdBufCopyBuffer
+#pragma weak dkCmdBufCopyBufferToImage
+#pragma weak dkCmdBufCopyImage
+#pragma weak dkCmdBufCopyImageToBuffer
+#pragma weak dkCmdBufCreate
+#pragma weak dkCmdBufDestroy
+#pragma weak dkCmdBufDraw
+#pragma weak dkCmdBufDrawIndexed
+#pragma weak dkCmdBufFinishList
+#pragma weak dkCmdBufPushConstants
+#pragma weak dkCmdBufSetScissors
+#pragma weak dkCmdBufSetStencil
+#pragma weak dkCmdBufSetViewportSwizzles
+#pragma weak dkCmdBufSetViewports
+#pragma weak dkFenceWait
+#pragma weak dkImageDescriptorInitialize
+#pragma weak dkImageInitialize
+#pragma weak dkImageLayoutGetSize
+#pragma weak dkImageLayoutInitialize
+#pragma weak dkMemBlockCreate
+#pragma weak dkMemBlockDestroy
+#pragma weak dkMemBlockGetCpuAddr
+#pragma weak dkMemBlockGetGpuAddr
+#pragma weak dkQueueCreate
+#pragma weak dkQueueDestroy
+#pragma weak dkQueueFlush
+#pragma weak dkQueueIsInErrorState
+#pragma weak dkQueueSignalFence
+#pragma weak dkQueueSubmitCommands
+#pragma weak dkQueueWaitIdle
+#pragma weak dkSamplerDescriptorInitialize
+#pragma weak dkShaderInitialize
+#pragma weak dkShaderIsValid
+
 #define FRAMES         3
 #define MAX_OUTPUTS    8
 #define COMMAND_CHUNK  (1u << 20)
@@ -1349,6 +1427,13 @@ static bool deko3d_make(void)
    }
    deko3d_ui_texture(RHI_UI_WHITE, 1, 1, &white);
    return dk.ui[RHI_UI_WHITE].size != 0;
+}
+
+bool rhi_deko3d_library(void)
+{
+#define THERE(name) && name
+   return true DK_LIBRARY(THERE);
+#undef THERE
 }
 
 static void deko3d_setup(struct retro_hw_render_callback *cb, retro_environment_t env)

@@ -1,6 +1,8 @@
 *.o
 *.d
 *.so
+*.elf
+*.nro
 *.a
 *.dll
 *.dylib

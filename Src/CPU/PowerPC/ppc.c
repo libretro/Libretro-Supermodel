@@ -816,6 +816,13 @@ static void ppc603_check_interrupts(void)
 	}
 }
 
+void ppc_shutdown(void)
+{
+#ifdef HAVE_PPC_JIT
+	jit_shutdown();
+#endif
+}
+
 void ppc_reset(void)
 {
 	ppc.fatalError = false;	/* reset the fatal error flag */

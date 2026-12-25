@@ -31,6 +31,15 @@
  * Minimal ARM64 instruction emitter
  * All offsets/immediates are in bytes unless noted otherwise.
  * --------------------------------------------------------------------------- */
+#ifdef __SWITCH__
+/* Code is written through another mapping than it is run through; all
+ * addresses here are of the latter */
+static ptrdiff_t a64_write_diff;
+#define A64_AT(p) (*(uint32_t *)((char *)(p) + a64_write_diff))
+#else
+#define A64_AT(p) (*(p))
+#endif
+
 typedef struct
 {
     uint32_t *buf;
@@ -44,7 +53,7 @@ static INLINE int a64_full(const a64_t *e) { return e->pos >= e->cap; }
 static INLINE void a64_emit(a64_t *e, uint32_t w)
 {
     if (e->pos < e->cap)
-        e->buf[e->pos++] = w;
+        A64_AT(&e->buf[e->pos++]) = w;
 }
 
 /* --- Stack pairs (64-bit) ---
@@ -467,23 +476,23 @@ static INLINE uint32_t *a64_emit_TBNZ_W_placeholder(a64_t *e, int Wt, int b)
 static INLINE void a64_patch_B(a64_t *e, uint32_t* at, uint32_t* target)
 {
     int off = (int)((target - at) * 4);
-    *at = 0x14000000 | ((off / 4) & 0x3FFFFFF);
+    A64_AT(at) = 0x14000000 | ((off / 4) & 0x3FFFFFF);
 }
 static INLINE void a64_patch_B_COND(a64_t *e, uint32_t* at, uint32_t* target)
 {
     int off = (int)((target - at) * 4);
-    *at = (*at & 0xFF00001F) | (((off / 4) & 0x7FFFF) << 5);
+    A64_AT(at) = (A64_AT(at) & 0xFF00001F) | (((off / 4) & 0x7FFFF) << 5);
 }
 static INLINE void a64_patch_CBZ(a64_t *e, uint32_t* at, uint32_t* target)
 {
     int off = (int)((target - at) * 4);
-    *at = (*at & 0xFF00001F) | (((off / 4) & 0x7FFFF) << 5);
+    A64_AT(at) = (A64_AT(at) & 0xFF00001F) | (((off / 4) & 0x7FFFF) << 5);
 }
 /* patch_TBZ: update imm14 field in bits [18:5]; preserves b5, opcode, b[4:0], Rt */
 static INLINE void a64_patch_TBZ(a64_t *e, uint32_t* at, uint32_t* target)
 {
     int off = (int)((target - at) * 4);
-    *at = (*at & 0xFFF8001F) | (((off / 4) & 0x3FFF) << 5);
+    A64_AT(at) = (A64_AT(at) & 0xFFF8001F) | (((off / 4) & 0x3FFF) << 5);
 }
 
 /* --- Floating-point load/store (scaled unsigned offset) ---
