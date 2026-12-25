@@ -108,7 +108,7 @@ void LFO_Init(void)
 		//noise
 		//a=lfo_noise[i];
 		a = rand() & 0xff;
-		p = 128 - a;
+		p = a ? 128 - a : 127;
 		ALFO_NOI[i] = a;
 		PLFO_NOI[i] = p;
 	}

@@ -208,7 +208,7 @@ static int TimCnt[3];
 #define LFORE(slot)     ((slot->data[0x9] >> 0x0) & 0x8000)
 #define LFOF(slot)      ((slot->data[0x9] >> 0xA) & 0x001F)
 #define PLFOWS(slot)    ((slot->data[0x9] >> 0x8) & 0x0003)
-#define PLFOS(slot)     ((slot->data[0x9] >> 0x5) & 0x000E) // Setting this to 14 seems to make FM more precise
+#define PLFOS(slot)     ((slot->data[0x9] >> 0x5) & 0x0007)
 #define ALFOWS(slot)    ((slot->data[0x9] >> 0x3) & 0x0003)
 #define ALFOS(slot)     ((slot->data[0x9] >> 0x0) & 0x0007)
 
