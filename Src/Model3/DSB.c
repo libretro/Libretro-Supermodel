@@ -402,7 +402,7 @@ static void dsb1_save_state(dsb_t *dsb, blockfile_t *StateFile)
    blockfile_new_block(StateFile, "DSB1", "Src/Model3/DSB.cpp");
 
    /* MPEG playback state */
-   isPlaying  = (UINT8)(dsb->mpeg.buffer != NULL);
+   isPlaying  = (UINT8)(dsb->mpeg.buffer != NULL && !dsb->mpeg.stopped);   /* stopped music stays stopped */
    playOffset = (UINT32)dsb->mpeg.pos;
    endOffset  = 0;
 
@@ -810,7 +810,7 @@ static void dsb2_save_state(dsb_t *dsb, blockfile_t *StateFile)
    blockfile_new_block(StateFile, "DSB2", "Src/Model3/DSB.cpp");
 
    /* MPEG playback state */
-   isPlaying  = (UINT8)(dsb->mpeg.buffer != NULL);
+   isPlaying  = (UINT8)(dsb->mpeg.buffer != NULL && !dsb->mpeg.stopped);   /* stopped music stays stopped */
    playOffset = (UINT32)dsb->mpeg.pos;
    endOffset  = 0;
 

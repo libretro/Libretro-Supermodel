@@ -54,8 +54,8 @@ static int make_stream(int rate_index)
    return STREAM_FRAMES * frame_size;
 }
 
-/* The Z80 sets the start and the end of the stream and the volume, plays, and waits */
-static void make_program(int size)
+/* The Z80 sets the start and the end of the stream and the volume, plays, stops if asked to, and waits */
+static void make_program(int size, bool stop)
 {
    static const UINT8 ports[6] = { 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7 };
    const UINT32 end            = STREAM_START + size;
@@ -78,13 +78,18 @@ static void make_program(int size)
    }
    *p++ = 0x3e; *p++ = 0x00; *p++ = 0xd3; *p++ = 0xe8;   /* full volume */
    *p++ = 0x3e; *p++ = 0x01; *p++ = 0xd3; *p++ = 0xe0;   /* play */
+   if (stop)
+   {
+      *p++ = 0x3e; *p++ = 0x00; *p++ = 0xd3; *p++ = 0xe0;
+   }
    *p++ = 0x18; *p++ = 0xfe;                             /* jr $ */
 }
 
 /* Where the decoder is in the stream, as the save state has it */
+static UINT8 state[STATE_SIZE];
+
 static UINT32 position(dsb_t *dsb)
 {
-   static UINT8 state[STATE_SIZE];
    blockfile_t file;
    UINT32 pos      = 0;
    UINT8 is_playing = 0;
@@ -115,7 +120,7 @@ static void test_rate(int rate_index, int rate, int count)
    UINT32 pos;
    int i, j;
 
-   make_program(make_stream(rate_index));
+   make_program(make_stream(rate_index), false);
    dsb = dsb_create(DSB_TYPE_1, prog_rom, mpeg_rom, true);
    CHECK(dsb != NULL);
    if (!dsb)
@@ -144,12 +149,59 @@ static void test_rate(int rate_index, int rate, int count)
    free(dsb);
 }
 
+/* Music that was stopped is silent and stays where it is when its state is loaded */
+static void test_stopped_state(void)
+{
+   blockfile_t file;
+   dsb_t *dsb, *other;
+   UINT32 pos;
+   int i;
+
+   make_program(make_stream(2), true);
+   dsb   = dsb_create(DSB_TYPE_1, prog_rom, mpeg_rom, true);
+   other = dsb_create(DSB_TYPE_1, prog_rom, mpeg_rom, true);
+   CHECK(dsb && other);
+   if (dsb && other)
+   {
+      dsb_reset(dsb);
+      dsb_reset(other);
+      dsb_run_frame(dsb, music, 735, 100);
+
+      blockfile_open_write(&file, state, sizeof(state));
+      dsb_save_state(dsb, &file);
+      CHECK(blockfile_finish(&file));
+      blockfile_open_read(&file, state, file.offset);
+      dsb_load_state(other, &file);
+
+      blockfile_open_write(&file, state, sizeof(state));
+      dsb_save_state(other, &file);
+      CHECK(blockfile_finish(&file));
+      blockfile_open_read(&file, state, file.offset);
+      dsb_load_state(other, &file);
+
+      for (i = 0; i < 10; i++)
+         dsb_run_frame(other, music, 735, 100);
+
+      blockfile_open_write(&file, state, sizeof(state));
+      dsb_save_state(other, &file);
+      CHECK(blockfile_finish(&file));
+      blockfile_open_read(&file, state, file.offset);
+      CHECK(blockfile_find_block(&file, "DSB1"));
+      CHECK(blockfile_read(&file, &pos, 1));
+      CHECK(blockfile_read(&file, &pos, sizeof(pos)));
+      CHECK(pos == 0);
+   }
+   free(dsb);
+   free(other);
+}
+
 int main(void)
 {
    test_rate(2, 32000, 735);
    test_rate(1, 48000, 735);
    test_rate(2, 32000, 0);
    test_rate(2, 32000, 1);
+   test_stopped_state();
 
    if (failures)
       printf("dsb_test: %d failure(s)\n", failures);
