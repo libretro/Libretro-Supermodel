@@ -1282,14 +1282,16 @@ void SCSP_w8(int chip, UINT32 addr, UINT8 val)
 		SCSP->Slots[slot].datab[addr^1] = val;
 		SCSP_UpdateSlotReg(slot,(addr^1)&0x1f);
 	}
-	else if(addr<0x600)
+	else if(addr<0x430)
 	{
-		SCSP->datab[(addr&0xff)^1] = val;
-		SCSP_UpdateReg((addr^1)&0xff);
+		SCSP->datab[(addr&0x3f)^1] = val;
+		SCSP_UpdateReg((addr^1)&0x3f);
 	}
-	else if(addr<0x700)
+	else if(addr<0x600)
+		;	/* nothing there */
+	else if(addr<0x680)
 		SCSP->RINGBUF[(addr-0x600)/2]=val;
-	else
+	else if(addr>=0x700)
 	{
 		SCSP->DSP.StepsValid = false;	/* the program may be written */
 		if (addr < 0x780)
@@ -1297,10 +1299,7 @@ void SCSP_w8(int chip, UINT32 addr, UINT8 val)
 		else if (addr < 0x7C0)
 			((unsigned char *)SCSP->DSP.MADRS)[(addr - 0x780) ^ 1] = val;
 		else if (addr < 0x800)
-		{
-			if (!LegacySound)	/* MADRS is mirrored twice */
-				((unsigned char *)SCSP->DSP.MADRS)[(addr - 0x7c0) ^ 1] = val;
-		}
+			;	/* nothing there: MADRS has 32 words */
 		else if (addr < 0xC00)
 			((unsigned char *)SCSP->DSP.MPRO)[(addr - 0x800) ^ 1] = val;
 		if (addr == 0xBF0)
@@ -1308,81 +1307,61 @@ void SCSP_w8(int chip, UINT32 addr, UINT8 val)
 	}
 }
 
+/* Puts a word into the registers, which do not know of it yet */
+static void SCSP_StoreWord(UINT32 addr, UINT16 val)
+{
+	if(addr<0x400)
+		SCSP->Slots[addr/0x20].data[(addr&0x1f)/2] = val;
+	else if(addr<0x430)
+		SCSP->data[(addr&0x3f)/2] = val;
+	else if(addr<0x600)
+		;	/* nothing there */
+	else if(addr<0x680)
+		SCSP->RINGBUF[(addr - 0x600) / 2] = val;
+	else if(addr<0x700)
+		;
+	else if (addr < 0x780)
+		SCSP->DSP.COEF[(addr - 0x700) / 2] = val;
+	else if (addr < 0x7c0)
+		SCSP->DSP.MADRS[(addr - 0x780) / 2] = val;
+	else if (addr < 0x800)
+		;	/* nothing there: MADRS has 32 words */
+	else if (addr < 0xC00)
+		SCSP->DSP.MPRO[(addr - 0x800) / 2] = val;
+}
+
+/* Makes the chip follow a word that has been stored */
+static void SCSP_WordWritten(UINT32 addr)
+{
+	if(addr<0x400)
+		SCSP_UpdateSlotReg(addr/0x20,addr&0x1f);
+	else if(addr<0x430)
+		SCSP_UpdateReg(addr&0x3f);
+	else if(addr>=0x700)
+		SCSP->DSP.StepsValid = false;	/* the program may be written */
+}
+
 void SCSP_w16(int chip, UINT32 addr, UINT16 val)
 {
 	SCSP=SCSPs+chip;
-	addr&=0xffff;
-	if(addr<0x400)
-	{
-		int slot=addr/0x20;
-		addr&=0x1f;
-		memcpy(&SCSP->Slots[slot].datab[addr], &val, sizeof(val));
-		SCSP_UpdateSlotReg(slot,addr&0x1f);
-	}
-	else if(addr<0x600)
-	{
-		if (addr < 0x430)
-		{
-			memcpy(SCSP->datab + (addr & 0x3f), &val, sizeof(val));
-			SCSP_UpdateReg(addr & 0x3f);
-		}
-	}
-	else if (addr < 0x700)
-		SCSP->RINGBUF[(addr - 0x600) / 2] = val;
-	else
-	{
-		SCSP->DSP.StepsValid = false;	/* the program may be written */
-		if (addr < 0x780)
-			SCSP->DSP.COEF[(addr - 0x700) / 2] = val;
-		else if (addr < 0x7c0)
-			SCSP->DSP.MADRS[(addr - 0x780) / 2] = val;
-		else if (addr < 0x800)
-		{
-			if (LegacySound)	/* goes on into the program */
-				SCSP->DSP.MPRO[(addr - 0x7c0) / 2] = val;
-			else				/* MADRS is mirrored twice */
-				SCSP->DSP.MADRS[(addr - 0x7c0) / 2] = val;
-		}
-		else if (addr < 0xC00)
-			SCSP->DSP.MPRO[(addr - 0x800) / 2] = val;
-		if (addr == 0xBF0)
-			SCSPDSP_Start(&SCSP->DSP);
-	}
+	addr&=0xfffe;
+	SCSP_StoreWord(addr, val);
+	SCSP_WordWritten(addr);
+	if (addr == 0xBF0)
+		SCSPDSP_Start(&SCSP->DSP);
 }
 
 void SCSP_w32(int chip, UINT32 addr, UINT32 val)
 {
 	SCSP=SCSPs+chip;
-	addr&=0xffff;
-	val = (val>>16)|(val<<16);
-	if(addr<0x400)
-	{
-		int slot=addr/0x20;
-		addr&=0x1f;
-		memcpy(&SCSP->Slots[slot].datab[addr], &val, sizeof(val));
-		SCSP_UpdateSlotReg(slot,addr&0x1f);
-		SCSP_UpdateSlotReg(slot,(addr&0x1f)+2);
-	}
-	else if(addr<0x600)
-	{
-		memcpy(&SCSP->datab[addr&0xff], &val, sizeof(val));
-		SCSP_UpdateReg(addr&0xff);
-		SCSP_UpdateReg((addr&0xff)+2);
-	}
-	else if(addr>=0x700)
-	{
-		SCSP->DSP.StepsValid = false;	/* the program may be written */
-		if(addr<0x780)
-			memcpy(&SCSP->DSP.COEF[(addr-0x700)/2], &val, sizeof(val));
-		else if (addr < 0x7c0)
-			memcpy(&SCSP->DSP.MADRS[(addr-0x780)/2], &val, sizeof(val));
-		else if (addr < 0x800)	/* MADRS is mirrored twice */
-			memcpy(&SCSP->DSP.MADRS[(addr-0x7c0)/2], &val, sizeof(val));
-		else if(addr<0xC00)
-			memcpy(&SCSP->DSP.MPRO[(addr-0x800)/2], &val, sizeof(val));
-		if(addr==0xBF0)
-			SCSPDSP_Start(&SCSP->DSP);
-	}
+	addr&=0xfffe;
+	/* Both words are in before the chip acts on either */
+	SCSP_StoreWord(addr, (UINT16)(val>>16));
+	SCSP_StoreWord(addr+2, (UINT16)val);
+	SCSP_WordWritten(addr);
+	SCSP_WordWritten(addr+2);
+	if (addr == 0xBF0)
+		SCSPDSP_Start(&SCSP->DSP);
 }
 
 UINT8 SCSP_r8(int chip, UINT32 addr)
@@ -1396,10 +1375,10 @@ UINT8 SCSP_r8(int chip, UINT32 addr)
 		addr&=0x1f;
 		v=SCSP->Slots[slot].datab[addr^1];
 	}
-	else if(addr<0x600)
+	else if(addr<0x430)
 	{
-		SCSP_UpdateRegR(addr&0xff);
-		v=SCSP->datab[(addr&0xff)^1];
+		SCSP_UpdateRegR(addr&0x3f);
+		v=SCSP->datab[(addr&0x3f)^1];
 	}
 	return v;
 }
@@ -1408,31 +1387,26 @@ UINT16 SCSP_r16(int chip, UINT32 addr)
 {
 	unsigned short v=0;
 	SCSP=SCSPs+chip;
-	addr&=0xffff;
+	addr&=0xfffe;
 	if(addr<0x400)
+		v=SCSP->Slots[addr/0x20].data[(addr&0x1f)/2];
+	else if(addr<0x430)
 	{
-		int slot=addr/0x20;
-		addr&=0x1f;
-		memcpy(&v, &SCSP->Slots[slot].datab[addr], sizeof(v));
+		SCSP_UpdateRegR(addr & 0x3f);
+		v=SCSP->data[(addr&0x3f)/2];
 	}
 	else if(addr<0x600)
-	{
-		if (addr < 0x430)
-		{
-			SCSP_UpdateRegR(addr & 0x3f);
-			memcpy(&v, SCSP->datab + (addr & 0x3f), sizeof(v));
-		}
-	}
-	else if (addr < 0x700)
+		;	/* nothing there */
+	else if (addr < 0x680)
 		v = SCSP->RINGBUF[(addr - 0x600) / 2];
-	else
+	else if (addr >= 0x700)
 	{
 		if (addr < 0x780)
 			v = SCSP->DSP.COEF[(addr - 0x700) / 2];
 		else if (addr < 0x7c0)
 			v = SCSP->DSP.MADRS[(addr - 0x780) / 2];
 		else if (addr < 0x800)
-			v = SCSP->DSP.MADRS[(addr - 0x7c0) / 2];
+			;
 		else if (addr < 0xC00)
 			v = SCSP->DSP.MPRO[(addr - 0x800) / 2];
 		else if (addr < 0xE00)
