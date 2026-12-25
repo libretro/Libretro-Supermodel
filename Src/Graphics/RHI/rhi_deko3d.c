@@ -1260,7 +1260,8 @@ static const struct
 #undef CODE
 
 /* The scratch memory the hungriest of them needs for a warp. In a DKSH's words
- * the fifth is where its program's header is, whose sixth says that. */
+ * the fifth is where its program's header is, whose sixth says that. Asked for
+ * in steps of 2 KB: drako3d rounds what is between down. */
 static uint32_t deko3d_shaders_scratch(void)
 {
    uint32_t most = 0;
@@ -1273,7 +1274,7 @@ static uint32_t deko3d_shaders_scratch(void)
       if (bytes > most)
          most = bytes;
    }
-   return ALIGN(most, (uint32_t)DK_PER_WARP_SCRATCH_MEM_ALIGNMENT);
+   return ALIGN(most, 2048u);
 }
 
 static bool deko3d_shaders_make(void)
