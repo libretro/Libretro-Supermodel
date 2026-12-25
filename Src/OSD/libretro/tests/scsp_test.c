@@ -249,6 +249,31 @@ static void test_pitch_lfo_high_octave(void)
    CHECK(highest > lowest);
 }
 
+/* Every depth and waveform of the pitch LFO bends the pitch, and by no more than the depth allows */
+static void test_pitch_lfo(void)
+{
+   /* cents of PLFOS 1 to 7, as factors */
+   static const float deepest[8] = { 1.0f, 1.0041f, 1.0079f, 1.0158f, 1.0323f, 1.0669f, 1.1421f, 1.3303f };
+   float lowest, highest;
+   int depth, wave;
+
+   for (depth = 1; depth < 8; depth++)
+      for (wave = 0; wave < 4; wave++)
+      {
+         init(false);
+         ramp(0x400, 64);
+         /* one sample per output sample; LFOF 1Fh: a cycle of the LFO is 256 samples */
+         key_on(0, 0, 0, 0x1000, 0, 0x3f0, 0, (UINT16)(0x7c00 | (wave << 8) | (depth << 5)));
+         run();
+         steps(&lowest, &highest);
+         CHECK(highest > lowest);
+         CHECK(lowest >= 64.0f / deepest[depth] - 1.0f);
+         CHECK(highest <= 64.0f * deepest[depth] + 1.0f);
+         /* at least a third of the depth is reached */
+         CHECK(highest - lowest >= 64.0f * (deepest[depth] - 1.0f) / 3.0f);
+      }
+}
+
 int main(void)
 {
    ram = (UINT8 *)malloc(4 * RAM_SIZE);
@@ -259,6 +284,7 @@ int main(void)
    test_long_writes();
    test_madrs();
    test_sample_addresses();
+   test_pitch_lfo();
    test_pitch_lfo_high_octave();
 
    free(ram);
