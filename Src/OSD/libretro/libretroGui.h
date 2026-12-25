@@ -20,7 +20,7 @@ struct LibretroFrontendTimings
     float worstRetroRun = 0.0f;
 };
 
-void Libretro_DrawTimingOverlay(const FrameTimings& t,
+void Libretro_DrawTimingOverlay(const frame_timings_t& t,
                                 const LibretroFrontendTimings& frontend,
                                 int displayW, int displayH,
                                 double framesPerSecond,

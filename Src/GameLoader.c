@@ -1185,7 +1185,7 @@ static bool apply_layout(const struct rom_region *region, uint8_t *data, size_t 
 }
 
 static void apply_patches(const rom_set_t *set, const char *region, uint8_t *data,
-      size_t capacity)
+      size_t size)
 {
    int index;
    for (index = set->first_patch; index != NONE; index = set->patches[index].next)
@@ -1197,10 +1197,10 @@ static void apply_patches(const rom_set_t *set, const char *region, uint8_t *dat
 
       if (strcmp(patch->region, region))
          continue;
-      if (capacity < bytes || patch->offset > capacity - bytes)
+      if (size < bytes || patch->offset > size - bytes)
       {
          ErrorLog("Ignored ROM patch to offset 0x%x in region 0x%x bytes long.",
-               patch->offset, (unsigned)capacity);
+               patch->offset, (unsigned)size);
          continue;
       }
       for (i = bytes; i-- > 0; value >>= 8)
@@ -1233,7 +1233,7 @@ bool rom_set_read_region(rom_set_t *set, const char *name, uint8_t *dest, size_t
       complete = apply_layout(region, dest, size);
    if (complete)
    {
-      apply_patches(set, name, dest, capacity);
+      apply_patches(set, name, dest, size);
       return true;
    }
 

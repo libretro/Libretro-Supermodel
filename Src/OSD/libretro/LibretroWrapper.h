@@ -1,5 +1,4 @@
 #include <Supermodel.h>
-#include <Model3/IEmulator.h>
 #include <Model3/Model3.h>
 #include "Graphics/Render3D.h"
 #include <libretro.h>
@@ -43,13 +42,9 @@ public:
     super_aa_t* getSuperAA() const { return superAA; }
     CRTcolor getCRTColors() const { return CRTcolors; }
     const game_t &getGame() const { return game; }
-    IEmulator* getEmulator() const { return Model3; }
-    // Stop the board threads around anything that touches the machine's state from
-    // outside of a frame. The sound board runs freely between frames.
-    void PauseMachine();
-    void ResumeMachine();
+    model3_t* getEmulator() const { return Model3; }
     void Reset();   // hard reset of the emulated machine (retro_reset)
-    FrameTimings GetTimings() const;
+    frame_timings_t GetTimings() const;
     // Video cadence chosen when the content was loaded (Model 3 Timing Mode).
     double GetFramesPerSecond() const
     {
@@ -92,7 +87,6 @@ public:
     void PrintGLInfo(bool createScreen, bool infoLog, bool printExtensions);
     void SaveFrameBuffer(const std::string& file);
     void Screenshot();
-    void TestPolygonHeaderBits(IEmulator *Emu);
     int SuperModelInit(const game_t &game);
     void ShutDownSupermodel();
     bool InitRenderers();
@@ -116,7 +110,7 @@ private:
     game_t game{};
     rom_set_t *rom_set = nullptr;       // until the machine has the ROMs
     inputs_t m_inputs;
-    IEmulator *Model3 = nullptr;
+    model3_t *Model3 = nullptr;
     outputs_t m_outputs{};
     super_aa_t* superAA = nullptr;      // &m_superAA while there are renderers
     render2d_t *Render2D = nullptr;     // &m_render2D

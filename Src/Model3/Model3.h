@@ -1,8 +1,7 @@
 /**
  ** Supermodel
  ** A Sega Model 3 Arcade Emulator.
- ** Copyright 2011-2021 Bart Trzynadlowski, Nik Henson, Ian Curtis,
- **                     Harry Tuttle, and Spindizzi
+ ** Copyright 2003-2026 The Supermodel Team
  **
  ** This file is part of Supermodel.
  **
@@ -23,259 +22,175 @@
 /*
  * Model3.h
  *
- * Header file defining the CModel3 and CModel3Config classes.
+ * A complete Model 3 machine. There can only be one at a time, as there is only
+ * one PowerPC.
  */
 
 #ifndef INCLUDED_MODEL3_H
 #define INCLUDED_MODEL3_H
 
-#include "53C810.h"
-#include "93C46.h"
-#include "Crypto.h"
-#include "IEmulator.h"
-#include "JTAG.h"
-#include "MPC10x.h"
-#include "Real3D.h"
-#include "PCI.h"
-#include "Util/Config.h"
-#include "RTC72421.h"
-#include "SoundBoard.h"
-#include "TileGen.h"
-#include "Graphics/Render2D.h"
-#include "DriveBoard/DriveBoard.h"
+#include <boolean.h>
+#include <retro_common_api.h>
+
+#include "BlockFile.h"
+#include "CPU/Bus.h"
+#include "CPU/PowerPC/ppc.h"
 #include "Game.h"
 #include "GameLoader.h"
+#include "Graphics/Render2D.h"
 #include "Inputs/Inputs.h"
-#include "OSD/Outputs.h"
-#include "CPU/PowerPC/ppc.h"
+#include "Model3/53C810.h"
+#include "Model3/93C46.h"
+#include "Model3/Crypto.h"
+#include "Model3/DriveBoard/DriveBoard.h"
+#include "Model3/DSB.h"
+#include "Model3/IRQ.h"
+#include "Model3/JTAG.h"
+#include "Model3/MPC10x.h"
+#include "Model3/PCI.h"
+#include "Model3/RTC72421.h"
+#include "Model3/Real3D.h"
+#include "Model3/SoundBoard.h"
+#include "Model3/TileGen.h"
 #include "Network/net_board.h"
+#include "OSD/Outputs.h"
 #include "OSD/libretro/board_thread.h"
+#include "Util/Config.h"
+
+RETRO_BEGIN_DECLS
+
+/* What the last frame took, in ticks of the CPU's performance counter. All 0 unless
+ * the timing overlay is on. */
+typedef struct frame_timings
+{
+   UINT64 ppc;
+   UINT64 sync;       /* handing the frame to the renderers */
+   UINT64 render;
+   UINT64 sound;
+   UINT64 frame;
+} frame_timings_t;
+
+typedef struct model3
+{
+   const config_t   *config;
+   inputs_t         *inputs;
+   outputs_t        *outputs;
+   render2d_t       *render2d;
+   super_aa_t       *super_aa;
+
+   /* The memories, all in one allocation. What the PowerPC and the 68K see is in
+    * little endian words. */
+   UINT8            *memory;
+   UINT8            *ram;           /* 8 MB, the PowerPC's */
+   UINT8            *crom;          /* 8 MB, and 128 MB of banked ones */
+   UINT8            *vrom;          /* 64 MB that only the Real3D sees */
+   UINT8            *sound_rom;     /* 512 KB, the program of the 68K */
+   UINT8            *sample_rom;    /* 16 MB */
+   UINT8            *dsb_rom;       /* 128 KB, the program of the DSB */
+   UINT8            *mpeg_rom;      /* 16 MB */
+   UINT8            *backup_ram;    /* 128 KB, battery backed */
+   UINT8            *security_ram;  /* 128 KB */
+   UINT8            *drive_rom;     /* 64 KB, the program of the drive board */
+   UINT8            *net_ram;       /* 64 KB */
+   UINT8            *net_buffer;    /* 128 KB */
+   UINT8            *crom_bank;     /* the banked CROM that is mapped in */
+
+   /* The frame's audio, where the sound board writes it */
+   INT16            *audio;
+   unsigned          audio_frames;
+
+   int               stepping;      /* 0x15 is 1.5 */
+   int               adc_channel;
+   unsigned          crom_bank_reg;
+   unsigned          security_ptr;
+   UINT8             input_bank;
+   UINT8             serial_fifo1;
+   UINT8             serial_fifo2;
+   UINT8             gun_reg;
+   UINT8             midi_control;  /* whether MIDI interrupts are wanted */
+   UINT8             output_register[2]; /* the drive board's and the lamps' */
+
+   PPC_FETCH_REGION  fetch_regions[3];
+   bus_t             bus;
+   irq_t             irq;
+   mpc10x_t          pci_bridge;
+   pci_bus_t         pci_bus;
+   scsi_t            scsi;
+   rtc_t             rtc;
+   eeprom_t          eeprom;
+   tilegen_t         tilegen;
+   real3d_t          gpu;
+   sound_board_t     sound_board;
+   dsb_t            *dsb;           /* NULL without one */
+   drive_board_t     drive_board;
+   crypto_t          crypto;
+   jtag_t            jtag;
+   net_board_t       net_board;
+
+   /* Which are only started if they are used */
+   board_thread_t    main_thread;
+   board_thread_t    sound_thread;
+   board_thread_t    drive_thread;
+
+   frame_timings_t   timings;
+   game_t            game;
+
+   bool              security_first_read;
+   bool              run_net_board;      /* the network board is where the SCSI controller is */
+   bool              gpus_ready;         /* there is a frame to render */
+   bool              multi_threaded;
+   bool              gpu_multi_threaded; /* the PowerPC runs a frame while the last is rendered */
+   bool              threads_started;
+   bool              skip_render;        /* the frame the main board's thread runs is not shown */
+   /* What is particular to some games */
+   bool              fishing_upright;
+   bool              fishing_deluxe;
+   bool              guns_paired;        /* the axes of a gun are next to each other */
+} model3_t;
 
 /*
- * FrameTimings
- *
- * Timings within a frame, in ticks of the CPU's performance counter, for debugging purposes
+ * A machine without a game. The settings have to stay where they are, some are
+ * read for every frame. NULL if there is no memory.
  */
-struct FrameTimings
-{
-  UINT64 ppcTicks;
-  UINT32 syncSize;
-  UINT64 syncTicks;
-  UINT64 renderTicks;
-  UINT64 sndTicks;
-  UINT64 drvTicks;
-  UINT64 netTicks;
-  UINT64 frameTicks;
-  UINT64 frameId;
-};
+model3_t *model3_create(const config_t *config);
+
+/* Can be called at any stage, with NULL too */
+void model3_free(model3_t *m);
 
 /*
- * CModel3:
- *
- * A complete Model 3 system.
- *
- * NOTE: Currently NOT re-entrant due to a non-OOP PowerPC core. Do NOT create
- * create more than one CModel3 object!
+ * Allocates what the machine needs and gives it the ROMs of a game. Once. Logs why
+ * if it fails.
  */
-class CModel3: public IEmulator
-{
-public:
-  // IEmulator interface
-  bool PauseThreads(void);
-  bool ResumeThreads(void);
-  void SaveState(blockfile_t *SaveState);
-  void LoadState(blockfile_t *SaveState);
-  void SaveNVRAM(blockfile_t *NVRAM);
-  void LoadNVRAM(blockfile_t *NVRAM);
-  void ClearNVRAM(void);
-  void RunFrame(bool skipRender, INT16 *audio, unsigned audioFrames);
-  void RenderFrame(void);
-  void Reset(void);
-  const game_t &GetGame(void) const;
-  void AttachRenderers(render2d_t *Render2DPtr, const real3d_renderer_t *Render3DPtr, super_aa_t *superAA);
-  void AttachInputs(inputs_t *InputsPtr);
-  void AttachOutputs(outputs_t *OutputsPtr);
-  Result Init(void);
-  // For Scripting tweaks
+bool model3_load(model3_t *m, const game_t *game, rom_set_t *roms);
 
-  // PCI configuration space handlers
-  static UINT32 ReadPCIConfigSpace(void *object, unsigned device, unsigned reg, unsigned bits, unsigned offset);
-  static void WritePCIConfigSpace(void *object, unsigned device, unsigned reg, unsigned bits, unsigned offset, UINT32 data);
+/* Before the first frame, and whenever the renderers are others */
+void model3_attach_renderers(model3_t *m, render2d_t *render2d,
+      const real3d_renderer_t *render3d, super_aa_t *super_aa);
 
-  // Bus handlers
-  UINT8 Read8(UINT32 addr);
-  UINT16 Read16(UINT32 addr);
-  UINT32 Read32(UINT32 addr);
-  UINT64 Read64(UINT32 addr);
-  void Write8(UINT32 addr, UINT8 data);
-  void Write16(UINT32 addr, UINT16 data);
-  void Write32(UINT32 addr, UINT32 data);
-  void Write64(UINT32 addr, UINT64 data);
+void model3_reset(model3_t *m);
 
-  /*
-   * LoadGame(game, rom_set):
-   *
-   * Loads a game, copying in the provided ROMs and setting the hardware
-   * stepping.
-   *
-   * Parameters:
-   *    game      Game information.
-   *    rom_set   ROMs.
-   *
-   * Returns:
-   *    OKAY if successful, FAIL otherwise. Prints errors.
-   */
-  Result LoadGame(const game_t &game, rom_set_t *rom_set);
+/*
+ * Runs a frame, and renders one unless it is skipped: with a multi-threaded GPU the
+ * one before. The audio is stereo.
+ */
+void model3_run_frame(model3_t *m, bool skip_render, INT16 *audio, unsigned audio_frames);
 
-  /*
-   * GetDriveBoard(void):
-   *
-   * Returns a reference to the drive board.
+/* Renders the last frame again */
+void model3_render_frame(model3_t *m);
 
-   * Returns:
-   *    Pointer to the drive board.
-   */
-  drive_board_t *GetDriveBoard(void);
+/*
+ * Waits for the threads of the boards to be done with the frames there were. Has to
+ * be called before anything else but a frame is done with the machine from outside.
+ * Does nothing with NULL.
+ */
+void model3_wait(model3_t *m);
 
-  /*
-   * GetTimings(void):
-   *
-   * Returns timings for the most recent frame, for debugging purposes.
-   */
-  FrameTimings GetTimings(void);
+void model3_save_state(model3_t *m, blockfile_t *file);
+void model3_load_state(model3_t *m, blockfile_t *file);
+void model3_save_nvram(model3_t *m, blockfile_t *file);
+void model3_load_nvram(model3_t *m, blockfile_t *file);
+void model3_clear_nvram(model3_t *m);
 
-  /*
-   * CModel3(config):
-   * ~CModel3(void):
-   *
-   * Constructor and destructor for Model 3 class. Constructor performs a
-   * bare-bones initialization of object; does not perform any memory
-   * allocation or any actions that can fail. The destructor will deallocate
-   * memory and free resources used by the object (and its child objects).
-   *
-   * Paramters:
-   *    config  Run-time configuration. The reference should be held because
-   *            this changes at run-time.
-   */
-  CModel3(const config_t &config);
-  ~CModel3(void);
+RETRO_END_DECLS
 
-  /*
-   * Private Property.
-   * Tresspassers will be shot! ;)
-   */
-private:
-  // Private member functions
-  bool      LoadROMs(rom_set_t *roms);
-  UINT8     ReadInputs(unsigned reg);
-  void      WriteInputs(unsigned reg, UINT8 data);
-  static UINT16 ReadSecurityRAM(void *object, UINT32 addr);
-
-  UINT32    ReadSecurity(unsigned reg);
-  void      WriteSecurity(unsigned reg, UINT32 data);
-  void      SetCROMBank(unsigned idx);
-  UINT8     ReadSystemRegister(unsigned reg) const;
-  void      WriteSystemRegister(unsigned reg, UINT8 data);
-
-  void RunMainBoardFrame(bool skipRender = false);    // Runs PPC main board for a frame
-  void SyncGPUs(void);                                // Sync's up GPUs in preparation for rendering - must be called when PPC is not running
-  void RunSoundBoardFrame(void);                      // Runs sound board for a frame
-  void RunDriveBoardFrame(void);                      // Runs drive board for a frame
-  void AttachNetBoard(void);                          // Connects or disconnects the net board as configured
-
-  bool    StartThreads(void);                         // Starts all threads
-  void    StopThreads(void);                          // Stops all threads
-
-  static void RunMainBoardThread(void *data);         // Runs PPC main board for a frame, in step with render thread
-  static void RunSoundBoardThread(void *data);        // Runs sound board for a frame, once the main board has run its own
-  static void RunDriveBoardThread(void *data);        // Runs drive board for a frame, in step with render thread
-  static UINT8 DrivePosition(void *object, unsigned axis);   // the drive board's host
-  static void DriveEffect(void *object, unsigned axis, int effect, float force);
-  static void DriveDigit(void *object, unsigned index, UINT8 data);
-
-
-  // Runtime configuration
-  const config_t &m_config;
-  bool m_multiThreaded;
-  bool m_gpuMultiThreaded;
-  bool m_skipRender;        // Frame skip hint passed to PPC thread
-
-  // Game and hardware information
-  game_t m_game;
-  int m_stepping;
-
-  // Game inputs and outputs
-  inputs_t  *Inputs;
-  outputs_t *Outputs;
-
-  // Input registers (game controls)
-  UINT8   inputBank;
-  UINT8   serialFIFO1, serialFIFO2;
-  UINT8   gunReg;
-  int     adcChannel;
-
-  // MIDI port
-  UINT8   midiCtrlPort; // controls MIDI (SCSP) IRQ behavior
-
-  // Emulated core Model 3 memory regions
-  UINT8   *memoryPool;  // single allocated region for all ROM and system RAM
-  UINT8   *ram;         // 8 MB PowerPC RAM
-  UINT8   *crom;        // 8+128 MB CROM (fixed CROM first, then 64MB of banked CROMs -- Daytona2 might need extra?)
-  UINT8   *vrom;        // 64 MB VROM (video ROM, visible only to Real3D)
-  UINT8   *soundROM;    // 512 KB sound ROM (68K program)
-  UINT8   *sampleROM;   // 8 MB samples (68K)
-  UINT8   *dsbROM;      // 128 KB DSB ROM (Z80 program)
-  UINT8   *mpegROM;     // 8 MB DSB MPEG ROM
-  UINT8   *backupRAM;   // 128 KB Backup RAM (battery backed)
-  UINT8   *securityRAM; // 128 KB Security Board RAM
-  UINT8   *driveROM;    // 32 KB drive board ROM (Z80 program) (optional)
-  UINT8   *netRAM;		// 64 KB RAM
-  UINT8	  *netBuffer;	// 128 KB buffer
-  UINT8   OutputRegister[2];   // Input/output register for driveboard and lamps
-
-  // Banked CROM
-  UINT8     *cromBank;    // currently mapped in CROM bank
-  unsigned  cromBankReg;  // the CROM bank register
-
-  // Security device
-  bool      m_securityFirstRead = true;
-  unsigned  securityPtr;  // pointer to current offset in security data
-
-  // PowerPC
-  PPC_FETCH_REGION  PPCFetchRegions[3];
-
-  // Multiple threading
-  bool        gpusReady;           // True if GPUs are ready to render
-  bool        startedThreads;      // True if threads have been created and started
-  INT16   *m_audio;         // Where the sound board writes the frame's audio
-  unsigned m_audioFrames;   // Stereo frames of it
-  board_thread_t m_ppcBoardThread = {};   // PPC main board thread
-  board_thread_t m_soundBoardThread = {}; // Sound board thread
-  board_thread_t m_driveBoardThread = {}; // Drive board thread
-
-  // Frame timings
-  FrameTimings timings;
-  UINT64 m_soundTicks;
-
-  // Other devices
-  bus_t       m_bus;          // this machine's address space
-  irq_t       IRQ;            // Model 3 IRQ controller
-  mpc10x_t    PCIBridge;      // MPC10x PCI/bridge/memory controller
-  pci_bus_t   PCIBus;         // Model 3's PCI bus
-  scsi_t      SCSI;           // NCR 53C810 SCSI controller
-  rtc_t       RTC;            // Epson RTC-72421 real-time clock
-  eeprom_t    EEPROM;         // 93C46 EEPROM
-  tilegen_t   TileGen;        // Sega 2D tile generator
-  render2d_t  *Render2D;      // and the renderer its surfaces go to
-  real3d_t    GPU;            // Real3D graphics hardware
-  sound_board_t SoundBoard;     // Sound board
-  dsb_t       *DSB;           // Digital Sound Board (type determined dynamically at load time)
-  drive_board_t DriveBoard;   // Drive board
-  crypto_t    m_cryptoDevice; // Encryption device
-  jtag_t      m_jtag;         // JTAG interface
-  super_aa_t  *m_superAA;
-  net_board_t NetBoard;       // Net board
-  bool		m_runNetBoard;
-};
-
-#endif  // INCLUDED_MODEL3_H
+#endif  /* INCLUDED_MODEL3_H */

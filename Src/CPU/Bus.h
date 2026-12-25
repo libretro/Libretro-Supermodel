@@ -70,12 +70,4 @@ void bus_init(bus_t *bus, void *object);
 }
 #endif
 
-#ifdef __cplusplus
-/* Handlers that call the methods of a class, for the units that are C++ */
-#define BUS_CLASS_READ(Class, name, type, Method) \
-	static type name(void *object, UINT32 addr) { return ((Class *)object)->Method(addr); }
-#define BUS_CLASS_WRITE(Class, name, type, Method) \
-	static void name(void *object, UINT32 addr, type data) { ((Class *)object)->Method(addr, data); }
-#endif
-
 #endif	/* INCLUDED_BUS_H */

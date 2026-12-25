@@ -77,7 +77,7 @@ static void DrawOverlayRhi(const ImDrawData* data)
     }
 }
 
-void Libretro_DrawTimingOverlay(const FrameTimings& t,
+void Libretro_DrawTimingOverlay(const frame_timings_t& t,
                                 const LibretroFrontendTimings& frontend,
                                 int displayW, int displayH,
                                 double framesPerSecond, float gpuMs)
@@ -115,12 +115,12 @@ void Libretro_DrawTimingOverlay(const FrameTimings& t,
     ImGui::Text("Last frame (%% of a frame)");
     ImGui::Separator();
 
-    row("PPC    ", (float)(t.ppcTicks * scale),    75.0f, 100.0f);
-    row("Render ", (float)(t.renderTicks * scale), 75.0f, 100.0f);
+    row("PPC    ", (float)(t.ppc * scale),    75.0f, 100.0f);
+    row("Render ", (float)(t.render * scale), 75.0f, 100.0f);
     ImGui::Text("GPU    : %5.1f ms", gpuMs);   // from the GPU's own timer
-    row("Sync   ", (float)(t.syncTicks * scale),   10.0f, 30.0f);
-    row("Sound  ", (float)(t.sndTicks * scale),    60.0f, 100.0f);
-    row("Total  ", (float)(t.frameTicks * scale),  75.0f, 100.0f);
+    row("Sync   ", (float)(t.sync * scale),   10.0f, 30.0f);
+    row("Sound  ", (float)(t.sound * scale),    60.0f, 100.0f);
+    row("Total  ", (float)(t.frame * scale),  75.0f, 100.0f);
 
     ImGui::Separator();
     ImGui::Text("61-frame averages");

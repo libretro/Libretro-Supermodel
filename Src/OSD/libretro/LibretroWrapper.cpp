@@ -27,9 +27,9 @@
 #include "Graphics/Legacy3D/Legacy3D.h"
 #include "Graphics/New3D/New3D.h"
 #include "Graphics/RHI/rhi.h"
-#include "Model3/IEmulator.h"
 #include "Model3/Model3.h"
 #include "OSD/Audio.h"
+#include "OSD/Video.h"
 #include "Graphics/Render2D.h"
 #include "Util/BMPFile.h"
 #include "libretroCrosshair.h"
@@ -103,10 +103,9 @@ LibretroWrapper::LibretroWrapper() :
 
 LibretroWrapper::~LibretroWrapper() {}
 
-FrameTimings LibretroWrapper::GetTimings() const
+frame_timings_t LibretroWrapper::GetTimings() const
 {
-    if (Model3) return static_cast<CModel3*>(Model3)->GetTimings();
-    return FrameTimings{};
+    return Model3 ? Model3->timings : frame_timings_t{};
 }
 
 static bool FileExists(const std::string& path)
@@ -202,13 +201,9 @@ void LibretroWrapper::UpdateScreenSize(unsigned viewWidth, unsigned viewHeight,
     xOffset = (totalXRes - xRes) / 2;
     yOffset = (totalYRes - yRes) / 2;
 
-    if (Model3)
-        Model3->PauseThreads();
+    model3_wait(Model3);
 
     InitRenderers();
-
-    if (Model3)
-        Model3->ResumeThreads();
 }
 
 void LibretroWrapper::SaveFrameBuffer(const std::string& file)
@@ -247,19 +242,19 @@ void LibretroWrapper::Screenshot()
 static const int STATE_FILE_VERSION = 6;  // keep in sync with standalone Supermodel
 static unsigned s_saveSlot = 0;           // save state slot #
 
-static void WriteState(IEmulator *Model3, blockfile_t *file)
+static void WriteState(model3_t *Model3, blockfile_t *file)
 {
   const int32_t fileVersion = STATE_FILE_VERSION;
 
   blockfile_new_block(file, "Supermodel Save State", "Supermodel Version " SUPERMODEL_VERSION);
   blockfile_write(file, &fileVersion, sizeof(fileVersion));
-  blockfile_write_string(file, Model3->GetGame().name);
-  Model3->SaveState(file);
+  blockfile_write_string(file, Model3->game.name);
+  model3_save_state(Model3, file);
 }
 
-static void SaveState(IEmulator *Model3, const std::string& savePath)
+static void SaveState(model3_t *Model3, const std::string& savePath)
 {
-  const std::string file_path = savePath + Model3->GetGame().name + ".st" + std::to_string(s_saveSlot);
+  const std::string file_path = savePath + Model3->game.name + ".st" + std::to_string(s_saveSlot);
   blockfile_t file;
   void *data;
   size_t size;
@@ -282,7 +277,7 @@ static void SaveState(IEmulator *Model3, const std::string& savePath)
     ErrorLog("Unable to save state to '%s'.", file_path.c_str());
 }
 
-static void LoadState(IEmulator *Model3, const std::string& savePath, std::string file_path = std::string())
+static void LoadState(model3_t *Model3, const std::string& savePath, std::string file_path = std::string())
 {
   blockfile_t file;
   void *data = NULL;
@@ -290,7 +285,7 @@ static void LoadState(IEmulator *Model3, const std::string& savePath, std::strin
   int32_t fileVersion = 0;
 
   if (file_path.empty())
-    file_path = savePath + Model3->GetGame().name + ".st" + std::to_string(s_saveSlot);
+    file_path = savePath + Model3->game.name + ".st" + std::to_string(s_saveSlot);
 
   if (!filestream_read_file(file_path.c_str(), &data, &size) || size <= 0)
   {
@@ -306,7 +301,7 @@ static void LoadState(IEmulator *Model3, const std::string& savePath, std::strin
     ErrorLog("'%s' is incompatible with this version of Supermodel.", file_path.c_str());
   else
   {
-    Model3->LoadState(&file);
+    model3_load_state(Model3, &file);
     InfoLog("Loaded state from '%s'.", file_path.c_str());
   }
   free(data);
@@ -319,12 +314,7 @@ static void LoadState(IEmulator *Model3, const std::string& savePath, std::strin
 static inputs_t *videoInputs = NULL;
 static uint32_t currentInputs = 0;
 
-bool BeginFrameVideo()
-{
-  return true;
-}
-
-void EndFrameVideo()
+void video_end_frame(void)
 {
   // Show crosshairs for light gun games
   if (videoInputs && s_crosshair)
@@ -351,9 +341,7 @@ void LibretroWrapper::DestroyGLScreen()
     if (Render3D == nullptr && Render2D == nullptr && superAA == nullptr)
         return;
 
-    const bool pauseThreads = Model3 && !paused;
-    if (pauseThreads)
-        Model3->PauseThreads();
+    model3_wait(Model3);
 
     if (Render2D) render2d_free(Render2D);
     Render2D = nullptr;
@@ -366,9 +354,6 @@ void LibretroWrapper::DestroyGLScreen()
     // skips the engine while the context is not ready); the game's textures must
     // be uploaded into the new ones.
     m_glObjectsReleased = Model3 != nullptr;
-
-    if (pauseThreads)
-        Model3->ResumeThreads();
 }
 
 bool LibretroWrapper::InitRenderers()
@@ -490,7 +475,7 @@ bool LibretroWrapper::InitRenderers()
         }
     }
 
-    Model3->AttachRenderers(Render2D, &Render3D->real3d, superAA);
+    model3_attach_renderers(Model3, Render2D, &Render3D->real3d, superAA);
 
     // A renderer created while a game is running starts with an empty texture sheet
     // although the emulated texture RAM still holds the game's textures, so every model
@@ -510,9 +495,7 @@ int LibretroWrapper::SuperModelInit(const game_t &game) {
   paused = false;
 
   // Initialize and load ROMs
-  if (Result::OKAY != Model3->Init())
-    return 1;
-  if (Model3->LoadGame(game, rom_set) != Result::OKAY)
+  if (!model3_load(Model3, &game, rom_set))
     return 1;
   rom_set_close(rom_set);
   rom_set = nullptr;
@@ -540,14 +523,9 @@ int LibretroWrapper::SuperModelInit(const game_t &game) {
     m_inputs.devices.set_rumble = rumble.set_rumble_state;
 
   m_outputs = outputs_t{};
-  Model3->AttachInputs(Inputs);
-  Model3->AttachOutputs(&m_outputs);
-  CModel3* m3 = dynamic_cast<CModel3*>(Model3);
-  if (m3 && log_cb)
-    log_cb(RETRO_LOG_INFO, "[Supermodel] DriveBoard ptr=%p IsAttached=%d\n", 
-           (void*)m3->GetDriveBoard(), drive_board_attached(m3->GetDriveBoard()) ? 1 : 0);
-  
-  Model3->Reset();
+  Model3->inputs  = Inputs;
+  Model3->outputs = &m_outputs;
+  model3_reset(Model3);
 
   if (!initialState.empty())
     LoadState(Model3, s_savePath, initialState);
@@ -574,11 +552,11 @@ int LibretroWrapper::Supermodel(const game_t &game, bool skipRender)
         LibretroTiming::NextAudioFrames(m_frameRateMicroHz, m_audioFrameRemainder));
     if (paused)
     {
-        Model3->RenderFrame();
+        model3_render_frame(Model3);
         memset(audio_frames, 0, audioFrames * 2 * sizeof(INT16));
     }
     else
-        Model3->RunFrame(skipRender, audio_frames, audioFrames);
+        model3_run_frame(Model3, skipRender, audio_frames, audioFrames);
 
     const auto audioStart = TimingNow();
     lastEngineTicks = audioStart - engineStart;
@@ -596,16 +574,14 @@ int LibretroWrapper::Supermodel(const game_t &game, bool skipRender)
     else if (INPUT_PRESSED(Inputs->ui_pause))
     {
       paused = !paused;
-      if (paused) Model3->PauseThreads();
-      else        Model3->ResumeThreads();
+      if (paused) model3_wait(Model3);
 
       m_outputs.values[OUTPUT_PAUSE] = paused;
     }
     else if (INPUT_PRESSED(Inputs->ui_save_state))
     {
-      if (!paused) Model3->PauseThreads();
+      model3_wait(Model3);
       SaveState(Model3, s_savePath);
-      if (!paused) Model3->ResumeThreads();
     }
     else if (INPUT_PRESSED(Inputs->ui_change_slot))
     {
@@ -615,20 +591,19 @@ int LibretroWrapper::Supermodel(const game_t &game, bool skipRender)
     }
     else if (INPUT_PRESSED(Inputs->ui_load_state))
     {
-      if (!paused) Model3->PauseThreads();
+      model3_wait(Model3);
       LoadState(Model3, s_savePath);
-      if (!paused) Model3->ResumeThreads();
     }
     else if (INPUT_PRESSED(Inputs->ui_music_vol_up))
     {
-      if (*Model3->GetGame().mpeg_board) {
+      if (*Model3->game.mpeg_board) {
         int vol = (std::min)(200, config_get_int(&s_runtime_config, "MusicVolume", 0) + 10);
         config_set_int(&s_runtime_config, "MusicVolume", vol);
       }
     }
     else if (INPUT_PRESSED(Inputs->ui_music_vol_down))
     {
-      if (*Model3->GetGame().mpeg_board) {
+      if (*Model3->game.mpeg_board) {
         int vol = (std::max)(0, config_get_int(&s_runtime_config, "MusicVolume", 0) - 10);
         config_set_int(&s_runtime_config, "MusicVolume", vol);
       }
@@ -650,7 +625,7 @@ int LibretroWrapper::Supermodel(const game_t &game, bool skipRender)
     }
     else if (INPUT_PRESSED(Inputs->ui_clear_nvram))
     {
-      Model3->ClearNVRAM();
+      model3_clear_nvram(Model3);
       puts("NVRAM cleared.");
     }
     else if (INPUT_PRESSED(Inputs->ui_screenshot))
@@ -668,8 +643,7 @@ int LibretroWrapper::Supermodel(const game_t &game, bool skipRender)
 
 void LibretroWrapper::ShutDownSupermodel()
 {
-  if (Model3)
-    Model3->PauseThreads();
+  model3_wait(Model3);
 
   // Stop rumble after the drive-board thread has paused, while the Libretro
   // input interface is still alive. Otherwise the thread can overwrite an
@@ -682,7 +656,7 @@ void LibretroWrapper::ShutDownSupermodel()
 
   CloseAudio();
 
-  delete Model3;
+  model3_free(Model3);
   Model3 = nullptr;
 
   if (Inputs)
@@ -716,31 +690,16 @@ void LibretroWrapper::ShutDownSupermodel()
  Entry Point and Command Line Processing
 ******************************************************************************/
 
-// Same sequence as the uiReset hotkey handler: the render/sound threads must be parked
-// while the machine is reset, or they keep touching state that Reset() is tearing down.
-void LibretroWrapper::PauseMachine()
-{
-  if (Model3 && !paused)
-    Model3->PauseThreads();
-}
-
-void LibretroWrapper::ResumeMachine()
-{
-  if (Model3 && !paused)
-    Model3->ResumeThreads();
-}
-
 void LibretroWrapper::Reset()
 {
     if (!Model3)
         return;
-    if (!paused) Model3->PauseThreads();
+    model3_wait(Model3);
     // Drive board effects do not survive the reset; neither should the motors.
     if (Inputs)
         input_devices_stop_effects(&Inputs->devices);
-    Model3->Reset();
+    model3_reset(Model3);
     m_audioFrameRemainder = 0;
-    if (!paused) Model3->ResumeThreads();
     InfoLog("Model 3 reset.");
 }
 
@@ -840,11 +799,13 @@ int LibretroWrapper::Emulate(const char* romPath)
     if (s_crosshair) delete s_crosshair;
     s_crosshair = new CCrosshair(s_runtime_config);
 
-    auto model3 = std::make_unique<CModel3>(s_runtime_config);
+    model3_t *model3 = model3_create(&s_runtime_config);
+    if (!model3)
+        return 1;
     inputs_load(Inputs, &s_runtime_config);
 
     // Fire up Supermodel
-    Model3 = model3.release();
+    Model3 = model3;
     return 0;
 }
 
@@ -912,9 +873,8 @@ void LibretroWrapper::SetWidescreen(bool enabled, bool wideBackground)
         return;
     }
 
-    if (Model3) Model3->PauseThreads();
+    model3_wait(Model3);
     InitRenderers();
-    if (Model3) Model3->ResumeThreads();
 }
 
 void LibretroWrapper::SetServiceOnSticks(bool enabled)
@@ -933,12 +893,8 @@ void LibretroWrapper::ApplyDrivingLayout()
     if (!Inputs)
         return;
 
-    const bool pauseThreads = Model3 && !paused;
-    if (pauseThreads)
-        Model3->PauseThreads();
+    model3_wait(Model3);
     inputs_load(Inputs, &s_runtime_config);
-    if (pauseThreads)
-        Model3->ResumeThreads();
 }
 
 void LibretroWrapper::SetCrosshairs(unsigned mask)

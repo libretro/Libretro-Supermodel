@@ -112,6 +112,7 @@ SOURCES_C := $(CORE_DIR)/Src/Pkgs/unzip.c \
              $(CORE_DIR)/Src/Graphics/Legacy3D/Legacy3D.c \
              $(CORE_DIR)/Src/Graphics/New3D/New3D.c \
              $(CORE_DIR)/Src/Graphics/New3D/New3DGL.c \
+             $(CORE_DIR)/Src/Model3/Model3.c \
              $(CORE_DIR)/Src/Model3/Real3D.c \
              $(CORE_DIR)/Src/Model3/TileGen.c \
              $(CORE_DIR)/Src/Model3/DriveBoard/Z80CTC.c \
@@ -150,7 +151,6 @@ SOURCES_CXX := $(CORE_DIR)/Src/Pkgs/imgui/imgui.cpp \
                $(CORE_DIR)/Src/Pkgs/imgui/imgui_tables.cpp \
                $(CORE_DIR)/Src/Pkgs/imgui/imgui_widgets.cpp \
                $(CORE_DIR)/Src/Pkgs/imgui/imgui_impl_opengl3.cpp \
-               $(CORE_DIR)/Src/Model3/Model3.cpp \
                $(CORE_DIR)/Src/OSD/libretro/libretroCrosshair.cpp \
                $(CORE_DIR)/Src/OSD/libretro/libretroGui.cpp \
                $(CORE_DIR)/Src/OSD/libretro/LibretroWrapper.cpp \

@@ -735,7 +735,7 @@ static bool g_nvram_initialized = false;
 static int g_skip_counter = 0;
 static bool g_context_ready = false;
 
-// Rolling frontend-side timings. CModel3's FrameTimings stop before the shader
+// Rolling frontend-side timings. The machine's timings stop before the shader
 // chain, frontend presentation and VSync wait.
 static LibretroFrontendTimings s_frontendTimings;
 static uint64_t s_previousFrameStart = 0;
@@ -827,7 +827,7 @@ static void serialize_nvram(void)
    blockfile_new_block(&file, NVRAM_HEADER_BLOCK, "Supermodel Version " SUPERMODEL_VERSION);
    blockfile_write(&file, &NVRAM_FILE_VERSION, sizeof(NVRAM_FILE_VERSION));
    blockfile_write_string(&file, wrapper.getGame().name);
-   wrapper.getEmulator()->SaveNVRAM(&file);
+   model3_save_nvram(wrapper.getEmulator(), &file);
    blockfile_finish(&file);
 }
 
@@ -860,7 +860,7 @@ static bool unserialize_nvram(const char* source, bool allow_legacy_layout)
       return false;
    }
 
-   wrapper.getEmulator()->LoadNVRAM(&file);
+   model3_load_nvram(wrapper.getEmulator(), &file);
    return true;
 }
 
@@ -1311,7 +1311,7 @@ void context_reset(void)
     auto emu = wrapper.getEmulator();
     if (!emu) return;
 
-    emu->PauseThreads();
+    model3_wait(emu);
     if (g_rhi && !g_rhi->reset(&hw_render, environ_cb, log_cb))
     {
         static const struct retro_message message = {
@@ -1320,7 +1320,6 @@ void context_reset(void)
         log_cb(RETRO_LOG_ERROR, "[Supermodel] %s: the context cannot be used.\n", g_rhi->label);
         environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, (void *)&message);
         g_context_ready = false;
-        emu->ResumeThreads();
         return;
     }
     g_context_ready = wrapper.InitGL();
@@ -1342,7 +1341,6 @@ void context_reset(void)
         s_gpuMs      = 0.0f;
         if (g_context_ready)
             Libretro_InitOverlay("");
-        emu->ResumeThreads();
         return;
     }
 
@@ -1367,8 +1365,6 @@ void context_reset(void)
         s_gpuQueryOK = (s_gpuQuery[0] != 0 && s_gpuQuery[1] != 0);
     }
 #endif
-
-    emu->ResumeThreads();
 }
 
 void context_destroy(void)
@@ -1940,7 +1936,7 @@ static void run_frame(void)
 
       // The overlay is an ImGui NewFrame + Render + a draw call, so it only
       // runs when enabled.
-      const FrameTimings t = timing ? wrapper.GetTimings() : FrameTimings();
+      const frame_timings_t t = timing ? wrapper.GetTimings() : frame_timings_t{};
       const auto t_overlay_start = timing_now(timing);
       if (g_options.timing_overlay)
       {
@@ -1960,7 +1956,7 @@ static void run_frame(void)
       }
 
       // The overlay above and video_cb below are invisible to
-      // CModel3's own "Total" — and it is exactly what the standalone build does
+      // the machine's own "Total" — and it is exactly what the standalone build does
       // not do. video_cb is where RetroArch runs its shader chain (a curved CRT
       // preset at display resolution is not free on V3D) and waits for vsync.
       const auto t_post = timing_now(timing);
@@ -1973,7 +1969,7 @@ static void run_frame(void)
       // Average over the period, never a single sample: with frameskip the render
       // runs on 1 frame in N, and any fixed sampling period that shares a factor
       // with N always lands on the same phase of the cycle and lies to you.
-      // renderTicks is also stale on skipped frames (Model3 only writes it when it
+      // render is also stale on skipped frames (Model3 only writes it when it
       // actually renders), so it is averaged over rendered frames only.
       static uint64_t acc_run = 0, acc_emu = 0, acc_present = 0, max_run = 0;
       static uint64_t acc_engine = 0, acc_audio = 0, acc_overlay = 0;
@@ -1990,8 +1986,8 @@ static void run_frame(void)
       acc_audio   += wrapper.GetLastAudioSubmitTicks();
       acc_overlay += t_overlay_end - t_overlay_start;
       if (emu + present > max_run) max_run = emu + present;
-      acc_ppc += t.ppcTicks;
-      if (!skipRender) { acc_render += t.renderTicks; rendered++; }
+      acc_ppc += t.ppc;
+      if (!skipRender) { acc_render += t.render; rendered++; }
 
       if (++log_frames >= 61) {   // 61: coprime with every frameskip cycle (1..4)
          LibretroFrontendTimings &ft = s_frontendTimings;
@@ -2045,7 +2041,7 @@ static void write_save_state(blockfile_t *state,
         blockfile_write(state, &SAVE_STATE_FILE_VERSION, sizeof(SAVE_STATE_FILE_VERSION));
         blockfile_write_string(state, wrapper.getGame().name);
     }
-    wrapper.getEmulator()->SaveState(state);
+    model3_save_state(wrapper.getEmulator(), state);
     if (includeIntegrity)
     {
         const uint32_t emptyChecksum = 0;
@@ -2066,9 +2062,8 @@ size_t retro_serialize_size(void)
     {
         blockfile_t counter;
         blockfile_measure(&counter);
-        wrapper.PauseMachine();
+        model3_wait(wrapper.getEmulator());
         write_save_state(&counter, true, true);
-        wrapper.ResumeMachine();
         g_cached_serialize_size = counter.error ? 0 : counter.offset;
     }
     return g_cached_serialize_size;
@@ -2119,10 +2114,8 @@ static bool serialize_state(void* data, size_t size)
 
 bool retro_serialize(void* data, size_t size)
 {
-    wrapper.PauseMachine();
-    const bool ok = serialize_state(data, size);
-    wrapper.ResumeMachine();
-    return ok;
+    model3_wait(wrapper.getEmulator());
+    return serialize_state(data, size);
 }
 
 static bool unserialize_state(const void* data, size_t size)
@@ -2215,7 +2208,7 @@ static bool unserialize_state(const void* data, size_t size)
                "[Supermodel] Loading legacy Libretro Save State without version or ROM-set metadata\n");
     }
 
-    wrapper.getEmulator()->LoadState(&mem);
+    model3_load_state(wrapper.getEmulator(), &mem);
     if (mem.error)
     {
         log_cb(RETRO_LOG_ERROR, "[Supermodel] Save State data ended unexpectedly while loading\n");
@@ -2228,10 +2221,8 @@ static bool unserialize_state(const void* data, size_t size)
 
 bool retro_unserialize(const void* data, size_t size)
 {
-    wrapper.PauseMachine();
-    const bool ok = unserialize_state(data, size);
-    wrapper.ResumeMachine();
-    return ok;
+    model3_wait(wrapper.getEmulator());
+    return unserialize_state(data, size);
 }
 
 // --- Input Descriptors & Callbacks ---
