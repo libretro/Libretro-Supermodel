@@ -205,6 +205,50 @@ static void test_sample_addresses(void)
    CHECK(out[0][1] == (float)0x2345);
 }
 
+/* A ramp of 16 bit samples for slot 0 of the master: sample i is i * @slope */
+static void ramp(unsigned count, int slope)
+{
+   unsigned i;
+
+   for (i = 0; i < count; i++)
+      put16(0, 0x1000 + i * 2, (int)i * slope);
+}
+
+/* Smallest and largest step between two output samples, where the ramp did not start over */
+static void steps(float *lowest, float *highest)
+{
+   int i;
+
+   *lowest  = 1e9f;
+   *highest = -1e9f;
+   for (i = 1; i < FRAME; i++)
+   {
+      float step = out[0][i] - out[0][i - 1];
+      if (step < -1000.0f)
+         continue;
+      if (step < *lowest)
+         *lowest = step;
+      if (step > *highest)
+         *highest = step;
+   }
+}
+
+/* The pitch LFO bends the pitch of the highest octave like any other: by less than a third at most */
+static void test_pitch_lfo_high_octave(void)
+{
+   float lowest, highest;
+
+   init(false);
+   ramp(0x8000, 1);
+   /* OCT 7, FNS 3FFh: 256 samples per output sample; LFOF 1Fh, saw, PLFOS 7 */
+   key_on(0, 0, 0x0020, 0x1000, 0, 0x7800, 0x3bff, 0x7ce0);
+   run();
+   steps(&lowest, &highest);
+   CHECK(lowest >= 256.0f * 0.74f);
+   CHECK(highest <= 256.0f * 1.34f);
+   CHECK(highest > lowest);
+}
+
 int main(void)
 {
    ram = (UINT8 *)malloc(4 * RAM_SIZE);
@@ -215,6 +259,7 @@ int main(void)
    test_long_writes();
    test_madrs();
    test_sample_addresses();
+   test_pitch_lfo_high_octave();
 
    free(ram);
    if (failures)

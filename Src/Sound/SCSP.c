@@ -940,8 +940,7 @@ static INLINE signed int SCSP_UpdateSlot(const UINT8 *ram, struct _SLOT *slot)
 
 	if (PLFOS(slot) != 0)
 	{
-		step = (int)((UINT32)step * (UINT32)PLFO_Step(&(slot->PLFO)));
-		step >>= (SHIFT);
+		step = (int)(((INT64)step * PLFO_Step(&(slot->PLFO))) >> SHIFT);
 	}
 
 	if (PCM8B(slot)) {
