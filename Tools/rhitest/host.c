@@ -54,9 +54,14 @@ static struct
 
 static const host_api_t *const apis[] =
 {
+#ifndef HOST_ONLY_METAL
    &host_gl,
    &host_gl_compat,
    &host_vulkan,
+#endif
+#ifdef HOST_METAL
+   &host_metal,
+#endif
 #ifdef HOST_DEKO3D
    &host_deko3d,
 #endif

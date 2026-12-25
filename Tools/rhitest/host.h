@@ -34,11 +34,16 @@ typedef struct host_api
    void (*close)(void);
 } host_api_t;
 
+#ifndef HOST_ONLY_METAL
 extern const host_api_t host_gl;                /* a core profile */
 extern const host_api_t host_gl_compat;         /* a compatibility profile */
 extern const host_api_t host_vulkan;
+#endif
 #ifdef HOST_DEKO3D
 extern const host_api_t host_deko3d;
+#endif
+#ifdef HOST_METAL
+extern const host_api_t host_metal;             /* Apple's, or the stand-in under metal/ */
 #endif
 #ifdef _WIN32
 extern const host_api_t host_d3d9;

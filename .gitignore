@@ -37,3 +37,8 @@ nul
 # built by Tools/
 /Tools/rhitest/rhitest
 /Tools/rhitest/rhitest.exe
+
+# rhitest: the Metal shaders as the host machine's code
+/Tools/rhitest/metal/native/
+/Tools/rhitest/rhitest
+/Tools/rhitest/rhitest_san
