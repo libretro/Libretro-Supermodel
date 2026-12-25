@@ -42,7 +42,16 @@
 #include "rhi.h"
 #include <libretro_deko3d.h>
 
+/* The Switch 2's GPU, drako3d's, runs other code. (RHI_DRAKO3D by hand is for
+ * Tools/rhitest, where the rest of the core is not to take the machine for it) */
+#if defined(__SWITCH2__) && !defined(RHI_DRAKO3D)
+#define RHI_DRAKO3D
+#endif
+#ifdef RHI_DRAKO3D
+#include "shaders/dksh2.h"
+#else
 #include "shaders/dksh.h"
+#endif
 
 #define FRAMES         3
 #define MAX_OUTPUTS    8
@@ -1237,20 +1246,38 @@ static void deko3d_destroy(void)
    memset(&dk, 0, sizeof(dk));
 }
 
+#define CODE(name) { dksh_##name, sizeof(dksh_##name) }
+static const struct
+{
+   const uint32_t *code;
+   size_t size;
+} sources[SHADER_COUNT] =
+{
+   CODE(scene_vert), CODE(quad_vert), CODE(post_vert), CODE(ui_vert), CODE(scene_frag), CODE(quad_frag),
+   CODE(fog_frag), CODE(composite_frag), CODE(tile_frag), CODE(tile_biquintic_frag), CODE(tile_bicubic_frag),
+   CODE(resolve_frag), CODE(los_frag), CODE(ui_frag)
+};
+#undef CODE
+
+/* The scratch memory the hungriest of them needs for a warp. In a DKSH's words
+ * the fifth is where its program's header is, whose sixth says that. */
+static uint32_t deko3d_shaders_scratch(void)
+{
+   uint32_t most = 0;
+   unsigned i;
+
+   for (i = 0; i < SHADER_COUNT; i++)
+   {
+      uint32_t bytes = sources[i].code[sources[i].code[4] / 4 + 5];
+
+      if (bytes > most)
+         most = bytes;
+   }
+   return ALIGN(most, (uint32_t)DK_PER_WARP_SCRATCH_MEM_ALIGNMENT);
+}
+
 static bool deko3d_shaders_make(void)
 {
-#define CODE(name) { dksh_##name, sizeof(dksh_##name) }
-   static const struct
-   {
-      const uint32_t *code;
-      size_t size;
-   } sources[SHADER_COUNT] =
-   {
-      CODE(scene_vert), CODE(quad_vert), CODE(post_vert), CODE(ui_vert), CODE(scene_frag), CODE(quad_frag),
-      CODE(fog_frag), CODE(composite_frag), CODE(tile_frag), CODE(tile_biquintic_frag), CODE(tile_bicubic_frag),
-      CODE(resolve_frag), CODE(los_frag), CODE(ui_frag)
-   };
-#undef CODE
    uint32_t offset = 0;
    unsigned i;
 
@@ -1283,6 +1310,8 @@ static bool deko3d_make(void)
 
    dkQueueMakerDefaults(&queue, dk.iface->device);
    queue.flags = DkQueueFlags_Graphics;
+   if (queue.perWarpScratchMemorySize < deko3d_shaders_scratch())
+      queue.perWarpScratchMemorySize = deko3d_shaders_scratch();
    dk.queue    = dkQueueCreate(&queue);
    if (!dk.queue || !deko3d_shaders_make() || !deko3d_buffer_make(&dk.uniforms, VIEW_SIZE + DRAW_SIZE)
          || !deko3d_buffer_make(&dk.descriptors,

@@ -9,6 +9,9 @@
 #   DEKO3D=<deko3d's sources> DEKOTOOLS=<where dekodef and dekomme are>
 #   RSLC_DIR=<RetroArch>/libretro-common sh build.sh OUT
 #
+# With SWITCH2=1 the names are of the Switch 2's bytecode: the core is then built
+# with -DRHI_DRAKO3D.
+#
 # deko3d and dekotools (built with meson) are at github.com/devkitPro.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -42,7 +45,7 @@ ${AR:-ar} rcs "$OUT/libdeko3d_host.a" "$OUT"/obj/*.o
 ${CC:-cc} -O1 -w -DRSLC_EXTENDED -I"$RSLC_DIR/include" -I"$RSLC_DIR/gfx/shaders" -o "$OUT/rslc_gen" \
    "$HERE/../../shaders/rslc_gen.c" "$RSLC_DIR"/gfx/shaders/rslc_*.c -lm
 {
-   echo '#include "dksh.h"'
+   echo "#include \"dksh${SWITCH2:+2}.h\""
    echo 'static const struct { const char *name; const unsigned char *code; unsigned bytes; int fragment; } dksh_names[] ='
    echo '{'
 } > "$OUT/dksh_names.h"
