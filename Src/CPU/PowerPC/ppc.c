@@ -4107,6 +4107,23 @@ void ppc_load_state(blockfile_t *file)
 		blockfile_read(file, (UINT8 *)&ppc + ppc_state_fields[i].offset, ppc_state_fields[i].size);
 	ppc.xer_ca = (ppc.xer >> 29) & 1;
 	ppc_change_pc(ppc.npc);
+#ifdef HAVE_PPC_JIT
+	jit_flush();	/* the memory comes from the file as well */
+#endif
+}
+
+void ppc_memory_written(UINT32 address, UINT32 size)
+{
+#ifdef HAVE_PPC_JIT
+	UINT32 page;
+	if (!size)
+		return;
+	for (page = address >> 12; page <= (address + size - 1) >> 12; page++)
+		jit_smc_write(page << 12);
+#else
+	(void)address;
+	(void)size;
+#endif
 }
 
 UINT32 ppc_get_lr(void)

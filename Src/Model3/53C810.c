@@ -60,6 +60,7 @@ static void scsi_move_memory(scsi_t *scsi)
    unsigned count;
 
    DebugLog("53C810: Move Memory %08X -> %08X, %X\n", src, dst, scsi->dbc);
+   ppc_memory_written(dst, scsi->dbc);
    for (count = scsi->dbc / 4; count; count--, src += 4, dst += 4)
       bus_write32(bus, dst, bus_read32(bus, src));
    for (count = scsi->dbc & 3; count; count--, src++, dst++)
