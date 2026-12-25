@@ -54,7 +54,8 @@ void SCSP_w16(int chip, UINT32 addr, UINT16 val);
 void SCSP_w32(int chip, UINT32 addr, UINT32 val);
 UINT8 SCSP_r8(int chip, UINT32 addr);
 UINT16 SCSP_r16(int chip, UINT32 addr);
-UINT32 SCSP_r32(int chip, UINT32 addr);
+/* Long reads give nothing */
+#define SCSP_r32(chip, addr) 0xffffffffu
 
 /* A byte from the main board. Its thread is the only one to call this. */
 void SCSP_MidiIn(UINT8 val);

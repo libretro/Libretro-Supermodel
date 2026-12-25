@@ -1441,13 +1441,6 @@ UINT16 SCSP_r16(int chip, UINT32 addr)
 	return v;
 }
 
-UINT32 SCSP_r32(int chip, UINT32 addr)
-{
-	(void)addr;
-	SCSP=SCSPs+chip;
-	return 0xffffffff;
-}
-
 void SCSP_MidiIn(UINT8 val)
 {
 	const int idxW = retro_atomic_load_relaxed_int(&MidiW);
