@@ -611,7 +611,7 @@ int LibretroWrapper::SuperModelInit(const Game &game) {
   CModel3* m3 = dynamic_cast<CModel3*>(Model3);
   if (m3 && log_cb)
     log_cb(RETRO_LOG_INFO, "[Supermodel] DriveBoard ptr=%p IsAttached=%d\n", 
-           (void*)m3->GetDriveBoard(), m3->GetDriveBoard()->IsAttached() ? 1 : 0);
+           (void*)m3->GetDriveBoard(), drive_board_attached(m3->GetDriveBoard()) ? 1 : 0);
   
   Model3->Reset();
 

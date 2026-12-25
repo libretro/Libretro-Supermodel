@@ -220,10 +220,6 @@
 #include <cstdlib>
 #include <cstring>
 #include "Supermodel.h"
-#include "DriveBoard/BillBoard.h"
-#include "DriveBoard/JoystickBoard.h"
-#include "DriveBoard/SkiBoard.h"
-#include "DriveBoard/WheelBoard.h"
 #include "Game.h"
 #include "ROMSet.h"
 #include "Network/net_board.h"
@@ -487,10 +483,10 @@ UINT8 CModel3::ReadInputs(unsigned reg)
 
     data = 0xFF;
 
-    if (DriveBoard->IsAttached() && DriveBoard->GetType() != Game::DRIVE_BOARD_BILLBOARD)
+    if (drive_board_attached(&DriveBoard) && DriveBoard.type != DRIVE_BOARD_TYPE_BILLBOARD)
     {
       // If driveboard is set as billboard, don't read BillBoard reg (no inputs)
-      data = DriveBoard->Read();
+      data = drive_board_read(&DriveBoard);
     }
 
     if ((m_game.inputs & Game::INPUT_JOYSTICK2))
@@ -666,8 +662,8 @@ void CModel3::WriteInputs(unsigned reg, UINT8 data)
     break;
 
   case 0x10:  // Drive board
-    if (DriveBoard->IsAttached())
-      DriveBoard->Write(data);
+    if (drive_board_attached(&DriveBoard))
+      drive_board_write(&DriveBoard, data);
     if (NULL != Outputs) // TODO - check gameInputs
       Outputs->SetValue(OutputRawDrive, data);
     OutputRegister[0] = data;
@@ -1873,7 +1869,7 @@ void CModel3::SaveState(blockfile_t *SaveState)
   TileGen.SaveState(SaveState);
   GPU.SaveState(SaveState);
   sound_board_save_state(&SoundBoard, SaveState);  // also saves DSB state
-  DriveBoard->SaveState(SaveState);
+  drive_board_save_state(&DriveBoard, SaveState);
   crypto_save_state(&m_cryptoDevice, SaveState);
   jtag_save_state(&m_jtag, SaveState);
   rtc_save_state(&RTC, SaveState);
@@ -1916,7 +1912,7 @@ void CModel3::LoadState(blockfile_t *SaveState)
   irq_load_state(&IRQ, SaveState);
   ppc_load_state(SaveState);
   sound_board_load_state(&SoundBoard, SaveState);
-  DriveBoard->LoadState(SaveState);
+  drive_board_load_state(&DriveBoard, SaveState);
   crypto_load_state(&m_cryptoDevice, SaveState);
   jtag_load_state(&m_jtag, SaveState);
   rtc_load_state(&RTC, SaveState);
@@ -1976,7 +1972,7 @@ void CModel3::RunFrame(bool skipRender, INT16 *audio, unsigned audioFrames)
     // Wake threads for PPC main board (if multi-threading GPU) and drive board (if attached) so they can process a frame
     if (m_gpuMultiThreaded)
       board_thread_post(&m_ppcBoardThread);
-    if (DriveBoard->IsAttached())
+    if (drive_board_attached(&DriveBoard))
       board_thread_post(&m_driveBoardThread);
 
     // If not multi-threading GPU, then run PPC main board for a frame and sync GPUs now in this thread.
@@ -2019,7 +2015,7 @@ void CModel3::RunFrame(bool skipRender, INT16 *audio, unsigned audioFrames)
       RenderFrame();
     }
     RunSoundBoardFrame();
-    if (DriveBoard->IsAttached())
+    if (drive_board_attached(&DriveBoard))
       RunDriveBoardFrame();
     net_board_run_frame(&NetBoard);
   }
@@ -2207,7 +2203,7 @@ void CModel3::RunSoundBoardFrame(void)
 void CModel3::RunDriveBoardFrame(void)
 {
   UINT64 start = TimingTicks();
-  DriveBoard->RunFrame();
+  drive_board_run_frame(&DriveBoard);
   timings.drvTicks = TimingTicks() - start;
 }
 
@@ -2219,7 +2215,7 @@ bool CModel3::StartThreads(void)
   // Create PPC main board thread if multi-threading GPU, sound board thread, and drive board thread if one is attached
   if ((m_gpuMultiThreaded && !board_thread_start(&m_ppcBoardThread, RunMainBoardThread, this)) ||
       !board_thread_start(&m_soundBoardThread, RunSoundBoardThread, this) ||
-      (DriveBoard->IsAttached() && !board_thread_start(&m_driveBoardThread, RunDriveBoardThread, this)))
+      (drive_board_attached(&DriveBoard) && !board_thread_start(&m_driveBoardThread, RunDriveBoardThread, this)))
   {
     ErrorLog("Unable to start the board threads. Switching back to single-threaded mode.\n");
     board_thread_stop(&m_ppcBoardThread);
@@ -2319,8 +2315,12 @@ void CModel3::Reset(void)
   sound_board_reset(&SoundBoard);
   jtag_reset(&m_jtag);
 
-  if (DriveBoard->IsAttached())
-    DriveBoard->Reset();
+  if (drive_board_attached(&DriveBoard))
+  {
+    drive_board_configure(&DriveBoard, m_config["ForceFeedback"].ValueAsDefault<bool>(false),
+        m_config["ForceFeedbackStrength"].ValueAsDefault<unsigned>(5));
+    drive_board_reset(&DriveBoard);
+  }
 
   crypto_reset(&m_cryptoDevice);
 
@@ -2480,36 +2480,25 @@ Result CModel3::LoadGame(const Game &game, const ROMSet &rom_set)
   SoundBoard.flip_game = game.audio == Game::STEREO_RL || game.audio == Game::QUAD_1_FRL_2_RRL ||
       game.audio == Game::QUAD_1_RRL_2_FRL;
 
-  // Drive board (if present)
-  if (game.driveboard_type == Game::DRIVE_BOARD_WHEEL && rom_set.get_rom("driveboard_program").size)
+  // Drive board (if present). The ski board's is simulated and has no program.
   {
-    DriveBoard = new CWheelBoard(m_config);
-    if (DriveBoard->Init(driveROM) != Result::OKAY)
-      return Result::FAIL;
-  }
-  else if (game.driveboard_type == Game::DRIVE_BOARD_JOYSTICK && rom_set.get_rom("driveboard_program").size)
-  {
-    DriveBoard = new CJoyBoard(m_config);
-    if (DriveBoard->Init(driveROM) != Result::OKAY)
-      return Result::FAIL;
-  }
-  else if (game.driveboard_type == Game::DRIVE_BOARD_BILLBOARD && rom_set.get_rom("driveboard_program").size)
-  {
-    DriveBoard = new CBillBoard(m_config);
-    if (DriveBoard->Init(driveROM) != Result::OKAY)
-      return Result::FAIL;
-  }
-  else if (game.driveboard_type == Game::DRIVE_BOARD_SKI)
-  {
-    DriveBoard = new CSkiBoard(m_config);
-    if (DriveBoard->Init(driveROM) != Result::OKAY) // no actual ROM data loaded (ski feedback is simulated)
-      return Result::FAIL;
-  }
-  else
-  {
-    // Dummy drive board (presents itself as not attached)
-    DriveBoard = new CDriveBoard(m_config);
-    if (DriveBoard->Init() != Result::OKAY)
+    const bool hasProgram = rom_set.get_rom("driveboard_program").size != 0;
+    drive_board_host_t host;
+    int type = DRIVE_BOARD_TYPE_NONE;   // presents itself as not attached
+    host.object = this;
+    host.position = DrivePosition;
+    host.effect = DriveEffect;
+    host.digit = DriveDigit;
+    if (game.driveboard_type == Game::DRIVE_BOARD_WHEEL && hasProgram)
+      type = DRIVE_BOARD_TYPE_WHEEL;
+    else if (game.driveboard_type == Game::DRIVE_BOARD_JOYSTICK && hasProgram)
+      type = DRIVE_BOARD_TYPE_JOYSTICK;
+    else if (game.driveboard_type == Game::DRIVE_BOARD_BILLBOARD && hasProgram)
+      type = DRIVE_BOARD_TYPE_BILLBOARD;
+    else if (game.driveboard_type == Game::DRIVE_BOARD_SKI)
+      type = DRIVE_BOARD_TYPE_SKI;
+    drive_board_free(&DriveBoard);
+    if (!drive_board_init(&DriveBoard, type, driveROM, &host))
       return Result::FAIL;
   }
 
@@ -2521,9 +2510,9 @@ Result CModel3::LoadGame(const Game &game, const ROMSet &rom_set)
 
   if (DSB)
     extra_hw.insert(Util::Format() << "Digital Sound Board (Type " << game.mpeg_board << ")");
-  if (DriveBoard->IsAttached())
+  if (drive_board_attached(&DriveBoard))
   {
-    if (DriveBoard->GetType() == Game::DRIVE_BOARD_BILLBOARD)
+    if (DriveBoard.type == DRIVE_BOARD_TYPE_BILLBOARD)
       extra_hw.insert("Billboard");
     else
       extra_hw.insert("Drive Board");
@@ -2560,9 +2549,6 @@ void CModel3::AttachInputs(CInputs *InputsPtr)
 {
   Inputs = InputsPtr;
 
-  if (DriveBoard->IsAttached())
-    DriveBoard->AttachInputs(Inputs, m_game.inputs);
-
   DebugLog("Model 3 attached inputs\n");
 }
 
@@ -2571,9 +2557,6 @@ void CModel3::AttachOutputs(COutputs *OutputsPtr)
   Outputs = OutputsPtr;
   Outputs->SetGame(m_game);
   Outputs->Attached();
-
-  if (DriveBoard->IsAttached())
-    DriveBoard->AttachOutputs(Outputs);
 
   DebugLog("Model 3 attached outputs\n");
 }
@@ -2687,9 +2670,55 @@ Result CModel3::Init(void)
   return Result::OKAY;
 }
 
-CDriveBoard *CModel3::GetDriveBoard(void)
+drive_board_t *CModel3::GetDriveBoard(void)
 {
-  return DriveBoard;
+  return &DriveBoard;
+}
+
+/*
+ * What the drive board has of the machine: the position of the wheel, of the
+ * stick or of the ski poles, the motors behind them, and the digits of a
+ * billboard. From the drive board's thread when there is one.
+ */
+static CAxisInput *DriveAxis(const CInputs *inputs, int type, unsigned axis)
+{
+  if (!inputs)
+    return NULL;
+  switch (type)
+  {
+  case DRIVE_BOARD_TYPE_WHEEL:    return inputs->steering.get();
+  case DRIVE_BOARD_TYPE_JOYSTICK: return axis == DRIVE_AXIS_Y ? inputs->analogJoyY.get() : inputs->analogJoyX.get();
+  case DRIVE_BOARD_TYPE_SKI:      return inputs->skiX.get();
+  default:                        return NULL;
+  }
+}
+
+UINT8 CModel3::DrivePosition(void *object, unsigned axis)
+{
+  const CModel3 *model3 = static_cast<const CModel3 *>(object);
+  const CAxisInput *input = DriveAxis(model3->Inputs, model3->DriveBoard.type, axis);
+  return input ? (UINT8)input->value : 0x80;
+}
+
+void CModel3::DriveEffect(void *object, unsigned axis, int effect, float force)
+{
+  const CModel3 *model3 = static_cast<const CModel3 *>(object);
+  CAxisInput *input = DriveAxis(model3->Inputs, model3->DriveBoard.type, axis);
+  if (input)
+  {
+    ForceFeedbackCmd ffCmd{};
+    ffCmd.id = static_cast<EForceFeedback>(effect);
+    ffCmd.force = force;
+    input->SendForceFeedbackCmd(ffCmd);
+  }
+}
+
+void CModel3::DriveDigit(void *object, unsigned index, UINT8 data)
+{
+  static const EOutputs outputs[5] = { OutputBill1, OutputBill2, OutputBill3, OutputBill4, OutputBill5 };
+  CModel3 *model3 = static_cast<CModel3 *>(object);
+  if (model3->Outputs != NULL && index < 5)
+    model3->Outputs->SetValue(outputs[index], data);
 }
 
 void CModel3::AttachNetBoard(void)
@@ -2729,7 +2758,7 @@ CModel3::CModel3(Util::Config::Node &config)
 
   DSB = NULL;
   memset(&SoundBoard, 0, sizeof(SoundBoard));
-  DriveBoard = NULL;
+  memset((void *)&DriveBoard, 0, sizeof(DriveBoard));
 
   memset(&NetBoard, 0, sizeof(NetBoard));
   m_runNetBoard = false;
@@ -2805,11 +2834,7 @@ CModel3::~CModel3(void)
   DSB = NULL;
   memset(&SoundBoard, 0, sizeof(SoundBoard));
 
-  if (DriveBoard != NULL)
-  {
-      delete DriveBoard;
-      DriveBoard = NULL;
-  }
+  drive_board_free(&DriveBoard);
 
   net_packet_connect(NULL, 1);
   net_link_connect(NULL);

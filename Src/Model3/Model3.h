@@ -40,6 +40,9 @@
 #include "SoundBoard.h"
 #include "TileGen.h"
 #include "DriveBoard/DriveBoard.h"
+#include "Game.h"
+#include "Inputs/Inputs.h"
+#include "OSD/Outputs.h"
 #include "CPU/PowerPC/ppc.h"
 #include "Network/net_board.h"
 #include "Util/NewConfig.h"
@@ -129,9 +132,9 @@ public:
    * Returns a reference to the drive board.
 
    * Returns:
-   *    Pointer to CDriveBoard object.
+   *    Pointer to the drive board.
    */
-  CDriveBoard *GetDriveBoard(void);
+  drive_board_t *GetDriveBoard(void);
 
   /*
    * GetTimings(void):
@@ -184,6 +187,9 @@ private:
   static void RunMainBoardThread(void *data);         // Runs PPC main board for a frame, in step with render thread
   static void RunSoundBoardThread(void *data);        // Runs sound board for a frame, once the main board has run its own
   static void RunDriveBoardThread(void *data);        // Runs drive board for a frame, in step with render thread
+  static UINT8 DrivePosition(void *object, unsigned axis);   // the drive board's host
+  static void DriveEffect(void *object, unsigned axis, int effect, float force);
+  static void DriveDigit(void *object, unsigned index, UINT8 data);
 
 
   // Runtime configuration
@@ -261,7 +267,7 @@ private:
   CReal3D     GPU;            // Real3D graphics hardware
   sound_board_t SoundBoard;     // Sound board
   dsb_t       *DSB;           // Digital Sound Board (type determined dynamically at load time)
-  CDriveBoard *DriveBoard;    // Drive board
+  drive_board_t DriveBoard;   // Drive board
   crypto_t    m_cryptoDevice; // Encryption device
   jtag_t      m_jtag;         // JTAG interface
   SuperAA     *m_superAA;
