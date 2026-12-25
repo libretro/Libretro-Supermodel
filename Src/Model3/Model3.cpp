@@ -1410,7 +1410,7 @@ void CModel3::Write8(UINT32 addr, UINT8 data)
       //printf("PPC: %08X=%02X * (PC=%08X, LR=%08X)\n", addr, data, ppc_get_pc(), ppc_get_lr());
       if ((addr & 0xF) == 0)      // MIDI data port
       {
-        SoundBoard.WriteMIDIPort(data);
+        sound_board_write_midi(&SoundBoard, data);
         irq_deassert(&IRQ, 0x40);
       }
       else if ((addr & 0xF) == 4) // MIDI control port
@@ -1873,7 +1873,7 @@ void CModel3::SaveState(blockfile_t *SaveState)
   eeprom_save_state(&EEPROM, SaveState);
   TileGen.SaveState(SaveState);
   GPU.SaveState(SaveState);
-  SoundBoard.SaveState(SaveState);  // also saves DSB state
+  sound_board_save_state(&SoundBoard, SaveState);  // also saves DSB state
   DriveBoard->SaveState(SaveState);
   crypto_save_state(&m_cryptoDevice, SaveState);
   jtag_save_state(&m_jtag, SaveState);
@@ -1916,7 +1916,7 @@ void CModel3::LoadState(blockfile_t *SaveState)
   mpc10x_load_state(&PCIBridge, SaveState);
   irq_load_state(&IRQ, SaveState);
   ppc_load_state(SaveState);
-  SoundBoard.LoadState(SaveState);
+  sound_board_load_state(&SoundBoard, SaveState);
   DriveBoard->LoadState(SaveState);
   crypto_load_state(&m_cryptoDevice, SaveState);
   jtag_load_state(&m_jtag, SaveState);
@@ -2188,7 +2188,8 @@ bool CModel3::RunSoundBoardFrame(void)
   if (!m_config["EmulateSound"].ValueAs<bool>())
     return false;
   UINT64 start = TimingTicks();
-  bool bufferFull = SoundBoard.RunFrame();
+  bool bufferFull = sound_board_run_frame(&SoundBoard, m_config["SoundVolume"].ValueAs<int>(),
+      m_config["MusicVolume"].ValueAs<int>(), m_config["FlipStereo"].ValueAs<bool>());
   retro_atomic_store_release_size(&m_soundTicks, (size_t)(TimingTicks() - start));
   return bufferFull;
 }
@@ -2323,7 +2324,7 @@ void CModel3::Reset(void)
   eeprom_reset(&EEPROM);
   TileGen.Reset();
   GPU.Reset();
-  SoundBoard.Reset();
+  sound_board_reset(&SoundBoard);
   jtag_reset(&m_jtag);
 
   if (DriveBoard->IsAttached())
@@ -2482,7 +2483,7 @@ Result CModel3::LoadGame(const Game &game, const ROMSet &rom_set)
     else
       ErrorLog("Unknown MPEG board type '%s'. Only 'DSB1' and 'DSB2' are supported.", game.mpeg_board.c_str());
   }
-  SoundBoard.AttachDSB(DSB);
+  SoundBoard.dsb = DSB;
 
   // Drive board (if present)
   if (game.driveboard_type == Game::DRIVE_BOARD_WHEEL && rom_set.get_rom("driveboard_program").size)
@@ -2676,8 +2677,9 @@ Result CModel3::Init(void)
     return Result::FAIL;
   if (Result::OKAY != GPU.Init(vrom,&m_bus,&IRQ,0x100)) // same for Real3D DMA interrupt
     return Result::FAIL;
-  if (Result::OKAY != SoundBoard.Init(soundROM,sampleROM))
-    return Result::FAIL;
+  if (!sound_board_init(&SoundBoard, soundROM, sampleROM, m_config["Balance"].ValueAs<float>(),
+      m_config["LegacySoundDSP"].ValueAs<bool>()))
+    return ErrorLog("Insufficient memory for sound board.");
 
   pci_bus_attach(&PCIBus, 13, &GPU, CReal3D::ReadPCIConfigSpace, CReal3D::WritePCIConfigSpace);
   pci_bus_attach(&PCIBus, 14, &SCSI, scsi_pci_read, scsi_pci_write);
@@ -2687,11 +2689,6 @@ Result CModel3::Init(void)
   DebugLog("Initialized Model 3 (allocated %1.1f MB)\n", memSizeMB);
 
   return Result::OKAY;
-}
-
-CSoundBoard *CModel3::GetSoundBoard(void)
-{
-  return &SoundBoard;
 }
 
 CDriveBoard *CModel3::GetDriveBoard(void)
@@ -2713,7 +2710,6 @@ CModel3::CModel3(Util::Config::Node &config)
     m_gpuMultiThreaded(config["GPUMultiThreaded"].ValueAs<bool>()),
     TileGen(config),
     GPU(config),
-    SoundBoard(config),
     m_superAA(nullptr)
 {
   // Initialize pointers so dtor can know whether to free them
@@ -2736,6 +2732,7 @@ CModel3::CModel3(Util::Config::Node &config)
   netBuffer = NULL;
 
   DSB = NULL;
+  memset(&SoundBoard, 0, sizeof(SoundBoard));
   DriveBoard = NULL;
 
   memset(&NetBoard, 0, sizeof(NetBoard));
@@ -2807,7 +2804,9 @@ CModel3::~CModel3(void)
   }
 
   free(DSB);
+  free(SoundBoard.memory_pool);
   DSB = NULL;
+  memset(&SoundBoard, 0, sizeof(SoundBoard));
 
   if (DriveBoard != NULL)
   {

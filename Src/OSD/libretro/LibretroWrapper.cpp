@@ -42,7 +42,6 @@
 #include "libretroCrosshair.h"
 #include "LibretroWrapper.h"
 #include "CLibretroInputSystem.h"
-void ResetLibretroAudio();   // libretroAudio.cpp
 #include "CLibretroOutputSystem.h"
 #include "libretroGui.h"
 #include "LibretroConfigProvider.h"
@@ -50,9 +49,6 @@ void ResetLibretroAudio();   // libretroAudio.cpp
 #include "BundledGamesXml.h"
 #include "BundledSupermodelIni.h"
 
-// --- External Audio Hooks ---
-extern void PlayCallback(void *userdata, UINT8 *stream, int len);
-extern int bytes_per_frame_host;
 extern retro_environment_t environ_cb;
 extern retro_log_printf_t log_cb;  // defined in libretro.cpp
 
@@ -578,8 +574,11 @@ int LibretroWrapper::SuperModelInit(const Game &game) {
   xOffset = yOffset = 0;
   snprintf(baseTitleStr, sizeof(baseTitleStr), "Supermodel - %s", game.title.c_str());
 
-  SetAudioType(game.audio);
-  if (Result::OKAY != OpenAudio(s_runtime_config))
+  // Games with swapped channels have them swapped back
+  const bool flipStereo = game.audio == Game::STEREO_RL || game.audio == Game::QUAD_1_FRL_2_RRL ||
+      game.audio == Game::QUAD_1_RRL_2_FRL;
+  if (!OpenAudio(s_runtime_config["BalanceLeftRight"].ValueAs<float>(), s_runtime_config["BalanceFrontRear"].ValueAs<float>(),
+      s_runtime_config["SoundFreq"].ValueAs<float>(), flipStereo))
     return 1;
 
   gameHasLightguns = !!(game.inputs &
@@ -665,8 +664,7 @@ int LibretroWrapper::Supermodel(const Game &game, bool skipRender)
         // must simply hand it one frame of audio per frame.
         const unsigned audioFrames = LibretroTiming::NextAudioFrames(
             m_frameRateMicroHz, m_audioFrameRemainder);
-        PlayCallback(NULL, NULL,
-                     static_cast<int>(audioFrames * LibretroTiming::kStereoAudioBytesPerFrame));
+        PlayCallback(audioFrames);
         lastAudioSubmitTicks = TimingNow() - audioStart;
     }
 

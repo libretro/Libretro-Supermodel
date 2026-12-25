@@ -84,6 +84,8 @@ SOURCES_C := $(CORE_DIR)/Src/Pkgs/unzip.c \
              $(CORE_DIR)/Src/Sound/SCSP.c \
              $(CORE_DIR)/Src/Sound/MPEG/MpegAudio.c \
              $(CORE_DIR)/Src/Model3/DSB.c \
+             $(CORE_DIR)/Src/Model3/SoundBoard.c \
+             $(CORE_DIR)/Src/OSD/libretro/libretroAudio.c \
              $(CORE_DIR)/Src/OSD/libretro/net_packet.c \
              $(CORE_DIR)/Src/OSD/libretro/net_link.c \
              $(CORE_DIR)/Src/CPU/PowerPC/ppc.c \
@@ -163,7 +165,6 @@ SOURCES_CXX := $(CORE_DIR)/Src/Pkgs/imgui/imgui.cpp \
                $(CORE_DIR)/Src/Graphics/Render2D.cpp \
                $(CORE_DIR)/Src/Model3/TileGen.cpp \
                $(CORE_DIR)/Src/Model3/Model3.cpp \
-               $(CORE_DIR)/Src/Model3/SoundBoard.cpp \
                $(CORE_DIR)/Src/Model3/DriveBoard/DriveBoard.cpp \
                $(CORE_DIR)/Src/Model3/DriveBoard/WheelBoard.cpp \
                $(CORE_DIR)/Src/Model3/DriveBoard/JoystickBoard.cpp \
@@ -183,7 +184,6 @@ SOURCES_CXX := $(CORE_DIR)/Src/Pkgs/imgui/imgui.cpp \
                $(CORE_DIR)/Src/GameLoader.cpp \
                $(CORE_DIR)/Src/Pkgs/tinyxml2.cpp \
                $(CORE_DIR)/Src/ROMSet.cpp \
-               $(CORE_DIR)/Src/OSD/libretro/libretroAudio.cpp \
                $(CORE_DIR)/Src/OSD/libretro/libretroCrosshair.cpp \
                $(CORE_DIR)/Src/OSD/libretro/libretroGui.cpp \
                $(CORE_DIR)/Src/OSD/libretro/CLibretroInputSystem.cpp \

@@ -124,16 +124,6 @@ public:
   Result LoadGame(const Game &game, const ROMSet &rom_set);
 
   /*
-   * GetSoundBoard(void):
-   *
-   * Returns a reference to the sound board.
-   *
-   * Returns:
-   *    Pointer to CSoundBoard object.
-   */
-  CSoundBoard *GetSoundBoard(void);
-
-  /*
    * GetDriveBoard(void):
    *
    * Returns a reference to the drive board.
@@ -269,7 +259,7 @@ private:
   eeprom_t    EEPROM;         // 93C46 EEPROM
   CTileGen    TileGen;        // Sega 2D tile generator
   CReal3D     GPU;            // Real3D graphics hardware
-  CSoundBoard SoundBoard;     // Sound board
+  sound_board_t SoundBoard;     // Sound board
   dsb_t       *DSB;           // Digital Sound Board (type determined dynamically at load time)
   CDriveBoard *DriveBoard;    // Drive board
   crypto_t    m_cryptoDevice; // Encryption device

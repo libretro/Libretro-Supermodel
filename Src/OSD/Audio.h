@@ -6,7 +6,7 @@
  ** This file is part of Supermodel.
  **
  ** Supermodel is free software: you can redistribute it and/or modify it under
- ** the terms of the GNU General Public License as published by the Free 
+ ** the terms of the GNU General Public License as published by the Free
  ** Software Foundation, either version 3 of the License, or (at your option)
  ** any later version.
  **
@@ -18,46 +18,49 @@
  ** You should have received a copy of the GNU General Public License along
  ** with Supermodel.  If not, see <http://www.gnu.org/licenses/>.
  **/
- 
+
 /*
  * Audio.h
- * 
- * Header file for OS-dependent audio playback interface.
+ *
+ * Audio output: what the sound board produces, on its way to the frontend.
  */
 
 #ifndef INCLUDED_AUDIO_H
 #define INCLUDED_AUDIO_H
 
-#include "Types.h"
-#include "Util/NewConfig.h"
-#include "Game.h"
+#include <boolean.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 typedef void (*AudioCallbackFPtr)(void *data);
 
-extern void SetAudioCallback(AudioCallbackFPtr callback, void *data);
-
-extern void SetAudioEnabled(bool enabled);
-extern void SetAudioType(Game::AudioTypes type);
+/* @callback is called whenever audio has been played, by the thread that plays it */
+void SetAudioCallback(AudioCallbackFPtr callback, void *data);
 
 /*
- * OpenAudio()
- *
- * Initializes the audio system.
+ * The balances go from -100 to 100; @sound_freq is the number of video frames
+ * per second. @flip_stereo: the game has its left and right channels swapped.
+ * Fails if there is no memory.
  */
-extern Result OpenAudio(const Util::Config::Node& config);
+bool OpenAudio(float balance_left_right, float balance_front_rear, float sound_freq, bool flip_stereo);
+void CloseAudio(void);
+
+/* Empties the output, for a machine that starts afresh. The sound board must not be running. */
+void ResetLibretroAudio(void);
 
 /*
- * OutputAudio(unsigned numSamples, *INT16 leftBuffer, *INT16 rightBuffer)
- *
- * Sends a chunk of two-channel audio with the given number of samples to the audio system.
+ * Mixes a chunk of the four channels down to stereo and queues it for the
+ * frontend. Returns whether the queue holds all that it should.
  */
-extern bool OutputAudio(unsigned numSamples, const float* leftFrontBuffer, const float* rightFrontBuffer, const float* leftRearBuffer, const float* rightRearBuffer, bool flipStereo);
+bool OutputAudio(unsigned numSamples, const float* leftFrontBuffer, const float* rightFrontBuffer, const float* leftRearBuffer, const float* rightRearBuffer, bool flipStereo);
 
-/*
- * CloseAudio()
- *
- * Shuts down the audio system.
- */
-extern void CloseAudio();
+/* Gives the frontend @frames stereo frames */
+void PlayCallback(unsigned frames);
 
-#endif	// INCLUDED_AUDIO_H
+#ifdef __cplusplus
+}
+#endif
+
+#endif	/* INCLUDED_AUDIO_H */

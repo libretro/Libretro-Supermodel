@@ -14,7 +14,6 @@ inline constexpr std::uint64_t kMicroHzScale = 1000000;
 inline constexpr std::uint64_t kDefaultFrameRateMicroHz = 60000000;
 inline constexpr std::uint64_t kNativeFrameRateMicroHz = 57524160;
 inline constexpr unsigned kAudioSampleRate = 44100;
-inline constexpr unsigned kStereoAudioBytesPerFrame = 2 * sizeof(std::int16_t);
 
 inline constexpr std::uint64_t FrameRateMicroHz(bool nativeTiming)
 {
