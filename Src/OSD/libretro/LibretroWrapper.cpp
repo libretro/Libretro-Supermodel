@@ -27,9 +27,7 @@
 #include "GameLoader.h"
 #include "libretro_cbs.h"
 #include "vfs_ioapi.h"
-#if defined(HAVE_LEGACY3D) || defined(USE_LEGACY3D)
 #include "Graphics/Legacy3D/Legacy3D.h"
-#endif
 #include "Graphics/New3D/New3D.h"
 #include "Graphics/RHI/rhi.h"
 #include "Model3/IEmulator.h"
@@ -516,7 +514,31 @@ bool LibretroWrapper::InitRenderers()
 #endif
 #if defined(HAVE_LEGACY3D) || defined(USE_LEGACY3D)
     if (legacy)
-        Legacy3D::Create(&m_render3D, s_runtime_config);
+    {
+        const std::string vertexShader   = s_runtime_config["VertexShader"].ValueAs<std::string>();
+        const std::string fragmentShader = s_runtime_config["FragmentShader"].ValueAs<std::string>();
+        legacy3d_config_t config;
+
+        config.vertex_shader          = vertexShader.c_str();
+        config.fragment_shader        = fragmentShader.c_str();
+        config.max_texture_maps       = s_runtime_config["MaxTexMaps"].ValueAsDefault<int>(LEGACY3D_MAX_TEXTURE_MAPS);
+        config.max_texture_map_extent = s_runtime_config["MaxTexMapExtent"].ValueAsDefault<int>(4);
+        config.multi_texture          = s_runtime_config["MultiTexture"].ValueAs<bool>();
+        config.wide_screen            = s_runtime_config["WideScreen"].ValueAs<bool>();
+        config.no_white_flash         = s_runtime_config["NoWhiteFlash"].ValueAs<bool>();
+#ifdef DEBUG
+        config.highlight_poly_word    = s_runtime_config["Debug/HighlightPolyHeaderIdx"].ValueAsDefault<int>(-1);
+        config.highlight_poly_mask    = s_runtime_config["Debug/HighlightPolyHeaderMask"].ValueAsDefault<uint32_t>(0);
+        config.highlight_node_word    = s_runtime_config["Debug/HighlightCullingNodeIdx"].ValueAsDefault<int>(-1);
+        config.highlight_node_mask    = s_runtime_config["Debug/HighlightCullingNodeMask"].ValueAsDefault<uint32_t>(0);
+        config.flush_models           = s_runtime_config["Debug/ForceFlushModels"].ValueAsDefault<bool>(false);
+#endif
+        if (!legacy3d_create(&m_render3D, &config))
+        {
+            ErrorLog("No memory for the 3D renderer.");
+            return false;
+        }
+    }
     else
 #endif
     {

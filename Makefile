@@ -102,6 +102,7 @@ SOURCES_C := $(CORE_DIR)/Src/Pkgs/unzip.c \
              $(CORE_DIR)/Src/Model3/DriveBoard/DriveBoard.c \
              $(CORE_DIR)/Src/Graphics/Render2D.c \
              $(CORE_DIR)/Src/Graphics/Mat4.c \
+             $(CORE_DIR)/Src/Graphics/Legacy3D/Legacy3D.c \
              $(CORE_DIR)/Src/Graphics/New3D/New3D.c \
              $(CORE_DIR)/Src/Graphics/New3D/New3DGL.c \
              $(CORE_DIR)/Src/Model3/Real3D.c \
@@ -141,11 +142,6 @@ SOURCES_CXX := $(CORE_DIR)/Src/Pkgs/imgui/imgui.cpp \
                $(CORE_DIR)/Src/Pkgs/imgui/imgui_tables.cpp \
                $(CORE_DIR)/Src/Pkgs/imgui/imgui_widgets.cpp \
                $(CORE_DIR)/Src/Pkgs/imgui/imgui_impl_opengl3.cpp \
-               $(CORE_DIR)/Src/Graphics/Legacy3D/Error.cpp \
-               $(CORE_DIR)/Src/Graphics/Shader.cpp \
-               $(CORE_DIR)/Src/Graphics/Legacy3D/Legacy3D.cpp \
-               $(CORE_DIR)/Src/Graphics/Legacy3D/Models.cpp \
-               $(CORE_DIR)/Src/Graphics/Legacy3D/TextureRefs.cpp \
                $(CORE_DIR)/Src/Model3/Model3.cpp \
                $(CORE_DIR)/Src/Inputs/Input.cpp \
                $(CORE_DIR)/Src/Inputs/Inputs.cpp \
@@ -176,10 +172,10 @@ SOURCES_CXX := $(CORE_DIR)/Src/Pkgs/imgui/imgui.cpp \
 # so on GLES platforms it is only compiled in when explicitly asked for.
 RENDERER ?= new3d
 
-LEGACY3D_SOURCES := %/Legacy3D/Error.cpp %/Legacy3D/Legacy3D.cpp %/Legacy3D/Models.cpp %/Legacy3D/TextureRefs.cpp
+LEGACY3D_SOURCES := %/Legacy3D/Legacy3D.c
 
 # These platforms always omit the Legacy3D sources (see below). Reject an
-# explicit legacy build up front instead of failing at link time on CLegacy3D.
+# explicit legacy build up front instead of failing at link time on legacy3d_create().
 ifneq ($(filter $(platform),osx android ios-arm64 tvos-arm64 libnx libounce),)
 ifeq ($(RENDERER),legacy)
     $(error RENDERER=legacy is not supported for platform=$(platform))
@@ -197,10 +193,10 @@ endif
 # Platform-specific source filtering (MUST be before OBJECTS computation!)
 # macOS and Android don't support Legacy3D (old fixed-pipeline OpenGL)
 ifeq ($(platform),osx)
-    SOURCES_CXX := $(filter-out $(LEGACY3D_SOURCES),$(SOURCES_CXX))
+    SOURCES_C := $(filter-out $(LEGACY3D_SOURCES),$(SOURCES_C))
 endif
 ifeq ($(platform),android)
-    SOURCES_CXX := $(filter-out $(LEGACY3D_SOURCES),$(SOURCES_CXX))
+    SOURCES_C := $(filter-out $(LEGACY3D_SOURCES),$(SOURCES_C))
 endif
 
 # rpi64 and aarch64 use GLES3 (RetroArch on RPi5 provides only GLES context via EGL)
@@ -208,21 +204,21 @@ ifeq ($(platform),rpi64)
     SOURCES_C := $(filter-out %/glsym/glsym_gl.c,$(SOURCES_C))
     SOURCES_C += $(LIBRETRO_COMM_DIR)/glsym/glsym_es3.c
 ifdef DROP_LEGACY3D
-    SOURCES_CXX := $(filter-out $(LEGACY3D_SOURCES),$(SOURCES_CXX))
+    SOURCES_C := $(filter-out $(LEGACY3D_SOURCES),$(SOURCES_C))
 endif
 endif
 ifeq ($(platform),aarch64)
     SOURCES_C := $(filter-out %/glsym/glsym_gl.c,$(SOURCES_C))
     SOURCES_C += $(LIBRETRO_COMM_DIR)/glsym/glsym_es3.c
 ifdef DROP_LEGACY3D
-    SOURCES_CXX := $(filter-out $(LEGACY3D_SOURCES),$(SOURCES_CXX))
+    SOURCES_C := $(filter-out $(LEGACY3D_SOURCES),$(SOURCES_C))
 endif
 endif
 ifeq ($(platform),linux-aarch64)
     SOURCES_C := $(filter-out %/glsym/glsym_gl.c,$(SOURCES_C))
     SOURCES_C += $(LIBRETRO_COMM_DIR)/glsym/glsym_es3.c
 ifdef DROP_LEGACY3D
-    SOURCES_CXX := $(filter-out $(LEGACY3D_SOURCES),$(SOURCES_CXX))
+    SOURCES_C := $(filter-out $(LEGACY3D_SOURCES),$(SOURCES_C))
 endif
 endif
 # GLES=1: desktop Linux with a GLES 3.0 context, for frontends that offer no desktop GL
@@ -231,14 +227,14 @@ ifeq ($(GLES),1)
     SOURCES_C := $(filter-out %/glsym/glsym_gl.c,$(SOURCES_C))
     SOURCES_C += $(LIBRETRO_COMM_DIR)/glsym/glsym_es3.c
 ifdef DROP_LEGACY3D
-    SOURCES_CXX := $(filter-out $(LEGACY3D_SOURCES),$(SOURCES_CXX))
+    SOURCES_C := $(filter-out $(LEGACY3D_SOURCES),$(SOURCES_C))
 endif
 endif
 endif
 # The Switch: OpenGL is what the frontend links, desktop's on the Switch and ES
 # on the Switch 2
 ifneq ($(filter $(platform),libnx libounce),)
-    SOURCES_CXX := $(filter-out $(LEGACY3D_SOURCES),$(SOURCES_CXX))
+    SOURCES_C := $(filter-out $(LEGACY3D_SOURCES),$(SOURCES_C))
     SOURCES_C   += $(CORE_DIR)/Src/CPU/PowerPC/Jit/switch_jit.c
     HAVE_VULKAN := 0
     HAVE_DEKO3D := 1
@@ -252,12 +248,12 @@ endif
 ifneq ($(filter $(platform),ios-arm64 tvos-arm64),)
     SOURCES_C := $(filter-out %/glsym/glsym_gl.c,$(SOURCES_C))
     SOURCES_C += $(LIBRETRO_COMM_DIR)/glsym/glsym_es3.c
-    SOURCES_CXX := $(filter-out $(LEGACY3D_SOURCES),$(SOURCES_CXX))
+    SOURCES_C := $(filter-out $(LEGACY3D_SOURCES),$(SOURCES_C))
 endif
 
 # Tell the Libretro option layer whether Legacy3D is in this build, after all the
 # platform filtering above, so the 3D Renderer option only appears where it works.
-ifneq ($(filter %/Legacy3D/Legacy3D.cpp,$(SOURCES_CXX)),)
+ifneq ($(filter $(LEGACY3D_SOURCES),$(SOURCES_C)),)
     RENDERER_DEFINES += -DHAVE_LEGACY3D
 endif
 
@@ -820,7 +816,6 @@ $(CORE_DIR)/Src/CPU/PowerPC/ppc.o: CFLAGS += -Wno-unused-parameter
 IEEE_FP_RENDERER_OBJECTS := $(CORE_DIR)/Src/Graphics/New3D/New3D.o \
                             $(CORE_DIR)/Src/Graphics/Legacy3D/Legacy3D.o
 $(IEEE_FP_RENDERER_OBJECTS): CFLAGS   += -fno-finite-math-only
-$(IEEE_FP_RENDERER_OBJECTS): CXXFLAGS += -fno-finite-math-only
 # where there is no library to load OpenGL from, the menus have it as the renderer
 ifneq (,$(filter libnx libounce,$(platform)))
 $(CORE_DIR)/Src/Pkgs/imgui/imgui_impl_opengl3.o: CXXFLAGS += -DIMGUI_IMPL_OPENGL_LOADER_CUSTOM -include $(CORE_DIR)/Src/OSD/libretro/gl_api.h

@@ -21,7 +21,7 @@ PPC_SOURCES := ppc_jit_test.c $(ROOT)/Src/CPU/PowerPC/ppc.c $(ROOT)/Src/CPU/Powe
                $(ROOT)/Src/CPU/PowerPC/Jit/JitArm64.c $(ROOT)/Src/CPU/Bus.c $(ROOT)/Src/BlockFile.c
 PPC_HEADERS := $(ROOT)/Src/CPU/PowerPC/ppc.h $(ROOT)/Src/CPU/PowerPC/ppc_regs.h $(ROOT)/Src/CPU/PowerPC/Jit/Jit.h
 
-all: board_thread_test$(EXE) blockfile_test$(EXE) net_board_test$(EXE) scsp_test$(EXE) dsb_test$(EXE) ppc_jit_test$(EXE) real3d_test$(EXE) new3d_test$(EXE)
+all: board_thread_test$(EXE) blockfile_test$(EXE) net_board_test$(EXE) scsp_test$(EXE) dsb_test$(EXE) ppc_jit_test$(EXE) real3d_test$(EXE) new3d_test$(EXE) legacy3d_test$(EXE)
 
 board_thread_test$(EXE): $(SOURCES) ../board_thread.h
 	$(CC) $(CFLAGS) $(SOURCES) $(LDFLAGS) $(LIBS) -o $@
@@ -55,6 +55,13 @@ NEW3D_SOURCES := new3d_test.c $(ROOT)/Src/Graphics/New3D/New3D.c $(ROOT)/Src/Gra
 new3d_test$(EXE): $(NEW3D_SOURCES) $(ROOT)/Src/Graphics/New3D/New3D.h $(ROOT)/Src/Graphics/New3D/New3DGL.h
 	$(CC) $(CFLAGS) $(NEW3D_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
 
+LEGACY3D_SOURCES := legacy3d_test.c $(ROOT)/Src/Graphics/Legacy3D/Legacy3D.c $(ROOT)/Src/Graphics/Mat4.c
+
+# _GDI32_: the test has the OpenGL 1 functions, they are not imported
+legacy3d_test$(EXE): CFLAGS += $(if $(EXE),-D_GDI32_)
+legacy3d_test$(EXE): $(LEGACY3D_SOURCES) $(ROOT)/Src/Graphics/Legacy3D/Legacy3D.h
+	$(CC) $(CFLAGS) $(LEGACY3D_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
+
 check: all
 	./board_thread_test$(EXE)
 	./blockfile_test$(EXE)
@@ -64,8 +71,9 @@ check: all
 	./ppc_jit_test$(EXE)
 	./real3d_test$(EXE)
 	./new3d_test$(EXE)
+	./legacy3d_test$(EXE)
 
 clean:
-	rm -f board_thread_test board_thread_test.exe blockfile_test blockfile_test.exe net_board_test net_board_test.exe scsp_test scsp_test.exe dsb_test dsb_test.exe ppc_jit_test ppc_jit_test.exe real3d_test real3d_test.exe new3d_test new3d_test.exe
+	rm -f board_thread_test board_thread_test.exe blockfile_test blockfile_test.exe net_board_test net_board_test.exe scsp_test scsp_test.exe dsb_test dsb_test.exe ppc_jit_test ppc_jit_test.exe real3d_test real3d_test.exe new3d_test new3d_test.exe legacy3d_test legacy3d_test.exe
 
 .PHONY: all check clean

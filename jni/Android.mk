@@ -92,7 +92,6 @@ SOURCES_CXX := \
     $(CORE_DIR)/Src/Pkgs/imgui/imgui_tables.cpp \
     $(CORE_DIR)/Src/Pkgs/imgui/imgui_widgets.cpp \
     $(CORE_DIR)/Src/Pkgs/imgui/imgui_impl_opengl3.cpp \
-    $(CORE_DIR)/Src/Graphics/Shader.cpp \
     $(CORE_DIR)/Src/Model3/Model3.cpp \
     $(CORE_DIR)/Src/Inputs/Input.cpp \
     $(CORE_DIR)/Src/Inputs/Inputs.cpp \
