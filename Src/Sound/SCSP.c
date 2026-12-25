@@ -61,6 +61,10 @@
 #define LFIX(v)   ((unsigned int) ((float) (1<<LFO_SHIFT)*(v)))
 /* Decibels to amplitude */
 #define DB(v)     LFIX(pow(10.0,(v)*(1.0/20.0)))
+/* Visual Studio has it since 2013 */
+#if defined(_MSC_VER) && _MSC_VER < 1800
+#define exp2(v)   pow(2.0,(v))
+#endif
 /* Cents to step increment */
 #define CENTS(v)  LFIX(exp2((v)*(1.0/1200.0)))
 

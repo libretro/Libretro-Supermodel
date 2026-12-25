@@ -135,6 +135,7 @@ SOURCES_C := $(CORE_DIR)/Src/Pkgs/unzip.c \
              $(LIBRETRO_COMM_DIR)/compat/compat_strl.c \
              $(LIBRETRO_COMM_DIR)/compat/fopen_utf8.c \
              $(LIBRETRO_COMM_DIR)/compat/compat_posix_string.c \
+             $(LIBRETRO_COMM_DIR)/compat/compat_snprintf.c \
              $(LIBRETRO_COMM_DIR)/encodings/encoding_utf.c \
              $(LIBRETRO_COMM_DIR)/time/rtime.c \
              $(LIBRETRO_COMM_DIR)/formats/mp3/rmp3.c \

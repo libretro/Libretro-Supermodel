@@ -92,6 +92,7 @@ SOURCES_C := \
     $(COMM_DIR)/compat/compat_strl.c \
     $(COMM_DIR)/compat/fopen_utf8.c \
     $(COMM_DIR)/compat/compat_posix_string.c \
+    $(COMM_DIR)/compat/compat_snprintf.c \
     $(COMM_DIR)/encodings/encoding_utf.c \
     $(COMM_DIR)/time/rtime.c \
     $(COMM_DIR)/formats/mp3/rmp3.c \
