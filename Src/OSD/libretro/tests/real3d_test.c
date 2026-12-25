@@ -152,11 +152,44 @@ static void test_snapshot(void)
    CHECK(uploads == 1);
 }
 
+/* What is written after the ping-pong bit has flipped waits in the low culling
+ * RAM, at a place that the game picks, for the vertical blank */
+static void test_buffered_writes(void)
+{
+   static const UINT32 places[] = { 0, 0x80000, 0xFFFF0, 0xFFFFD, 0xFFFFE, 0xFFFFF, 0x100000, 0x80000000, 0xFFFFFFFF };
+   UINT32 i, k;
+
+   for (i = 0; i < sizeof(places) / sizeof(places[0]); i++)
+   {
+      start(false);
+      real3d_write_configuration_register(&gpu, 0, places[i]);
+      real3d_flip_ping_pong_bit(&gpu);
+      for (k = 0; k < 64; k++)
+         real3d_write_polygon_ram(&gpu, (k + (k & 32) * 100) * 4, k + 1);
+      CHECK(gpu.poly_ram[0] == 0);
+      real3d_begin_vblank(&gpu);
+      if (places[i] <= 0x80000)
+         for (k = 0; k < 64; k++)
+            CHECK(gpu.poly_ram[k + (k & 32) * 100] == k + 1);
+   }
+
+   /* The game writes over the size of the block */
+   start(false);
+   real3d_write_configuration_register(&gpu, 0, 0x100);
+   real3d_flip_ping_pong_bit(&gpu);
+   real3d_write_polygon_ram(&gpu, 0, 1);
+   real3d_write_low_culling_ram(&gpu, 0x101 * 4, 0x7FFFFFFF);
+   real3d_write_polygon_ram(&gpu, 4, 2);
+   real3d_begin_vblank(&gpu);
+   CHECK(gpu.poly_ram[0] == 0);
+}
+
 int main(void)
 {
    test_decoding();
    test_short_texture();
    test_snapshot();
+   test_buffered_writes();
    real3d_free(&gpu);
    if (failures)
    {

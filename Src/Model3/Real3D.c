@@ -89,7 +89,12 @@
 #define BLOCK_LAST(block)   ((block)[1])
 #define BLOCK_DATA(block)   ((block) + 2)
 #define BLOCK_COUNT(block)  (BLOCK_LAST(block) - BLOCK_START(block) + 1)
-#define BLOCK_NEXT(block)   ((block) + 2 + BLOCK_COUNT(block))
+
+/* The memories they are kept in and are for, in 32-bit words */
+#define CULLING_RAM_LO_WORDS (0x400000 / 4)
+#define CULLING_RAM_HI_WORDS (0x100000 / 4)
+#define POLY_RAM_WORDS       (0x400000 / 4)
+#define TEXTURE_FIFO_WORDS   (0x100000 / 4)
 
 #define POLL_PING_PONG(gpu) ((gpu)->ping_pong != (gpu)->ping_pong_copy)
 
@@ -184,10 +189,17 @@ void real3d_load_state(real3d_t *gpu, blockfile_t *file)
 
    blockfile_read(file, &poly_update_offset, sizeof(poly_update_offset));
    blockfile_read(file, &high_cull_update_offset, sizeof(high_cull_update_offset));
-   gpu->poly_update_block     = poly_update_offset == 0xFFFFFFFF ? NULL
-         : gpu->culling_ram_lo + gpu->config_regs[0] + poly_update_offset;
-   gpu->high_ram_update_block = high_cull_update_offset == 0xFFFFFFFF ? NULL
-         : gpu->culling_ram_lo + high_cull_update_offset;
+   if (poly_update_offset != 0xFFFFFFFF)
+      poly_update_offset += gpu->config_regs[0];
+   gpu->poly_update_block     = poly_update_offset < CULLING_RAM_LO_WORDS - 2
+         ? gpu->culling_ram_lo + poly_update_offset : NULL;
+   gpu->high_ram_update_block = high_cull_update_offset < CULLING_RAM_LO_WORDS - 2
+         ? gpu->culling_ram_lo + high_cull_update_offset : NULL;
+
+   if (gpu->vrom_texture_fifo_idx > 2)
+      gpu->vrom_texture_fifo_idx = 0;
+   if (gpu->fifo_idx > TEXTURE_FIFO_WORDS)
+      gpu->fifo_idx = 0;
 }
 
 /******************************************************************************
@@ -195,28 +207,33 @@ void real3d_load_state(real3d_t *gpu, blockfile_t *file)
 ******************************************************************************/
 
 /* Buffered writes go where they are for. @last is the last block of them, or
- * NULL if there are none; @first is where they start. */
-static void sync_buffered_mem(const real3d_t *gpu, const UINT32 *last, const UINT32 *first, UINT32 *dst, UINT8 *dirty)
+ * NULL if there are none; @offset is where they start in the low culling RAM,
+ * and @dst_words the size of @dst. The game can write over the blocks too, so
+ * one that does not fit ends it. */
+static void sync_buffered_mem(const real3d_t *gpu, const UINT32 *last, UINT32 offset, UINT32 *dst, UINT32 dst_words,
+      UINT8 *dirty)
 {
-   const UINT32 *block = first;
-
    if (!last)
       return;
-   for (;;)
+   while (offset < CULLING_RAM_LO_WORDS - 2)
    {
-      const UINT32 start = BLOCK_START(block);
+      const UINT32 *block = gpu->culling_ram_lo + offset;
+      const UINT32 start  = BLOCK_START(block);
+      const UINT32 end    = BLOCK_LAST(block);
 
-      memcpy(dst + start, BLOCK_DATA(block), (size_t)BLOCK_COUNT(block) * 4);
+      if (start > end || end >= dst_words || end - start >= CULLING_RAM_LO_WORDS - 2 - offset)
+         break;
+      memcpy(dst + start, BLOCK_DATA(block), (size_t)(end - start + 1) * 4);
       if (gpu->multi_threaded)
       {
-         const UINT32 last_page = (BLOCK_LAST(block) * 4) >> PAGE_WIDTH;
+         const UINT32 last_page = (end * 4) >> PAGE_WIDTH;
          UINT32 page;
          for (page = (start * 4) >> PAGE_WIDTH; page <= last_page; page++)
             MARK_DIRTY(dirty, page << PAGE_WIDTH);
       }
       if (block == last)
          break;
-      block = BLOCK_NEXT(block);
+      offset += 2 + (end - start + 1);
    }
 }
 
@@ -262,9 +279,9 @@ void real3d_begin_vblank(real3d_t *gpu)
    gpu->ping_pong_copy = gpu->ping_pong;
 
    /* What was written since the bit flipped takes effect now */
-   sync_buffered_mem(gpu, gpu->high_ram_update_block, gpu->culling_ram_lo, gpu->culling_ram_hi,
+   sync_buffered_mem(gpu, gpu->high_ram_update_block, 0, gpu->culling_ram_hi, CULLING_RAM_HI_WORDS,
          gpu->culling_ram_hi_dirty);
-   sync_buffered_mem(gpu, gpu->poly_update_block, gpu->culling_ram_lo + gpu->config_regs[0], gpu->poly_ram,
+   sync_buffered_mem(gpu, gpu->poly_update_block, gpu->config_regs[0], gpu->poly_ram, POLY_RAM_WORDS,
          gpu->poly_ram_dirty);
    gpu->poly_update_block     = NULL;
    gpu->high_ram_update_block = NULL;
@@ -726,7 +743,7 @@ void real3d_flush(real3d_t *gpu)
 
 void real3d_write_texture_fifo(real3d_t *gpu, UINT32 data)
 {
-   if (gpu->fifo_idx >= 0x100000 / 4)
+   if (gpu->fifo_idx >= TEXTURE_FIFO_WORDS)
    {
       if (!gpu->error)
          ErrorLog("Overflow in Real3D texture FIFO!");
@@ -744,9 +761,13 @@ void real3d_write_texture_port(real3d_t *gpu, unsigned reg, UINT32 data)
    {
       /* Step 1.0: a texture straight from the video ROM, through the FIFO */
       const UINT32 addr      = data & 0xFFFFFF;
-      const UINT32 num_words = (2 + gpu->vrom[addr + 0] / 2) / 4;
+      const UINT32 room      = TEXTURE_FIFO_WORDS - gpu->fifo_idx;
+      UINT32 num_words       = (2 + gpu->vrom[addr + 0] / 2) / 4;
       UINT32 i;
 
+      /* Up to one more than there is room for, which is the overflow */
+      if (num_words > room + 1)
+         num_words = room + 1;
       for (i = 0; i < num_words; i++)
          real3d_write_texture_fifo(gpu, gpu->vrom[(addr + i) & 0xFFFFFF]);
    }
@@ -777,19 +798,31 @@ void real3d_write_low_culling_ram(real3d_t *gpu, UINT32 addr, UINT32 data)
 
 /* A write after the ping-pong bit has flipped: to the end of the last block
  * of them, or into a new one if it does not go on where that one stopped.
- * Gives the last block. */
-static UINT32 *buffer_write(UINT32 *block, UINT32 *first, UINT32 addr, UINT32 data)
+ * Gives the last block. @offset is where the first one goes in the low culling
+ * RAM; what does not fit in there is dropped. */
+static UINT32 *buffer_write(real3d_t *gpu, UINT32 *block, UINT32 offset, UINT32 addr, UINT32 data)
 {
+   const UINT32 *end = gpu->culling_ram_lo + CULLING_RAM_LO_WORDS;
+
    if (!block)
    {
-      block              = first;
+      if (offset > CULLING_RAM_LO_WORDS - 3)
+         return NULL;
+      block              = gpu->culling_ram_lo + offset;
       BLOCK_START(block) = addr;
    }
    else if (BLOCK_LAST(block) + 1 != addr)
    {
-      block              = BLOCK_NEXT(block);
+      /* The game can have written over the block, so its size is anything */
+      const UINT32 count = BLOCK_COUNT(block);
+
+      if ((size_t)count + 5 > (size_t)(end - block))
+         return block;
+      block             += 2 + count;
       BLOCK_START(block) = addr;
    }
+   else if ((size_t)(addr - BLOCK_START(block)) + 3 > (size_t)(end - block))
+      return block;
    BLOCK_LAST(block) = addr;
    BLOCK_DATA(block)[addr - BLOCK_START(block)] = data;
    return block;
@@ -800,7 +833,7 @@ void real3d_write_high_culling_ram(real3d_t *gpu, UINT32 addr, UINT32 data)
    if (POLL_PING_PONG(gpu))
    {
       /* Updates are written to the start of low culling memory */
-      gpu->high_ram_update_block = buffer_write(gpu->high_ram_update_block, gpu->culling_ram_lo, addr / 4, data);
+      gpu->high_ram_update_block = buffer_write(gpu, gpu->high_ram_update_block, 0, addr / 4, data);
       return;
    }
    if (gpu->multi_threaded)
@@ -812,8 +845,7 @@ void real3d_write_polygon_ram(real3d_t *gpu, UINT32 addr, UINT32 data)
 {
    if (POLL_PING_PONG(gpu))
    {
-      gpu->poly_update_block = buffer_write(gpu->poly_update_block, gpu->culling_ram_lo + gpu->config_regs[0],
-            addr / 4, data);
+      gpu->poly_update_block = buffer_write(gpu, gpu->poly_update_block, gpu->config_regs[0], addr / 4, data);
       return;
    }
    if (gpu->multi_threaded)
