@@ -27,6 +27,10 @@
  * In a block rbx is the registers (PPC_REGS + 128, for short offsets) and r12 the base
  * of RAM, or ebx and esi. rax, rcx and rdx are scratch. The instructions are mostly the
  * same for both: only what has to do with 64-bit numbers, addresses and calls is not.
+ *
+ * xmm0 and xmm1 are scratch, and from xmm2 on are the floating point registers that the
+ * block has had to do with. What is written to one goes to memory at once, so that nothing
+ * is lost where a block is left. After a function has been called nothing is in them.
  */
 
 #include "JitBlocks.h"
@@ -271,6 +275,115 @@ static void arg_imm(cc_t *cc, UINT32 imm)
 }
 
 /*
+ * The PowerPC's floating point registers in ours
+ */
+
+#define FIRST_XMM       2
+#if defined(JIT_X86_32)
+#define NUM_XMMS        6
+#elif defined(JIT_WIN64)
+#define NUM_XMMS        4                    /* the others are not ours to change */
+#else
+#define NUM_XMMS        14
+#endif
+
+enum
+{
+   X_MOV = 0x10, X_STORE = 0x11, X_MOVAPS = 0x28, X_CVTT = 0x2C, X_UCOMI = 0x2E, X_SQRT = 0x51,
+   X_AND = 0x54, X_ANDN = 0x55, X_OR = 0x56, X_XOR = 0x57, X_ADD = 0x58, X_MUL = 0x59, X_CVT = 0x5A,
+   X_SUB = 0x5C, X_DIV = 0x5E, X_MOVD = 0x6E, X_SHUFFLE = 0x70, X_MOVD_FROM = 0x7E, X_CMP = 0xC2
+};
+
+static UINT8 xmm_of[32];                     /* ours that has it, or 0 */
+static UINT8 fpr_in[NUM_XMMS];               /* which of the PowerPC's, from 1, or 0 */
+static UINT32 xmm_used[NUM_XMMS];            /* when it was last */
+static UINT32 xmm_uses;
+
+static void forget(void)
+{
+   memset(xmm_of, 0, sizeof(xmm_of));
+   memset(fpr_in, 0, sizeof(fpr_in));
+   memset(xmm_used, 0, sizeof(xmm_used));
+}
+
+/* op dst, src; @prefix is 0 for none. Either can be a register of the other kind. */
+static void xmm_r(cc_t *cc, int prefix, int code, int dst, int src)
+{
+   if (prefix)
+      E8(prefix);
+#ifndef JIT_X86_32
+   if (dst >= 8 || src >= 8)
+      E8(0x40 | (dst >> 3) << 2 | src >> 3);
+#endif
+   E3(0x0F, code, 0xC0 | (dst & 7) << 3 | (src & 7));
+}
+
+/* A double between one of ours and the memory of @n: X_MOV or X_STORE */
+static void xmm_m(cc_t *cc, int code, int xmm, unsigned n)
+{
+   E8(0xF2);
+#ifndef JIT_X86_32
+   if (xmm >= 8)
+      E8(0x44);
+#endif
+   E2(0x0F, code);
+   mem(cc, xmm & 7, FPR(n));
+}
+
+/* Ours for register @n, the one that has not been used for longest if there is none yet */
+static int find_xmm(unsigned n, bool *is_new)
+{
+   int i = xmm_of[n];
+
+   *is_new = i == 0;
+   if (i)
+      i -= FIRST_XMM;
+   else
+   {
+      int k;
+      for (k = 1; k < NUM_XMMS; k++)
+         if (xmm_used[k] < xmm_used[i])
+            i = k;
+      if (fpr_in[i])
+         xmm_of[fpr_in[i] - 1] = 0;
+      fpr_in[i] = (UINT8)(n + 1);
+      xmm_of[n] = (UINT8)(FIRST_XMM + i);
+   }
+   xmm_used[i] = ++xmm_uses;
+   return FIRST_XMM + i;
+}
+
+/* The register that has frN */
+static int getf(cc_t *cc, unsigned n)
+{
+   bool is_new;
+   const int xmm = find_xmm(n, &is_new);
+   if (is_new)
+      xmm_m(cc, X_MOV, xmm, n);
+   return xmm;
+}
+
+/* frN = @from */
+static void putf(cc_t *cc, unsigned n, int from)
+{
+   bool is_new;
+   const int xmm = find_xmm(n, &is_new);
+   if (xmm != from)
+      xmm_r(cc, 0, X_MOVAPS, xmm, from);
+   xmm_m(cc, X_STORE, from, n);
+}
+
+/* In code that called a function: what the rest of the block takes to be there */
+static void reload(cc_t *cc)
+{
+   int i;
+
+   for (i = 0; i < NUM_XMMS; i++)
+      if (fpr_in[i])
+         xmm_m(cc, X_MOV, FIRST_XMM + i, fpr_in[i] - 1);
+}
+
+/*
  * Parts of instructions
  */
 
@@ -283,9 +396,9 @@ static void count(cc_t *cc, bool done)
       opmi(cc, I_SUB, OFS(icount), n);
 }
 
-/* FPSCR[FPRF] as the interpreter would have it here, if it is not. Nothing is kept in
- * registers. */
-static void sync_fprf(cc_t *cc)
+/* FPSCR[FPRF] as the interpreter would have it here, if it is not. The block goes on with
+ * its registers if @go_on. */
+static void sync_fprf(cc_t *cc, bool go_on)
 {
    UINT8 *other, *done;
 
@@ -306,18 +419,20 @@ static void sync_fprf(cc_t *cc)
    opi(cc, I_AND, RCX, ~0x0001F000u);
    OPR(OR, RCX, RAX);
    ST(OFS(fpscr), RCX);
-   done = jmp8(cc);
+   done = jmp(cc);
    PATCH8(other);
    arg_imm(cc, (UINT32)cc->fprf);
    call_fn(cc, FN_FPRF);
-   PATCH8(done);
+   if (go_on)
+      reload(cc);
+   patch(done, cc->p);
 }
 
 /* Leaves the block from the side with this instruction done. pc and npc are
  * in place. */
 static void leave(cc_t *cc)
 {
-   sync_fprf(cc);
+   sync_fprf(cc, false);
    count(cc, true);
    JMP_TO(jit_exit_stub);
 }
@@ -337,7 +452,7 @@ static void chain(cc_t *cc, UINT32 target)
 /* Goes on at @target with this instruction done */
 void jit_host_branch(cc_t *cc, UINT32 target)
 {
-   sync_fprf(cc);
+   sync_fprf(cc, false);
    count(cc, true);
    STI(OFS(pc), cc->pc);
    chain(cc, target);
@@ -404,13 +519,14 @@ static void fallback(cc_t *cc, bool end)
    count(cc, false);
    cc->counted = cc->index;
    sync_xer(cc);
-   sync_fprf(cc);
+   sync_fprf(cc, false);
    cc->fprf           = -1;
    cc->rounds_nearest = false;
    STI(OFS(pc), cc->pc);
    STI(OFS(npc), cc->pc + 4);
    arg_imm(cc, cc->op);
    call_fn(cc, FN_DISPATCH);
+   forget();
    if (end)
    {
       leave(cc);
@@ -474,18 +590,16 @@ static void ea_reg(cc_t *cc, unsigned ra, unsigned rb, bool update)
 #ifdef JIT_X86_32
 #define REX_RAM()       ((void)0)
 #define RAM(reg)        E2(0x04 | ((reg) << 3), 0x06)
-#define RAM_DISP4(reg)  E3(0x44 | ((reg) << 3), 0x06, 0x04)
 #else
 #define REX_RAM()       E8(0x41)
 #define RAM(reg)        E2(0x04 | ((reg) << 3), 0x04)
-#define RAM_DISP4(reg)  E3(0x44 | ((reg) << 3), 0x04, 0x04)
 #endif
 
 static const UINT32 ram_mask[] = {
    0xFF800000, 0xFF800001, 0xFF800001, 0xFF800001, 0xFF800003, 0xFF800003, 0xFF800003, 0xFF800007
 };
 
-/* What a load does with its value: eax, or rax or edx and eax for M_F64 */
+/* What a load does with its value: eax, or xmm0 for M_F64 */
 static void load_tail(cc_t *cc, int kind, unsigned rt, bool keep)
 {
    switch (kind)
@@ -500,19 +614,12 @@ static void load_tail(cc_t *cc, int kind, unsigned rt, bool keep)
          BSWAP(RAX);
          break;
       case M_F32:
-         E4(0x66, 0x0F, 0x6E, 0xC0);        /* movd xmm0, eax */
-         E4(0xF3, 0x0F, 0x5A, 0xC0);        /* cvtss2sd xmm0, xmm0 */
-         E3(0xF2, 0x0F, 0x11);              /* movsd [fpr], xmm0 */
-         mem(cc, 0, FPR(rt));
+         xmm_r(cc, 0x66, X_MOVD, 0, RAX);
+         xmm_r(cc, 0xF3, X_CVT, 0, 0);      /* cvtss2sd */
+         putf(cc, rt, 0);
          return;
       case M_F64:
-#ifdef JIT_X86_32
-         ST(FPR(rt), RAX);
-         ST(FPR(rt) + 4, RDX);
-#else
-         E2(0x48, 0x89);                    /* mov [fpr], rax */
-         mem(cc, RAX, FPR(rt));
-#endif
+         putf(cc, rt, 0);
          return;
    }
    if (keep)
@@ -548,19 +655,12 @@ static void load(cc_t *cc, int kind, unsigned rt, bool keep)
          RAM(RAX);
          break;
       case M_F64:
-#ifdef JIT_X86_32
-         E8(0x8B);                          /* mov edx, [esi + eax] */
-         RAM(RDX);
-         E8(0x8B);                          /* mov eax, [esi + eax + 4] */
-         RAM_DISP4(RAX);
-#else
-         E2(0x41, 0x8B);                    /* mov ecx, [r12 + rax + 4] */
-         RAM_DISP4(RCX);
-         E2(0x41, 0x8B);                    /* mov eax, [r12 + rax] */
-         RAM(RAX);
-         E4(0x48, 0xC1, 0xE0, 0x20);        /* shl rax, 32 */
-         E3(0x48, 0x09, 0xC8);              /* or rax, rcx */
-#endif
+         E8(0xF3);                          /* movq xmm0, [r12 + rax] */
+         REX_RAM();
+         E2(0x0F, 0x7E);
+         RAM(0);
+         xmm_r(cc, 0x66, X_SHUFFLE, 0, 0);  /* pshufd: the two halves change places */
+         E8(0xE1);
          break;
       default:
          REX_RAM();                         /* mov eax, [r12 + rax] */
@@ -581,24 +681,32 @@ static void load(cc_t *cc, int kind, unsigned rt, bool keep)
    call_fn(cc, fn[kind]);
    if (n)
       opmi(cc, I_ADD, OFS(icount), n);
+   if (kind == M_F64)
+   {
+#ifdef JIT_X86_32
+      ST(FPR(rt), RAX);
+      ST(FPR(rt) + 4, RDX);
+      xmm_m(cc, X_MOV, 0, rt);
+#else
+      E4(0x66, 0x48, 0x0F, 0x6E), E8(0xC0); /* movq xmm0, rax */
+#endif
+   }
    load_tail(cc, kind, rt, keep);
+   reload(cc);
    check_exit(cc, resume);
    SWAP_PLACE();
 }
 
-/* Stores edx, or rdx for M_F64, at the address in eax. For 32 bits M_F64 is the
- * register of the instruction, wherever that is. A store to a line
- * that has blocks in it is for the bus, which has them discarded. */
+/* Stores edx, or for M_F64 the register of the instruction, at the address in eax. A store
+ * to a line that has blocks in it is for the bus, which has them discarded. */
 static void store(cc_t *cc, int kind)
 {
    static const UINT8 fn[] = {
       FN_WRITE8, FN_WRITE16, FN_WRITE16, FN_WRITE16, FN_WRITE32, FN_WRITE32, FN_WRITE32, FN_WRITE64
    };
    UINT8 *slow, *slow2, *resume;
-   const unsigned n = cc->index - cc->counted;
-#ifdef JIT_X86_32
+   const unsigned n  = cc->index - cc->counted;
    const unsigned rt = (cc->op >> 21) & 31;
-#endif
 
    E8(0xA9);                                /* test eax, ... */
    e32(cc, ram_mask[kind]);
@@ -625,21 +733,12 @@ static void store(cc_t *cc, int kind)
          RAM(RDX);
          break;
       case M_F64:
-#ifdef JIT_X86_32
-         LD(RCX, FPR(rt) + 4);
-         LD(RDX, FPR(rt));
-         E8(0x89);                          /* mov [esi + eax], ecx */
-         RAM(RCX);
-         E8(0x89);                          /* mov [esi + eax + 4], edx */
-         RAM_DISP4(RDX);
-#else
-         E3(0x48, 0x89, 0xD1);              /* mov rcx, rdx */
-         E4(0x48, 0xC1, 0xE9, 0x20);        /* shr rcx, 32 */
-         E2(0x41, 0x89);                    /* mov [r12 + rax], ecx */
-         RAM(RCX);
-         E2(0x41, 0x89);                    /* mov [r12 + rax + 4], edx */
-         RAM_DISP4(RDX);
-#endif
+         xmm_r(cc, 0x66, X_SHUFFLE, 0, getf(cc, rt));
+         E8(0xE1);
+         E8(0x66);                          /* movq [r12 + rax], xmm0 */
+         REX_RAM();
+         E2(0x0F, 0xD6);
+         RAM(0);
          break;
       default:
          REX_RAM();                         /* mov [r12 + rax], edx */
@@ -665,18 +764,20 @@ static void store(cc_t *cc, int kind)
       E4(0x89, 0x4C, 0x24, 0x08);           /* mov [esp + 8], ecx */
    }
    E4(0x89, 0x54, 0x24, 0x04);              /* mov [esp + 4], edx */
-#elif defined(JIT_WIN64)
-   MOVR(RCX, RAX);
 #else
    if (kind == M_F64)
-      E3(0x48, 0x89, 0xD6);                 /* mov rsi, rdx */
-   else
-      MOVR(RSI, RDX);
-   MOVR(RDI, RAX);
+   {
+      E8(0x48);                             /* mov rdx or rsi, [fpr] */
+      LD(ARG2, FPR(rt));
+   }
+   else if (ARG2 != RDX)
+      MOVR(ARG2, RDX);
+   MOVR(ARG1, RAX);
 #endif
    call_fn(cc, fn[kind]);
    if (n)
       opmi(cc, I_ADD, OFS(icount), n);
+   reload(cc);
    check_exit(cc, resume);
    SWAP_PLACE();
 }
@@ -693,17 +794,12 @@ static void access(cc_t *cc, int kind, bool is_store, bool update)
       switch (kind)
       {
          case M_F32:
-            E3(0xF2, 0x0F, 0x10);           /* movsd xmm0, [fpr] */
-            mem(cc, 0, FPR(rt));
-            E4(0xF2, 0x0F, 0x5A, 0xC0);     /* cvtsd2ss xmm0, xmm0 */
-            E4(0x66, 0x0F, 0x7E, 0xC2);     /* movd edx, xmm0 */
+            xmm_r(cc, 0, X_MOVAPS, 0, getf(cc, rt));
+            xmm_r(cc, 0xF2, X_CVT, 0, 0);   /* cvtsd2ss */
+            xmm_r(cc, 0x66, X_MOVD_FROM, 0, RDX);
             kind = M_32;
             break;
          case M_F64:
-#ifndef JIT_X86_32
-            E2(0x48, 0x8B);                 /* mov rdx, [fpr] */
-            mem(cc, RDX, FPR(rt));
-#endif
             break;
          case M_16R:
             LD(RDX, GPR(rt));
@@ -803,6 +899,7 @@ static void multiple(cc_t *cc, unsigned rt, bool is_store)
    call_fn(cc, FN_DISPATCH);
    if (n)
       opmi(cc, I_ADD, OFS(icount), n);
+   reload(cc);
    check_exit(cc, resume);
    SWAP_PLACE();
 }
@@ -1244,7 +1341,7 @@ static bool translate_19(cc_t *cc, int flags_crf, bool flags_unsigned)
             SWAP_PLACE();
             patch(taken, cc->p);
          }
-         sync_fprf(cc);
+         sync_fprf(cc, false);
          LD(RAX, xo == 16 ? OFS(lr) : OFS(ctr));
          opi(cc, I_AND, RAX, ~3u);
          ST(OFS(npc), RAX);
@@ -1268,10 +1365,12 @@ static bool translate_19(cc_t *cc, int flags_crf, bool flags_unsigned)
 }
 
 
-/* xmm from or with a register of the PowerPC */
-#define XMM_M(prefix, code, xmm, n)  (E3(prefix, 0x0F, code), mem(cc, xmm, FPR(n)))
-#define XMM_R(prefix, code, dst, src) E4(prefix, 0x0F, code, 0xC0 | ((dst) << 3) | (src))
-enum { X_MOV = 0x10, X_STORE = 0x11, X_UCOMI = 0x2E, X_SQRT = 0x51, X_XOR = 0x57, X_ADD = 0x58, X_MUL = 0x59, X_CVT = 0x5A, X_SUB = 0x5C, X_DIV = 0x5E };
+/* xmm1 has only the sign bit */
+static void sign_bit(cc_t *cc)
+{
+   xmm_r(cc, 0x66, 0x76, 1, 1);             /* pcmpeqd xmm1, xmm1 */
+   E4(0x66, 0x0F, 0x73, 0xF1), E8(63);      /* psllq xmm1, 63 */
+}
 
 /* Floating point: the arithmetic, when no operand is a NaN and rounding is to nearest. What
  * else there is the interpreter does, which for these instructions needs nothing brought up
@@ -1287,7 +1386,7 @@ static bool translate_fp(cc_t *cc)
    const bool single  = (op >> 26) == 59;
    UINT8 *cold[4], *resume, *rounds = NULL;
    unsigned i, num_cold = 0;
-   int code;
+   int code, fa, fb, fc;
 
    if (op & 1)          /* CR1 too */
       return false;
@@ -1297,29 +1396,21 @@ static bool translate_fp(cc_t *cc)
       switch (xo)
       {
          case 72:       /* fmr */
+            putf(cc, t, getf(cc, b));
+            return true;
          case 40:       /* fneg */
          case 136:      /* fnabs */
          case 264:      /* fabs */
-#ifdef JIT_X86_32
-            LD(RAX, FPR(b));
-            LD(RDX, FPR(b) + 4);
-            if (xo != 72)                    /* btc, bts, btr edx, 31 */
-               E4(0x0F, 0xBA, xo == 40 ? 0xFA : xo == 136 ? 0xEA : 0xF2, 31);
-            ST(FPR(t), RAX);
-            ST(FPR(t) + 4, RDX);
-#else
-            E2(0x48, 0x8B);                  /* mov rax, [frB] */
-            mem(cc, RAX, FPR(b));
-            if (xo != 72)                    /* btc, bts, btr rax, 63 */
-               E4(0x48, 0x0F, 0xBA, xo == 40 ? 0xF8 : xo == 136 ? 0xE8 : 0xF0), E8(63);
-            E2(0x48, 0x89);                  /* mov [frD], rax */
-            mem(cc, RAX, FPR(t));
-#endif
+            fb = getf(cc, b);
+            sign_bit(cc);
+            xmm_r(cc, 0, xo == 40 ? X_XOR : xo == 136 ? X_OR : X_ANDN, 1, fb);
+            putf(cc, t, 1);
             return true;
          case 0:        /* fcmpu */
          case 32:       /* fcmpo */
-            XMM_M(0xF2, X_MOV, 0, a);
-            XMM_M(0x66, X_UCOMI, 0, b);
+            fa = getf(cc, a);
+            fb = getf(cc, b);
+            xmm_r(cc, 0x66, X_UCOMI, fa, fb);
             cold[num_cold++] = jcc(cc, CC_P);
             MOVI(RAX, 2);
             MOVI(RCX, 8);
@@ -1330,53 +1421,43 @@ static bool translate_fp(cc_t *cc)
             SHI(S_SHL, RAX, 12);
             LD(RCX, OFS(fpscr));
             opi(cc, I_AND, RCX, ~0x0001F000u);
-            OPR(0x09, RAX, RCX);             /* or ecx, eax */
+            OPR(OR, RCX, RAX);
             ST(OFS(fpscr), RCX);
             cc->fprf = -1;
             goto finish;
          case 12:       /* frsp, which rounds to nearest whatever FPSCR says */
-            XMM_M(0xF2, X_MOV, 0, b);
-            XMM_R(0x66, X_UCOMI, 0, 0);
+            fb = getf(cc, b);
+            xmm_r(cc, 0x66, X_UCOMI, fb, fb);
             cold[num_cold++] = jcc(cc, CC_P);
-            XMM_R(0xF2, X_CVT, 0, 0);        /* cvtsd2ss */
-            XMM_R(0xF3, X_CVT, 0, 0);        /* cvtss2sd */
-            XMM_M(0xF2, X_STORE, 0, t);
+            xmm_r(cc, 0, X_MOVAPS, 0, fb);
+            xmm_r(cc, 0xF2, X_CVT, 0, 0);   /* cvtsd2ss */
+            xmm_r(cc, 0xF3, X_CVT, 0, 0);   /* cvtss2sd */
+            putf(cc, t, 0);
             cc->fprf = (int)t;
             goto finish;
          case 15:       /* fctiwz */
-            E3(0xF2, 0x0F, 0x2C);            /* cvttsd2si eax, [frB] */
-            mem(cc, RAX, FPR(b));
+            xmm_r(cc, 0xF2, X_CVTT, RAX, getf(cc, b));
             opi(cc, I_CMP, RAX, 0x80000000u);     /* this, or too large, or a NaN */
             cold[num_cold++] = jcc(cc, CC_E);
-            ST(FPR(t), RAX);
-            STI(FPR(t) + 4, 0);
+            xmm_r(cc, 0x66, X_MOVD, 0, RAX);
+            putf(cc, t, 0);
             goto finish;
          default:
             break;
       }
       if ((xo & 31) == 23)                   /* fsel */
       {
-         XMM_M(0xF2, X_MOV, 0, a);
-         XMM_R(0x66, X_XOR, 1, 1);
-#ifdef JIT_X86_32
-         LD(RAX, FPR(c));
-         LD(RDX, FPR(c) + 4);
-         XMM_R(0x66, X_UCOMI, 0, 1);
-         E2(0x0F, 0x42);                     /* cmovb: less, or a NaN */
-         mem(cc, RAX, FPR(b));
-         E2(0x0F, 0x42);
-         mem(cc, RDX, FPR(b) + 4);
-         ST(FPR(t), RAX);
-         ST(FPR(t) + 4, RDX);
-#else
-         E2(0x48, 0x8B);                     /* mov rax, [frC] */
-         mem(cc, RAX, FPR(c));
-         XMM_R(0x66, X_UCOMI, 0, 1);
-         E3(0x48, 0x0F, 0x42);               /* cmovb rax, [frB]: less, or a NaN */
-         mem(cc, RAX, FPR(b));
-         E2(0x48, 0x89);                     /* mov [frD], rax */
-         mem(cc, RAX, FPR(t));
-#endif
+         fa = getf(cc, a);
+         fb = getf(cc, b);
+         fc = getf(cc, c);
+         xmm_r(cc, 0, X_XOR, 0, 0);
+         xmm_r(cc, 0xF2, X_CMP, 0, fa);      /* cmplesd: all bits if 0 <= frA, none if less or a NaN */
+         E8(2);
+         xmm_r(cc, 0, X_MOVAPS, 1, 0);
+         xmm_r(cc, 0, X_AND, 0, fc);
+         xmm_r(cc, 0, X_ANDN, 1, fb);
+         xmm_r(cc, 0, X_OR, 0, 1);
+         putf(cc, t, 0);
          return true;
       }
    }
@@ -1419,66 +1500,60 @@ static bool translate_fp(cc_t *cc)
    }
    if (xo == 24 || xo == 26)
    {
-      XMM_M(0xF2, X_MOV, 1, b);
-      XMM_R(0x66, X_UCOMI, 1, 1);
+      fb = getf(cc, b);
+      xmm_r(cc, 0x66, X_UCOMI, fb, fb);
       cold[num_cold++] = jcc(cc, CC_P);
-      if (xo == 26)
-         XMM_R(0xF2, X_SQRT, 1, 1);
-      MOVI(RAX, 0x3FF00000);                /* 1.0 */
-      E4(0x66, 0x0F, 0x6E, 0xC0);           /* movd xmm0, eax */
-      E4(0x66, 0x0F, 0x73, 0xF0), E8(32);   /* psllq xmm0, 32 */
-      XMM_R(0xF2, code, 0, 1);
       if (xo == 26)
       {
-         /* Of a number below 0 it is a NaN, with a sign that is up to the library */
-         XMM_R(0x66, X_UCOMI, 0, 0);
-         cold[num_cold++] = jcc(cc, CC_P);
+         xmm_r(cc, 0, X_MOVAPS, 1, fb);
+         xmm_r(cc, 0xF2, X_SQRT, 1, 1);
+         fb = 1;
       }
-      goto result;
+      MOVI(RAX, 0x3FF00000);                /* 1.0 */
+      xmm_r(cc, 0x66, X_MOVD, 0, RAX);
+      E4(0x66, 0x0F, 0x73, 0xF0), E8(32);   /* psllq xmm0, 32 */
+      xmm_r(cc, 0xF2, code, 0, fb);
    }
-   XMM_M(0xF2, X_MOV, 0, a);
-   if ((xo & 31) >= 25)
+   else
    {
-      XMM_M(0xF2, X_MOV, 1, c);
-      XMM_R(0x66, X_UCOMI, 0, 1);
-      cold[num_cold++] = jcc(cc, CC_P);
-      XMM_R(0xF2, X_MUL, 0, 1);
-   }
-   if ((xo & 31) != 25)
-   {
-      /* A product that is a NaN came from no NaN, and goes through as it would
-       * either way round */
-      XMM_M(0xF2, X_MOV, 1, b);
+      fa = getf(cc, a);
+      fb = (xo & 31) == 25 ? 0 : getf(cc, b);
       if ((xo & 31) >= 25)
-         XMM_R(0x66, X_UCOMI, 1, 1);
-      else
-         XMM_R(0x66, X_UCOMI, 0, 1);
-      cold[num_cold++] = jcc(cc, CC_P);
-      XMM_R(0xF2, code, 0, 1);
+      {
+         fc = getf(cc, c);
+         xmm_r(cc, 0x66, X_UCOMI, fa, fc);
+         cold[num_cold++] = jcc(cc, CC_P);
+         xmm_r(cc, 0, X_MOVAPS, 0, fa);
+         xmm_r(cc, 0xF2, X_MUL, 0, fc);
+      }
+      if ((xo & 31) != 25)
+      {
+         /* A product that is a NaN came from no NaN, and goes through as it would
+          * either way round */
+         xmm_r(cc, 0x66, X_UCOMI, (xo & 31) > 25 ? fb : fa, fb);
+         cold[num_cold++] = jcc(cc, CC_P);
+         if ((xo & 31) < 25)
+            xmm_r(cc, 0, X_MOVAPS, 0, fa);
+         xmm_r(cc, 0xF2, code, 0, fb);
+      }
    }
-result:
    if (single)
    {
-      XMM_R(0xF2, X_CVT, 0, 0);             /* cvtsd2ss */
-      XMM_R(0xF3, X_CVT, 0, 0);             /* cvtss2sd */
+      xmm_r(cc, 0xF2, X_CVT, 0, 0);         /* cvtsd2ss */
+      xmm_r(cc, 0xF3, X_CVT, 0, 0);         /* cvtss2sd */
+   }
+   if ((xo & 31) >= 30 || xo == 26)
+   {
+      /* The sign that a NaN gets is up to the compiler or the library */
+      xmm_r(cc, 0x66, X_UCOMI, 0, 0);
+      cold[num_cold++] = jcc(cc, CC_P);
    }
    if ((xo & 31) >= 30)
    {
-      /* Compilers differ in the sign that a NaN gets */
-      XMM_R(0x66, X_UCOMI, 0, 0);
-      cold[num_cold++] = jcc(cc, CC_P);
-#ifdef JIT_X86_32
-      XMM_M(0xF2, X_STORE, 0, t);
-      opmi(cc, I_XOR, FPR(t) + 4, 0x80000000u);
-#else
-      E4(0x66, 0x48, 0x0F, 0x7E), E8(0xC0); /* movq rax, xmm0 */
-      E4(0x48, 0x0F, 0xBA, 0xF8), E8(63);   /* btc rax, 63 */
-      E2(0x48, 0x89);                       /* mov [frD], rax */
-      mem(cc, RAX, FPR(t));
-#endif
+      sign_bit(cc);
+      xmm_r(cc, 0, X_XOR, 0, 1);
    }
-   else
-      XMM_M(0xF2, X_STORE, 0, t);
+   putf(cc, t, 0);
    cc->fprf = (int)t;
 
 finish:
@@ -1490,6 +1565,7 @@ finish:
    {
       arg_imm(cc, op);
       call_fn(cc, FN_DISPATCH);
+      reload(cc);
       patch(jmp(cc), resume);
    }
    if (rounds)
@@ -1538,7 +1614,7 @@ void jit_host_translate(cc_t *cc, int flags_crf, bool flags_unsigned)
 
    if (cc->fprf >= 0 && jit_overwrites_fpr(op, cc->fprf))
    {
-      sync_fprf(cc);
+      sync_fprf(cc, true);
       cc->fprf = -1;
    }
    switch (op >> 26)
@@ -1704,6 +1780,7 @@ void jit_host_begin(cc_t *cc, UINT32 start)
 {
    UINT8 *exit;
 
+   forget();
    LD(RAX, OFS(icount));
    E2(0x81, 0xE8);                          /* sub eax, the number of instructions */
    cc->guard = cc->p;

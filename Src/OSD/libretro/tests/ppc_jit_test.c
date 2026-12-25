@@ -76,16 +76,48 @@ static UINT32 rnd(void)
    return rs_hi;
 }
 
+/* What a function may leave in the registers it does not have to keep is up to the compiler.
+ * This leaves nothing: a block that counts on more does not get away with it. */
+static void wipe_registers(void)
+{
+#if defined(__GNUC__) && defined(__x86_64__)
+   __asm__ __volatile__(
+         "pcmpeqd %%xmm0, %%xmm0\n\tmovdqa %%xmm0, %%xmm1\n\tmovdqa %%xmm0, %%xmm2\n\t"
+         "movdqa %%xmm0, %%xmm3\n\tmovdqa %%xmm0, %%xmm4\n\tmovdqa %%xmm0, %%xmm5\n\t"
+         "movdqa %%xmm0, %%xmm6\n\tmovdqa %%xmm0, %%xmm7\n\tmovdqa %%xmm0, %%xmm8\n\t"
+         "movdqa %%xmm0, %%xmm9\n\tmovdqa %%xmm0, %%xmm10\n\tmovdqa %%xmm0, %%xmm11\n\t"
+         "movdqa %%xmm0, %%xmm12\n\tmovdqa %%xmm0, %%xmm13\n\tmovdqa %%xmm0, %%xmm14\n\t"
+         "movdqa %%xmm0, %%xmm15"
+         : : : "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9",
+         "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15");
+#elif defined(__GNUC__) && defined(__SSE2__)
+   __asm__ __volatile__(
+         "pcmpeqd %%xmm0, %%xmm0\n\tmovdqa %%xmm0, %%xmm1\n\tmovdqa %%xmm0, %%xmm2\n\t"
+         "movdqa %%xmm0, %%xmm3\n\tmovdqa %%xmm0, %%xmm4\n\tmovdqa %%xmm0, %%xmm5\n\t"
+         "movdqa %%xmm0, %%xmm6\n\tmovdqa %%xmm0, %%xmm7"
+         : : : "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7");
+#elif defined(__GNUC__) && defined(__aarch64__)
+   __asm__ __volatile__(
+         "mov x3, #-1\n\tmov x4, x3\n\tmov x5, x3\n\tmov x6, x3\n\tmov x7, x3\n\tmov x8, x3\n\t"
+         "mov x9, x3\n\tmov x10, x3\n\tmov x11, x3\n\tmov x12, x3\n\tmov x13, x3\n\tmov x14, x3\n\t"
+         "mov x15, x3\n\tfmov d0, x3\n\tfmov d1, x3\n\tfmov d2, x3"
+         : : : "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15",
+         "d0", "d1", "d2");
+#endif
+}
+
 /* What is not RAM: reads give a value made from the address, writes are hashed */
 static UINT32 bus_value(UINT32 addr, unsigned size)
 {
    bus_count++;
+   wipe_registers();
    return mix((addr << 3) | size);
 }
 
 static void bus_note(UINT32 addr, UINT32 data, unsigned size)
 {
    bus_count++;
+   wipe_registers();
    bus_hash = mix(bus_hash ^ data ^ mix(addr + size));
 }
 
@@ -435,9 +467,17 @@ static void make_looks(UINT32 p)
    for (i = 0; i < 1024; i++)
    {
       const UINT32 t = rnd() % 4, a = rnd() % 8, b = rnd() % 8, c = rnd() % 8;
-      const UINT32 k = rnd() % 32;
+      const UINT32 k = rnd() % 36;
 
-      if (k < 12)
+      if (k >= 32)
+      {
+         /* What is not RAM: lwz, stw, lfs, stfd, lmw, stmw */
+         static const UINT32 kinds[] = { 32, 36, 48, 54, 46, 47 };
+         const UINT32 kind = kinds[rnd() % 6];
+         ram[p++] = 15u << 26 | 10u << 21 | 0xF000;                                      /* lis r10 */
+         ram[p++] = kind << 26 | (kind == 48 || kind == 54 ? t : 28u) << 21 | 10u << 16 | 8 * (rnd() % 64);
+      }
+      else if (k < 12)
       {
          const UINT32 sub = sums[rnd() % 8];
          ram[p++] = (rnd() % 2 ? 59u : 63u) << 26 | t << 21 | a << 16
