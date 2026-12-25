@@ -217,7 +217,9 @@
 #include <string.h>
 
 #include <features/features_cpu.h>
+#include <formats/rbmp.h>
 #include <retro_endianness.h>
+#include <streams/file_stream.h>
 
 #include "Model3/Model3.h"
 #include "OSD/Logger.h"
@@ -225,7 +227,6 @@
 #include "OSD/libretro/CoreOptionsTypes.h"
 #include "OSD/libretro/net_link.h"
 #include "OSD/libretro/net_packet.h"
-#include "Util/BMPFile.h"
 #include "Util/ByteSwap.h"
 
 #define MB                0x100000
@@ -2574,33 +2575,133 @@ model3_t *model3_create(const config_t *config)
    return m;
 }
 
+#define BMP_HEADER_SIZE 54     /* of form_bmp_header() */
+
+/* What a texel of the sheet is */
+enum picture_format
+{
+   PICTURE_RGBA8 = 0,
+   PICTURE_T1RGB5_OPAQUE,  /* format 0 without its transparency */
+   PICTURE_T1RGB5,         /* TRRR RRGG GGGB BBBB, T is transparent */
+   PICTURE_A4L4_LOW,       /* xxxx xxxx AAAA LLLL */
+   PICTURE_L4A4_LOW,       /* xxxx xxxx LLLL AAAA */
+   PICTURE_A4L4_HIGH,      /* AAAA LLLL xxxx xxxx */
+   PICTURE_L4A4_HIGH,      /* LLLL AAAA xxxx xxxx */
+   PICTURE_L8_LOW,         /* xxxx xxxx LLLL LLLL, 0xFF is transparent */
+   PICTURE_L8_HIGH,        /* LLLL LLLL xxxx xxxx */
+   PICTURE_RGBA4,          /* RRRR GGGG BBBB AAAA */
+   PICTURE_L4_0,           /* xxxx xxxx xxxx LLLL, 0xF is transparent */
+   PICTURE_L4_1,           /* xxxx xxxx LLLL xxxx */
+   PICTURE_L4_2,           /* xxxx LLLL xxxx xxxx */
+   PICTURE_L4_3            /* LLLL xxxx xxxx xxxx */
+};
+
+/* 4 and 5 bits as 8 */
+#define EXPAND4(x) ((uint8_t)(((x) & 0xF) * 17))
+#define EXPAND5(x) ((uint8_t)(((x) & 0x1F) * 255 / 31))
+
+static void convert_pixel(uint8_t *bgra, enum picture_format format, unsigned pixel)
+{
+   uint8_t light = 0;
+   uint8_t alpha = 0xFF;
+
+   switch (format)
+   {
+      case PICTURE_T1RGB5:
+         if (pixel & 0x8000)
+            alpha = 0;
+         /* fall-through */
+      case PICTURE_T1RGB5_OPAQUE:
+         bgra[0] = EXPAND5(pixel);
+         bgra[1] = EXPAND5(pixel >> 5);
+         bgra[2] = EXPAND5(pixel >> 10);
+         bgra[3] = alpha;
+         return;
+      case PICTURE_RGBA4:
+         bgra[0] = EXPAND4(pixel >> 4);
+         bgra[1] = EXPAND4(pixel >> 8);
+         bgra[2] = EXPAND4(pixel >> 12);
+         bgra[3] = EXPAND4(pixel);
+         return;
+      case PICTURE_A4L4_HIGH:
+         pixel >>= 8;
+         /* fall-through */
+      case PICTURE_A4L4_LOW:
+         light = EXPAND4(pixel);
+         alpha = EXPAND4(pixel >> 4);
+         break;
+      case PICTURE_L4A4_HIGH:
+         pixel >>= 8;
+         /* fall-through */
+      case PICTURE_L4A4_LOW:
+         light = EXPAND4(pixel >> 4);
+         alpha = EXPAND4(pixel);
+         break;
+      case PICTURE_L8_HIGH:
+         pixel >>= 8;
+         /* fall-through */
+      case PICTURE_L8_LOW:
+         light = (uint8_t)pixel;
+         alpha = light == 0xFF ? 0 : 0xFF;
+         break;
+      default:
+         light = EXPAND4(pixel >> ((format - PICTURE_L4_0) * 4));
+         alpha = light == 0xFF ? 0 : 0xFF;
+         break;
+   }
+   bgra[0] = light;
+   bgra[1] = light;
+   bgra[2] = light;
+   bgra[3] = alpha;
+}
+
 /* The texture sheet as pictures, in every format it is read in */
 static void dump_textures(const real3d_t *gpu)
 {
    static const struct
    {
       const char      *path;
-      enum bmp_format  format;
+      enum picture_format format;
    } pictures[] = {
-      { "textures_t1rgb5_contour.bmp", BMP_FORMAT_T1RGB5 },
-      { "textures_t1rgb5_opaque.bmp",  BMP_FORMAT_T1RGB5_OPAQUE },
-      { "textures_a4l4_lo.bmp",        BMP_FORMAT_A4L4_LOW },
-      { "textures_l4a4_lo.bmp",        BMP_FORMAT_L4A4_LOW },
-      { "textures_a4l4_hi.bmp",        BMP_FORMAT_A4L4_HIGH },
-      { "textures_l4a4_hi.bmp",        BMP_FORMAT_L4A4_HIGH },
-      { "textures_l8_lo.bmp",          BMP_FORMAT_L8_LOW },
-      { "textures_l8_hi.bmp",          BMP_FORMAT_L8_HIGH },
-      { "textures_rgba4.bmp",          BMP_FORMAT_RGBA4 },
-      { "textures_l4_0.bmp",           BMP_FORMAT_L4_0 },
-      { "textures_l4_1.bmp",           BMP_FORMAT_L4_1 },
-      { "textures_l4_2.bmp",           BMP_FORMAT_L4_2 },
-      { "textures_l4_3.bmp",           BMP_FORMAT_L4_3 }
+      { "textures_t1rgb5_contour.bmp", PICTURE_T1RGB5 },
+      { "textures_t1rgb5_opaque.bmp",  PICTURE_T1RGB5_OPAQUE },
+      { "textures_a4l4_lo.bmp",        PICTURE_A4L4_LOW },
+      { "textures_l4a4_lo.bmp",        PICTURE_L4A4_LOW },
+      { "textures_a4l4_hi.bmp",        PICTURE_A4L4_HIGH },
+      { "textures_l4a4_hi.bmp",        PICTURE_L4A4_HIGH },
+      { "textures_l8_lo.bmp",          PICTURE_L8_LOW },
+      { "textures_l8_hi.bmp",          PICTURE_L8_HIGH },
+      { "textures_rgba4.bmp",          PICTURE_RGBA4 },
+      { "textures_l4_0.bmp",           PICTURE_L4_0 },
+      { "textures_l4_1.bmp",           PICTURE_L4_1 },
+      { "textures_l4_2.bmp",           PICTURE_L4_2 },
+      { "textures_l4_3.bmp",           PICTURE_L4_3 }
    };
+   const size_t size = BMP_HEADER_SIZE + 2048 * 2048 * 4;
+   uint8_t *file     = (uint8_t*)malloc(size);
    unsigned i;
+
+   if (!file)
+      return;
+   form_bmp_header(file, 2048, 2048, true);
    for (i = 0; i < sizeof(pictures) / sizeof(pictures[0]); i++)
-      if (bmp_write(pictures[i].path, pictures[i].format, (const uint8_t*)gpu->texture_ram,
-               2048, 2048, false))
+   {
+      uint8_t *bgra = file + BMP_HEADER_SIZE;
+      unsigned y;
+      /* The lowest row is the first */
+      for (y = 2048; y--; )
+      {
+         const uint16_t *pixels = &gpu->texture_ram[y * 2048];
+         unsigned x;
+         for (x = 0; x < 2048; x++, bgra += 4)
+            convert_pixel(bgra, pictures[i].format, pixels[x]);
+      }
+      if (filestream_write_file(pictures[i].path, file, (int64_t)size))
          InfoLog("Wrote the textures to '%s'.", pictures[i].path);
+      else
+         ErrorLog("Unable to write '%s'.", pictures[i].path);
+   }
+   free(file);
 }
 
 void model3_free(model3_t *m)

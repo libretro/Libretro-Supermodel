@@ -27,8 +27,8 @@
 
 #include <stdlib.h>
 #include <string.h>
-#include <zlib.h>
 
+#include <encodings/crc32.h>
 #include <streams/file_stream.h>
 
 #include "BlockFile.h"
@@ -77,7 +77,7 @@ static void write_state(model3_t *machine, blockfile_t *file, enum state_layout 
 
 static uint32_t state_checksum(const void *data, size_t size)
 {
-   return (uint32_t)crc32(crc32(0, Z_NULL, 0), (const Bytef *)data, (uInt)size);
+   return encoding_crc32(0, (const uint8_t *)data, size);
 }
 
 size_t state_size(model3_t *machine)

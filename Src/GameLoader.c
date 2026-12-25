@@ -35,22 +35,31 @@
 
 #include <compat/posix_string.h>
 #include <compat/strl.h>
+#include <encodings/crc32.h>
+#include <encodings/deflate.h>
+#include <features/features_cpu.h>
 #include <file/file_path.h>
 #include <formats/rxml.h>
+#include <retro_atomic.h>
 #include <retro_miscellaneous.h>
+#include <rthreads/rthreads.h>
 #include <streams/file_stream.h>
+#include <zip/rzip_archive.h>
 
 #include "GameLoader.h"
 #include "Model3/DriveBoard/DriveBoard.h"
 #include "OSD/Logger.h"
-#include "Pkgs/unzip.h"
 #include "Sound/MPEG/MpegAudio.h"
 #include "Util/Config.h"
 
 #define NONE         (-1)
 #define MAX_ZIPS     2          /* a game's and its parent's */
-#define COPY_SIZE    0x10000
 #define MAX_LAYOUT   8
+#define MAX_READERS  8          /* threads that decompress, the caller's included */
+#define THREAD_SIZE  0x100000   /* less than this is not worth a thread */
+#define BLOCK_SIZE   0x8000     /* of a region, put together at once */
+/* The largest archive to map where addresses have 32 bits */
+#define MAX_MAPPED   (256 * 1024 * 1024)
 
 /* A file of a region. Everything the XML names is a pointer into the document. */
 struct rom_file
@@ -106,14 +115,21 @@ struct game_definition
    struct rom_presence merged;
 };
 
+struct zip
+{
+   RFILE          *file;
+   rzip_archive_t *archive;
+   bool            shared;      /* several threads can read from it at once */
+};
+
 struct zipped_file
 {
-   char          *name;
-   unz64_file_pos pos;
-   size_t         size;
-   unsigned       zip;
-   unsigned       order;
-   uint32_t       crc32;
+   const char *name;            /* the archive's */
+   size_t      size;
+   unsigned    zip;
+   unsigned    order;
+   uint32_t    index;
+   uint32_t    crc32;
 };
 
 struct array
@@ -137,7 +153,7 @@ struct rom_set
    struct array            file_array;
    struct array            patch_array;
    struct array            zipped_array;
-   unzFile                 zips[MAX_ZIPS];
+   struct zip              zips[MAX_ZIPS];
    char                    zip_paths[MAX_ZIPS][PATH_MAX_LENGTH];
    unsigned                num_zips;
    int                     first_region;  /* of the chosen game */
@@ -214,58 +230,29 @@ static int find_region(const rom_set_t *set, int first, const char *name)
  Archives
 ******************************************************************************/
 
-static voidpf ZCALLBACK zip_open(voidpf opaque, const void *path, int mode)
+/* What there is of the bytes, for an archive that is not mapped */
+static int64_t read_zip(void *data, uint64_t offset, void *dest, size_t size)
 {
-   (void)opaque;
-   (void)mode;
-   return filestream_open((const char*)path, RETRO_VFS_FILE_ACCESS_READ,
-         RETRO_VFS_FILE_ACCESS_HINT_NONE);
-}
+   const struct zip *zip = (const struct zip*)data;
+   size_t done           = 0;
 
-static uLong ZCALLBACK zip_read(voidpf opaque, voidpf stream, void *data, uLong size)
-{
-   const int64_t count = filestream_read((RFILE*)stream, data, (int64_t)size);
-   (void)opaque;
-   return count < 0 ? 0 : (uLong)count;
-}
-
-static uLong ZCALLBACK zip_write(voidpf opaque, voidpf stream, const void *data, uLong size)
-{
-   (void)opaque;
-   (void)stream;
-   (void)data;
-   (void)size;
-   return 0;
-}
-
-static ZPOS64_T ZCALLBACK zip_tell(voidpf opaque, voidpf stream)
-{
-   (void)opaque;
-   return (ZPOS64_T)filestream_tell((RFILE*)stream);
-}
-
-static long ZCALLBACK zip_seek(voidpf opaque, voidpf stream, ZPOS64_T offset, int origin)
-{
-   int position = RETRO_VFS_SEEK_POSITION_START;
-   (void)opaque;
-   if (origin == ZLIB_FILEFUNC_SEEK_CUR)
-      position = RETRO_VFS_SEEK_POSITION_CURRENT;
-   else if (origin == ZLIB_FILEFUNC_SEEK_END)
-      position = RETRO_VFS_SEEK_POSITION_END;
-   return filestream_seek((RFILE*)stream, (int64_t)offset, position) < 0 ? -1 : 0;
-}
-
-static int ZCALLBACK zip_close(voidpf opaque, voidpf stream)
-{
-   (void)opaque;
-   return filestream_close((RFILE*)stream);
-}
-
-static int ZCALLBACK zip_error(voidpf opaque, voidpf stream)
-{
-   (void)opaque;
-   (void)stream;
-   return 0;
+   if (!zip->shared && filestream_seek(zip->file, (int64_t)offset,
+            RETRO_VFS_SEEK_POSITION_START) < 0)
+      return -1;
+   while (done < size)
+   {
+      uint8_t *to         = (uint8_t*)dest + done;
+      const int64_t left  = (int64_t)(size - done);
+      const int64_t count = zip->shared
+         ? filestream_read_at(zip->file, to, left, (int64_t)(offset + done))
+         : filestream_read(zip->file, to, left);
+      if (count < 0 || count > left)
+         return -1;
+      if (!count)
+         break;
+      done += (size_t)count;
+   }
+   return (int64_t)done;
 }
 
 static int compare_zipped(const void *a, const void *b)
@@ -277,66 +264,74 @@ static int compare_zipped(const void *a, const void *b)
    return x->order < y->order ? -1 : x->order > y->order;
 }
 
+/* The file of an archive, mapped if it can be */
+static bool open_zip_file(struct zip *zip, const char *path)
+{
+   const uint8_t *mapped = NULL;
+   int64_t mapped_size   = 0;
+   int64_t size;
+
+   zip->file = filestream_open(path, RETRO_VFS_FILE_ACCESS_READ,
+         RETRO_VFS_FILE_ACCESS_HINT_NONE);
+   if (!zip->file)
+      return false;
+   size = filestream_get_size(zip->file);
+   if (size <= 0)
+      return false;
+   if (sizeof(void*) >= 8 || size <= MAX_MAPPED)
+      mapped = filestream_map(zip->file, &mapped_size);
+   if (mapped && mapped_size != size)
+      mapped = NULL;
+   if (mapped)
+      zip->shared = true;
+   else
+   {
+      uint8_t byte;
+      zip->shared = filestream_read_at(zip->file, &byte, 1, 0) == 1;
+   }
+   return rzip_archive_open(&zip->archive, mapped, (uint64_t)size, read_zip, zip) == RZIP_OK;
+}
+
 /* Opens the archive of the next path and adds what is in it to what there is */
 static bool open_zip(rom_set_t *set)
 {
-   zlib_filefunc64_def io;
-   const unsigned zip = set->num_zips;
-   const char *path   = set->zip_paths[zip];
-   unzFile handle;
-   int result;
+   const unsigned number = set->num_zips++;
+   const char *path      = set->zip_paths[number];
+   struct zip *zip       = &set->zips[number];
+   uint32_t count;
+   uint32_t i;
 
-   io.zopen64_file = zip_open;
-   io.zread_file   = zip_read;
-   io.zwrite_file  = zip_write;
-   io.ztell64_file = zip_tell;
-   io.zseek64_file = zip_seek;
-   io.zclose_file  = zip_close;
-   io.zerror_file  = zip_error;
-   io.opaque       = NULL;
-
-   handle = unzOpen2_64(path, &io);
-   if (!handle)
+   if (!open_zip_file(zip, path))
    {
       ErrorLog("Could not open '%s'.", path);
       return false;
    }
-   set->zips[zip] = handle;
-   set->num_zips++;
-
-   for (result = unzGoToFirstFile(handle); result == UNZ_OK; result = unzGoToNextFile(handle))
+   if (rzip_archive_directory_offset(zip->archive) == UINT64_MAX)
    {
-      unz_file_info64 info;
-      char name[256];
+      ErrorLog("Unable to read the contents of '%s'.", path);
+      return false;
+   }
+
+   count = rzip_archive_num_entries(zip->archive);
+   for (i = 0; i < count; i++)
+   {
+      const rzip_entry_t *entry = rzip_archive_metadata(zip->archive, i);
       struct zipped_file *file;
-      size_t length;
       int index;
 
-      if (unzGetCurrentFileInfo64(handle, &info, name, sizeof(name) - 1,
-               NULL, 0, NULL, 0) != UNZ_OK)
+      if (entry->is_dir || entry->size > INT32_MAX)
          continue;
-      name[sizeof(name) - 1] = '\0';
       index       = array_add(&set->zipped_array, sizeof(*set->zipped));
       set->zipped = (struct zipped_file*)set->zipped_array.data;
       if (index == NONE)
          return false;
       file        = &set->zipped[index];
-      length      = strlen(name) + 1;
-      file->zip   = zip;
+      file->name  = entry->name;
+      file->size  = (size_t)entry->size;
+      file->zip   = number;
       file->order = (unsigned)index;
-      file->size  = (size_t)info.uncompressed_size;
-      file->crc32 = (uint32_t)info.crc;
-      file->name  = (char*)malloc(length);
-      if (!file->name)
-         return false;
-      memcpy(file->name, name, length);
-      if (unzGetFilePos64(handle, &file->pos) != UNZ_OK)
-         return false;
-   }
-   if (result != UNZ_END_OF_LIST_OF_FILE)
-   {
-      ErrorLog("Unable to read the contents of '%s' (code 0x%x).", path, result);
-      return false;
+      file->index = i;
+      file->crc32 = entry->crc;
    }
 
    qsort(set->zipped, set->zipped_array.count, sizeof(*set->zipped), compare_zipped);
@@ -1049,95 +1044,183 @@ static bool measure_region(rom_set_t *set, struct rom_region *region)
    return complete;
 }
 
-/* Reads a file of the archives to where its chunks go */
-static bool read_file(rom_set_t *set, const struct rom_region *region,
-      const struct rom_file *file, uint8_t *dest, size_t capacity)
+/* A file on its way from an archive to its region */
+struct part
 {
-   const struct zipped_file *zipped = find_zipped(set, file);
-   const char *zip_path             = set->zip_paths[zipped->zip];
-   const unzFile zip                = set->zips[zipped->zip];
-   const size_t chunk_size          = region->chunk_size;
-   const size_t stride              = region->stride;
-   size_t offset                    = file->offset;
-   size_t left                      = zipped->size;
-   bool complete                    = true;
-   unz64_file_pos pos               = zipped->pos;
+   const struct zipped_file *zipped;
+   rzip_archive_t           *archive;
+   const uint8_t            *data;    /* all of it, or NULL while it is not there */
+   uint8_t                  *buffer;  /* where to decompress it to */
+   size_t                    offset;
+   int                       result;  /* of rzip_archive.h */
+   bool                      direct;  /* the buffer is its place in the region */
+};
 
-   if (unzGoToFilePos64(zip, &pos) != UNZ_OK || unzOpenCurrentFile(zip) != UNZ_OK)
+/* Threads take the parts of a region one after the other, then its blocks */
+struct region_read
+{
+   const struct rom_region *region;
+   struct part             *parts;
+   uint8_t                 *dest;
+   size_t                   size;
+   size_t                   block_size;
+   uint8_t                  layout[MAX_LAYOUT];
+   int                      num_parts;
+   void                   (*job)(struct region_read *read, int number, void **inflater);
+   int                      num_jobs;
+   retro_atomic_int_t       next;
+};
+
+static void unpack_part(struct region_read *read, int number, void **inflater)
+{
+   struct part *part = &read->parts[number];
+   size_t size;
+
+   if (part->data)   /* it is not compressed */
    {
-      ErrorLog("Unable to read '%s' from '%s'. Is zip file corrupt?", zipped->name, zip_path);
-      return false;
+      part->result = encoding_crc32(0, part->data, part->zipped->size) == part->zipped->crc32
+         ? RZIP_OK : RZIP_ERROR_CRC;
+      return;
    }
+   part->result = rzip_archive_extract_into_reuse(part->archive, part->zipped->index,
+         part->buffer, part->zipped->size, &size, inflater);
+   part->data   = part->buffer;
+}
+
+/* The chunks of a part that begin in a block of the region */
+static void copy_chunks(const struct region_read *read, const struct part *part,
+      size_t begin, size_t end)
+{
+   const size_t chunk_size = read->region->chunk_size;
+   const size_t stride     = read->region->stride;
+   const size_t chunks     = part->zipped->size / chunk_size;
+   const size_t first      = part->offset >= begin ? 0
+      : (begin - part->offset + stride - 1) / stride;
+   const uint8_t *src      = part->data + first * chunk_size;
+   uint8_t *dest;
+   size_t count;
 
    if (chunk_size == stride)
    {
-      if (offset > capacity)
-         left = 0;
-      else if (left > capacity - offset)
-         left = capacity - offset;
-      complete = unzReadCurrentFile(zip, dest + offset, (unsigned)left) == (int)left;
+      const size_t from = part->offset > begin ? part->offset : begin;
+      const size_t to   = part->offset + part->zipped->size < end
+         ? part->offset + part->zipped->size : end;
+      if (from < to)
+         memcpy(read->dest + from, part->data + (from - part->offset), to - from);
+      return;
+   }
+   if (first >= chunks || part->offset >= end)
+      return;
+   dest = read->dest + part->offset + first * stride;
+   if (dest >= read->dest + end)
+      return;
+   count = ((size_t)(read->dest + end - dest) + stride - 1) / stride;
+   if (count > chunks - first)
+      count = chunks - first;
+   /* All or nothing of a chunk at the end of the region */
+   while (count && (size_t)(read->dest + read->size - dest) < (count - 1) * stride + chunk_size)
+      count--;
+
+   if (chunk_size == 2)
+   {
+      for (; count; count--, src += 2, dest += stride)
+      {
+         dest[0] = src[0];
+         dest[1] = src[1];
+      }
    }
    else
    {
-      const size_t buffer_size = COPY_SIZE / chunk_size * chunk_size;
-      uint8_t *buffer          = (uint8_t*)malloc(buffer_size);
-      complete                 = buffer != NULL;
-      while (complete && left)
-      {
-         const size_t size = left < buffer_size ? left : buffer_size;
-         const uint8_t *src = buffer;
-         const uint8_t *end = buffer + size;
-         complete           = unzReadCurrentFile(zip, buffer, (unsigned)size) == (int)size;
-         if (!complete)
-            break;
-         left -= size;
-         if (chunk_size == 2)
-         {
-            for (; src < end && offset + 2 <= capacity; src += 2, offset += stride)
-            {
-               dest[offset]     = src[0];
-               dest[offset + 1] = src[1];
-            }
-         }
-         else
-         {
-            for (; src < end && offset + chunk_size <= capacity;
-                  src += chunk_size, offset += stride)
-               memcpy(dest + offset, src, chunk_size);
-         }
-      }
-      free(buffer);
+      for (; count; count--, src += chunk_size, dest += stride)
+         memcpy(dest, src, chunk_size);
    }
-
-   if (!complete)
-      ErrorLog("Unable to read '%s' from '%s'. Is zip file corrupt?", zipped->name, zip_path);
-   if (unzCloseCurrentFile(zip) == UNZ_CRCERROR)
-      ErrorLog("CRC error reading '%s' from '%s'. File may be corrupt.", zipped->name, zip_path);
-   return complete;
 }
 
 /* Puts the bytes of each stride in the order of the layout */
-static bool apply_layout(const struct rom_region *region, uint8_t *data, size_t size)
+static void apply_layout(const struct region_read *read, uint8_t *data, size_t size)
 {
-   const size_t stride = region->byte_layout ? region->stride : 2;
-   uint8_t from[MAX_LAYOUT];
-   unsigned used = 0;
+   const size_t stride = read->region->stride;
    size_t offset;
    size_t i;
 
-   if (region->byte_swap)
+   if (read->region->byte_swap)
    {
-      /* a region of single bytes is of half-words all the same */
-      if (region->stride > 1 && (region->stride & 1))
-      {
-         ErrorLog("Region '%s' has an odd stride, so its bytes can't be swapped.", region->name);
-         return false;
-      }
       for (offset = 0; offset + 2 <= size; offset += 2)
       {
          const uint8_t first = data[offset];
          data[offset]        = data[offset + 1];
          data[offset + 1]    = first;
+      }
+   }
+   else if (read->region->byte_layout)
+   {
+      for (offset = 0; offset + stride <= size; offset += stride)
+      {
+         uint8_t bytes[MAX_LAYOUT];
+         memcpy(bytes, data + offset, stride);
+         for (i = 0; i < stride; i++)
+            data[offset + i] = bytes[read->layout[i]];
+      }
+   }
+}
+
+static void finish_block(struct region_read *read, int number, void **inflater)
+{
+   const size_t begin = (size_t)number * read->block_size;
+   const size_t end   = read->size - begin < read->block_size
+      ? read->size : begin + read->block_size;
+   int i;
+
+   (void)inflater;
+   for (i = 0; i < read->num_parts; i++)
+      if (!read->parts[i].direct)
+         copy_chunks(read, &read->parts[i], begin, end);
+   apply_layout(read, read->dest + begin, end - begin);
+}
+
+static void do_jobs(void *data)
+{
+   struct region_read *read = (struct region_read*)data;
+   void *inflater           = NULL;
+   int number;
+
+   while ((number = retro_atomic_fetch_add_int(&read->next, 1)) < read->num_jobs)
+      read->job(read, number, &inflater);
+   if (inflater)
+      rinflate_free(inflater);
+}
+
+static void share_jobs(struct region_read *read, int num_threads,
+      void (*job)(struct region_read *read, int number, void **inflater), int num_jobs)
+{
+   sthread_t *threads[MAX_READERS - 1];
+   int started = 0;
+
+   read->job      = job;
+   read->num_jobs = num_jobs;
+   retro_atomic_int_init(&read->next, 0);
+   if (num_threads > num_jobs)
+      num_threads = num_jobs;
+   while (started < num_threads - 1 && (threads[started] = sthread_create(do_jobs, read)))
+      started++;
+   do_jobs(read);
+   while (started)
+      sthread_join(threads[--started]);
+}
+
+static bool check_layout(const struct rom_region *region, uint8_t *layout)
+{
+   const size_t stride = region->stride;
+   unsigned used       = 0;
+   size_t i;
+
+   if (region->byte_swap)
+   {
+      /* a region of single bytes is of half-words all the same */
+      if (stride > 1 && (stride & 1))
+      {
+         ErrorLog("Region '%s' has an odd stride, so its bytes can't be swapped.", region->name);
+         return false;
       }
       return true;
    }
@@ -1164,8 +1247,8 @@ static bool apply_layout(const struct rom_region *region, uint8_t *data, size_t 
                region->name);
          return false;
       }
-      from[i] = (uint8_t)(region->byte_layout[i] - '0');
-      used   |= 1u << from[i];
+      layout[i] = (uint8_t)(region->byte_layout[i] - '0');
+      used     |= 1u << layout[i];
    }
    if (used != (1u << stride) - 1)
    {
@@ -1173,15 +1256,116 @@ static bool apply_layout(const struct rom_region *region, uint8_t *data, size_t 
             region->name);
       return false;
    }
-
-   for (offset = 0; offset + stride <= size; offset += stride)
-   {
-      uint8_t bytes[MAX_LAYOUT];
-      memcpy(bytes, data + offset, stride);
-      for (i = 0; i < stride; i++)
-         data[offset + i] = bytes[from[i]];
-   }
    return true;
+}
+
+/* Reads the files of a region to where their chunks go */
+static bool read_files_of_region(rom_set_t *set, const struct rom_region *region,
+      uint8_t *dest, size_t size)
+{
+   struct region_read read;
+   uint8_t *buffer    = NULL;
+   size_t buffer_size = 0;
+   size_t total       = 0;
+   size_t direct_end  = 0;
+   bool shared        = true;
+   bool in_blocks     = true;
+   bool complete      = true;
+   int num_threads    = 1;
+   int index;
+   int i;
+
+   if (!check_layout(region, read.layout))
+      return false;
+   read.region    = region;
+   read.dest      = dest;
+   read.size      = size;
+   read.num_parts = 0;
+   for (index = region->first_file; index != NONE; index = set->files[index].next)
+      read.num_parts++;
+   read.parts = (struct part*)calloc(read.num_parts, sizeof(*read.parts));
+   if (!read.parts)
+      return false;
+
+   for (i = 0, index = region->first_file; index != NONE; index = set->files[index].next, i++)
+   {
+      struct part *part     = &read.parts[i];
+      const struct zip *zip;
+      size_t size_there     = 0;
+
+      part->zipped  = find_zipped(set, &set->files[index]);
+      part->offset  = set->files[index].offset;
+      zip           = &set->zips[part->zipped->zip];
+      part->archive = zip->archive;
+      /* Also finds out where it is in the archive, which is not for the threads to do */
+      rzip_archive_entry(part->archive, part->zipped->index);
+      if (region->chunk_size == region->stride && part->offset >= direct_end
+            && part->offset <= size && part->zipped->size <= size - part->offset)
+      {
+         part->direct = true;
+         part->buffer = dest + part->offset;
+         direct_end   = part->offset + part->zipped->size;
+      }
+      else
+      {
+         part->data = rzip_archive_entry_view(part->archive, part->zipped->index, &size_there);
+         if (!part->data)
+            buffer_size += part->zipped->size;
+         if (part->offset % region->stride + region->chunk_size > region->stride)
+            in_blocks = false;
+      }
+      total += part->zipped->size;
+      shared = shared && zip->shared;
+   }
+
+   if (total >= THREAD_SIZE)
+   {
+      num_threads = (int)cpu_features_get_core_amount();
+      if (num_threads > MAX_READERS)
+         num_threads = MAX_READERS;
+   }
+   if (buffer_size && !(buffer = (uint8_t*)malloc(buffer_size)))
+   {
+      ErrorLog("Not enough memory to read ROM region '%s'.", region->name);
+      free(read.parts);
+      return false;
+   }
+   for (i = 0, buffer_size = 0; i < read.num_parts; i++)
+   {
+      struct part *part = &read.parts[i];
+      if (part->data || part->direct)
+         continue;
+      part->buffer = buffer + buffer_size;
+      buffer_size += part->zipped->size;
+   }
+
+   share_jobs(&read, shared ? num_threads : 1, unpack_part, read.num_parts);
+   for (i = 0; i < read.num_parts; i++)
+   {
+      const struct part *part = &read.parts[i];
+      const char *path        = set->zip_paths[part->zipped->zip];
+      if (part->result == RZIP_ERROR_CRC)
+         ErrorLog("CRC error reading '%s' from '%s'. File may be corrupt.",
+               part->zipped->name, path);
+      else if (part->result != RZIP_OK)
+      {
+         ErrorLog("Unable to read '%s' from '%s'. Is zip file corrupt?",
+               part->zipped->name, path);
+         complete = false;
+      }
+   }
+   if (complete && size)
+   {
+      /* Of whole strides, and of an even number of them */
+      const size_t strides = region->stride * 2;
+      read.block_size      = in_blocks
+         ? (BLOCK_SIZE + strides - 1) / strides * strides : size;
+      share_jobs(&read, num_threads, finish_block,
+            (int)((size + read.block_size - 1) / read.block_size));
+   }
+   free(buffer);
+   free(read.parts);
+   return complete;
 }
 
 static void apply_patches(const rom_set_t *set, const char *region, uint8_t *data,
@@ -1219,18 +1403,14 @@ bool rom_set_read_region(rom_set_t *set, const char *name, uint8_t *dest, size_t
    const int index = find_region(set, set->first_region, name);
    struct rom_region *region;
    size_t size;
-   bool complete = true;
-   int file;
+   bool complete;
 
    if (index == NONE || !set->regions[index].size)
       return true;
    region = &set->regions[index];
    size   = region->size < capacity ? region->size : capacity;
 
-   for (file = region->first_file; complete && file != NONE; file = set->files[file].next)
-      complete = read_file(set, region, &set->files[file], dest, size);
-   if (complete)
-      complete = apply_layout(region, dest, size);
+   complete = read_files_of_region(set, region, dest, size);
    if (complete)
    {
       apply_patches(set, name, dest, size);
@@ -1352,9 +1532,11 @@ void rom_set_close(rom_set_t *set)
    if (!set)
       return;
    for (i = 0; i < set->num_zips; i++)
-      unzClose(set->zips[i]);
-   for (i = 0; i < set->zipped_array.count; i++)
-      free(set->zipped[i].name);
+   {
+      rzip_archive_close(set->zips[i].archive);
+      if (set->zips[i].file)
+         filestream_close(set->zips[i].file);
+   }
    free(set->zipped_array.data);
    free(set->patch_array.data);
    free(set->file_array.data);

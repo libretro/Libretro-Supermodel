@@ -197,6 +197,8 @@ int main(void)
       CHECK(region_is(set, "code", 32, "ba10dc32fe54hg76", 16));
       CHECK(region_is(set, "code", 6, "ba10dc", 6));
       CHECK(region_is(set, "layout", 32, "\0\0\0\0DCBAHGFE", 12));
+      /* as much of a chunk as there is room for, and only whole strides in order */
+      CHECK(region_is(set, "layout", 10, "\0\0\0\0DCBAEF", 10));
       CHECK(region_is(set, "extra", 32, "xyz", 3));
       CHECK(region_is(set, "none", 32, "", 0));
    }

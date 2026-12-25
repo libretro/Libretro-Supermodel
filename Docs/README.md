@@ -294,7 +294,7 @@ make clean
 ### Linux
 
 ```bash
-sudo apt install build-essential libgl1-mesa-dev libglu1-mesa-dev zlib1g-dev
+sudo apt install build-essential libgl1-mesa-dev libglu1-mesa-dev
 make -j$(nproc)
 cp supermodel_libretro.so ~/.config/retroarch/cores/
 ```
@@ -307,7 +307,7 @@ Building on the device itself needs no options: the Makefile selects
 To cross-compile from an x86_64 Linux machine:
 
 ```bash
-sudo apt install g++-aarch64-linux-gnu zlib1g-dev:arm64
+sudo apt install g++-aarch64-linux-gnu
 make platform=rpi64 board=rpi5 -j$(nproc)    # Cortex-A76
 make platform=rpi64 board=rpi4 -j$(nproc)    # Cortex-A72
 make platform=rpi64 -j$(nproc)               # Cortex-A53 (default)
@@ -331,7 +331,7 @@ Natively with [MSYS2](https://www.msys2.org/), in the "MSYS2 MinGW 64-bit"
 terminal:
 
 ```bash
-pacman -S mingw-w64-x86_64-toolchain mingw-w64-x86_64-make mingw-w64-x86_64-zlib
+pacman -S mingw-w64-x86_64-toolchain mingw-w64-x86_64-make
 make platform=win -j$(nproc)
 ```
 

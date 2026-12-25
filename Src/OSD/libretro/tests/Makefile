@@ -72,14 +72,16 @@ inputs_test$(EXE): $(INPUTS_SOURCES) $(ROOT)/Src/Inputs/Inputs.h $(ROOT)/Src/Inp
 	$(CC) $(CFLAGS) $(INPUTS_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
 
 GAME_LOADER_SOURCES := game_loader_test.c $(ROOT)/Src/GameLoader.c $(ROOT)/Src/Util/Config.c $(ROOT)/Src/OSD/Logger.c \
-                       $(ROOT)/Src/Pkgs/unzip.c $(ROOT)/Src/Pkgs/ioapi.c $(COMMON)/string/rstrtod.c \
+                       $(COMMON)/formats/zip/rzip_archive.c $(COMMON)/encodings/encoding_deflate.c \
+                       $(COMMON)/encodings/encoding_crc32.c $(COMMON)/features/features_cpu.c \
+                       $(COMMON)/rthreads/rthreads.c $(COMMON)/string/rstrtod.c \
                        $(COMMON)/formats/xml/rxml.c $(COMMON)/streams/file_stream.c $(COMMON)/vfs/vfs_implementation.c \
                        $(COMMON)/file/file_path.c $(COMMON)/file/file_path_io.c $(COMMON)/time/rtime.c \
                        $(COMMON)/encodings/encoding_utf.c $(COMMON)/compat/compat_strl.c \
                        $(COMMON)/compat/compat_posix_string.c $(COMMON)/compat/fopen_utf8.c
 
 game_loader_test$(EXE): $(GAME_LOADER_SOURCES) $(ROOT)/Src/GameLoader.h
-	$(CC) $(CFLAGS) $(GAME_LOADER_SOURCES) $(LDFLAGS) $(LIBS) -lz -lm -o $@
+	$(CC) $(CFLAGS) $(GAME_LOADER_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
 
 OPTIONS_SOURCES := options_test.c ../libretroOptions.c ../nvram_settings.c ../nvram_templates.c $(COMMON)/compat/compat_strl.c
 

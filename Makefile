@@ -68,9 +68,7 @@ COREDEFINES += -DRETRO_EVENTCOUNT_FIXED_SPIN=0
 COREDEFINES += -DPSS_STYLE=$(PSS_STYLE)
 
 # C Source Files (28 files)
-SOURCES_C := $(CORE_DIR)/Src/Pkgs/unzip.c \
-             $(CORE_DIR)/Src/Pkgs/ioapi.c \
-             $(CORE_DIR)/Src/CPU/68K/Musashi/m68kcpu.c \
+SOURCES_C := $(CORE_DIR)/Src/CPU/68K/Musashi/m68kcpu.c \
              $(CORE_DIR)/Src/CPU/68K/Musashi/generated/m68kops.c \
              $(CORE_DIR)/Src/CPU/68K/Musashi/generated/m68kopac.c \
              $(CORE_DIR)/Src/CPU/68K/Musashi/generated/m68kopdm.c \
@@ -79,7 +77,6 @@ SOURCES_C := $(CORE_DIR)/Src/Pkgs/unzip.c \
              $(CORE_DIR)/Src/GameLoader.c \
              $(CORE_DIR)/Src/Inputs/Inputs.c \
              $(CORE_DIR)/Src/Util/Config.c \
-             $(CORE_DIR)/Src/Util/BMPFile.c \
              $(CORE_DIR)/Src/Util/ByteSwap.c \
              $(CORE_DIR)/Src/OSD/libretro/libretroConfig.c \
              $(CORE_DIR)/Src/OSD/libretro/libretro.c \
@@ -142,6 +139,10 @@ SOURCES_C := $(CORE_DIR)/Src/Pkgs/unzip.c \
              $(LIBRETRO_COMM_DIR)/time/rtime.c \
              $(LIBRETRO_COMM_DIR)/formats/mp3/rmp3.c \
              $(LIBRETRO_COMM_DIR)/formats/xml/rxml.c \
+             $(LIBRETRO_COMM_DIR)/formats/zip/rzip_archive.c \
+             $(LIBRETRO_COMM_DIR)/formats/bmp/rbmp_encode.c \
+             $(LIBRETRO_COMM_DIR)/encodings/encoding_deflate.c \
+             $(LIBRETRO_COMM_DIR)/encodings/encoding_crc32.c \
              $(LIBRETRO_COMM_DIR)/features/features_cpu.c \
              $(LIBRETRO_COMM_DIR)/rthreads/rthreads.c \
              $(LIBRETRO_COMM_DIR)/rthreads/retro_eventcount.c \
@@ -320,9 +321,9 @@ ifeq ($(platform),unix)
     ifeq ($(GLES),1)
         PLATFORM_DEFINES += -DGL_GLEXT_PROTOTYPES
         PLATFORM_DEFINES += -DGLES -Dgles -DHAVE_OPENGLES=1 -DHAVE_OPENGLES3=1 -DCORE_GLES -D__glext_h_ -D__GLEXT_H_
-        LIBS += -ldl -lm -lz -lpthread -lGLESv2
+        LIBS += -ldl -lm -lpthread -lGLESv2
     else
-        LIBS += -ldl -lm -lz -lpthread -lGL
+        LIBS += -ldl -lm -lpthread -lGL
     endif
     ifeq ($(strip $(CROSS_COMPILE)),)
         INCFLAGS += -I/usr/include
@@ -339,7 +340,7 @@ ifeq ($(platform),linux-aarch64)
     SHARED  := -shared -Wl,--version-script=$(CORE_DIR)/link.T -Wl,-no-undefined
     LDFLAGS += $(SHARED)
     CFLAGS  += -fPIC
-    LIBS    += -ldl -lm -lz -lpthread -lGLESv2
+    LIBS    += -ldl -lm -lpthread -lGLESv2
 
     PLATFORM_DEFINES += -DARM -D__aarch64__ -DLSB_FIRST -DGL_GLEXT_PROTOTYPES -DHAVE_PPC_JIT
     PLATFORM_DEFINES += -DGLES -Dgles -DHAVE_OPENGLES=1 -DHAVE_OPENGLES3=1 -DCORE_GLES -D__glext_h_ -D__GLEXT_H_
@@ -388,7 +389,7 @@ ifneq ($(filter $(platform),ios-arm64 tvos-arm64),)
     LDFLAGS  += -dynamiclib -fPIC $(ARCHFLAGS)
 
     # dlopen lives in libc on these systems, so there is no -ldl to link.
-    LIBS += -lm -lz
+    LIBS += -lm
 
     PLATFORM_DEFINES += -DARM -D__aarch64__ -DLSB_FIRST -DGL_GLEXT_PROTOTYPES
     PLATFORM_DEFINES += -DGLES -Dgles -DHAVE_OPENGLES=1 -DHAVE_OPENGLES3=1 -DCORE_GLES -D__glext_h_ -D__GLEXT_H_
@@ -451,7 +452,7 @@ ifeq ($(platform),android)
     PLATFORM_DEFINES += -DANDROID -D__LIBRETRO__ -DPSS_STYLE=1 -D_FILE_OFFSET_BITS=64
     PLATFORM_DEFINES += -D_POSIX_C_SOURCE=200809L -D_GNU_SOURCE
     PLATFORM_DEFINES += -DEGL_EGLEXT_PROTOTYPES
-    LIBS += -lGLESv3 -llog -lz -lm
+    LIBS += -lGLESv3 -llog -lm
     
     PLATFORM_DEFINES += -DGLES -Dgles -DHAVE_OPENGLES=1 -DHAVE_OPENGLES3=1 -DCORE_GLES -D__glext_h_ -D__GLEXT_H_
     
@@ -565,10 +566,10 @@ ifeq ($(platform),win)
         endif
     endif
     
-    # Static-link MinGW runtimes and zlib so the DLL is self-contained — no
-    # libgcc_s_seh-1.dll / zlib1.dll required on the user's system.
+    # Static-link MinGW runtimes so the DLL is self-contained — no
+    # libgcc_s_seh-1.dll required on the user's system.
     LDFLAGS += -static-libgcc
-    LIBS += -lm -Wl,-Bstatic -lz -Wl,-Bdynamic -lopengl32 -lgdi32
+    LIBS += -lm -lopengl32 -lgdi32
 endif
 
 # ============ Raspberry Pi 64-bit ============
@@ -599,7 +600,7 @@ ifeq ($(platform),rpi64)
 
     # 3. LIBRARY & PATHS
     LDFLAGS += $(SHARED) -L/usr/lib/aarch64-linux-gnu
-    LIBS := -lGLESv2 -lz -lm -lpthread
+    LIBS := -lGLESv2 -lm -lpthread
 
 endif
 
@@ -620,7 +621,7 @@ ifeq ($(platform),aarch64)
 
     # 2. LIBRARY & PATHS
     LDFLAGS += $(SHARED) -L/usr/lib/aarch64-linux-gnu
-    LIBS := -lGLESv2 -lz -lm -lpthread
+    LIBS := -lGLESv2 -lm -lpthread
     
 endif
 
@@ -651,7 +652,7 @@ ifeq ($(platform),libounce)
     PLATFORM_DEFINES += -DGL_GLEXT_PROTOTYPES -DGLES -Dgles -DHAVE_OPENGLES=1 -DHAVE_OPENGLES3=1 -DCORE_GLES -D__glext_h_ -D__GLEXT_H_
     INCFLAGS += -I$(DEVKITPRO)/portlibs/switch2/include -I$(DEVKITPRO)/portlibs/switch/include -I$(DEVKITPRO)/libounce/include
     LDFLAGS += -shared -Wl,-soname,$(TARGET:.elf=.nro) -Wl,--version-script=$(CORE_DIR)/link.T $(fpic)
-    LIBS := -L$(DEVKITPRO)/portlibs/switch2/lib -L$(DEVKITPRO)/portlibs/switch/lib -lGLESv2 -lz -lnx -lm
+    LIBS := -L$(DEVKITPRO)/portlibs/switch2/lib -L$(DEVKITPRO)/portlibs/switch/lib -lGLESv2 -lnx -lm
 endif
 
 # ============ webOS ============
@@ -669,7 +670,7 @@ ifneq (,$(or $(findstring webos,$(CROSS_COMPILE)),$(findstring starfish,$(CROSS_
     PLATFORM_DEFINES += -DGLES -Dgles -DHAVE_OPENGLES=1 -DHAVE_OPENGLES3=1 -DCORE_GLES -D__glext_h_ -D__GLEXT_H_
 
     # 2. LIBRARY & PATHS
-    LIBS := -lGLESv2 -lz -lm -lpthread
+    LIBS := -lGLESv2 -lm -lpthread
 endif
 
 OBJECTS := $(SOURCES_C:.c=.o)
@@ -689,7 +690,7 @@ LIBM    ?= -lm
 WARNING_DEFINES ?= -Wno-write-strings
 
 # Base optimization and warning flags
-CFLAGS := $(CFLAGS) -Wall -Wextra -O3 -ffast-math -DHAVE_ZLIB $(fpic)
+CFLAGS := $(CFLAGS) -Wall -Wextra -O3 -ffast-math $(fpic)
 
 # x86 of 32 bits: arithmetic as that of 64 bits, which the PowerPC recompiler has too.
 # Windows only keeps the stack aligned to 4 bytes there.
@@ -707,14 +708,6 @@ CFLAGS += $(INCFLAGS) $(DEFINES)
 ifeq ($(DEBUG),1)
     CFLAGS := $(filter-out -O3,$(CFLAGS)) -g -O0 -DDEBUG
     LDFLAGS += -g
-endif
-
-# External zlib
-ifeq ($(EXTERNAL_ZLIB),1)
-    INCFLAGS += $(shell pkg-config --cflags zlib)
-    LIBS += $(shell pkg-config --libs zlib)
-else
-    LIBS += -lz
 endif
 
 # ============================================================

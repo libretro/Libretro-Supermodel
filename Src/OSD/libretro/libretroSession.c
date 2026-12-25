@@ -34,6 +34,7 @@
 #include <compat/strl.h>
 #include <features/features_cpu.h>
 #include <file/file_path.h>
+#include <formats/rbmp.h>
 #include <retro_miscellaneous.h>
 #include <streams/file_stream.h>
 
@@ -47,7 +48,6 @@
 #include "OSD/Logger.h"
 #include "OSD/Outputs.h"
 #include "OSD/Video.h"
-#include "Util/BMPFile.h"
 #include "Util/Config.h"
 #include "Version.h"
 
@@ -493,13 +493,18 @@ void video_end_frame(void)
  A frame
 ******************************************************************************/
 
+#define BMP_HEADER_SIZE 54   /* of form_bmp_header() */
+
 /* The first number that there is no file of */
 static void take_screenshot(void)
 {
    char path[PATH_MAX_LENGTH];
    char name[32];
-   unsigned number = 0;
-   uint8_t *pixels;
+   unsigned number    = 0;
+   const size_t count = (size_t)session.width * session.height;
+   uint8_t *file;
+   uint8_t *pixel;
+   size_t i;
 
    if (g_rhi)
    {
@@ -512,12 +517,24 @@ static void take_screenshot(void)
       fill_pathname_join(path, saves_directory, name, sizeof(path));
    } while (path_is_valid(path));
 
-   if (!(pixels = (uint8_t *)malloc((size_t)session.width * session.height * 4)))
+   /* Both have the lowest row first */
+   if (!(file = (uint8_t *)malloc(BMP_HEADER_SIZE + count * 4)))
       return;
-   glReadPixels(0, 0, (GLsizei)session.width, (GLsizei)session.height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
-   if (bmp_write(path, BMP_FORMAT_RGBA8, pixels, session.width, session.height, true))
+   form_bmp_header(file, session.width, session.height, true);
+   pixel = file + BMP_HEADER_SIZE;
+   glBindFramebuffer(GL_FRAMEBUFFER, render_target);   /* the frame that was just drawn */
+   glReadPixels(0, 0, (GLsizei)session.width, (GLsizei)session.height, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+   for (i = 0; i < count; i++, pixel += 4)
+   {
+      const uint8_t red = pixel[0];
+      pixel[0]          = pixel[2];
+      pixel[2]          = red;
+   }
+   if (filestream_write_file(path, file, (int64_t)(BMP_HEADER_SIZE + count * 4)))
       InfoLog("Screenshot created: %s", path);
-   free(pixels);
+   else
+      ErrorLog("Unable to write '%s'.", path);
+   free(file);
 }
 
 static void state_path(char *path)

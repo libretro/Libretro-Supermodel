@@ -25,8 +25,6 @@ COREFLAGS := \
     -isystem $(DEPS_DIR)/vulkan/include
 
 SOURCES_C := \
-    $(CORE_DIR)/Src/Pkgs/unzip.c \
-    $(CORE_DIR)/Src/Pkgs/ioapi.c \
     $(CORE_DIR)/Src/CPU/68K/Musashi/m68kcpu.c \
     $(CORE_DIR)/Src/CPU/68K/Musashi/generated/m68kops.c \
     $(CORE_DIR)/Src/CPU/68K/Musashi/generated/m68kopac.c \
@@ -36,7 +34,6 @@ SOURCES_C := \
     $(CORE_DIR)/Src/GameLoader.c \
     $(CORE_DIR)/Src/Inputs/Inputs.c \
     $(CORE_DIR)/Src/Util/Config.c \
-    $(CORE_DIR)/Src/Util/BMPFile.c \
     $(CORE_DIR)/Src/Util/ByteSwap.c \
     $(CORE_DIR)/Src/OSD/libretro/libretroConfig.c \
     $(CORE_DIR)/Src/OSD/libretro/libretro.c \
@@ -99,6 +96,10 @@ SOURCES_C := \
     $(COMM_DIR)/time/rtime.c \
     $(COMM_DIR)/formats/mp3/rmp3.c \
     $(COMM_DIR)/formats/xml/rxml.c \
+    $(COMM_DIR)/formats/zip/rzip_archive.c \
+    $(COMM_DIR)/formats/bmp/rbmp_encode.c \
+    $(COMM_DIR)/encodings/encoding_deflate.c \
+    $(COMM_DIR)/encodings/encoding_crc32.c \
     $(COMM_DIR)/features/features_cpu.c \
     $(COMM_DIR)/rthreads/rthreads.c \
     $(COMM_DIR)/rthreads/retro_eventcount.c \
@@ -112,7 +113,7 @@ LOCAL_SRC_FILES := $(SOURCES_C)
 
 LOCAL_CFLAGS   := $(COREFLAGS)
 LOCAL_LDFLAGS  := -Wl,--no-undefined -Wl,-version-script,$(CORE_DIR)/link.T
-LOCAL_LDLIBS   := -lGLESv3 -llog -lz -lm
+LOCAL_LDLIBS   := -lGLESv3 -llog -lm
 
 # arm64-v8a: JIT dynarec + NEON
 ifeq ($(TARGET_ARCH_ABI),arm64-v8a)
