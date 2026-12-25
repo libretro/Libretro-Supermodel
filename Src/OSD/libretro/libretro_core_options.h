@@ -716,7 +716,7 @@ static const struct retro_core_option_v2_definition option_defs[] = {
       "supermodel_jit_enable",
       "JIT Recompiler",
       NULL,
-      "Run the PowerPC CPU through the recompiler (ARM64 and x86-64). Disable to use the interpreter, the reference for correctness and debugging.",
+      "Run the PowerPC CPU through the recompiler (ARM and x86, of 32 and 64 bits). Disable to use the interpreter, the reference for correctness and debugging.",
       NULL,
       "cpu",
       {

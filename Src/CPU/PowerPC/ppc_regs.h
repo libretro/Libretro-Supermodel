@@ -2,19 +2,28 @@
 
 #include "Types.h"
 
-/* Which PowerPC recompiler this build has, if any */
+/* Which PowerPC recompiler this build has, if any. That for 64-bit ARM has to be asked
+ * for, as not every system lets a program make code. */
 #if defined(HAVE_PPC_JIT) && defined(__aarch64__)
 #define PPC_JIT_ARM64
-#elif !defined(NO_PPC_JIT) && (defined(__x86_64__) || defined(_M_X64)) \
+#elif !defined(NO_PPC_JIT)
+#if (defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)) \
    && (defined(_WIN32) || defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__))
-#define PPC_JIT_X64
+#define PPC_JIT_X86
+#elif defined(__arm__) && defined(__ARM_ARCH) && __ARM_ARCH >= 7 && defined(__VFP_FP__) \
+   && defined(__linux__)
+#define PPC_JIT_ARM32
 #endif
-#if defined(PPC_JIT_ARM64) || defined(PPC_JIT_X64)
+#endif
+#if defined(PPC_JIT_X86) || defined(PPC_JIT_ARM32)
+#define PPC_JIT_BLOCKS          /* they have Jit/JitBlocks.c in common */
+#endif
+#if defined(PPC_JIT_ARM64) || defined(PPC_JIT_BLOCKS)
 #define PPC_JIT
 #endif
 
 /* --------------------------------------------------------------------------- */
-/* Types shared between the interpreter (ppc.c) and the JIT (Jit/JitArm64.c)     */
+/* Types shared between the interpreter (ppc.c) and the recompilers (Jit/)        */
 /* --------------------------------------------------------------------------- */
 
 typedef union {
@@ -142,7 +151,7 @@ typedef struct {
     /* The ARM64 recompiler's: where its blocks look for the block of an address */
     void    *jit_targets;
 
-    /* The x86-64 recompiler's: the least icount a block may leave, and which 4 KB
+    /* Those of the other recompilers: the least icount a block may leave, and which 4 KB
      * pages of RAM have blocks in them */
     int     jit_limit;
     UINT8   jit_code_pages[4096];

@@ -104,7 +104,9 @@ SOURCES_C := $(CORE_DIR)/Src/Pkgs/unzip.c \
              $(CORE_DIR)/Src/OSD/libretro/net_link.c \
              $(CORE_DIR)/Src/CPU/PowerPC/ppc.c \
              $(CORE_DIR)/Src/CPU/PowerPC/Jit/JitArm64.c \
-             $(CORE_DIR)/Src/CPU/PowerPC/Jit/JitX64.c \
+             $(CORE_DIR)/Src/CPU/PowerPC/Jit/JitArm32.c \
+             $(CORE_DIR)/Src/CPU/PowerPC/Jit/JitBlocks.c \
+             $(CORE_DIR)/Src/CPU/PowerPC/Jit/JitX86.c \
              $(CORE_DIR)/Src/CPU/Z80/Z80.c \
              $(CORE_DIR)/Src/CPU/68K/68K.c \
              $(CORE_DIR)/Src/Model3/93C46.c \
@@ -688,6 +690,15 @@ WARNING_DEFINES ?= -Wno-write-strings
 
 # Base optimization and warning flags
 CFLAGS := $(CFLAGS) -Wall -Wextra -O3 -ffast-math -DHAVE_ZLIB $(fpic)
+
+# x86 of 32 bits: arithmetic as that of 64 bits, which the PowerPC recompiler has too.
+# Windows only keeps the stack aligned to 4 bytes there.
+ifneq (,$(filter i386-% i486-% i586-% i686-%,$(shell $(CC) -dumpmachine))$(filter -m32,$(CC) $(CFLAGS)))
+    CFLAGS += -msse2 -mfpmath=sse
+ifeq ($(platform),win)
+    CFLAGS += -mstackrealign
+endif
+endif
 
 # Include path flags and final defines assembly
 CFLAGS += $(INCFLAGS) $(DEFINES)

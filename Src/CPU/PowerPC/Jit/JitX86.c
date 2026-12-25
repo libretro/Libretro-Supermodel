@@ -20,74 +20,50 @@
  **/
 
 /*
- * JitX64.c
+ * JitX86.c
  *
- * PowerPC to x86-64 recompiler.
+ * PowerPC to x86 recompiler, for 64 and for 32 bits. JitBlocks.h has how it works.
  *
- * It gives the interpreter's results exactly: after any number of cycles the
- * registers, memory and cycle counter are what the interpreter would have left.
- * What is not translated here is done by the interpreter's own handlers, called
- * from the block.
- *
- * A block is a run of instructions up to an unconditional branch. It is
- * entered only if all of it fits in what is left of the time slice and the
- * decrementer does not run out within it. Conditional branches leave it from
- * the side. Blocks jump straight to each other where the target is known.
- *
- * In a block rbx is the registers (PPC_REGS + 128, for short offsets) and r12
- * the base of RAM. rax, rcx and rdx are scratch.
+ * In a block rbx is the registers (PPC_REGS + 128, for short offsets) and r12 the base
+ * of RAM, or ebx and esi. rax, rcx and rdx are scratch. The instructions are mostly the
+ * same for both: only what has to do with 64-bit numbers, addresses and calls is not.
  */
 
-#include "Jit.h"
+#include "JitBlocks.h"
 
-#ifdef PPC_JIT_X64
+#ifdef PPC_JIT_X86
 
 #include <stddef.h>
 #include <string.h>
 #ifdef _WIN32
 #include <windows.h>
-#else
-#include <sys/mman.h>
 #endif
 
+#include <features/features_cpu.h>
 #include <retro_inline.h>
 
 #include "OSD/Logger.h"
 
-#define CODE_SIZE       (16 * 1024 * 1024)
-#define TARGETS_START   4096                /* a page of its own, apart from any code */
-#define COLD_START      (10 * 1024 * 1024)  /* code that rarely runs is kept apart */
-#define HOT_MARGIN      1024                /* more than an instruction needs */
-#define COLD_MARGIN     2048
-#define MAX_INSTS       64
-#define MAX_BLOCKS      65536
-#define MAX_FIXUPS      (4 * MAX_BLOCKS)
-#define HASH_SIZE       16384
-#define HASH(pc)        (((pc) >> 2) & (HASH_SIZE - 1))
+#if !defined(__x86_64__) && !defined(_M_X64)
+#define JIT_X86_32
+#endif
 
-/* The functions blocks call, through a table at the start of the code */
-enum
-{
-   FN_READ8 = 0,
-   FN_READ16,
-   FN_READ32,
-   FN_READ64,
-   FN_WRITE8,
-   FN_WRITE16,
-   FN_WRITE32,
-   FN_WRITE64,
-   FN_DISPATCH,
-   FN_COUNT
-};
+/* The interpreter's arithmetic is the same as SSE2's if that is what it is compiled for,
+ * and does not combine operations. Then it is done here, else by the interpreter. */
+#if !defined(JIT_X86_32) || defined(__SSE2_MATH__) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#define JIT_SSE2_MATH
+#endif
 
-/* Blocks are entered and call out with the convention of the system. The test
- * build can ask for the Windows one elsewhere. */
-#if defined(JIT_TEST_WIN64_ABI) && !defined(_WIN32)
+/* Blocks are entered and call out with the convention of the system, or cdecl for 32
+ * bits. The test build can ask for the Windows one elsewhere. */
+#if defined(JIT_X86_32) && defined(_MSC_VER)
+#define JIT_ABI __cdecl
+#elif defined(JIT_TEST_WIN64_ABI) && !defined(_WIN32)
 #define JIT_ABI __attribute__((ms_abi))
 #define JIT_WIN64
 #else
 #define JIT_ABI
-#ifdef _WIN32
+#if defined(_WIN32) && !defined(JIT_X86_32)
 #define JIT_WIN64
 #endif
 #endif
@@ -132,82 +108,10 @@ enum { S_ROL = 0, S_SHL = 4, S_SHR = 5, S_SAR = 7 };
 #define FPR(n)          (OFS(fpr) + 8 * (int)(n))
 #define CR(n)           (OFS(cr) + (int)(n))
 
-/* What is loaded, or stored */
-enum
-{
-   M_8 = 0,
-   M_16,
-   M_16S,       /* sign extended */
-   M_16R,       /* bytes reversed */
-   M_32,
-   M_32R,
-   M_F32,       /* a float, kept as a double */
-   M_F64
-};
-
-typedef struct
-{
-   UINT8 *code;
-   UINT32 pc;
-   UINT32 next;         /* in its hash slot; 1 is the first block, 0 ends it */
-   UINT16 len;          /* instructions */
-} block_t;
-
-/* A jump that is to go straight to the block of target once there is one */
-typedef struct
-{
-   UINT8 *site;         /* its displacement */
-   UINT32 target;
-   UINT32 next;
-} fixup_t;
-
-/* The block that is being compiled */
-typedef struct
-{
-   UINT8 *p;            /* where code goes now */
-   UINT8 *other;        /* the place of the other kind, cold or hot */
-   PPC_REGS *ppc;
-   UINT32 pc;           /* of the instruction */
-   UINT32 op;
-   unsigned index;      /* of the instruction in the block */
-   unsigned counted;    /* instructions icount has been told of */
-   unsigned num_pending;
-   int flags_crf;       /* the CR field the flags are of, or -1 */
-   bool flags_unsigned;
-   bool ca_dirty;       /* XER may not have the carry that xer_ca has */
-   bool done;
-   fixup_t pending[MAX_INSTS + 2];
-} cc_t;
-
-/* Where the block of an address is, for branches to LR and CTR to find. These are in
- * the buffer in front of the code, which has their address relative to itself. */
-typedef struct
-{
-   UINT32 pc;           /* ~0 for nothing, as no address is odd */
-   UINT32 code;         /* from the start of these */
-} target_t;
-
-#define TARGETS         2048
-#define TARGET(pc)      (((pc) >> 2) & (TARGETS - 1))
-
 typedef void (JIT_ABI *enter_t)(PPC_REGS *ppc, const UINT8 *code);
+typedef void (*fn_t)(void);
 
-static struct
-{
-   UINT8 *code;
-   UINT8 *hot;
-   UINT8 *cold;
-   UINT8 *exit_stub;
-   target_t *targets;
-   enter_t enter;
-   UINT32 num_blocks;
-   UINT32 num_fixups;
-   bool init_attempted;
-   UINT32 block_head[HASH_SIZE];
-   UINT32 fixup_head[HASH_SIZE];
-   block_t blocks[MAX_BLOCKS];
-   fixup_t fixups[MAX_FIXUPS];
-} jit;
+static enter_t enter;
 
 /*
  * The emitter
@@ -286,6 +190,8 @@ static void opmi(cc_t *cc, int kind, int ofs, UINT32 imm)
 }
 
 /* Jumps give the place of their displacement, to be set later */
+#define patch jit_host_patch
+
 static UINT8 *jcc(cc_t *cc, int cond)
 {
    E2(0x0F, 0x80 | cond);
@@ -312,23 +218,56 @@ static UINT8 *jmp8(cc_t *cc)
    return cc->p - 1;
 }
 
-static void patch(UINT8 *at, const UINT8 *target)
+void jit_host_patch(UINT8 *at, const UINT8 *target)
 {
    INT32 rel = (INT32)(target - (at + 4));
    memcpy(at, &rel, 4);
 }
+
+/* add dst, src, of addresses */
+#ifdef JIT_X86_32
+#define ADDP(dst, src)  OPR(0x03, dst, src)
+#else
+#define ADDP(dst, src)  (E8(0x48), OPR(0x03, dst, src))
+#endif
 
 #define PATCH8(at)      (*(at) = (UINT8)(cc->p - ((at) + 1)))
 #define JMP_TO(target)  patch(jmp(cc), target)
 
 static void call_fn(cc_t *cc, int fn)
 {
+#ifdef JIT_X86_32
+   const UINT8 *function;
+
+   memcpy(&function, jit_code + sizeof(function) * fn, sizeof(function));
+   E8(0xE8);            /* call */
+   e32(cc, 0);
+   patch(cc->p - 4, function);
+#else
    E2(0xFF, 0x15);      /* call [rip + ...] */
-   e32(cc, (UINT32)(jit.code + 8 * fn - (cc->p + 4)));
+   e32(cc, (UINT32)(jit_code + sizeof(fn_t) * fn - (cc->p + 4)));
+#endif
 }
 
-#define SWAP_PLACE() \
-   do { UINT8 *place = cc->p; cc->p = cc->other; cc->other = place; } while (0)
+/* The arguments of a function, which are on the stack for 32 bits. */
+static void args(cc_t *cc, int reg)
+{
+#ifdef JIT_X86_32
+   E3(0x89, 0x04 | (reg << 3), 0x24);         /* mov [esp], reg */
+#else
+   MOVR(ARG1, reg);
+#endif
+}
+
+static void arg_imm(cc_t *cc, UINT32 imm)
+{
+#ifdef JIT_X86_32
+   E3(0xC7, 0x04, 0x24);                      /* mov dword [esp], imm */
+   e32(cc, imm);
+#else
+   MOVI(ARG1, imm);
+#endif
+}
 
 /*
  * Parts of instructions
@@ -348,7 +287,7 @@ static void count(cc_t *cc, bool done)
 static void leave(cc_t *cc)
 {
    count(cc, true);
-   JMP_TO(jit.exit_stub);
+   JMP_TO(jit_exit_stub);
 }
 
 /* A jump to the block at @target */
@@ -360,11 +299,11 @@ static void chain(cc_t *cc, UINT32 target)
    fixup->target = target;
    /* It goes here until there is such a block */
    STI(OFS(npc), target);
-   JMP_TO(jit.exit_stub);
+   JMP_TO(jit_exit_stub);
 }
 
 /* Goes on at @target with this instruction done */
-static void branch(cc_t *cc, UINT32 target)
+void jit_host_branch(cc_t *cc, UINT32 target)
 {
    count(cc, true);
    STI(OFS(pc), cc->pc);
@@ -377,12 +316,16 @@ static void branch_indirect(cc_t *cc)
    count(cc, true);
    MOVR(RCX, RAX);
    opi(cc, I_AND, RCX, (TARGETS - 1) << 2);
+#ifdef JIT_X86_32
+   MOVI(RDX, (UINT32)(size_t)jit_targets);
+#else
    E3(0x48, 0x8D, 0x15);                    /* lea rdx, [targets] */
-   e32(cc, (UINT32)((UINT8 *)jit.targets - (cc->p + 4)));
+   e32(cc, (UINT32)((UINT8 *)jit_targets - (cc->p + 4)));
+#endif
    E3(0x3B, 0x04, 0x4A);                    /* cmp eax, [rdx + 2 * rcx] */
-   patch(jcc(cc, CC_NE), jit.exit_stub);
+   patch(jcc(cc, CC_NE), jit_exit_stub);
    E4(0x8B, 0x4C, 0x4A, 4);                 /* mov ecx, [rdx + 2 * rcx + 4] */
-   E3(0x48, 0x03, 0xCA);                    /* add rcx, rdx */
+   ADDP(RCX, RDX);
    E2(0xFF, 0xE1);                          /* jmp rcx */
 }
 
@@ -430,7 +373,7 @@ static void fallback(cc_t *cc, bool end)
    sync_xer(cc);
    STI(OFS(pc), cc->pc);
    STI(OFS(npc), cc->pc + 4);
-   MOVI(ARG1, cc->op);
+   arg_imm(cc, cc->op);
    call_fn(cc, FN_DISPATCH);
    if (end)
    {
@@ -491,15 +434,22 @@ static void ea_reg(cc_t *cc, unsigned ra, unsigned rb, bool update)
       OPM(ADD, RAX, GPR(ra));
 }
 
-/* [r12 + rax] with @reg */
+/* [r12 + rax] with @reg, after REX_RAM() and the opcode */
+#ifdef JIT_X86_32
+#define REX_RAM()       ((void)0)
+#define RAM(reg)        E2(0x04 | ((reg) << 3), 0x06)
+#define RAM_DISP4(reg)  E3(0x44 | ((reg) << 3), 0x06, 0x04)
+#else
+#define REX_RAM()       E8(0x41)
 #define RAM(reg)        E2(0x04 | ((reg) << 3), 0x04)
 #define RAM_DISP4(reg)  E3(0x44 | ((reg) << 3), 0x04, 0x04)
+#endif
 
 static const UINT32 ram_mask[] = {
    0xFF800000, 0xFF800001, 0xFF800001, 0xFF800001, 0xFF800003, 0xFF800003, 0xFF800003, 0xFF800007
 };
 
-/* What a load does with its value: eax, or rax for M_F64 */
+/* What a load does with its value: eax, or rax or edx and eax for M_F64 */
 static void load_tail(cc_t *cc, int kind, unsigned rt, bool keep)
 {
    switch (kind)
@@ -516,12 +466,17 @@ static void load_tail(cc_t *cc, int kind, unsigned rt, bool keep)
       case M_F32:
          E4(0x66, 0x0F, 0x6E, 0xC0);        /* movd xmm0, eax */
          E4(0xF3, 0x0F, 0x5A, 0xC0);        /* cvtss2sd xmm0, xmm0 */
-         E4(0xF2, 0x0F, 0x11, 0x83);        /* movsd [fpr], xmm0 */
-         e32(cc, (UINT32)FPR(rt));
+         E3(0xF2, 0x0F, 0x11);              /* movsd [fpr], xmm0 */
+         mem(cc, 0, FPR(rt));
          return;
       case M_F64:
-         E3(0x48, 0x89, 0x83);              /* mov [fpr], rax */
-         e32(cc, (UINT32)FPR(rt));
+#ifdef JIT_X86_32
+         ST(FPR(rt), RAX);
+         ST(FPR(rt) + 4, RDX);
+#else
+         E2(0x48, 0x89);                    /* mov [fpr], rax */
+         mem(cc, RAX, FPR(rt));
+#endif
          return;
    }
    if (keep)
@@ -544,26 +499,36 @@ static void load(cc_t *cc, int kind, unsigned rt, bool keep)
    {
       case M_8:
          opi(cc, I_XOR, RAX, 3);
-         E3(0x41, 0x0F, 0xB6);              /* movzx eax, byte [r12 + rax] */
+         REX_RAM();                         /* movzx eax, byte [r12 + rax] */
+         E2(0x0F, 0xB6);
          RAM(RAX);
          break;
       case M_16:
       case M_16S:
       case M_16R:
          opi(cc, I_XOR, RAX, 2);
-         E3(0x41, 0x0F, 0xB7);              /* movzx eax, word [r12 + rax] */
+         REX_RAM();                         /* movzx eax, word [r12 + rax] */
+         E2(0x0F, 0xB7);
          RAM(RAX);
          break;
       case M_F64:
+#ifdef JIT_X86_32
+         E8(0x8B);                          /* mov edx, [esi + eax] */
+         RAM(RDX);
+         E8(0x8B);                          /* mov eax, [esi + eax + 4] */
+         RAM_DISP4(RAX);
+#else
          E2(0x41, 0x8B);                    /* mov ecx, [r12 + rax + 4] */
          RAM_DISP4(RCX);
          E2(0x41, 0x8B);                    /* mov eax, [r12 + rax] */
          RAM(RAX);
          E4(0x48, 0xC1, 0xE0, 0x20);        /* shl rax, 32 */
          E3(0x48, 0x09, 0xC8);              /* or rax, rcx */
+#endif
          break;
       default:
-         E2(0x41, 0x8B);                    /* mov eax, [r12 + rax] */
+         REX_RAM();                         /* mov eax, [r12 + rax] */
+         E8(0x8B);
          RAM(RAX);
          break;
    }
@@ -576,7 +541,7 @@ static void load(cc_t *cc, int kind, unsigned rt, bool keep)
       opmi(cc, I_SUB, OFS(icount), n);
    STI(OFS(pc), cc->pc);
    STI(OFS(npc), cc->pc + 4);
-   MOVR(ARG1, RAX);
+   args(cc, RAX);
    call_fn(cc, fn[kind]);
    if (n)
       opmi(cc, I_ADD, OFS(icount), n);
@@ -585,7 +550,8 @@ static void load(cc_t *cc, int kind, unsigned rt, bool keep)
    SWAP_PLACE();
 }
 
-/* Stores edx, or rdx for M_F64, at the address in eax. A store to a page
+/* Stores edx, or rdx for M_F64, at the address in eax. For 32 bits M_F64 is the
+ * register of the instruction, wherever that is. A store to a page
  * that has blocks in it is for the bus, which has them discarded. */
 static void store(cc_t *cc, int kind)
 {
@@ -594,6 +560,9 @@ static void store(cc_t *cc, int kind)
    };
    UINT8 *slow, *slow2, *resume;
    const unsigned n = cc->index - cc->counted;
+#ifdef JIT_X86_32
+   const unsigned rt = (cc->op >> 21) & 31;
+#endif
 
    E8(0xA9);                                /* test eax, ... */
    e32(cc, ram_mask[kind]);
@@ -608,24 +577,37 @@ static void store(cc_t *cc, int kind)
    {
       case M_8:
          opi(cc, I_XOR, RAX, 3);
-         E2(0x41, 0x88);                    /* mov [r12 + rax], dl */
+         REX_RAM();                         /* mov [r12 + rax], dl */
+         E8(0x88);
          RAM(RDX);
          break;
       case M_16:
          opi(cc, I_XOR, RAX, 2);
-         E3(0x66, 0x41, 0x89);              /* mov [r12 + rax], dx */
+         E8(0x66);                          /* mov [r12 + rax], dx */
+         REX_RAM();
+         E8(0x89);
          RAM(RDX);
          break;
       case M_F64:
+#ifdef JIT_X86_32
+         LD(RCX, FPR(rt) + 4);
+         LD(RDX, FPR(rt));
+         E8(0x89);                          /* mov [esi + eax], ecx */
+         RAM(RCX);
+         E8(0x89);                          /* mov [esi + eax + 4], edx */
+         RAM_DISP4(RDX);
+#else
          E3(0x48, 0x89, 0xD1);              /* mov rcx, rdx */
          E4(0x48, 0xC1, 0xE9, 0x20);        /* shr rcx, 32 */
          E2(0x41, 0x89);                    /* mov [r12 + rax], ecx */
          RAM(RCX);
          E2(0x41, 0x89);                    /* mov [r12 + rax + 4], edx */
          RAM_DISP4(RDX);
+#endif
          break;
       default:
-         E2(0x41, 0x89);                    /* mov [r12 + rax], edx */
+         REX_RAM();                         /* mov [r12 + rax], edx */
+         E8(0x89);
          RAM(RDX);
          break;
    }
@@ -638,7 +620,16 @@ static void store(cc_t *cc, int kind)
       opmi(cc, I_SUB, OFS(icount), n);
    STI(OFS(pc), cc->pc);
    STI(OFS(npc), cc->pc + 4);
-#ifdef JIT_WIN64
+#if defined(JIT_X86_32)
+   args(cc, RAX);
+   if (kind == M_F64)
+   {
+      LD(RDX, FPR(rt));
+      LD(RCX, FPR(rt) + 4);
+      E4(0x89, 0x4C, 0x24, 0x08);           /* mov [esp + 8], ecx */
+   }
+   E4(0x89, 0x54, 0x24, 0x04);              /* mov [esp + 4], edx */
+#elif defined(JIT_WIN64)
    MOVR(RCX, RAX);
 #else
    if (kind == M_F64)
@@ -666,15 +657,17 @@ static void access(cc_t *cc, int kind, bool is_store, bool update)
       switch (kind)
       {
          case M_F32:
-            E4(0xF2, 0x0F, 0x10, 0x83);     /* movsd xmm0, [fpr] */
-            e32(cc, (UINT32)FPR(rt));
+            E3(0xF2, 0x0F, 0x10);           /* movsd xmm0, [fpr] */
+            mem(cc, 0, FPR(rt));
             E4(0xF2, 0x0F, 0x5A, 0xC0);     /* cvtsd2ss xmm0, xmm0 */
             E4(0x66, 0x0F, 0x7E, 0xC2);     /* movd edx, xmm0 */
             kind = M_32;
             break;
          case M_F64:
-            E3(0x48, 0x8B, 0x93);           /* mov rdx, [fpr] */
-            e32(cc, (UINT32)FPR(rt));
+#ifndef JIT_X86_32
+            E2(0x48, 0x8B);                 /* mov rdx, [fpr] */
+            mem(cc, RDX, FPR(rt));
+#endif
             break;
          case M_16R:
             LD(RDX, GPR(rt));
@@ -700,14 +693,6 @@ static void access(cc_t *cc, int kind, bool is_store, bool update)
          ST(GPR(ra), RAX);
       load(cc, kind, rt, !update || rt != ra || kind >= M_F32);
    }
-}
-
-/* The mask of the rotate instructions */
-static UINT32 rotate_mask(unsigned mb, unsigned me)
-{
-   const UINT32 from = 0xFFFFFFFFu >> mb;
-   const UINT32 to   = 0xFFFFFFFFu << (31 - me);
-   return mb <= me ? from & to : from | to;
 }
 
 /* Sets the host's carry to XER[CA] */
@@ -1152,6 +1137,21 @@ static bool translate_19(cc_t *cc, int flags_crf, bool flags_unsigned)
 #define XMM_R(prefix, code, dst, src) E4(prefix, 0x0F, code, 0xC0 | ((dst) << 3) | (src))
 enum { X_MOV = 0x10, X_UCOMI = 0x2E, X_ADD = 0x58, X_MUL = 0x59, X_CVT = 0x5A, X_SUB = 0x5C, X_DIV = 0x5E };
 
+/* frD gets the double in rax, or edx and eax. Its sign goes to bit 0 of eax. */
+static void store_result(cc_t *cc, unsigned t)
+{
+#ifdef JIT_X86_32
+   ST(FPR(t), RAX);
+   ST(FPR(t) + 4, RDX);
+   MOVR(RAX, RDX);
+   SHI(S_SHR, RAX, 31);
+#else
+   E2(0x48, 0x89);                          /* mov [frD], rax */
+   mem(cc, RAX, FPR(t));
+   E4(0x48, 0xC1, 0xE8, 63);                /* shr rax, 63 */
+#endif
+}
+
 /* Floating point: the arithmetic, when no operand is a NaN, the result is an
  * ordinary number and rounding is to nearest. What else there is the
  * interpreter does, which for these instructions needs nothing brought up to
@@ -1180,12 +1180,21 @@ static bool translate_fp(cc_t *cc)
          case 40:       /* fneg */
          case 136:      /* fnabs */
          case 264:      /* fabs */
+#ifdef JIT_X86_32
+            LD(RAX, FPR(b));
+            LD(RDX, FPR(b) + 4);
+            if (xo != 72)                    /* btc, bts, btr edx, 31 */
+               E4(0x0F, 0xBA, xo == 40 ? 0xFA : xo == 136 ? 0xEA : 0xF2, 31);
+            ST(FPR(t), RAX);
+            ST(FPR(t) + 4, RDX);
+#else
             E2(0x48, 0x8B);                  /* mov rax, [frB] */
             mem(cc, RAX, FPR(b));
             if (xo != 72)                    /* btc, bts, btr rax, 63 */
                E4(0x48, 0x0F, 0xBA, xo == 40 ? 0xF8 : xo == 136 ? 0xE8 : 0xF0), E8(63);
             E2(0x48, 0x89);                  /* mov [frD], rax */
             mem(cc, RAX, FPR(t));
+#endif
             return true;
          case 0:        /* fcmpu */
          case 32:       /* fcmpo */
@@ -1209,6 +1218,9 @@ static bool translate_fp(cc_t *cc)
       }
    }
 
+#ifndef JIT_SSE2_MATH
+   return false;
+#endif
    switch (xo & 31)
    {
       case 18: code = X_DIV; break;
@@ -1255,19 +1267,28 @@ static bool translate_fp(cc_t *cc)
       XMM_R(0xF2, X_CVT, 0, 0);             /* cvtsd2ss */
       XMM_R(0xF3, X_CVT, 0, 0);             /* cvtss2sd */
    }
+   /* The exponent goes to ecx */
+#ifdef JIT_X86_32
+   E4(0x66, 0x0F, 0x7E, 0xC0);              /* movd eax, xmm0 */
+   E4(0x66, 0x0F, 0x73, 0xD0), E8(32);      /* psrlq xmm0, 32 */
+   E4(0x66, 0x0F, 0x7E, 0xC2);              /* movd edx, xmm0 */
+   if ((xo & 31) >= 30)
+      E4(0x0F, 0xBA, 0xFA, 31);             /* btc edx, 31 */
+   MOVR(RCX, RDX);
+   SHI(S_SHR, RCX, 20);
+#else
    E4(0x66, 0x48, 0x0F, 0x7E), E8(0xC0);    /* movq rax, xmm0 */
    if ((xo & 31) >= 30)
       E4(0x48, 0x0F, 0xBA, 0xF8), E8(63);   /* btc rax, 63 */
-   /* FPRF, of a normalized number */
    E3(0x48, 0x89, 0xC1);                    /* mov rcx, rax */
    E4(0x48, 0xC1, 0xE9, 52);                /* shr rcx, 52 */
+#endif
+   /* FPRF, of a normalized number */
    E2(0xFF, 0xC9);                          /* dec ecx */
    opi(cc, I_AND, RCX, 0x7ff);
    opi(cc, I_CMP, RCX, 0x7fe);
    other = jcc(cc, CC_AE);
-   E2(0x48, 0x89);                          /* mov [frD], rax */
-   mem(cc, RAX, FPR(t));
-   E4(0x48, 0xC1, 0xE8, 63);                /* shr rax, 63 */
+   store_result(cc, t);
    SHI(S_SHL, RAX, 14);
    opi(cc, I_ADD, RAX, 0x4000);
    LD(RCX, OFS(fpscr));
@@ -1282,12 +1303,16 @@ finish:
    {
       /* A zero is common enough */
       patch(other, cc->p);
+#ifdef JIT_X86_32
+      MOVR(RCX, RDX);
+      OPR(ADD, RCX, RCX);
+      OPR(OR, RCX, RAX);
+#else
       E3(0x48, 0x89, 0xC1);                 /* mov rcx, rax */
       E3(0x48, 0x01, 0xC9);                 /* add rcx, rcx */
+#endif
       cold[num_cold++] = jcc(cc, CC_NE);
-      E2(0x48, 0x89);                       /* mov [frD], rax */
-      mem(cc, RAX, FPR(t));
-      E4(0x48, 0xC1, 0xE8, 63);             /* shr rax, 63 */
+      store_result(cc, t);
       SHI(S_SHL, RAX, 16);
       opi(cc, I_OR, RAX, 0x2000);
       LD(RCX, OFS(fpscr));
@@ -1298,7 +1323,7 @@ finish:
    }
    for (i = 0; i < num_cold; i++)
       patch(cold[i], cc->p);
-   MOVI(ARG1, op);
+   arg_imm(cc, op);
    call_fn(cc, FN_DISPATCH);
    patch(jmp(cc), resume);
    SWAP_PLACE();
@@ -1317,17 +1342,17 @@ static void translate_bc(cc_t *cc, int flags_crf, bool flags_unsigned)
    taken = branch_taken(cc, flags_crf, flags_unsigned);
    if (!taken)
    {
-      branch(cc, target);
+      jit_host_branch(cc, target);
       cc->done = true;
       return;
    }
    SWAP_PLACE();
    patch(taken, cc->p);
-   branch(cc, target);
+   jit_host_branch(cc, target);
    SWAP_PLACE();
 }
 
-static void translate(cc_t *cc, int flags_crf, bool flags_unsigned)
+void jit_host_translate(cc_t *cc, int flags_crf, bool flags_unsigned)
 {
    const UINT32 op   = cc->op;
    const unsigned rt = (op >> 21) & 31;     /* or rS */
@@ -1390,7 +1415,7 @@ static void translate(cc_t *cc, int flags_crf, bool flags_unsigned)
       case 18:          /* b */
          if (op & 1)
             STI(OFS(lr), cc->pc + 4);
-         branch(cc, (op & 2 ? 0 : cc->pc) + (((op & 0x03FFFFFC) ^ 0x02000000) - 0x02000000));
+         jit_host_branch(cc, (op & 2 ? 0 : cc->pc) + (((op & 0x03FFFFFC) ^ 0x02000000) - 0x02000000));
          cc->done = true;
          break;
       case 19:
@@ -1400,7 +1425,7 @@ static void translate(cc_t *cc, int flags_crf, bool flags_unsigned)
       case 21:          /* rlwinm */
       case 23:          /* rlwnm */
       {
-         const UINT32 mask = rotate_mask((op >> 6) & 31, (op >> 1) & 31);
+         const UINT32 mask = jit_rotate_mask((op >> 6) & 31, (op >> 1) & 31);
          const unsigned sh = (op >> 11) & 31;
 
          if ((op >> 26) == 23)
@@ -1492,269 +1517,146 @@ static void translate(cc_t *cc, int flags_crf, bool flags_unsigned)
  * Blocks
  */
 
-static void flush(void)
+void jit_host_begin(cc_t *cc, UINT32 start)
 {
-   jit.hot        = (UINT8 *)(jit.targets + TARGETS);
-   jit.cold       = jit.code + COLD_START;
-   jit.num_blocks = 0;
-   jit.num_fixups = 0;
-   memset(jit.targets, 0xFF, TARGETS * sizeof(*jit.targets));
-   memset(jit.block_head, 0, sizeof(jit.block_head));
-   memset(jit.fixup_head, 0, sizeof(jit.fixup_head));
-}
+   UINT8 *exit;
 
-void jit_flush(void)
-{
-   PPC_REGS *ppc = ppc_get_state();
-
-   if (!jit.code || !jit.num_blocks)
-      return;
-   flush();
-   memset(ppc->jit_code_pages, 0, sizeof(ppc->jit_code_pages));
-   /* The block that runs now was one of them */
-   ppc->jit_exit = 1;
-}
-
-void jit_smc_write(UINT32 addr)
-{
-   if ((addr >> 24) == 0 && ppc_get_state()->jit_code_pages[addr >> 12])
-      jit_flush();
-}
-
-static block_t *find(UINT32 pc)
-{
-   UINT32 i = jit.block_head[HASH(pc)];
-
-   while (i)
-   {
-      block_t *block = &jit.blocks[i - 1];
-      if (block->pc == pc)
-         return block;
-      i = block->next;
-   }
-   return NULL;
-}
-
-static block_t *compile(PPC_REGS *ppc, UINT32 start)
-{
-   cc_t compiling;
-   cc_t *cc = &compiling;
-   block_t *block;
-   fixup_t *fixup;
-   UINT8 *guard, *len;
-   UINT32 slot, page, *link;
-   unsigned i;
-
-   if (jit.num_blocks == MAX_BLOCKS || jit.num_fixups + MAX_INSTS + 2 > MAX_FIXUPS)
-      jit_flush();
-   jit_sync_fetch(start);
-
-   cc->p           = jit.hot;
-   cc->other       = jit.cold;
-   cc->ppc         = ppc;
-   cc->counted     = 0;
-   cc->num_pending = 0;
-   cc->flags_crf   = -1;
-   cc->ca_dirty    = true;
-   cc->flags_unsigned = false;
-   cc->done        = false;
-
-   /* Whether all of it can run now */
    LD(RAX, OFS(icount));
    E2(0x81, 0xE8);                          /* sub eax, the number of instructions */
-   len = cc->p;
+   cc->guard = cc->p;
    e32(cc, 0);
    OPM(CMP, RAX, OFS(jit_limit));
-   guard = jcc(cc, CC_L);
+   exit = jcc(cc, CC_L);
    SWAP_PLACE();
-   patch(guard, cc->p);
+   patch(exit, cc->p);
    STI(OFS(npc), start);
-   JMP_TO(jit.exit_stub);
+   JMP_TO(jit_exit_stub);
    SWAP_PLACE();
-
-   for (cc->index = 0; !cc->done; cc->index++)
-   {
-      const int flags_crf       = cc->flags_crf;
-      const bool flags_unsigned = cc->flags_unsigned;
-
-      cc->pc = start + 4 * cc->index;
-      cc->op = ppc_read_opcode_at(cc->pc);
-      if (cc->op == 0 || cc->index == MAX_INSTS || !ppc_fetch_continues(cc->pc))
-      {
-         /* It goes on in another block, or with the interpreter: what is not an
-          * instruction, and the last one of a region of memory, after which the
-          * interpreter does not go where the program counter says */
-         if (cc->index == 0)
-            return NULL;
-         cc->index--;
-         cc->pc -= 4;
-         branch(cc, cc->pc + 4);
-         cc->index++;
-         break;
-      }
-      if (cc->p + HOT_MARGIN > jit.code + COLD_START || cc->other + COLD_MARGIN > jit.code + CODE_SIZE)
-      {
-         /* Does not fit: once more, with all the room there is */
-         if (!jit.num_blocks)
-            return NULL;
-         jit_flush();
-         return compile(ppc, start);
-      }
-      cc->flags_crf = -1;
-      translate(cc, flags_crf, flags_unsigned);
-   }
-   memcpy(len, &cc->index, 4);
-
-   block       = &jit.blocks[jit.num_blocks];
-   slot        = HASH(start);
-   block->code = jit.hot;
-   block->pc   = start;
-   block->len  = (UINT16)cc->index;
-   block->next = jit.block_head[slot];
-   jit.block_head[slot] = ++jit.num_blocks;
-   jit.hot  = cc->p;
-   jit.cold = cc->other;
-
-   if ((start >> 24) == 0)
-      for (page = start >> 12; page <= (start + 4 * cc->index - 1) >> 12; page++)
-         ppc->jit_code_pages[page & 4095] = 1;
-
-   /* Its jumps wait for their targets, or go to them */
-   for (i = 0; i < cc->num_pending; i++)
-   {
-      const block_t *target = find(cc->pending[i].target);
-
-      if (target)
-      {
-         patch(cc->pending[i].site, target->code);
-         continue;
-      }
-      fixup       = &jit.fixups[jit.num_fixups++];
-      slot        = HASH(cc->pending[i].target);
-      *fixup      = cc->pending[i];
-      fixup->next = jit.fixup_head[slot];
-      jit.fixup_head[slot] = jit.num_fixups;
-   }
-   /* And those that waited for this block come to it */
-   link = &jit.fixup_head[HASH(start)];
-   while (*link)
-   {
-      fixup = &jit.fixups[*link - 1];
-      if (fixup->target == start)
-      {
-         patch(fixup->site, block->code);
-         *link = fixup->next;
-      }
-      else
-         link = &fixup->next;
-   }
-   return block;
 }
 
-bool jit_run(PPC_REGS *ppc)
+void jit_host_end(cc_t *cc, unsigned length)
 {
-   bool ran = false;
-   for (;;)
-   {
-      const int trigger = ppc->dec_trigger_cycle;
-      const block_t *block = find(ppc->npc);
-      target_t *target;
-
-      if (!block)
-         block = compile(ppc, ppc->npc);
-      /* Not past the end of the slice, and not past the decrementer running out */
-      ppc->jit_limit = trigger < ppc->icount && trigger >= 0 ? trigger + 1 : 0;
-      if (!block || ppc->icount - (int)block->len < ppc->jit_limit)
-         return ran;
-
-      /* Next time a block goes there by itself */
-      target       = &jit.targets[TARGET(block->pc)];
-      target->pc   = block->pc;
-      target->code = (UINT32)(block->code - (UINT8 *)jit.targets);
-
-      ran           = true;
-      ppc->jit_exit = 0;
-      jit.enter(ppc, block->code);
-      ppc->xer = (ppc->xer & ~0x20000000u) | ((UINT32)ppc->xer_ca << 29);
-      if (ppc->icount <= 0 || ppc->fatalError)
-         return true;
-   }
+   memcpy(cc->guard, &length, 4);
 }
 
-void jit_shutdown(void)
+void jit_host_publish(UINT8 *start, UINT8 *end)
 {
-   if (jit.code)
-   {
-      jit_flush();
-#ifdef _WIN32
-      VirtualFree(jit.code, 0, MEM_RELEASE);
+   /* x86 sees what is written */
+   (void)start;
+   (void)end;
+}
+
+void jit_host_enter(PPC_REGS *ppc, const UINT8 *code)
+{
+   enter(ppc, code);
+}
+
+bool jit_host_supported(void)
+{
+#ifdef JIT_X86_32
+   return (cpu_features_get() & RETRO_SIMD_SSE2) != 0;
 #else
-      munmap(jit.code, CODE_SIZE);
+   return true;
 #endif
-      jit.code = NULL;
-   }
-   jit.init_attempted = false;
 }
 
-bool jit_init(void)
+/* The way in: the arguments are the registers of the PowerPC and the code to go to */
+static const UINT8 enter_code[] =
 {
-   typedef void (*fn_t)(void);
-   static const UINT8 enter[] = {
-      0x53,                                     /* push rbx */
-      0x41, 0x54,                               /* push r12 */
-      0x48, 0x83, 0xEC, 0x28,                   /* sub rsp, 40 */
+#if defined(JIT_X86_32)
+   0x53,                                     /* push ebx */
+   0x56,                                     /* push esi */
+   0x83, 0xEC, 0x14,                         /* sub esp, 20 */
+   0x8B, 0x44, 0x24, 0x20,                   /* mov eax, [esp + 32] */
+   0x8D, 0x98, BIAS, 0, 0, 0,                /* lea ebx, [eax + BIAS] */
+   0x8B, 0xB0                                /* mov esi, [eax + ram_ptr] */
+#else
+   0x53,                                     /* push rbx */
+   0x41, 0x54,                               /* push r12 */
+   0x48, 0x83, 0xEC, 0x28,                   /* sub rsp, 40 */
 #ifdef JIT_WIN64
-      0x48, 0x8D, 0x99, BIAS, 0, 0, 0,          /* lea rbx, [rcx + BIAS] */
-      0x4C, 0x8B, 0xA1,                         /* mov r12, [rcx + ram_ptr] */
+   0x48, 0x8D, 0x99, BIAS, 0, 0, 0,          /* lea rbx, [rcx + BIAS] */
+   0x4C, 0x8B, 0xA1                          /* mov r12, [rcx + ram_ptr] */
 #else
-      0x48, 0x8D, 0x9F, BIAS, 0, 0, 0,          /* lea rbx, [rdi + BIAS] */
-      0x4C, 0x8B, 0xA7,                         /* mov r12, [rdi + ram_ptr] */
+   0x48, 0x8D, 0x9F, BIAS, 0, 0, 0,          /* lea rbx, [rdi + BIAS] */
+   0x4C, 0x8B, 0xA7                          /* mov r12, [rdi + ram_ptr] */
 #endif
-   };
-   static const UINT8 enter2[] = {
-#ifdef JIT_WIN64
-      0xFF, 0xE2,                               /* jmp rdx */
+#endif
+};
+
+static const UINT8 enter_jump[] =
+{
+#if defined(JIT_X86_32)
+   0xFF, 0x64, 0x24, 0x24                    /* jmp [esp + 36] */
+#elif defined(JIT_WIN64)
+   0xFF, 0xE2                                /* jmp rdx */
 #else
-      0xFF, 0xE6,                               /* jmp rsi */
+   0xFF, 0xE6                                /* jmp rsi */
 #endif
-      /* and the way out */
-      0x48, 0x83, 0xC4, 0x28,                   /* add rsp, 40 */
-      0x41, 0x5C,                               /* pop r12 */
-      0x5B,                                     /* pop rbx */
-      0xC3                                      /* ret */
+};
+
+static const UINT8 exit_code[] =
+{
+#if defined(JIT_X86_32)
+   0x83, 0xC4, 0x14,                         /* add esp, 20 */
+   0x5E,                                     /* pop esi */
+   0x5B,                                     /* pop ebx */
+#else
+   0x48, 0x83, 0xC4, 0x28,                   /* add rsp, 40 */
+   0x41, 0x5C,                               /* pop r12 */
+   0x5B,                                     /* pop rbx */
+#endif
+   0xC3                                      /* ret */
+};
+
+#if defined(_WIN32) && !defined(JIT_X86_32)
+/*
+ * What Windows has to know to get from any place in the buffer to the function that
+ * entered it: all of the code has the stack as the way in leaves it. The debugger, crash
+ * dumps and exceptions go by this.
+ */
+typedef struct
+{
+   RUNTIME_FUNCTION function;
+   UINT8 version;
+   UINT8 prolog_size;
+   UINT8 code_count;
+   UINT8 frame;
+   UINT8 codes[4][2];                        /* where the instruction ends, what it does */
+} unwind_t;
+
+static unwind_t *unwind;
+
+static void add_unwind_info(UINT8 *code, UINT8 *begin, UINT8 *at)
+{
+   static const UINT8 codes[4][2] =
+   {
+      { 7, (40 / 8 - 1) << 4 | 2 },          /* sub rsp, 40 */
+      { 3, 12 << 4 },                        /* push r12 */
+      { 1, 3 << 4 },                         /* push rbx */
+      { 0, 0 }
    };
+
+   unwind = (unwind_t *)at;
+   unwind->version     = 1;
+   unwind->prolog_size = 7;
+   unwind->code_count  = 3;
+   unwind->frame       = 0;
+   memcpy(unwind->codes, codes, sizeof(codes));
+   unwind->function.BeginAddress = (DWORD)(begin - code);
+   unwind->function.EndAddress   = CODE_SIZE;
+   unwind->function.UnwindData   = (DWORD)(&unwind->version - code);
+   if (!RtlAddFunctionTable(&unwind->function, 1, (DWORD64)(size_t)code))
+      unwind = NULL;
+}
+#endif
+
+void jit_host_start(UINT8 *code)
+{
    const UINT32 ram_ptr = (UINT32)offsetof(PPC_REGS, ram_ptr);
-   fn_t *table;
-   UINT8 *p;
+   fn_t *table = (fn_t *)code;
+   UINT8 *p    = code + sizeof(fn_t) * FN_COUNT;
 
-   if (jit.code)
-      return true;
-   if (jit.init_attempted)
-      return false;
-   jit.init_attempted = true;
-
-#ifdef _WIN32
-   jit.code = (UINT8 *)VirtualAlloc(NULL, CODE_SIZE, MEM_RESERVE | MEM_COMMIT,
-         PAGE_EXECUTE_READWRITE);
-#else
-   {
-      int flags = MAP_PRIVATE | MAP_ANONYMOUS;
-      void *code;
-#ifdef MAP_JIT
-      flags |= MAP_JIT;
-#endif
-      code     = mmap(NULL, CODE_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC, flags, -1, 0);
-      jit.code = code == MAP_FAILED ? NULL : (UINT8 *)code;
-   }
-#endif
-   if (!jit.code)
-   {
-      ErrorLog("[JIT] No executable memory; using the PowerPC interpreter.\n");
-      return false;
-   }
-   InfoLog("[JIT] PowerPC recompiler enabled (%d MB code cache).\n", CODE_SIZE >> 20);
-
-   table              = (fn_t *)jit.code;
    table[FN_READ8]    = (fn_t)x_read8;
    table[FN_READ16]   = (fn_t)x_read16;
    table[FN_READ32]   = (fn_t)x_read32;
@@ -1765,17 +1667,27 @@ bool jit_init(void)
    table[FN_WRITE64]  = (fn_t)x_write64;
    table[FN_DISPATCH] = (fn_t)x_dispatch;
 
-   p = jit.code + 8 * FN_COUNT;
-   memcpy(&jit.enter, &p, sizeof(p));
-   memcpy(p, enter, sizeof(enter));
-   p += sizeof(enter);
+   memcpy(&enter, &p, sizeof(p));
+   memcpy(p, enter_code, sizeof(enter_code));
+   p += sizeof(enter_code);
    memcpy(p, &ram_ptr, 4);
    p += 4;
-   memcpy(p, enter2, sizeof(enter2));
-   jit.exit_stub = p + 2;
-   jit.targets   = (target_t *)(jit.code + TARGETS_START);
-   flush();
-   return true;
+   memcpy(p, enter_jump, sizeof(enter_jump));
+   p += sizeof(enter_jump);
+   jit_exit_stub = p;
+   memcpy(p, exit_code, sizeof(exit_code));
+#if defined(_WIN32) && !defined(JIT_X86_32)
+   add_unwind_info(code, code + sizeof(fn_t) * FN_COUNT, code + 1024);
+#endif
 }
 
-#endif  /* PPC_JIT_X64 */
+void jit_host_stop(void)
+{
+#if defined(_WIN32) && !defined(JIT_X86_32)
+   if (unwind)
+      RtlDeleteFunctionTable(&unwind->function);
+   unwind = NULL;
+#endif
+}
+
+#endif  /* PPC_JIT_X86 */

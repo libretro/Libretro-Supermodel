@@ -61,7 +61,9 @@ SOURCES_C := \
     $(CORE_DIR)/Src/OSD/libretro/net_link.c \
     $(CORE_DIR)/Src/CPU/PowerPC/ppc.c \
     $(CORE_DIR)/Src/CPU/PowerPC/Jit/JitArm64.c \
-    $(CORE_DIR)/Src/CPU/PowerPC/Jit/JitX64.c \
+    $(CORE_DIR)/Src/CPU/PowerPC/Jit/JitArm32.c \
+    $(CORE_DIR)/Src/CPU/PowerPC/Jit/JitBlocks.c \
+    $(CORE_DIR)/Src/CPU/PowerPC/Jit/JitX86.c \
     $(CORE_DIR)/Src/CPU/Z80/Z80.c \
     $(CORE_DIR)/Src/CPU/68K/68K.c \
     $(CORE_DIR)/Src/Model3/93C46.c \

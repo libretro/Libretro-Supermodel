@@ -17,9 +17,12 @@ endif
 SOURCES := board_thread_test.c ../board_thread.c \
            $(COMMON)/rthreads/rthreads.c $(COMMON)/rthreads/retro_eventcount.c
 
-PPC_SOURCES := ppc_jit_test.c $(ROOT)/Src/CPU/PowerPC/ppc.c $(ROOT)/Src/CPU/PowerPC/Jit/JitX64.c \
-               $(ROOT)/Src/CPU/PowerPC/Jit/JitArm64.c $(ROOT)/Src/CPU/Bus.c $(ROOT)/Src/BlockFile.c
-PPC_HEADERS := $(ROOT)/Src/CPU/PowerPC/ppc.h $(ROOT)/Src/CPU/PowerPC/ppc_regs.h $(ROOT)/Src/CPU/PowerPC/Jit/Jit.h
+PPC_SOURCES := ppc_jit_test.c $(ROOT)/Src/CPU/PowerPC/ppc.c $(ROOT)/Src/CPU/PowerPC/Jit/JitBlocks.c \
+               $(ROOT)/Src/CPU/PowerPC/Jit/JitX86.c $(ROOT)/Src/CPU/PowerPC/Jit/JitArm32.c \
+               $(ROOT)/Src/CPU/PowerPC/Jit/JitArm64.c $(COMMON)/features/features_cpu.c \
+               $(COMMON)/compat/compat_strl.c $(COMMON)/time/rtime.c $(ROOT)/Src/CPU/Bus.c $(ROOT)/Src/BlockFile.c
+PPC_HEADERS := $(ROOT)/Src/CPU/PowerPC/ppc.h $(ROOT)/Src/CPU/PowerPC/ppc_regs.h $(ROOT)/Src/CPU/PowerPC/Jit/Jit.h \
+               $(ROOT)/Src/CPU/PowerPC/Jit/JitBlocks.h
 
 all: board_thread_test$(EXE) blockfile_test$(EXE) net_board_test$(EXE) scsp_test$(EXE) dsb_test$(EXE) ppc_jit_test$(EXE) real3d_test$(EXE) new3d_test$(EXE) legacy3d_test$(EXE) inputs_test$(EXE) game_loader_test$(EXE) options_test$(EXE)
 

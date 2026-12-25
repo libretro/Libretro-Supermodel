@@ -2,7 +2,8 @@
  * random instructions and a loop are run twice, in time slices of random
  * lengths and with interrupts in between: once by the interpreter and once with
  * the recompiler on. After every slice the registers, memory, cycle count and
- * bus accesses have to be the same.
+ * bus accesses have to be the same. On 64-bit Windows the stack is also walked
+ * from what a block calls to what called the block.
  *
  * ppc_jit_test [seeds [first seed]]
  */
@@ -12,9 +13,14 @@
 #include <string.h>
 
 #include "CPU/PowerPC/ppc.h"
+#include "CPU/PowerPC/Jit/Jit.h"
 #include "CPU/Bus.h"
 #include "BlockFile.h"
 #include "OSD/Logger.h"
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 void InfoLog(const char *fmt, ...) { (void)fmt; }
 enum Result ErrorLog(const char *fmt, ...) { (void)fmt; return FAIL; }
@@ -85,6 +91,54 @@ static void bus_note(UINT32 addr, UINT32 data, unsigned size)
 
 #define IN_RAM(a, n) ((a) < RAM_SIZE - (n))
 
+#if defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64)) && defined(PPC_JIT)
+/* From a function that a block has called, through the block, to the program again. That is
+ * the way of a debugger, and it only gets there if Windows knows of the block's stack. */
+static unsigned walks, walks_lost;
+
+static void walk_stack(void)
+{
+   const DWORD64 program = (DWORD64)(size_t)GetModuleHandleA(NULL);
+   bool in_block = false, back = false, done = false;
+   CONTEXT context;
+   unsigned i;
+
+   if (walks == 1000)
+      return;
+   RtlCaptureContext(&context);
+   for (i = 0; i < 32 && context.Rip && !done; i++)
+   {
+      DWORD64 image = 0, frame;
+      PVOID data;
+      MEMORY_BASIC_INFORMATION memory;
+      const bool made = VirtualQuery((LPCVOID)(size_t)context.Rip, &memory, sizeof(memory))
+            && memory.Type == MEM_PRIVATE;          /* not of a file */
+      PRUNTIME_FUNCTION function = RtlLookupFunctionEntry(context.Rip, &image, NULL);
+
+      if (!function)
+      {
+         /* One that calls nothing: only the return address is on the stack */
+         image        = 0;
+         context.Rip  = *(DWORD64 *)(size_t)context.Rsp;
+         context.Rsp += 8;
+      }
+      else
+         RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, context.Rip, function, &context, &data, &frame, NULL);
+      /* What comes after the block is what called it */
+      done     = in_block;
+      back     = in_block && image == program;
+      in_block = in_block || made;
+   }
+   if (in_block)
+   {
+      walks++;
+      walks_lost += !back;
+   }
+}
+#else
+#define walk_stack() ((void)0)
+#endif
+
 static UINT8 read8(void *o, UINT32 a)
 {
    (void)o;
@@ -141,6 +195,7 @@ static void write16(void *o, UINT32 a, UINT16 d)
 
 static void write32(void *o, UINT32 a, UINT32 d)
 {
+   walk_stack();
    if (a & 3)
    {
       write16(o, a, (UINT16)(d >> 16));
@@ -534,6 +589,17 @@ int main(int argc, char **argv)
       printf("%s: %u of %u differ\n", sets[set].name, bad, (unsigned)count);
       failures += bad;
    }
+#ifdef PPC_JIT
+   if (!jit_init())
+   {
+      printf("the recompiler does not start\n");
+      failures++;
+   }
+#endif
+#if defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64)) && defined(PPC_JIT)
+   printf("stack walks: %u, of which %u got lost\n", walks, walks_lost);
+   failures += !walks || walks_lost;
+#endif
 #ifndef PPC_JIT
    printf("(no recompiler in this build: the interpreter against itself)\n");
 #endif

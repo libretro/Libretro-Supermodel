@@ -945,7 +945,7 @@ int ppc_execute(int cycles)
 
 	while (!jit_done && ppc.icount > 0 && !ppc.fatalError)
 	{
-#ifdef PPC_JIT_X64
+#ifdef PPC_JIT_BLOCKS
 		/* Blocks, for as long as whole ones fit; then, or for what there is no
 		 * block for, an instruction below. Not while the opcode pointer is not
 		 * where npc is (it has run off the end of a region). */

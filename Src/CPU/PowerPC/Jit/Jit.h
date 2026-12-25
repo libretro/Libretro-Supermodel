@@ -1,7 +1,7 @@
 #ifndef INCLUDED_JIT_H
 #define INCLUDED_JIT_H
 
-/* The PowerPC recompilers: one for 64-bit ARM and one for x86-64 */
+/* The PowerPC recompilers: for 64-bit and 32-bit ARM, and for x86 with 64 and 32 bits */
 
 #include <boolean.h>
 
