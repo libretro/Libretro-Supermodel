@@ -257,9 +257,43 @@ static void count(cc_t *cc, bool done)
       opi(cc, SUB, ICOUNT, ICOUNT, n);
 }
 
+/* FPSCR[FPRF] = r0 */
+static void set_fprf(cc_t *cc)
+{
+   LD(R1, OFS(fpscr));
+   opi(cc, BIC, R1, R1, 0x0001F000);
+   DP(ORR, R1, R1, R0);
+   ST(OFS(fpscr), R1);
+}
+
+/* FPSCR[FPRF] as the interpreter would have it here, if it is not. */
+static void sync_fprf(cc_t *cc)
+{
+   UINT8 *other, *done;
+
+   if (cc->fprf < 0)
+      return;
+   /* A normalized number is 0x4000 shifted by its sign; the function does all others */
+   LDRD(R2, FPRS, FPR(cc->fprf));
+   UBFX(R0, R3, 20, 11);
+   opi(cc, SUB, R0, R0, 1);
+   CMPI(R0, 0x7FE);
+   other = jump(cc, CS);
+   movi(cc, R0, 0x4000);
+   CMPI(R3, 0);
+   OPC(LT, 1 << 25 | MOV | R0 << 12 | 9 << 8 | 2);    /* movlt r0, 0x8000 */
+   set_fprf(cc);
+   done = jump(cc, AL);
+   HERE(other);
+   movi(cc, R0, (UINT32)cc->fprf);
+   call_fn(cc, FN_FPRF);
+   HERE(done);
+}
+
 /* Leaves the block from the side with this instruction done. pc and npc are in place. */
 static void leave(cc_t *cc)
 {
+   sync_fprf(cc);
    count(cc, true);
    JMP_TO(jit_exit_stub);
 }
@@ -268,6 +302,7 @@ void jit_host_branch(cc_t *cc, UINT32 target)
 {
    fixup_t *fixup = &cc->pending[cc->num_pending++];
 
+   sync_fprf(cc);
    count(cc, true);
    sti(cc, OFS(pc), cc->pc);
    fixup->site   = jump(cc, AL);
@@ -340,6 +375,9 @@ static void fallback(cc_t *cc, bool end)
    count(cc, false);
    cc->counted = cc->index;
    sync_xer(cc);
+   sync_fprf(cc);
+   cc->fprf           = -1;
+   cc->rounds_nearest = false;
    set_pc(cc);
    ST(OFS(icount), ICOUNT);
    movi(cc, R0, cc->op);
@@ -1029,6 +1067,7 @@ static bool translate_19(cc_t *cc, int flags_crf, bool flags_unsigned)
             SWAP_PLACE();
             HERE(taken);
          }
+         sync_fprf(cc);
          LD(R0, xo == 16 ? OFS(lr) : OFS(ctr));
          opi(cc, BIC, R0, R0, 3);
          ST(OFS(npc), R0);
@@ -1051,15 +1090,6 @@ static bool translate_19(cc_t *cc, int flags_crf, bool flags_unsigned)
    }
 }
 
-/* FPSCR[FPRF] = r0 */
-static void set_fprf(cc_t *cc)
-{
-   LD(R1, OFS(fpscr));
-   opi(cc, BIC, R1, R1, 0x0001F000);
-   DP(ORR, R1, R1, R0);
-   ST(OFS(fpscr), R1);
-}
-
 /* Floating point: the arithmetic, when no operand is a NaN, the result is an ordinary
  * number and rounding is to nearest. What else there is the interpreter does, which for
  * these instructions needs nothing brought up to date and stops nothing. False for what is
@@ -1073,7 +1103,7 @@ static bool translate_fp(cc_t *cc)
    const unsigned c   = (op >> 6) & 31;
    const unsigned xo  = (op >> 1) & 1023;
    const bool single  = (op >> 26) == 59;
-   UINT8 *cold[5], *resume, *other = NULL;
+   UINT8 *cold[4], *resume, *rounds = NULL;
    unsigned i, num_cold = 0;
    UINT32 code;
 
@@ -1105,6 +1135,7 @@ static bool translate_fp(cc_t *cc)
             ST8(CRF(t >> 2), R0);
             SHIFT(LSL, R0, R0, 12);
             set_fprf(cc);
+            cc->fprf = -1;
             goto finish;
          default:
             break;
@@ -1128,9 +1159,15 @@ static bool translate_fp(cc_t *cc)
    if ((xo & 31) < 25 && xo >= 32)
       return false;
 
-   LD(R0, OFS(fpscr));
-   opi(cc, TST, 0, R0, 3);
-   cold[num_cold++] = jump(cc, NE);
+   /* Only an instruction that is the interpreter's changes how to round. If it is another
+    * way, the block is left after this one: the others do not ask any more. */
+   if (!cc->rounds_nearest)
+   {
+      LD(R0, OFS(fpscr));
+      opi(cc, TST, 0, R0, 3);
+      rounds = jump(cc, NE);
+      cc->rounds_nearest = true;
+   }
    VLDR(0, FPRS, FPR(a));
    if ((xo & 31) >= 25)
    {
@@ -1156,41 +1193,35 @@ static bool translate_fp(cc_t *cc)
       VCVT_SD(0);
       VCVT_DS(0);
    }
-   VMOV_FROM(R2, R3, 0);
    if ((xo & 31) >= 30)
+   {
+      /* Compilers differ in the sign that a NaN gets */
+      VCMP(0, 0);
+      cold[num_cold++] = jump(cc, VS);
+      VMOV_FROM(R2, R3, 0);
       opi(cc, EOR, R3, R3, 0x80000000u);
-   /* FPRF, of a normalized number */
-   UBFX(R0, R3, 20, 11);
-   opi(cc, SUB, R0, R0, 1);
-   CMPI(R0, 0x7FE);
-   other = jump(cc, CS);
-   STRD(R2, FPRS, FPR(t));
-   movi(cc, R0, 0x4000);
-   CMPI(R3, 0);
-   OPC(LT, 1 << 25 | MOV | R0 << 12 | 9 << 8 | 2);    /* movlt r0, 0x8000 */
-   set_fprf(cc);
+      STRD(R2, FPRS, FPR(t));
+   }
+   else
+      VSTR(0, FPRS, FPR(t));
+   cc->fprf = (int)t;
 
 finish:
    resume = cc->p;
    SWAP_PLACE();
-   if (other)
-   {
-      /* A zero is common enough */
-      HERE(other);
-      DPS(ORR | S, R0, R2, R3, LSL, 1);
-      cold[num_cold++] = jump(cc, NE);
-      STRD(R2, FPRS, FPR(t));
-      movi(cc, R0, 0x2000);
-      CMPI(R3, 0);
-      OPC(LT, 1 << 25 | ORR | R0 << 16 | R0 << 12 | 8 << 8 | 1);    /* orrlt r0, 0x10000 */
-      set_fprf(cc);
-      JMP_TO(resume);
-   }
    for (i = 0; i < num_cold; i++)
       HERE(cold[i]);
    movi(cc, R0, op);
    call_fn(cc, FN_DISPATCH);
    JMP_TO(resume);
+   if (rounds)
+   {
+      HERE(rounds);
+      movi(cc, R0, op);
+      call_fn(cc, FN_DISPATCH);
+      set_pc(cc);
+      leave(cc);
+   }
    SWAP_PLACE();
    return true;
 }
@@ -1248,6 +1279,11 @@ void jit_host_translate(cc_t *cc, int flags_crf, bool flags_unsigned)
    const UINT32 uimm = op & 0xFFFF;
    bool native       = true;
 
+   if (cc->fprf >= 0 && jit_overwrites_fpr(op, cc->fprf))
+   {
+      sync_fprf(cc);
+      cc->fprf = -1;
+   }
    switch (op >> 26)
    {
       case 7:           /* mulli */
@@ -1464,6 +1500,7 @@ void jit_host_start(UINT8 *code)
    table[FN_WRITE32]  = (size_t)jit_write32;
    table[FN_WRITE64]  = (size_t)jit_write64;
    table[FN_DISPATCH] = (size_t)ppc_dispatch_opcode;
+   table[FN_FPRF]     = (size_t)jit_set_fprf;
    memcpy(code, table, sizeof(table));
 
    /* The way in: the arguments are the registers of the PowerPC and the code to go to */

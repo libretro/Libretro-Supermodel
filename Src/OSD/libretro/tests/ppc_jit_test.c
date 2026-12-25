@@ -378,7 +378,6 @@ static void make_calls(UINT32 p)
    ram[p] = 18u << 26 | (((first - p) * 4) & 0x3fffffc);
 }
 
-/* kind: 0 a random program, 1 one random instruction, 2 a loop over memory, 3 calls */
 /* A loop that changes instructions of its own, each time to another, by a word or a byte.
  * They can be the next one or some way before or after, with a jump between them or not,
  * and data is written right next to the code. */
@@ -423,6 +422,68 @@ static void make_patches(UINT32 p)
    }
 }
 
+/* Arithmetic with few registers that keeps looking at what it leaves in FPSCR, each time
+ * into a place of its own. In between are instructions that replace a result without a word
+ * about it there, branches, other ways to round and writes to the code. */
+static void make_looks(UINT32 p)
+{
+   static const UINT8 moves[] = { 72, 40, 136, 264, 15 };       /* fmr, fneg, fnabs, fabs, fctiwz */
+   static const UINT8 sums[]  = { 18, 20, 21, 25, 28, 29, 30, 31 };
+   const UINT32 first = p;
+   UINT32 i;
+
+   for (i = 0; i < 1024; i++)
+   {
+      const UINT32 t = rnd() % 4, a = rnd() % 8, b = rnd() % 8, c = rnd() % 8;
+      const UINT32 k = rnd() % 32;
+
+      if (k < 12)
+      {
+         const UINT32 sub = sums[rnd() % 8];
+         ram[p++] = (rnd() % 2 ? 59u : 63u) << 26 | t << 21 | a << 16
+            | (sub != 25 ? b << 11 : 0) | (sub >= 25 ? c << 6 : 0) | sub << 1;
+      }
+      else if (k < 15)
+         ram[p++] = 63u << 26 | t << 21 | b << 11 | (UINT32)moves[rnd() % 5] << 1;
+      else if (k < 16)
+         ram[p++] = 63u << 26 | t << 21 | b << 11 | 264u << 1;
+      else if (k < 18)
+         ram[p++] = 63u << 26 | t << 21 | a << 16 | b << 11 | c << 6 | 23 << 1;          /* fsel */
+      else if (k < 19)
+         ram[p++] = 63u << 26 | t << 21 | b << 11 | 12 << 1;                             /* frsp */
+      else if (k < 20)
+         ram[p++] = 63u << 26 | (rnd() % 8) << 23 | a << 16 | b << 11;                   /* fcmpu */
+      else if (k < 21)
+         ram[p++] = 48u << 26 | t << 21 | (0x2000 + 4 * (rnd() % 32));                   /* lfs */
+      else if (k < 22)
+      {
+         p        = load_address(p, 10, 0x2000 + 8 * (rnd() % 16));
+         ram[p++] = 31u << 26 | t << 21 | 10u << 11 | (rnd() % 2 ? 535u : 599u) << 1;    /* lfsx, lfdx */
+      }
+      else if (k < 23)
+         ram[p++] = 50u << 26 | t << 21 | (0x2100 + 8 * (rnd() % 16));                   /* lfd */
+      else if (k < 25)
+         ram[p++] = 16u << 26 | (rnd() % 2 ? 12u : 4u) << 21 | (rnd() % 32) << 16
+            | 4 * (1 + rnd() % 5);                                                       /* bc */
+      else if (k < 26)
+         ram[p++] = 63u << 26 | 7 << 23 | (rnd() % 2 ? rnd() % 4 : 0) << 12 | 134 << 1;  /* mtfsfi */
+      else if (k < 27)
+      {
+         p        = load_address(p, 10, (first + rnd() % 1024) * 4);
+         ram[p++] = 32u << 26 | 9u << 21 | 10u << 16;                                    /* lwz r9, 0(r10) */
+         ram[p++] = 63u << 26 | t << 21 | a << 16 | b << 11 | 21 << 1;                   /* fadd */
+         ram[p++] = 36u << 26 | 9u << 21 | 10u << 16;                                    /* stw r9, 0(r10) */
+      }
+      else
+      {
+         ram[p++] = 63u << 26 | 9u << 21 | 583 << 1;                                     /* mffs f9 */
+         ram[p++] = 15u << 26 | 11u << 21 | 0x10;                                        /* lis r11, 0x10 */
+         ram[p++] = 54u << 26 | 9u << 21 | 11u << 16 | 8 * i;                            /* stfd f9, 8 * i(r11) */
+      }
+   }
+   ram[p] = 18u << 26 | (((first - p) * 4) & 0x3fffffc);
+}
+
 /* The instruction with the first eight registers in place of the others, so that what is in
  * them gets used again soon */
 static UINT32 few_registers(UINT32 op)
@@ -439,6 +500,8 @@ static UINT32 few_registers(UINT32 op)
    return op;
 }
 
+/* kind: 0 a random program, 1 one random instruction, 2 a loop over memory, 3 calls,
+ * 4 one that changes itself, 5 one that looks at FPSCR */
 static void make_program(UINT32 seed, int kind, int fp)
 {
    static const UINT32 loop[] = {
@@ -532,6 +595,11 @@ static void make_program(UINT32 seed, int kind, int fp)
       make_patches(p);
       return;
    }
+   if (kind == 5)
+   {
+      make_looks(p);
+      return;
+   }
    for (i = 0; i < count; i++)
       ram[p++] = seed % 2 ? few_registers(instruction(fp)) : instruction(fp);
    /* Around again, or for the single instruction: stay */
@@ -588,7 +656,8 @@ int main(int argc, char **argv)
       { 1, 1, 4,  40, "single instructions with floating point" },
       { 2, 0, 64,  0, "loop" },
       { 3, 0, 64, 10, "calls" },
-      { 4, 0, 64, 10, "programs that change themselves" }
+      { 4, 0, 64, 10, "programs that change themselves" },
+      { 5, 1, 32,  4, "programs that look at FPSCR" }
    };
    PPC_FETCH_REGION fetch[3];
    PPC_CONFIG config;

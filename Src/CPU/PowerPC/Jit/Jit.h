@@ -35,5 +35,6 @@ void   jit_write8(UINT32 addr, UINT32 data);
 void   jit_write16(UINT32 addr, UINT32 data);
 void   jit_write32(UINT32 addr, UINT32 data);
 void   jit_write64(UINT32 addr, UINT64 data);
+void   jit_set_fprf(UINT32 n);  /* FPSCR[FPRF] from what register n has */
 
 #endif	/* INCLUDED_JIT_H */

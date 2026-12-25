@@ -3069,7 +3069,7 @@ static void ppc_fmrx(UINT32 op)
 
 	CHECK_FPU_AVAILABLE();
 
-	FPR(t).fd = FPR(b).fd;
+	FPR(t).id = FPR(b).id;
 
 	if( RCBIT ) {
 		SET_CR1();
@@ -3496,7 +3496,8 @@ static void ppc_fselx(UINT32 op)
 
 	CHECK_FPU_AVAILABLE();
 
-	FPR(t).fd = (is_nan_double(FPR(a)) || FPR(a).fd < 0.0) ? FPR(b).fd : FPR(c).fd; /* do not just sign check, as -0.0 also counts as +0.0 */
+	/* do not just sign check, as -0.0 also counts as +0.0. As bits, as the x87 changes a signalling NaN that it copies */
+	FPR(t).id = (is_nan_double(FPR(a)) || FPR(a).fd < 0.0) ? FPR(b).id : FPR(c).id;
 
 	if( RCBIT ) {
 		SET_CR1();
@@ -4170,5 +4171,7 @@ void   jit_write8(UINT32 addr, UINT32 d)  { jit_smc_write(addr); bus_write8(ppc_
 void   jit_write16(UINT32 addr, UINT32 d) { jit_smc_write(addr); bus_write16(ppc_bus, addr, (UINT16)d); }
 void   jit_write32(UINT32 addr, UINT32 d) { jit_smc_write(addr); bus_write32(ppc_bus, addr, d); }
 void   jit_write64(UINT32 addr, UINT64 d) { jit_smc_write(addr); bus_write64(ppc_bus, addr, d); }
+
+void   jit_set_fprf(UINT32 n)             { set_fprf(FPR(n)); }
 
 #endif	/* PPC_JIT */

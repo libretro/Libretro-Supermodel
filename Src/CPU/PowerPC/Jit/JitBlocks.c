@@ -139,6 +139,29 @@ static void release(void)
  * Blocks
  */
 
+bool jit_overwrites_fpr(UINT32 op, int n)
+{
+   const UINT32 sub = (op >> 1) & 0x3FF;
+
+   if ((int)((op >> 21) & 31) != n)
+      return false;
+   switch (op >> 26)
+   {
+      case 48:          /* lfs, lfsu, lfd, lfdu */
+      case 49:
+      case 50:
+      case 51:
+         return true;
+      case 31:          /* lfsx, lfsux, lfdx, lfdux */
+         return sub == 535 || sub == 567 || sub == 599 || sub == 631;
+      case 63:          /* fctiwz, fneg, fmr, fnabs, fabs, fsel */
+         return sub == 15 || sub == 40 || sub == 72 || sub == 136 || sub == 264
+            || (sub & 31) == 23;
+      default:
+         return false;
+   }
+}
+
 static void flush(void)
 {
    jit.window     = jit_code;
@@ -207,6 +230,8 @@ static block_t *compile(PPC_REGS *ppc, UINT32 start)
    cc->num_pending = 0;
    cc->flags_crf   = -1;
    cc->ca_dirty    = true;
+   cc->rounds_nearest = false;
+   cc->fprf        = -1;
    cc->flags_unsigned = false;
    cc->done        = false;
 

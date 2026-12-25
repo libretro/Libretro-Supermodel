@@ -77,6 +77,7 @@ static JIT_ABI void x_write16(UINT32 addr, UINT32 d)  { jit_write16(addr, d); }
 static JIT_ABI void x_write32(UINT32 addr, UINT32 d)  { jit_write32(addr, d); }
 static JIT_ABI void x_write64(UINT32 addr, UINT64 d)  { jit_write64(addr, d); }
 static JIT_ABI void x_dispatch(UINT32 opcode)         { ppc_dispatch_opcode(opcode); }
+static JIT_ABI void x_fprf(UINT32 n)                  { jit_set_fprf(n); }
 
 /* Registers */
 enum { RAX = 0, RCX, RDX, RBX, RSP, RBP, RSI, RDI };
@@ -282,10 +283,41 @@ static void count(cc_t *cc, bool done)
       opmi(cc, I_SUB, OFS(icount), n);
 }
 
+/* FPSCR[FPRF] as the interpreter would have it here, if it is not. Nothing is kept in
+ * registers. */
+static void sync_fprf(cc_t *cc)
+{
+   UINT8 *other, *done;
+
+   if (cc->fprf < 0)
+      return;
+   /* A normalized number is 0x4000 shifted by its sign; the function does all others */
+   LD(RAX, FPR(cc->fprf) + 4);
+   MOVR(RCX, RAX);
+   SHI(S_SHR, RCX, 20);
+   E2(0xFF, 0xC9);                          /* dec ecx */
+   opi(cc, I_AND, RCX, 0x7ff);
+   opi(cc, I_CMP, RCX, 0x7fe);
+   other = jcc8(cc, CC_AE);
+   SHI(S_SHR, RAX, 31);
+   SHI(S_SHL, RAX, 14);
+   opi(cc, I_ADD, RAX, 0x4000);
+   LD(RCX, OFS(fpscr));
+   opi(cc, I_AND, RCX, ~0x0001F000u);
+   OPR(OR, RCX, RAX);
+   ST(OFS(fpscr), RCX);
+   done = jmp8(cc);
+   PATCH8(other);
+   arg_imm(cc, (UINT32)cc->fprf);
+   call_fn(cc, FN_FPRF);
+   PATCH8(done);
+}
+
 /* Leaves the block from the side with this instruction done. pc and npc are
  * in place. */
 static void leave(cc_t *cc)
 {
+   sync_fprf(cc);
    count(cc, true);
    JMP_TO(jit_exit_stub);
 }
@@ -305,6 +337,7 @@ static void chain(cc_t *cc, UINT32 target)
 /* Goes on at @target with this instruction done */
 void jit_host_branch(cc_t *cc, UINT32 target)
 {
+   sync_fprf(cc);
    count(cc, true);
    STI(OFS(pc), cc->pc);
    chain(cc, target);
@@ -371,6 +404,9 @@ static void fallback(cc_t *cc, bool end)
    count(cc, false);
    cc->counted = cc->index;
    sync_xer(cc);
+   sync_fprf(cc);
+   cc->fprf           = -1;
+   cc->rounds_nearest = false;
    STI(OFS(pc), cc->pc);
    STI(OFS(npc), cc->pc + 4);
    arg_imm(cc, cc->op);
@@ -1109,6 +1145,7 @@ static bool translate_19(cc_t *cc, int flags_crf, bool flags_unsigned)
             SWAP_PLACE();
             patch(taken, cc->p);
          }
+         sync_fprf(cc);
          LD(RAX, xo == 16 ? OFS(lr) : OFS(ctr));
          opi(cc, I_AND, RAX, ~3u);
          ST(OFS(npc), RAX);
@@ -1135,27 +1172,11 @@ static bool translate_19(cc_t *cc, int flags_crf, bool flags_unsigned)
 /* xmm from or with a register of the PowerPC */
 #define XMM_M(prefix, code, xmm, n)  (E3(prefix, 0x0F, code), mem(cc, xmm, FPR(n)))
 #define XMM_R(prefix, code, dst, src) E4(prefix, 0x0F, code, 0xC0 | ((dst) << 3) | (src))
-enum { X_MOV = 0x10, X_UCOMI = 0x2E, X_ADD = 0x58, X_MUL = 0x59, X_CVT = 0x5A, X_SUB = 0x5C, X_DIV = 0x5E };
+enum { X_MOV = 0x10, X_STORE = 0x11, X_UCOMI = 0x2E, X_XOR = 0x57, X_ADD = 0x58, X_MUL = 0x59, X_CVT = 0x5A, X_SUB = 0x5C, X_DIV = 0x5E };
 
-/* frD gets the double in rax, or edx and eax. Its sign goes to bit 0 of eax. */
-static void store_result(cc_t *cc, unsigned t)
-{
-#ifdef JIT_X86_32
-   ST(FPR(t), RAX);
-   ST(FPR(t) + 4, RDX);
-   MOVR(RAX, RDX);
-   SHI(S_SHR, RAX, 31);
-#else
-   E2(0x48, 0x89);                          /* mov [frD], rax */
-   mem(cc, RAX, FPR(t));
-   E4(0x48, 0xC1, 0xE8, 63);                /* shr rax, 63 */
-#endif
-}
-
-/* Floating point: the arithmetic, when no operand is a NaN, the result is an
- * ordinary number and rounding is to nearest. What else there is the
- * interpreter does, which for these instructions needs nothing brought up to
- * date and stops nothing. False for what is not compiled at all. */
+/* Floating point: the arithmetic, when no operand is a NaN and rounding is to nearest. What
+ * else there is the interpreter does, which for these instructions needs nothing brought up
+ * to date and stops nothing. False for what is not compiled at all. */
 static bool translate_fp(cc_t *cc)
 {
    const UINT32 op    = cc->op;
@@ -1165,7 +1186,7 @@ static bool translate_fp(cc_t *cc)
    const unsigned c   = (op >> 6) & 31;
    const unsigned xo  = (op >> 1) & 1023;
    const bool single  = (op >> 26) == 59;
-   UINT8 *cold[5], *resume, *other = NULL;
+   UINT8 *cold[4], *resume, *rounds = NULL;
    unsigned i, num_cold = 0;
    int code;
 
@@ -1212,9 +1233,52 @@ static bool translate_fp(cc_t *cc)
             opi(cc, I_AND, RCX, ~0x0001F000u);
             OPR(0x09, RAX, RCX);             /* or ecx, eax */
             ST(OFS(fpscr), RCX);
+            cc->fprf = -1;
+            goto finish;
+         case 12:       /* frsp, which rounds to nearest whatever FPSCR says */
+            XMM_M(0xF2, X_MOV, 0, b);
+            XMM_R(0x66, X_UCOMI, 0, 0);
+            cold[num_cold++] = jcc(cc, CC_P);
+            XMM_R(0xF2, X_CVT, 0, 0);        /* cvtsd2ss */
+            XMM_R(0xF3, X_CVT, 0, 0);        /* cvtss2sd */
+            XMM_M(0xF2, X_STORE, 0, t);
+            cc->fprf = (int)t;
+            goto finish;
+         case 15:       /* fctiwz */
+            E3(0xF2, 0x0F, 0x2C);            /* cvttsd2si eax, [frB] */
+            mem(cc, RAX, FPR(b));
+            opi(cc, I_CMP, RAX, 0x80000000u);     /* this, or too large, or a NaN */
+            cold[num_cold++] = jcc(cc, CC_E);
+            ST(FPR(t), RAX);
+            STI(FPR(t) + 4, 0);
             goto finish;
          default:
             break;
+      }
+      if ((xo & 31) == 23)                   /* fsel */
+      {
+         XMM_M(0xF2, X_MOV, 0, a);
+         XMM_R(0x66, X_XOR, 1, 1);
+#ifdef JIT_X86_32
+         LD(RAX, FPR(c));
+         LD(RDX, FPR(c) + 4);
+         XMM_R(0x66, X_UCOMI, 0, 1);
+         E2(0x0F, 0x42);                     /* cmovb: less, or a NaN */
+         mem(cc, RAX, FPR(b));
+         E2(0x0F, 0x42);
+         mem(cc, RDX, FPR(b) + 4);
+         ST(FPR(t), RAX);
+         ST(FPR(t) + 4, RDX);
+#else
+         E2(0x48, 0x8B);                     /* mov rax, [frC] */
+         mem(cc, RAX, FPR(c));
+         XMM_R(0x66, X_UCOMI, 0, 1);
+         E3(0x48, 0x0F, 0x42);               /* cmovb rax, [frB]: less, or a NaN */
+         mem(cc, RAX, FPR(b));
+         E2(0x48, 0x89);                     /* mov [frD], rax */
+         mem(cc, RAX, FPR(t));
+#endif
+         return true;
       }
    }
 
@@ -1238,10 +1302,16 @@ static bool translate_fp(cc_t *cc)
    if ((xo & 31) < 25 && xo >= 32)
       return false;
 
-   E8(0xF6);                                /* test byte [fpscr], 3 */
-   mem(cc, 0, OFS(fpscr));
-   E8(3);
-   cold[num_cold++] = jcc(cc, CC_NE);
+   /* Only an instruction that is the interpreter's changes how to round. If it is another
+    * way, the block is left after this one: the others do not ask any more. */
+   if (!cc->rounds_nearest)
+   {
+      E8(0xF6);                             /* test byte [fpscr], 3 */
+      mem(cc, 0, OFS(fpscr));
+      E8(3);
+      rounds = jcc(cc, CC_NE);
+      cc->rounds_nearest = true;
+   }
    XMM_M(0xF2, X_MOV, 0, a);
    if ((xo & 31) >= 25)
    {
@@ -1267,65 +1337,45 @@ static bool translate_fp(cc_t *cc)
       XMM_R(0xF2, X_CVT, 0, 0);             /* cvtsd2ss */
       XMM_R(0xF3, X_CVT, 0, 0);             /* cvtss2sd */
    }
-   /* The exponent goes to ecx */
+   if ((xo & 31) >= 30)
+   {
+      /* Compilers differ in the sign that a NaN gets */
+      XMM_R(0x66, X_UCOMI, 0, 0);
+      cold[num_cold++] = jcc(cc, CC_P);
 #ifdef JIT_X86_32
-   E4(0x66, 0x0F, 0x7E, 0xC0);              /* movd eax, xmm0 */
-   E4(0x66, 0x0F, 0x73, 0xD0), E8(32);      /* psrlq xmm0, 32 */
-   E4(0x66, 0x0F, 0x7E, 0xC2);              /* movd edx, xmm0 */
-   if ((xo & 31) >= 30)
-      E4(0x0F, 0xBA, 0xFA, 31);             /* btc edx, 31 */
-   MOVR(RCX, RDX);
-   SHI(S_SHR, RCX, 20);
+      XMM_M(0xF2, X_STORE, 0, t);
+      opmi(cc, I_XOR, FPR(t) + 4, 0x80000000u);
 #else
-   E4(0x66, 0x48, 0x0F, 0x7E), E8(0xC0);    /* movq rax, xmm0 */
-   if ((xo & 31) >= 30)
+      E4(0x66, 0x48, 0x0F, 0x7E), E8(0xC0); /* movq rax, xmm0 */
       E4(0x48, 0x0F, 0xBA, 0xF8), E8(63);   /* btc rax, 63 */
-   E3(0x48, 0x89, 0xC1);                    /* mov rcx, rax */
-   E4(0x48, 0xC1, 0xE9, 52);                /* shr rcx, 52 */
+      E2(0x48, 0x89);                       /* mov [frD], rax */
+      mem(cc, RAX, FPR(t));
 #endif
-   /* FPRF, of a normalized number */
-   E2(0xFF, 0xC9);                          /* dec ecx */
-   opi(cc, I_AND, RCX, 0x7ff);
-   opi(cc, I_CMP, RCX, 0x7fe);
-   other = jcc(cc, CC_AE);
-   store_result(cc, t);
-   SHI(S_SHL, RAX, 14);
-   opi(cc, I_ADD, RAX, 0x4000);
-   LD(RCX, OFS(fpscr));
-   opi(cc, I_AND, RCX, ~0x0001F000u);
-   OPR(0x09, RAX, RCX);                     /* or ecx, eax */
-   ST(OFS(fpscr), RCX);
+   }
+   else
+      XMM_M(0xF2, X_STORE, 0, t);
+   cc->fprf = (int)t;
 
 finish:
    resume = cc->p;
    SWAP_PLACE();
-   if (other)
-   {
-      /* A zero is common enough */
-      patch(other, cc->p);
-#ifdef JIT_X86_32
-      MOVR(RCX, RDX);
-      OPR(ADD, RCX, RCX);
-      OPR(OR, RCX, RAX);
-#else
-      E3(0x48, 0x89, 0xC1);                 /* mov rcx, rax */
-      E3(0x48, 0x01, 0xC9);                 /* add rcx, rcx */
-#endif
-      cold[num_cold++] = jcc(cc, CC_NE);
-      store_result(cc, t);
-      SHI(S_SHL, RAX, 16);
-      opi(cc, I_OR, RAX, 0x2000);
-      LD(RCX, OFS(fpscr));
-      opi(cc, I_AND, RCX, ~0x0001F000u);
-      OPR(0x09, RAX, RCX);                  /* or ecx, eax */
-      ST(OFS(fpscr), RCX);
-      patch(jmp(cc), resume);
-   }
    for (i = 0; i < num_cold; i++)
       patch(cold[i], cc->p);
-   arg_imm(cc, op);
-   call_fn(cc, FN_DISPATCH);
-   patch(jmp(cc), resume);
+   if (num_cold)
+   {
+      arg_imm(cc, op);
+      call_fn(cc, FN_DISPATCH);
+      patch(jmp(cc), resume);
+   }
+   if (rounds)
+   {
+      patch(rounds, cc->p);
+      arg_imm(cc, op);
+      call_fn(cc, FN_DISPATCH);
+      STI(OFS(pc), cc->pc);
+      STI(OFS(npc), cc->pc + 4);
+      leave(cc);
+   }
    SWAP_PLACE();
    return true;
 }
@@ -1361,6 +1411,11 @@ void jit_host_translate(cc_t *cc, int flags_crf, bool flags_unsigned)
    const UINT32 uimm = op & 0xFFFF;
    bool native       = true;
 
+   if (cc->fprf >= 0 && jit_overwrites_fpr(op, cc->fprf))
+   {
+      sync_fprf(cc);
+      cc->fprf = -1;
+   }
    switch (op >> 26)
    {
       case 7:           /* mulli */
@@ -1666,6 +1721,7 @@ void jit_host_start(UINT8 *code)
    table[FN_WRITE32]  = (fn_t)x_write32;
    table[FN_WRITE64]  = (fn_t)x_write64;
    table[FN_DISPATCH] = (fn_t)x_dispatch;
+   table[FN_FPRF]     = (fn_t)x_fprf;
 
    memcpy(&enter, &p, sizeof(p));
    memcpy(p, enter_code, sizeof(enter_code));

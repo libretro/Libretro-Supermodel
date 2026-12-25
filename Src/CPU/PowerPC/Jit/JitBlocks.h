@@ -68,6 +68,7 @@ enum
    FN_WRITE32,
    FN_WRITE64,
    FN_DISPATCH,
+   FN_FPRF,
    FN_COUNT
 };
 
@@ -125,6 +126,8 @@ typedef struct
    int flags_crf;       /* the CR field the flags are of, or -1 */
    bool flags_unsigned;
    bool ca_dirty;       /* XER may not have the carry that xer_ca has */
+   bool rounds_nearest; /* a floating point instruction has seen to that */
+   int fprf;            /* FPSCR[FPRF] is to have the class of this register, or -1 if it is right */
    bool done;
    fixup_t pending[MAX_INSTS + 2];
 } cc_t;
@@ -141,6 +144,16 @@ extern UINT8    *jit_exit_stub;     /* where a block that is left goes, with pc 
 
 /* The mask of the rotate instructions */
 UINT32 jit_rotate_mask(unsigned mb, unsigned me);
+
+/*
+ * Every arithmetic instruction for floating point sets FPSCR[FPRF] to what kind of number
+ * its result is, which hardly anything ever looks at. So this is put off until the block is
+ * left, the interpreter does an instruction or the register is written to by one that does
+ * not set it: most of the time the next one that does comes before that.
+ *
+ * Whether the instruction @op is of that last kind, writing to register @n
+ */
+bool jit_overwrites_fpr(UINT32 op, int n);
 
 /*
  * What each has
