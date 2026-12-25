@@ -36,6 +36,9 @@ const rhi_backend_t *g_rhi = NULL;
 
 static const rhi_backend_t *const rhi_backends[] =
 {
+#ifdef HAVE_METAL
+   &rhi_backend_metal,
+#endif
 #ifdef HAVE_VULKAN
    &rhi_backend_vulkan,
 #endif

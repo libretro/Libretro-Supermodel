@@ -5,7 +5,9 @@
 #    Tools/rhitest/run.sh <core> [api]...
 #
 # The apis are rhitest's: gl (ARB2), vulkan, and on Windows d3d9 d3d11 d3d12. Without any, those of the
-# platform are run. WORK keeps the pictures
+# platform are run. metal is run when it is named, with the core that
+# Tools/rhitest/metal/build.sh makes: Metal is a stand-in then (metal/mtlsim.h) that
+# runs the shipped AIR and holds the renderer to Metal's rules. WORK keeps the pictures
 # in a directory of yours. A frame differs where a channel is off by more than
 # two; rounding on polygon edges and in the noise the textures are made of gives a
 # few such pixels in each picture, up to LIMIT percent of it.
@@ -22,7 +24,10 @@ case "$(uname -s)" in
    *)            HOST=$HERE/rhitest;     ALL="gl vulkan" ;;
 esac
 [ $# -gt 0 ] || set -- $ALL
-make -s -C "$HERE" || exit 2
+case " $* " in
+   *" metal "*) make -s -C "$HERE" METAL=1 || exit 2 ;;
+   *)           make -s -C "$HERE" || exit 2 ;;
+esac
 if [ -z "${WORK:-}" ]; then
    WORK=$(mktemp -d)
    trap 'rm -rf "$WORK"' EXIT
@@ -32,14 +37,24 @@ python3 "$HERE/make_rom.py" "$WORK" || exit 2
 cd "$WORK" || exit 2
 
 failed=0
+# Mesa's rasterizers raise to a power by an approximation that is several steps
+# off in dark tones, which the CRT colour modes with a gamma or a wide gamut
+# show. Vulkan on Mesa is off the same way as the reference; the stand-in for
+# Metal uses the C library's pow(), which agrees with the exact conversion to a
+# step, and so differs from the reference in those pixels.
+METAL_CRT_LIMIT=${METAL_CRT_LIMIT:-0.5}
 lane() { # lane <limit> <options>...
    limit=$1
    shift
    "$HOST" "$CORE" glcore "$FRAMES" reference.ppm "$@" > reference.log 2>&1 || { cat reference.log; failed=1; return; }
    for api in $APIS; do
+      own=$limit
+      case "$api $*" in
+         metal*crt_colors=[125]*) own=$METAL_CRT_LIMIT ;;
+      esac
       printf '%-8s %-56s ' "$api" "$*"
       if "$HOST" "$CORE" "$api" "$FRAMES" "$api.ppm" "$@" > "$api.log" 2>&1; then
-         python3 "$HERE/compare.py" reference.ppm "$api.ppm" 2 "$limit" || failed=1
+         python3 "$HERE/compare.py" reference.ppm "$api.ppm" 2 "$own" || failed=1
       else
          echo FAILED
          cat "$api.log"
@@ -93,6 +108,47 @@ case " $APIS " in
       export RHITEST_GL_HIDE
       lane "$LIMIT" supersampling=2
       unset RHITEST_GL_HIDE
+      APIS=$*
+      ;;
+esac
+case " $APIS " in
+   *" metal "*)
+      # The GPU behind by so many command buffers: the frames the renderer
+      # records with are still in use, it must not wait for them, and what it
+      # does draw has to be what the reference draws in the same frame.
+      APIS=metal
+      RHITEST_FRAMES=$WORK/frames.txt
+      export RHITEST_FRAMES
+      for lag in 2 5; do
+         echo "Metal, the GPU $lag command buffers behind:"
+         RHITEST_METAL_LAG=$lag
+         export RHITEST_METAL_LAG
+         lane "$LIMIT" supersampling=2
+         lane "$LIMIT" crosshairs=3
+      done
+      unset RHITEST_METAL_LAG
+      # No frame can be drawn for a while, and the game goes on uploading textures
+      # and models. A frame drawn after one that was not is not what the reference
+      # has, with any renderer: the host leaves those out, and the rest must match.
+      echo "Metal, no command buffer completing during frames 8 to 12, then 3 to 6:"
+      RHITEST_METAL_BUSY=8-12
+      export RHITEST_METAL_BUSY
+      lane "$LIMIT" supersampling=2
+      RHITEST_METAL_BUSY=3-6
+      lane "$LIMIT" crosshairs=3 wide_screen=enabled
+      unset RHITEST_METAL_BUSY RHITEST_FRAMES
+      # So far behind that every other frame is not drawn. Nothing to compare
+      # with: the run is held to Metal's rules, and must not wait.
+      echo "Metal, the GPU 12 command buffers behind:"
+      printf '%-8s %-56s ' metal "supersampling=2 crosshairs=3"
+      if RHITEST_METAL_LAG=12 "$HOST" "$CORE" metal "$FRAMES" - supersampling=2 crosshairs=3 > metal.log 2>&1; then
+         tail -n 2 metal.log | tr '\n' ' '
+         echo
+      else
+         echo FAILED
+         cat metal.log
+         failed=1
+      fi
       APIS=$*
       ;;
 esac

@@ -279,6 +279,9 @@ extern const rhi_backend_t rhi_backend_d3d12;
 #ifdef HAVE_ARB2
 extern const rhi_backend_t rhi_backend_arb2;
 #endif
+#ifdef HAVE_METAL
+extern const rhi_backend_t rhi_backend_metal;
+#endif
 #ifdef HAVE_DEKO3D
 extern const rhi_backend_t rhi_backend_deko3d;
 /* Whether the frontend has all of deko3d that the backend calls */

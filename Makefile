@@ -295,6 +295,23 @@ ifeq ($(HAVE_DEKO3D),1)
     SOURCES_C += $(CORE_DIR)/Src/Graphics/RHI/rhi_deko3d.c
     RENDERER_DEFINES += -DHAVE_DEKO3D
 endif
+# Metal, where there is one: macOS, iOS and tvOS. The frontend has the device;
+# the renderer talks to it through the Objective-C runtime, which is all it links.
+# METAL_HEADERS names a stand-in for that runtime's headers, to build the renderer
+# off a Mac for Tools/rhitest (Tools/rhitest/metal).
+ifneq ($(filter $(platform),osx ios-arm64 tvos-arm64),)
+HAVE_METAL ?= 1
+endif
+HAVE_METAL ?= 0
+ifeq ($(HAVE_METAL),1)
+    SOURCES_C += $(CORE_DIR)/Src/Graphics/RHI/rhi_metal.c
+    RENDERER_DEFINES += -DHAVE_METAL
+ifneq ($(METAL_HEADERS),)
+    INCFLAGS += -isystem $(METAL_HEADERS)
+else
+    LIBS += -lobjc
+endif
+endif
 # constants for shaders without integers
 ifneq ($(filter 1,$(HAVE_ARB2) $(HAVE_D3D9)),)
     SOURCES_C += $(CORE_DIR)/Src/Graphics/RHI/rhi_float.c
