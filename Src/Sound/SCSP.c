@@ -168,35 +168,34 @@ struct _SCSPDSP
 	UINT16 *SCSPRAM;
 	unsigned int RBP;	/* ring buffer pointer */
 	unsigned int RBL;	/* delay RAM (ring buffer) size in words */
+	unsigned int DEC;
+	int LastStep;
+	int NumSteps;		/* steps to run */
+
+	INT32 TEMP[128];	/* 24 bit signed */
+	INT32 MEMS[32];		/* 24 bit signed */
+	INT32 MIXS[16];		/* input from the slots, 20 bit signed */
+
+	/* MPRO up to LastStep, rebuilt by the next SCSPDSP_Step() when not valid */
+	struct _SCSPDSP_STEP Steps[128];
 
 	INT16 COEF[64];		/* 16 bit signed */
 	UINT16 MADRS[32];	/* offsets (in words), 16 bit */
 	UINT16 MPRO[128*4];	/* 128 steps of 64 bits */
-	INT32 TEMP[128];	/* 24 bit signed */
-	INT32 MEMS[32];		/* 24 bit signed */
-	unsigned int DEC;
-
-	INT32 MIXS[16];		/* input from the slots, 20 bit signed */
 	INT16 EXTS[2];		/* external inputs, 16 bit signed */
-
 	INT16 EFREG[16];	/* output, 16 bit signed */
 
 	bool Stopped;
-	int LastStep;
-
-	/* MPRO up to LastStep, rebuilt by the next SCSPDSP_Step() when not valid */
-	struct _SCSPDSP_STEP Steps[128];
-	int NumSteps;		/* steps to run */
 	bool StepsAbort;	/* an invalid input selection follows, it ends the sample early */
 	bool StepsValid;	/* has to be cleared when MPRO or LastStep change */
 };
 
 struct _LFO
 {
-	unsigned short phase;
-	UINT32 phase_step;
 	int *table;
 	int *scale;
+	UINT32 phase_step;
+	unsigned short phase;
 };
 
 typedef enum {ATTACK,DECAY1,DECAY2,RELEASE} _STATE;
@@ -219,37 +218,37 @@ struct _EG
 
 struct _SLOT
 {
+	struct _LFO PLFO;	/* pitch LFO */
+	struct _LFO ALFO;	/* amplitude LFO */
+	struct _EG EG;
+	UINT32 start;		/* of the samples in the sound RAM */
+	UINT32 cur_addr;
+	UINT32 nxt_addr;	/* current play address (20.12) */
+	UINT32 step;		/* pitch step (20.12) */
+	int slot;
 	union
 	{
 		UINT16 data[0x10];	/* only 0x1a bytes used */
 		UINT8 datab[0x20];
 	};
-	UINT8 active;		/* this slot is currently playing */
-	UINT32 start;		/* of the samples in the sound RAM */
-	UINT32 cur_addr;
-	UINT32 nxt_addr;	/* current play address (20.12) */
-	UINT32 step;		/* pitch step (20.12) */
-	UINT8 Back;
-	struct _EG EG;
-	struct _LFO PLFO;	/* pitch LFO */
-	struct _LFO ALFO;	/* amplitude LFO */
-	int slot;
 	signed short Prev;
+	UINT8 active;		/* this slot is currently playing */
+	UINT8 Back;
 };
 
 struct _SCSP
 {
+	unsigned char *SCSPRAM;
+	struct _SCSPDSP DSP;
+	struct _SLOT Slots[32];
 	union
 	{
 		UINT16 data[0x30/2];
 		UINT8 datab[0x30];
 	};
-	struct _SLOT Slots[32];
 	signed short RINGBUF[64];
 	unsigned char BUFPTR;
-	unsigned char *SCSPRAM;
 	char Master;
-	struct _SCSPDSP DSP;
 };
 
 /* Envelope times in ms */
