@@ -238,6 +238,33 @@ struct _SLOT
 	signed short Prev;
 	UINT8 active;		/* this slot is currently playing */
 	UINT8 Back;
+
+	/* What the registers come down to for every sample, see SCSP_DecodeSlot() */
+	UINT8 Flags;
+	UINT8 Input;		/* of the DSP that it is sent to */
+	UINT16 Left, Right;	/* levels */
+	UINT16 Send;
+	UINT16 Stack;
+};
+
+/* Flags of a slot */
+enum
+{
+	SLOT_SILENT		= 1 << 0,	/* not a source of samples that there is here */
+	SLOT_PLFO		= 1 << 1,
+	SLOT_ALFO		= 1 << 2,
+	SLOT_MODULATED	= 1 << 3,
+	SLOT_8BIT		= 1 << 4,
+	SLOT_DIRECT		= 1 << 5,	/* without envelope and level */
+	SLOT_STACK		= 1 << 6,	/* goes to the sound stack */
+	SLOT_INVERTED	= 1 << 7	/* in one way or both */
+};
+
+/* An output of the DSP that is heard */
+struct _RETURN
+{
+	UINT16 Left, Right;	/* levels */
+	int Output;
 };
 
 struct _SCSP
@@ -253,6 +280,11 @@ struct _SCSP
 	signed short RINGBUF[64];
 	unsigned char BUFPTR;
 	char Master;
+
+	UINT32 Playing;		/* a bit for each active slot */
+	UINT32 Changed;		/* and for those with a register written since they were decoded */
+	struct _RETURN Returns[16];
+	int NumReturns;
 };
 
 /* Envelope times in ms */
@@ -833,6 +865,7 @@ static void Compute_EG(struct _SLOT *slot)
 	slot->EG.EGHOLD = EGHOLD(slot);
 }
 
+/* SCSP_UpdateChip() takes a slot that is not active any more out of those that play */
 static void SCSP_StopSlot(struct _SLOT *slot,int keyoff)
 {
 	if(keyoff)
@@ -908,10 +941,11 @@ static void Compute_LFO(struct _SLOT *slot)
 		LFO_ComputeStep(&(slot->ALFO),LFOF(slot),ALFOWS(slot),ALFOS(slot),1);
 }
 
-static void SCSP_StartSlot(struct _SLOT *slot)
+static void SCSP_StartSlot(struct _SCSP *chip, struct _SLOT *slot)
 {
 	UINT32 start_offset;
 
+	chip->Playing |= (UINT32)1 << (slot - chip->Slots);
 	slot->active = 1;
 	slot->Back = 0;
 	slot->nxt_addr = 1 << SHIFT;
@@ -975,24 +1009,76 @@ static INLINE UINT32 SCSP_LoopAddress(struct _SLOT *slot, UINT32 pos, UINT32 add
 	return addr;
 }
 
-/* A sample of a slot, before its level and panning. It goes to the chip's sound stack, too. */
-static INLINE signed int SCSP_UpdateSlot(struct _SCSP *chip, struct _SLOT *slot)
+/* Everything about a slot that only changes with its registers */
+static void SCSP_DecodeSlot(struct _SLOT *slot)
 {
+	const unsigned level = TL(slot);
+	const unsigned out   = level | (DIPAN(slot) << 0x8) | (DISDL(slot) << 0xd);
+
+	slot->Flags = (UINT8)((SSCTL(slot) ? SLOT_SILENT : 0)
+		| (PLFOS(slot) ? SLOT_PLFO : 0)
+		| (ALFOS(slot) ? SLOT_ALFO : 0)
+		| (MDL(slot) || MDXSL(slot) || MDYSL(slot) ? SLOT_MODULATED : 0)
+		| (PCM8B(slot) ? SLOT_8BIT : 0)
+		| (SDIR(slot) ? SLOT_DIRECT : 0)
+		| (STWINH(slot) ? 0 : SLOT_STACK)
+		| (SBCTL(slot) ? SLOT_INVERTED : 0));
+	slot->Input = (UINT8)ISEL(slot);
+	slot->Left  = LPANTABLE[out];
+	slot->Right = RPANTABLE(out);
+	slot->Send  = LPANTABLE[level | (IMXL(slot) << 0xd)];
+	slot->Stack = LPANTABLE[(SDIR(slot) ? 0 : level) | (0x7 << 0xd)];
+}
+
+/* For the slots of a chip that were written to, and with them the levels of the DSP's outputs */
+static void SCSP_DecodeSlots(struct _SCSP *chip)
+{
+	/* The send level has a mapping of its own with the legacy DSP */
+	const int sdlShift = LegacySound ? 0xe : 0xd;
+	int sl;
+
+	for (sl = 0; sl < 32; ++sl)
+		if ((chip->Changed >> sl) & 1)
+			SCSP_DecodeSlot(&chip->Slots[sl]);
+
+	chip->NumReturns = 0;
+	for (sl = 0; sl < 16; ++sl)
+	{
+		struct _SLOT *slot = chip->Slots + sl;
+
+		if (EFSDL(slot))
+		{
+			UINT16 Enc = ((EFPAN(slot)) << 0x8) | ((EFSDL(slot)) << sdlShift);
+			struct _RETURN *ret = &chip->Returns[chip->NumReturns++];
+
+			ret->Left   = LPANTABLE[Enc];
+			ret->Right  = RPANTABLE(Enc);
+			ret->Output = sl;
+		}
+	}
+	chip->Changed = 0;
+}
+
+/* A sample of a slot, before its level and panning. It goes to the chip's sound stack, too. */
+/* @stack: where that is for this slot */
+static INLINE signed int SCSP_UpdateSlot(struct _SCSP *chip, struct _SLOT *slot, unsigned stack)
+{
+	const unsigned flags = slot->Flags;
 	signed int sample;
 	int step = slot->step;
 	UINT32 addr1, addr2;
 	UINT32 cur_addr = slot->cur_addr;
 	UINT32 nxt_addr = slot->nxt_addr;
 
-	if (SSCTL(slot) != 0)
+	if (flags & SLOT_SILENT)
 		return 0;
 
-	if (PLFOS(slot) != 0)
+	if (flags & SLOT_PLFO)
 	{
 		step = (int)(((INT64)step * PLFO_Step(&(slot->PLFO))) >> SHIFT);
 	}
 
-	if (PCM8B(slot)) {
+	if (flags & SLOT_8BIT) {
 		addr1 = cur_addr >> SHIFT;
 		addr2 = nxt_addr >> SHIFT;
 	}
@@ -1001,16 +1087,16 @@ static INLINE signed int SCSP_UpdateSlot(struct _SCSP *chip, struct _SLOT *slot)
 		addr2 = (nxt_addr >> (SHIFT - 1)) & 0x7fffe;
 	}
 
-	if (MDL(slot) != 0 || MDXSL(slot) != 0 || MDYSL(slot) != 0)
+	if (flags & SLOT_MODULATED)
 	{
 		/* The slots of a chip modulate each other through its own sound stack */
-		signed int smp = (chip->RINGBUF[(chip->BUFPTR + MDXSL(slot)) & 63] + chip->RINGBUF[(chip->BUFPTR + MDYSL(slot)) & 63]) / 2;
+		signed int smp = (chip->RINGBUF[(stack + MDXSL(slot)) & 63] + chip->RINGBUF[(stack + MDYSL(slot)) & 63]) / 2;
 		smp *= 1 << 0xA;	/* associate cycle with 1024 */
 		/* for MDL=0xF the sample range corresponds to +/- 64 pi (32=2^5 cycles) */
 		smp >>= 0x18 - MDL(slot);
-		if (!PCM8B(slot)) smp *= 2;
+		if (!(flags & SLOT_8BIT)) smp *= 2;
 		addr1 += smp; addr2 += smp;
-		if (!PCM8B(slot))
+		if (!(flags & SLOT_8BIT))
 		{
 			addr1 &= 0x7fffe; addr2 &= 0x7fffe;
 		}
@@ -1020,7 +1106,7 @@ static INLINE signed int SCSP_UpdateSlot(struct _SCSP *chip, struct _SLOT *slot)
 		}
 	}
 
-	if (PCM8B(slot))	/* 8 bit signed */
+	if (flags & SLOT_8BIT)	/* 8 bit signed */
 	{
 		/* The address wraps around in the 1 MB of sound RAM */
 		signed char p1 = (signed char) chip->SCSPRAM[((slot->start + addr1) & 0xFFFFF) ^ 1];
@@ -1041,10 +1127,13 @@ static INLINE signed int SCSP_UpdateSlot(struct _SCSP *chip, struct _SLOT *slot)
 		sample = (s >> (SHIFT));
 	}
 
-	if (SBCTL(slot) & 0x1)
-		sample ^= 0x7FFF;
-	if (SBCTL(slot) & 0x2)
-		sample = (INT16)(sample ^ 0x8000);
+	if (flags & SLOT_INVERTED)
+	{
+		if (SBCTL(slot) & 0x1)
+			sample ^= 0x7FFF;
+		if (SBCTL(slot) & 0x2)
+			sample = (INT16)(sample ^ 0x8000);
+	}
 
 	if (slot->Back)
 		cur_addr -= step;
@@ -1064,9 +1153,9 @@ static INLINE signed int SCSP_UpdateSlot(struct _SCSP *chip, struct _SLOT *slot)
 	slot->cur_addr = SCSP_LoopAddress(slot, addr1, cur_addr);
 	slot->nxt_addr = SCSP_LoopAddress(slot, addr2, nxt_addr);
 
-	if (!SDIR(slot))
+	if (!(flags & SLOT_DIRECT))
 	{
-		if (ALFOS(slot) != 0)
+		if (flags & SLOT_ALFO)
 		{
 			sample = sample * ALFO_Step(&(slot->ALFO));
 			sample >>= (SHIFT);
@@ -1078,19 +1167,8 @@ static INLINE signed int SCSP_UpdateSlot(struct _SCSP *chip, struct _SLOT *slot)
 			sample = (sample * EG_TABLE[EG_Update(slot) >> (SHIFT - 10)]) >> SHIFT;
 	}
 
-	if (!STWINH(slot))
-	{
-		if (!SDIR(slot))
-		{
-			UINT16 Enc = ((TL(slot)) << 0x0) | (0x7 << 0xd);
-			chip->RINGBUF[chip->BUFPTR] = (sample * LPANTABLE[Enc]) >> (SHIFT + 1);
-		}
-		else
-		{
-			UINT16 Enc = (0 << 0x0) | (0x7 << 0xd);
-			chip->RINGBUF[chip->BUFPTR] = (sample * LPANTABLE[Enc]) >> (SHIFT + 1);
-		}
-	}
+	if (flags & SLOT_STACK)
+		chip->RINGBUF[stack] = (sample * slot->Stack) >> (SHIFT + 1);
 
 	return sample;
 }
@@ -1122,7 +1200,7 @@ static void SCSP_UpdateSlotReg(int s,int r)
 			{
 				struct _SLOT *s2 = SCSP->Slots + sl;
 				if (KEYONB(s2) && s2->EG.state == RELEASE)
-					SCSP_StartSlot(s2);
+					SCSP_StartSlot(SCSP, s2);
 				if (!KEYONB(s2))
 					SCSP_StopSlot(s2, 1);
 			}
@@ -1287,6 +1365,7 @@ void SCSP_w8(int chip, UINT32 addr, UINT8 val)
 		int slot=addr/0x20;
 		addr&=0x1f;
 		SCSP->Slots[slot].datab[addr^1] = val;
+		SCSP->Changed |= (UINT32)1 << slot;
 		SCSP_UpdateSlotReg(slot,(addr^1)&0x1f);
 	}
 	else if(addr<0x430)
@@ -1318,7 +1397,10 @@ void SCSP_w8(int chip, UINT32 addr, UINT8 val)
 static void SCSP_StoreWord(UINT32 addr, UINT16 val)
 {
 	if(addr<0x400)
+	{
 		SCSP->Slots[addr/0x20].data[(addr&0x1f)/2] = val;
+		SCSP->Changed |= (UINT32)1 << (addr/0x20);
+	}
 	else if(addr<0x430)
 		SCSP->data[(addr&0x3f)/2] = val;
 	else if(addr<0x600)
@@ -1461,41 +1543,46 @@ void SCSP_MidiIn(UINT8 val)
 /* A sample of a chip: its slots, then its DSP with what they sent it. Adds to @left and @right. */
 static INLINE void SCSP_UpdateChip(struct _SCSP *chip, signed int *left, signed int *right)
 {
-	/* The send level has a mapping of its own with the legacy DSP */
-	const int sdlShift = LegacySound ? 0xe : 0xd;
 	signed int smpl = 0, smpr = 0;
-	int sl;
+	UINT32 playing = chip->Playing;
+	int i;
 
-	for (sl = 0; sl < 32; ++sl)
+	if (chip->Changed)
+		SCSP_DecodeSlots(chip);
+
+	/* The sound stack has a place for each slot of the last two samples */
+	for (i = 0; playing; ++i, playing >>= 1)
 	{
-		struct _SLOT *slot = chip->Slots + sl;
+		struct _SLOT *slot;
+		signed int sample;
 
-		if (slot->active)
+		if (!(playing & 0xff))
 		{
-			signed int sample = SCSP_UpdateSlot(chip, slot);
-			UINT16 Enc;
-
-			Enc = ((TL(slot)) << 0x0) | ((IMXL(slot)) << 0xd);
-			chip->DSP.MIXS[ISEL(slot)] += (sample*LPANTABLE[Enc]) >> (SHIFT - 2);
-			Enc = ((TL(slot)) << 0x0) | ((DIPAN(slot)) << 0x8) | ((DISDL(slot)) << 0xd);
-			smpl += (sample*LPANTABLE[Enc]) >> SHIFT;
-			smpr += (sample*RPANTABLE(Enc)) >> SHIFT;
+			i += 7;
+			playing >>= 7;
+			continue;
 		}
-		chip->BUFPTR = (chip->BUFPTR + 1) & 63;
+		if (!(playing & 1))
+			continue;
+		slot   = chip->Slots + i;
+		sample = SCSP_UpdateSlot(chip, slot, (chip->BUFPTR + i) & 63);
+		chip->DSP.MIXS[slot->Input] += (sample * slot->Send) >> (SHIFT - 2);
+		smpl += (sample * slot->Left) >> SHIFT;
+		smpr += (sample * slot->Right) >> SHIFT;
+		if (!slot->active)
+			chip->Playing &= ~((UINT32)1 << i);
 	}
+	chip->BUFPTR = (chip->BUFPTR + 32) & 63;
 
 	SCSPDSP_Step(&chip->DSP);
 
-	for (sl = 0; sl < 16; ++sl)
+	for (i = 0; i < chip->NumReturns; ++i)
 	{
-		struct _SLOT *slot = chip->Slots + sl;
+		const struct _RETURN *ret = &chip->Returns[i];
+		const signed int sample   = chip->DSP.EFREG[ret->Output];
 
-		if (EFSDL(slot))
-		{
-			UINT16 Enc = ((EFPAN(slot)) << 0x8) | ((EFSDL(slot)) << sdlShift);
-			smpl += (chip->DSP.EFREG[sl] * LPANTABLE[Enc]) >> SHIFT;
-			smpr += (chip->DSP.EFREG[sl] * RPANTABLE(Enc)) >> SHIFT;
-		}
+		smpl += (sample * ret->Left) >> SHIFT;
+		smpr += (sample * ret->Right) >> SHIFT;
 	}
 
 	*left  += smpl;
@@ -1665,6 +1752,8 @@ void SCSP_Init(UINT8 *ram1, UINT8 *ram2, bool legacy_dsp)
 	}
 
 	LFO_Init();
+	SCSPs[0].Changed = 0xffffffff;
+	SCSPs[1].Changed = 0xffffffff;
 
 	SCSPs->data[0x20 / 2] = 0;
 	TimCnt[0] = 0xffff;
@@ -1851,5 +1940,11 @@ void SCSP_LoadState(blockfile_t *StateFile)
 		blockfile_read(StateFile, &(SCSPs[i].DSP.Stopped), sizeof(SCSPs[i].DSP.Stopped));
 		blockfile_read(StateFile, &(SCSPs[i].DSP.LastStep), sizeof(SCSPs[i].DSP.LastStep));
 		SCSPs[i].DSP.StepsValid = false;
+
+		SCSPs[i].Changed = 0xffffffff;
+		SCSPs[i].Playing = 0;
+		for (j = 0; j < 32; j++)
+			if (SCSPs[i].Slots[j].active)
+				SCSPs[i].Playing |= (UINT32)1 << j;
 	}
 }
