@@ -139,6 +139,9 @@ typedef struct {
     /* inline RAM reads/writes without a C++ function call. */
     UINT8   *ram_ptr;
 
+    /* The ARM64 recompiler's: where its blocks look for the block of an address */
+    void    *jit_targets;
+
     /* The x86-64 recompiler's: the least icount a block may leave, and which 4 KB
      * pages of RAM have blocks in them */
     int     jit_limit;

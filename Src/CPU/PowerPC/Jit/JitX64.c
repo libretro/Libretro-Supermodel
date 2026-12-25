@@ -55,6 +55,7 @@
 #include "OSD/Logger.h"
 
 #define CODE_SIZE       (16 * 1024 * 1024)
+#define TARGETS_START   4096                /* a page of its own, apart from any code */
 #define COLD_START      (10 * 1024 * 1024)  /* code that rarely runs is kept apart */
 #define HOT_MARGIN      1024                /* more than an instruction needs */
 #define COLD_MARGIN     2048
@@ -178,6 +179,17 @@ typedef struct
    fixup_t pending[MAX_INSTS + 2];
 } cc_t;
 
+/* Where the block of an address is, for branches to LR and CTR to find. These are in
+ * the buffer in front of the code, which has their address relative to itself. */
+typedef struct
+{
+   UINT32 pc;           /* ~0 for nothing, as no address is odd */
+   UINT32 code;         /* from the start of these */
+} target_t;
+
+#define TARGETS         2048
+#define TARGET(pc)      (((pc) >> 2) & (TARGETS - 1))
+
 typedef void (JIT_ABI *enter_t)(PPC_REGS *ppc, const UINT8 *code);
 
 static struct
@@ -186,6 +198,7 @@ static struct
    UINT8 *hot;
    UINT8 *cold;
    UINT8 *exit_stub;
+   target_t *targets;
    enter_t enter;
    UINT32 num_blocks;
    UINT32 num_fixups;
@@ -356,6 +369,21 @@ static void branch(cc_t *cc, UINT32 target)
    count(cc, true);
    STI(OFS(pc), cc->pc);
    chain(cc, target);
+}
+
+/* Goes on at the address in eax, which npc has too, with this instruction done */
+static void branch_indirect(cc_t *cc)
+{
+   count(cc, true);
+   MOVR(RCX, RAX);
+   opi(cc, I_AND, RCX, (TARGETS - 1) << 2);
+   E3(0x48, 0x8D, 0x15);                    /* lea rdx, [targets] */
+   e32(cc, (UINT32)((UINT8 *)jit.targets - (cc->p + 4)));
+   E3(0x3B, 0x04, 0x4A);                    /* cmp eax, [rdx + 2 * rcx] */
+   patch(jcc(cc, CC_NE), jit.exit_stub);
+   E4(0x8B, 0x4C, 0x4A, 4);                 /* mov ecx, [rdx + 2 * rcx + 4] */
+   E3(0x48, 0x03, 0xCA);                    /* add rcx, rdx */
+   E2(0xFF, 0xE1);                          /* jmp rcx */
 }
 
 /* XER gets the carry */
@@ -1102,7 +1130,7 @@ static bool translate_19(cc_t *cc, int flags_crf, bool flags_unsigned)
          if (op & 1)
             STI(OFS(lr), cc->pc + 4);
          STI(OFS(pc), cc->pc);
-         leave(cc);
+         branch_indirect(cc);
          if (taken)
          {
             SWAP_PLACE();
@@ -1466,10 +1494,11 @@ static void translate(cc_t *cc, int flags_crf, bool flags_unsigned)
 
 static void flush(void)
 {
-   jit.hot        = jit.exit_stub + 16;
+   jit.hot        = (UINT8 *)(jit.targets + TARGETS);
    jit.cold       = jit.code + COLD_START;
    jit.num_blocks = 0;
    jit.num_fixups = 0;
+   memset(jit.targets, 0xFF, TARGETS * sizeof(*jit.targets));
    memset(jit.block_head, 0, sizeof(jit.block_head));
    memset(jit.fixup_head, 0, sizeof(jit.fixup_head));
 }
@@ -1629,6 +1658,7 @@ bool jit_run(PPC_REGS *ppc)
    {
       const int trigger = ppc->dec_trigger_cycle;
       const block_t *block = find(ppc->npc);
+      target_t *target;
 
       if (!block)
          block = compile(ppc, ppc->npc);
@@ -1636,6 +1666,11 @@ bool jit_run(PPC_REGS *ppc)
       ppc->jit_limit = trigger < ppc->icount && trigger >= 0 ? trigger + 1 : 0;
       if (!block || ppc->icount - (int)block->len < ppc->jit_limit)
          return ran;
+
+      /* Next time a block goes there by itself */
+      target       = &jit.targets[TARGET(block->pc)];
+      target->pc   = block->pc;
+      target->code = (UINT32)(block->code - (UINT8 *)jit.targets);
 
       ran           = true;
       ppc->jit_exit = 0;
@@ -1738,6 +1773,7 @@ bool jit_init(void)
    p += 4;
    memcpy(p, enter2, sizeof(enter2));
    jit.exit_stub = p + 2;
+   jit.targets   = (target_t *)(jit.code + TARGETS_START);
    flush();
    return true;
 }

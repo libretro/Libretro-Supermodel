@@ -75,6 +75,17 @@ typedef struct
     uint32_t next;
 } jit_fixup_t;
 
+/* Where the block of an address is, for branches to LR and CTR to find */
+typedef struct
+{
+    uint32_t *code;
+    uint32_t pc;            /* ~0 for nothing, as no address is odd */
+    uint32_t unused;
+} jit_target_t;
+
+#define JIT_TARGETS     2048
+#define JIT_TARGET(pc)  (((pc) >> 2) & (JIT_TARGETS - 1))
+
 static struct
 {
     uint8_t *code;
@@ -91,6 +102,7 @@ static struct
     uint32_t fixup_head[JIT_HASH_SIZE];
     jit_block_t blocks[MAX_BLOCKS];
     jit_fixup_t fixups[MAX_FIXUPS];
+    jit_target_t targets[JIT_TARGETS];
 } jit;
 
 static void set_jit_executable(bool executable)
@@ -200,6 +212,7 @@ bool jit_init(void)
     set_jit_executable(true);
 
     jit.code_pos = BLOCK_START;
+    memset(jit.targets, 0xFF, sizeof(jit.targets));
     return true;
 }
 
@@ -213,6 +226,7 @@ void jit_flush(void)
     memset(jit.block_head, 0, sizeof(jit.block_head));
     memset(jit.fixup_head, 0, sizeof(jit.fixup_head));
     memset(jit.code_pages, 0, sizeof(jit.code_pages));
+    memset(jit.targets, 0xFF, sizeof(jit.targets));
 }
 
 void jit_smc_write(UINT32 addr)
@@ -281,6 +295,8 @@ static const uint32_t *jit_find_code(uint32_t pc)
 #define OFF_DAR         ((int)offsetof(PPC_REGS, dar))
 #define OFF_RAM_PTR     ((int)offsetof(PPC_REGS, ram_ptr))
 #define OFF_XER         ((int)offsetof(PPC_REGS, xer))
+#define OFF_JIT_TARGETS ((int)offsetof(PPC_REGS, jit_targets))
+#define OFF_DEC_TRIGGER ((int)offsetof(PPC_REGS, dec_trigger_cycle))
 
 /* X19 register index (holds PPC_REGS*) */
 #define PPC_PTR 19
@@ -664,6 +680,50 @@ static void emit_epilogue_npc_reg(a64_t *e, int inst_count, uint32_t last_pc, in
     a64_STR_W(e, W0, PPC_PTR, OFF_ICOUNT);
     a64_MOV_W32(e, W1, last_pc);
     a64_STP_W(e, W1, W_npc, PPC_PTR, OFF_PC);
+    a64_LDP_post(e, PPC_PTR, 30, A64_SP, 16);
+    a64_RET(e);
+}
+
+/* The same for branches: goes straight to the block of W_npc if there is one in
+ * jit.targets. What ppc_execute() does between blocks comes first, so this changes
+ * nothing but the time it takes: back to it when the slice is over, with an interrupt or
+ * a fatal error pending, or if the decrementer has run out. */
+static void emit_epilogue_indirect(a64_t *e, int inst_count, uint32_t last_pc, int W_npc)
+{
+    uint32_t *exits[4], *slow_exit;
+    unsigned i;
+
+    a64_LDR_W(e, W0, PPC_PTR, OFF_ICOUNT);
+    a64_MOV_W32(e, W1, last_pc);
+    a64_SUBS_W_IMM(e, W0, W0, (uint32_t)inst_count, 0);
+    a64_STR_W(e, W0, PPC_PTR, OFF_ICOUNT);
+    a64_STP_W(e, W1, W_npc, PPC_PTR, OFF_PC);
+    exits[0] = a64_emit_B_COND_placeholder(e, A64_LE);
+    a64_LDR_W(e, W1, PPC_PTR, OFF_INT_PENDING);
+    exits[1] = a64_emit_CBNZ_W_placeholder(e, W1);
+    /* icount <= trigger. Without one it is 0x7fffffff, and one more less than any. */
+    a64_LDR_W(e, W1, PPC_PTR, OFF_DEC_TRIGGER);
+    a64_ADD_W_IMM(e, W1, W1, 1, 0);
+    a64_CMP_W(e, W0, W1);
+    exits[2] = a64_emit_B_COND_placeholder(e, A64_LT);
+
+    a64_LDR_X(e, X16, PPC_PTR, OFF_JIT_TARGETS);
+    a64_UBFM_W(e, W1, W_npc, 2, 2 + 10);                                /* JIT_TARGET() */
+    a64_emit(e, 0x8B205000 | (W1 << 16) | (X16 << 5) | X16);            /* ADD X16, X16, W1, UXTW #4 */
+    a64_LDR_W(e, W1, X16, (uint32_t)offsetof(jit_target_t, pc));
+    a64_CMP_W(e, W1, W_npc);
+    exits[3] = a64_emit_B_COND_placeholder(e, A64_NE);
+    a64_LDR_X(e, X16, X16, (uint32_t)offsetof(jit_target_t, code));
+    a64_MOV_X(e, 0, PPC_PTR);                                           /* its argument */
+    a64_LDP_post(e, PPC_PTR, 30, A64_SP, 16);
+    a64_BR(e, X16);
+
+    slow_exit = a64_ptr(e);
+    for (i = 0; i < 4; i++)
+        if (i == 1)
+            a64_patch_CBZ(e, exits[i], slow_exit);
+        else
+            a64_patch_B_COND(e, exits[i], slow_exit);
     a64_LDP_post(e, PPC_PTR, 30, A64_SP, 16);
     a64_RET(e);
 }
@@ -3131,7 +3191,7 @@ static jit_block_t *jit_compile(uint32_t start_pc)
                     a64_CSEL_W(e, W3, W3, W4, cond_on_clear ? A64_NE : A64_EQ);
                 }
 
-                emit_epilogue_npc_reg(e, inst_count + 1, pc, W3);
+                emit_epilogue_indirect(e, inst_count + 1, pc, W3);
                 terminated = true;
                 handled    = true;
             }
@@ -3277,6 +3337,7 @@ static jit_block_t *jit_compile(uint32_t start_pc)
 jit_block_fn jit_get_block(UINT32 pc)
 {
     jit_block_t *block = jit_find(pc);
+    jit_target_t *target;
 
     if (!block)
     {
@@ -3286,6 +3347,12 @@ jit_block_fn jit_get_block(UINT32 pc)
         if (!block)
             return NULL;
     }
+
+    /* Next time a block goes there by itself */
+    target       = &jit.targets[JIT_TARGET(pc)];
+    target->pc   = pc;
+    target->code = block->code;
+    ppc_get_state()->jit_targets = jit.targets;
     return (jit_block_fn)(uintptr_t)block->code;
 }
 

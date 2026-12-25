@@ -245,7 +245,85 @@ static UINT32 instruction(int fp)
    }
 }
 
-/* kind: 0 a random program, 1 one random instruction, 2 a loop over memory */
+/* Functions that are called and return in all the ways there are, and now and then a
+ * write to their code. Half of them have addresses that a cache of addresses can only
+ * keep one of. The program starts at @p. */
+static UINT32 function_address(UINT32 i)
+{
+   return i < 8 ? 0x20000 + i * 0x2000 : 0x40000 + i * 0x40;
+}
+
+/* lis r, ori r */
+static UINT32 load_address(UINT32 p, UINT32 r, UINT32 address)
+{
+   ram[p++] = 15u << 26 | r << 21 | address >> 16;
+   ram[p++] = 24u << 26 | r << 21 | r << 16 | (address & 0xffff);
+   return p;
+}
+
+static void make_calls(UINT32 p)
+{
+   const UINT32 first = p;
+   UINT32 i, n;
+
+   for (i = 0; i < 16; i++)
+   {
+      UINT32 at = function_address(i) / 4;
+
+      for (n = 1 + rnd() % 5; n; n--)
+      {
+         const UINT32 a = 14 + rnd() % 8, b = 14 + rnd() % 8, c = 14 + rnd() % 8;
+         switch (rnd() % 4)
+         {
+            case 0:  ram[at++] = 14u << 26 | a << 21 | b << 16 | (rnd() & 0xffff); break;       /* addi */
+            case 1:  ram[at++] = 31u << 26 | a << 21 | b << 16 | c << 11 | 266 << 1; break;     /* add */
+            case 2:  ram[at++] = 31u << 26 | a << 21 | b << 16 | c << 11 | 316 << 1; break;     /* xor */
+            default: ram[at++] = 11u << 26 | b << 16 | (rnd() & 0xffff); break;                 /* cmpwi */
+         }
+      }
+      if (rnd() % 3 == 0)
+         ram[at++] = 19u << 26 | (rnd() % 2 ? 12u : 4u) << 21 | (rnd() % 3) << 16 | 16 << 1;    /* bltlr and so on */
+      if (rnd() % 3 == 0 && i < 15)
+      {
+         at        = load_address(at, 11, function_address(i + 1 + rnd() % (15 - i)));
+         ram[at++] = 31u << 26 | 11u << 21 | 9u << 16 | 467 << 1;                               /* mtctr r11 */
+         ram[at++] = 19u << 26 | 20u << 21 | 528 << 1;                                          /* bctr */
+      }
+      else
+         ram[at++] = 19u << 26 | 20u << 21 | 16 << 1;                                           /* blr */
+   }
+   for (i = 0; i < 64; i++)
+   {
+      const UINT32 target = function_address(rnd() % 16);
+      switch (rnd() % 8)
+      {
+         case 0:
+            p        = load_address(p, 10, target);
+            ram[p++] = 32u << 26 | 9u << 21 | 10u << 16;                                        /* lwz r9, 0(r10) */
+            ram[p++] = 36u << 26 | 9u << 21 | 10u << 16;                                        /* stw r9, 0(r10) */
+            break;
+         case 1:
+         case 2:
+         case 3:
+            p        = load_address(p, 11, target);
+            ram[p++] = 31u << 26 | 11u << 21 | 9u << 16 | 467 << 1;
+            ram[p++] = 19u << 26 | 20u << 21 | 528 << 1 | 1;                                    /* bctrl */
+            break;
+         case 4:
+            p        = load_address(p, 11, target);
+            ram[p++] = 31u << 26 | 11u << 21 | 8u << 16 | 467 << 1;                             /* mtlr r11 */
+            ram[p++] = 19u << 26 | 20u << 21 | 16 << 1 | 1;                                     /* blrl */
+            break;
+         default:
+            ram[p] = 18u << 26 | ((target - p * 4) & 0x3fffffc) | 1;                            /* bl */
+            p++;
+            break;
+      }
+   }
+   ram[p] = 18u << 26 | (((first - p) * 4) & 0x3fffffc);
+}
+
+/* kind: 0 a random program, 1 one random instruction, 2 a loop over memory, 3 calls */
 static void make_program(UINT32 seed, int kind, int fp)
 {
    static const UINT32 loop[] = {
@@ -327,6 +405,11 @@ static void make_program(UINT32 seed, int kind, int fp)
       memcpy(&ram[0x3000 / 4], loop, sizeof(loop));
       return;
    }
+   if (kind == 3)
+   {
+      make_calls(p);
+      return;
+   }
    for (i = 0; i < count; i++)
       ram[p++] = instruction(fp);
    /* Around again, or for the single instruction: stay */
@@ -381,7 +464,8 @@ int main(int argc, char **argv)
       { 0, 1, 32,  1, "programs with floating point" },
       { 1, 0, 4,  40, "single instructions" },
       { 1, 1, 4,  40, "single instructions with floating point" },
-      { 2, 0, 64,  0, "loop" }
+      { 2, 0, 64,  0, "loop" },
+      { 3, 0, 64, 10, "calls" }
    };
    PPC_FETCH_REGION fetch[3];
    PPC_CONFIG config;
