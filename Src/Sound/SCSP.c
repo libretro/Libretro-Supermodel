@@ -1677,7 +1677,12 @@ void SCSP_Init(UINT8 *ram1, UINT8 *ram2, float balance, bool legacy_dsp)
 	}
 
 	for(i=0;i<32;++i)
+	{
 		SCSPs[0].Slots[i].slot=i;
+		/* Idle slots are in their release phase, from which a key on starts them */
+		SCSPs[0].Slots[i].EG.state=RELEASE;
+		SCSPs[1].Slots[i].EG.state=RELEASE;
+	}
 
 	LFO_Init();
 

@@ -301,6 +301,27 @@ static void test_master(void)
    CHECK(out[2][0] == (float)0x1000);
 }
 
+/* The first key on after power on starts a slot */
+static void test_first_key_on(void)
+{
+   int chip;
+
+   for (chip = 0; chip < 2; chip++)
+   {
+      init(false);
+      put16(chip, 0x1000, 0x1000);
+      put16(chip, 0x1002, 0x1000);
+      SCSP_w16(chip, 0x02, 0x1000);
+      SCSP_w16(chip, 0x06, 8);
+      SCSP_w16(chip, 0x08, 0x003f);
+      SCSP_w16(chip, 0x0c, 0x0300);
+      SCSP_w16(chip, 0x16, 0xe000);
+      SCSP_w16(chip, 0x00, 0x1800);
+      SCSP_Update(out[0], out[1], out[2], out[3], 1);
+      CHECK(out[chip * 2][0] == (float)0x1000);
+   }
+}
+
 int main(void)
 {
    ram = (UINT8 *)malloc(4 * RAM_SIZE);
@@ -314,6 +335,7 @@ int main(void)
    test_pitch_lfo();
    test_pitch_lfo_high_octave();
    test_master();
+   test_first_key_on();
 
    free(ram);
    if (failures)
