@@ -19,9 +19,8 @@ Raspberry Pi and other ARM64 Linux systems.
   synchronously through `audio_batch_cb`.
 - **Save states and NVRAM:** full save-state support (also used by RetroArch
   run-ahead and netplay) and persistent NVRAM in the frontend's `.srm` save.
-- **ARM64 JIT recompiler:** a PowerPC-to-ARM64 dynamic recompiler on Android
-  arm64, Raspberry Pi / ARM64 Linux and Apple Silicon macOS builds. It can be
-  turned off to use the interpreter.
+- **JIT recompiler:** a dynamic recompiler for the PowerPC, for x86 and ARM of 32 and 64
+  bits. It does exactly what the interpreter does, which it can be turned off for.
 - **Emulation threading:** sound and drive boards on worker threads, optionally
   overlapping PowerPC emulation with graphics processing.
 - **Two 3D renderers:** New3D (default, accurate) and the older Legacy3D, which
@@ -258,7 +257,7 @@ most, roughly in order:
 - `PowerPC CPU Frequency`: underclocking is the largest single saving, at the
   cost of cycle accuracy;
 - `Emulation Threading`: keep the default `Multi-threaded + GPU`;
-- `JIT Recompiler (ARM64)`: keep it enabled on ARM64;
+- `JIT Recompiler`: keep it enabled;
 - `Internal Resolution`: Half or Native;
 - `Frame Skip`.
 

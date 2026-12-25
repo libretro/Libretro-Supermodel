@@ -16,7 +16,7 @@ fi
 cpu="$root/Src/CPU/PowerPC"
 flags="-O2 -Wall -Wno-unknown-pragmas -static -ffunction-sections -Wl,--gc-sections -fno-strict-aliasing -DHAVE_PPC_JIT -DINLINE=inline -D__LIBRETRO__ -DSUPERMODEL_OSD_LIBRETRO"
 flags="$flags -I$here/sdk -I$root/Src -I$root/Src/OSD/libretro -I$root/Src/OSD/libretro/libretro-common/include"
-common="$here/jittest.c $cpu/ppc.c $cpu/Jit/JitArm64.c $root/Src/CPU/Bus.c"
+common="$here/jittest.c $cpu/ppc.c $cpu/Jit/JitArm64.c $cpu/Jit/JitBlocks.c $root/Src/CPU/Bus.c"
 ${CC:-cc} $flags -o "$work/jittest" $common -lm
 ${CC:-cc} $flags -D__SWITCH__ -D__SWITCH2__ -o "$work/jittest_switch2" $common "$cpu/Jit/switch_jit.c" -lm
 for test in jittest jittest_switch2; do

@@ -22,18 +22,23 @@
 /*
  * JitBlocks.c
  *
- * The blocks of the recompilers for x86 and 32-bit ARM.
+ * The blocks of the recompilers.
  */
 
 #include "JitBlocks.h"
 
-#ifdef PPC_JIT_BLOCKS
+#ifdef PPC_JIT
 
 #include <string.h>
-#ifdef _WIN32
+#if defined(_WIN32)
 #include <windows.h>
+#elif defined(__SWITCH__)
+#include "switch_jit.h"
 #else
 #include <sys/mman.h>
+#endif
+#if defined(__APPLE__) && defined(__aarch64__)
+#include <pthread.h>
 #endif
 
 #include "OSD/Logger.h"
@@ -54,11 +59,17 @@ typedef struct
 } block_t;
 
 UINT8    *jit_code;
+ptrdiff_t jit_run_distance;
 target_t *jit_targets;
 UINT8    *jit_exit_stub;
 
+#ifdef PPC_JIT_ARM64
+static target_t targets[TARGETS];
+#endif
+
 static struct
 {
+   UINT8 *window;       /* the part of the buffer that is being filled */
    UINT8 *hot;
    UINT8 *cold;
    UINT32 num_blocks;
@@ -77,9 +88,65 @@ UINT32 jit_rotate_mask(unsigned mb, unsigned me)
    return mb <= me ? from & to : from | to;
 }
 
+/*
+ * The buffer
+ */
+
+/* A thread of an Apple of 64-bit ARM can either write to the buffer or run it */
+static void set_writable(bool writable)
+{
+#if defined(__APPLE__) && defined(__aarch64__)
+   if (__builtin_available(macOS 11.0, *))
+      pthread_jit_write_protect_np(!writable);
+#else
+   (void)writable;
+#endif
+}
+
+static UINT8 *allocate(void)
+{
+#if defined(_WIN32)
+   return (UINT8 *)VirtualAlloc(NULL, CODE_SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+#elif defined(__SWITCH__)
+   if (!switch_jit_init(CODE_SIZE))
+      return NULL;
+   jit_run_distance = (UINT8 *)switch_jit_rx() - (UINT8 *)switch_jit_rw();
+   return (UINT8 *)switch_jit_rw();
+#else
+   int flags = MAP_PRIVATE | MAP_ANONYMOUS;
+   void *code;
+#ifdef MAP_JIT
+   flags |= MAP_JIT;
+#endif
+   code = mmap(NULL, CODE_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC, flags, -1, 0);
+   return code == MAP_FAILED ? NULL : (UINT8 *)code;
+#endif
+}
+
+static void release(void)
+{
+#if defined(_WIN32)
+   VirtualFree(jit_code, 0, MEM_RELEASE);
+#elif defined(__SWITCH__)
+   switch_jit_close();
+#else
+   munmap(jit_code, CODE_SIZE);
+#endif
+   jit_code = NULL;
+}
+
+/*
+ * Blocks
+ */
+
 static void flush(void)
 {
+   jit.window     = jit_code;
+#ifdef PPC_JIT_ARM64
+   jit.hot        = jit_code + TARGETS_START;
+#else
    jit.hot        = (UINT8 *)(jit_targets + TARGETS);
+#endif
    jit.cold       = jit_code + COLD_START;
    jit.num_blocks = 0;
    jit.num_fixups = 0;
@@ -164,12 +231,20 @@ static block_t *compile(PPC_REGS *ppc, UINT32 start)
          cc->index++;
          break;
       }
-      if (cc->p + HOT_MARGIN > jit_code + COLD_START || cc->other + COLD_MARGIN > jit_code + CODE_SIZE)
+      if (     cc->p + HOT_MARGIN > jit.window + COLD_START
+            || cc->other + COLD_MARGIN > jit.window + WINDOW_SIZE)
       {
-         /* Does not fit: once more, with all the room there is */
+         /* Does not fit: once more, in the next part or with all the room there is */
          if (!jit.num_blocks)
             return NULL;
-         jit_flush();
+         if (jit.window + WINDOW_SIZE < jit_code + CODE_SIZE)
+         {
+            jit.window += WINDOW_SIZE;
+            jit.hot     = jit.window;
+            jit.cold    = jit.window + COLD_START;
+         }
+         else
+            jit_flush();
          return compile(ppc, start);
       }
       cc->flags_crf = -1;
@@ -236,7 +311,11 @@ bool jit_run(PPC_REGS *ppc)
       target_t *target;
 
       if (!block)
+      {
+         set_writable(true);
          block = compile(ppc, ppc->npc);
+         set_writable(false);
+      }
       /* Not past the end of the slice, and not past the decrementer running out */
       ppc->jit_limit = trigger < ppc->icount && trigger >= 0 ? trigger + 1 : 0;
       if (!block || ppc->icount - (int)block->len < ppc->jit_limit)
@@ -245,11 +324,11 @@ bool jit_run(PPC_REGS *ppc)
       /* Next time a block goes there by itself */
       target       = &jit_targets[TARGET(block->pc)];
       target->pc   = block->pc;
-      target->code = (UINT32)(block->code - (UINT8 *)jit_targets);
+      target->code = (UINT32)(block->code - TARGET_BASE);
 
       ran           = true;
       ppc->jit_exit = 0;
-      jit_host_enter(ppc, block->code);
+      jit_host_enter(ppc, block->code + jit_run_distance);
       ppc->xer = (ppc->xer & ~0x20000000u) | ((UINT32)ppc->xer_ca << 29);
       if (ppc->icount <= 0 || ppc->fatalError)
          return true;
@@ -262,12 +341,7 @@ void jit_shutdown(void)
    {
       jit_flush();
       jit_host_stop();
-#ifdef _WIN32
-      VirtualFree(jit_code, 0, MEM_RELEASE);
-#else
-      munmap(jit_code, CODE_SIZE);
-#endif
-      jit_code = NULL;
+      release();
    }
    jit.init_attempted = false;
 }
@@ -285,19 +359,7 @@ bool jit_init(void)
       InfoLog("[JIT] Not for this processor; using the PowerPC interpreter.");
       return false;
    }
-#ifdef _WIN32
-   jit_code = (UINT8 *)VirtualAlloc(NULL, CODE_SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
-#else
-   {
-      int flags = MAP_PRIVATE | MAP_ANONYMOUS;
-      void *code;
-#ifdef MAP_JIT
-      flags |= MAP_JIT;
-#endif
-      code     = mmap(NULL, CODE_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC, flags, -1, 0);
-      jit_code = code == MAP_FAILED ? NULL : (UINT8 *)code;
-   }
-#endif
+   jit_code = allocate();
    if (!jit_code)
    {
       ErrorLog("[JIT] No executable memory; using the PowerPC interpreter.");
@@ -305,11 +367,17 @@ bool jit_init(void)
    }
    InfoLog("[JIT] PowerPC recompiler enabled (%d MB code cache).", CODE_SIZE >> 20);
 
+#ifdef PPC_JIT_ARM64
+   jit_targets = targets;
+#else
    jit_targets = (target_t *)(jit_code + TARGETS_START);
+#endif
+   set_writable(true);
    jit_host_start(jit_code);
    jit_host_publish(jit_code, jit_code + TARGETS_START);
    flush();
+   set_writable(false);
    return true;
 }
 
-#endif  /* PPC_JIT_BLOCKS */
+#endif  /* PPC_JIT */

@@ -22,9 +22,8 @@
 /*
  * JitBlocks.h
  *
- * What the recompilers for x86 and for 32-bit ARM have in common: the blocks and how
- * they are found, joined, run and forgotten. JitX86.c and JitArm32.c have the
- * instructions.
+ * What the recompilers have in common: the blocks and how they are found, joined, run and
+ * forgotten. JitX86.c, JitArm32.c and JitArm64.c have the instructions.
  *
  * They give the interpreter's results exactly: after any number of cycles the
  * registers, memory and cycle counter are what the interpreter would have left. What is
@@ -39,13 +38,22 @@
 #ifndef INCLUDED_JITBLOCKS_H
 #define INCLUDED_JITBLOCKS_H
 
+#include <stddef.h>
+
 #include "Jit.h"
 
-#ifdef PPC_JIT_BLOCKS
+#ifdef PPC_JIT
 
 #define CODE_SIZE       (16 * 1024 * 1024)
 #define TARGETS_START   4096                /* a page of its own, apart from any code */
-#define COLD_START      (10 * 1024 * 1024)  /* code that rarely runs is kept apart */
+/* Code that rarely runs is kept apart, but both kinds of a block are in the same part of
+ * the buffer. The jumps with a condition of 64-bit ARM reach no further than this. */
+#ifdef PPC_JIT_ARM64
+#define WINDOW_SIZE     (1024 * 1024)
+#else
+#define WINDOW_SIZE     CODE_SIZE
+#endif
+#define COLD_START      (WINDOW_SIZE / 8 * 5)
 #define MAX_INSTS       64
 
 /* The functions that blocks call */
@@ -84,13 +92,20 @@ typedef struct
    UINT32 next;
 } fixup_t;
 
-/* Where the block of an address is, for branches to LR and CTR to find. These are in
- * the buffer in front of the code, which has their address relative to itself. */
+/* Where the block of an address is, for branches to LR and CTR to find. These are in the
+ * buffer in front of the code, which has their address relative to itself. For 64-bit ARM
+ * they are not, for there the buffer can't be written to while code runs. */
 typedef struct
 {
    UINT32 pc;           /* ~0 for nothing, as no address is odd */
-   UINT32 code;         /* from the start of these */
+   UINT32 code;         /* from TARGET_BASE */
 } target_t;
+
+#ifdef PPC_JIT_ARM64
+#define TARGET_BASE     jit_code
+#else
+#define TARGET_BASE     ((UINT8 *)jit_targets)
+#endif
 
 #define TARGET_BITS     11
 #define TARGETS         (1 << TARGET_BITS)
@@ -116,6 +131,8 @@ typedef struct
 
 /* The buffer: the stubs, the targets, the hot code and from COLD_START on the cold code */
 extern UINT8    *jit_code;
+/* From where code is written to where it runs, on systems where that is not the same */
+extern ptrdiff_t jit_run_distance;
 extern target_t *jit_targets;
 extern UINT8    *jit_exit_stub;     /* where a block that is left goes, with pc and npc in place */
 
@@ -151,6 +168,6 @@ void jit_host_patch(UINT8 *at, const UINT8 *target);
 /* What was written there is what runs there from now on */
 void jit_host_publish(UINT8 *start, UINT8 *end);
 
-#endif  /* PPC_JIT_BLOCKS */
+#endif  /* PPC_JIT */
 
 #endif  /* INCLUDED_JITBLOCKS_H */

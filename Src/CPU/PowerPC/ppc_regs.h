@@ -15,10 +15,7 @@
 #define PPC_JIT_ARM32
 #endif
 #endif
-#if defined(PPC_JIT_X86) || defined(PPC_JIT_ARM32)
-#define PPC_JIT_BLOCKS          /* they have Jit/JitBlocks.c in common */
-#endif
-#if defined(PPC_JIT_ARM64) || defined(PPC_JIT_BLOCKS)
+#if defined(PPC_JIT_X86) || defined(PPC_JIT_ARM32) || defined(PPC_JIT_ARM64)
 #define PPC_JIT
 #endif
 
@@ -148,11 +145,8 @@ typedef struct {
     /* inline RAM reads/writes without a C++ function call. */
     UINT8   *ram_ptr;
 
-    /* The ARM64 recompiler's: where its blocks look for the block of an address */
-    void    *jit_targets;
-
-    /* Those of the other recompilers: the least icount a block may leave, and which 4 KB
-     * pages of RAM have blocks in them */
+    /* The recompiler's: the least icount a block may leave, and which 4 KB pages of RAM have
+     * blocks in them */
     int     jit_limit;
     UINT8   jit_code_pages[4096];
 

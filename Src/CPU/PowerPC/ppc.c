@@ -220,7 +220,6 @@ static void ppc_change_fetch_region(UINT32 newpc)
 	DebugLog("Invalid PC %08X, previous PC %08X\n", newpc, ppc.pc);
 	ErrorLog("PowerPC is out of bounds. Halting emulation until reset.");
 	ppc.fatalError = true;
-	ppc.interrupt_pending |= 0x8;   /* mirror for JIT chained-epilogue fast check */
 }
 
 static INLINE void ppc_change_pc(UINT32 newpc)
@@ -510,7 +509,6 @@ static INLINE void ppc_set_spr(int spr, UINT32 value)
 	ErrorLog("PowerPC wrote to an invalid register. Halting emulation until reset.");
 	DebugLog("ppc: set_spr: unknown spr %d (%03X) !\n", spr, spr);
 	ppc.fatalError = true;
-	ppc.interrupt_pending |= 0x8;
 }
 
 static INLINE UINT32 ppc_get_spr(int spr)
@@ -573,7 +571,6 @@ static INLINE UINT32 ppc_get_spr(int spr)
 	ErrorLog("PowerPC read from an invalid register. Halting emulation until reset.");
 	DebugLog("ppc: get_spr: unknown spr %d (%03X) !\n", spr, spr);
 	ppc.fatalError = true;
-	ppc.interrupt_pending |= 0x8;
 	return 0;
 }
 
@@ -584,7 +581,6 @@ static INLINE void ppc_set_msr(UINT32 value)
 		ErrorLog("PowerPC entered an unemulated mode. Halting emulation until reset.");
 		DebugLog("ppc: set_msr: little_endian mode not supported !\n");
 		ppc.fatalError = true;
-		ppc.interrupt_pending |= 0x8;
 	}
 
 	MSR = value;
@@ -619,10 +615,6 @@ static struct
 
 #define DISPATCH_OPCODE(opcode)	(opgroup[(opcode) >> 26].handlers[((opcode) >> 1) & opgroup[(opcode) >> 26].mask](opcode))
 
-/* True while a JIT-compiled block is executing (set/cleared around blk->fn()
- * in ppc_execute). Used by ppc_set_irq_line to avoid calling ppc603_check_interrupts()
- * mid-block, which would corrupt MSR[EE] and npc before the block returns. */
-static bool s_jit_executing = false;
 static bool s_ppc_jit_enabled = true;
 
 /* Cached outside ppc struct so it survives ppc_base_init()'s memset. */
@@ -813,7 +805,6 @@ void ppc603_exception(int exception)
 			ErrorLog("PowerPC triggered an unknown exception. Emulation halted until reset.");
 			DebugLog("PowerPC triggered an unknown exception (%d).\n", exception);
 			ppc.fatalError = true;
-			ppc.interrupt_pending |= 0x8;   /* mirror for JIT chained-epilogue fast check */
 			break;
 	}
 }
@@ -882,7 +873,6 @@ void ppc_dispatch_opcode(UINT32 opcode)
 int ppc_execute(int cycles)
 {
 	UINT32 opcode;
-	bool jit_done = false;
 	int executed;
 
 	ppc.cur_cycles = cycles;
@@ -901,51 +891,9 @@ int ppc_execute(int cycles)
 
 	ppc603_check_interrupts();
 
-#ifdef PPC_JIT_ARM64
-	/* Look up or compile a block and execute it. The interpreter below takes over
-	 * where the JIT is not available. */
-	if (s_ppc_jit_enabled && jit_init())
+	while (ppc.icount > 0 && !ppc.fatalError)
 	{
-		while (ppc.icount > 0 && !ppc.fatalError)
-		{
-			jit_block_fn block = jit_get_block(ppc.npc);
-			if (!block)
-				break;	/* could not be compiled */
-
-			s_jit_executing = true;
-			block(&ppc);	/* runs the block and those chained to it; updates pc, npc and icount */
-			s_jit_executing = false;
-
-			/* Per-block decrementer and interrupt check.
-			 * External IRQs (e.g. SCSI SCRIPTS completion via CIRQ::Assert) must be
-			 * processed within one block of being asserted, otherwise the CPU can race
-			 * ahead and clear the status register that gates the IRQ handler's decision
-			 * (e.g. SCSI ISTAT bit 0 cleared by a subsequent DSTAT read), causing the
-			 * game to lock up permanently with the wrong CR state.
-			 * dec_trigger_cycle == 0x7fffffff is the sentinel meaning "no DEC
-			 * overflow this execution slot."  The <= form is needed (instead of
-			 * == like the interpreter) because icount advances in block-sized
-			 * steps and may skip over the exact trigger value.  Guard against
-			 * the sentinel so DEC doesn't fire on every single dispatch. */
-			if (ppc.dec_trigger_cycle != 0x7fffffff && ppc.icount <= ppc.dec_trigger_cycle)
-			{
-				/* Only raise DEC when interrupts are enabled. With EE=0 the trigger
-				 * stays active (dec_trigger_cycle unchanged) so it fires at the first
-				 * block boundary after the game re-enables EE via mtmsr. */
-				if (MSR & MSR_EE)
-					ppc.interrupt_pending |= 0x2;
-			}
-			if (ppc.interrupt_pending != 0)
-				ppc603_check_interrupts();
-		}
-		ppc_change_pc(ppc.npc);
-		jit_done = ppc.icount <= 0 || ppc.fatalError;
-	}
-#endif
-
-	while (!jit_done && ppc.icount > 0 && !ppc.fatalError)
-	{
-#ifdef PPC_JIT_BLOCKS
+#ifdef PPC_JIT
 		/* Blocks, for as long as whole ones fit; then, or for what there is no
 		 * block for, an instruction below. Not while the opcode pointer is not
 		 * where npc is (it has run off the end of a region). */
@@ -999,7 +947,6 @@ static void ppc_unimplemented(UINT32 op)
 	ErrorLog("PowerPC hit an unimplemented instruction. Halting emulation until reset.");
 	DebugLog("PowerPC encountered an unimplemented opcode %08X at %08X\n", op, ppc.pc);
 	ppc.fatalError = true;
-	ppc.interrupt_pending |= 0x8;
 }
 
 static void ppc_addx(UINT32 op)
@@ -2441,7 +2388,6 @@ static void ppc_invalid(UINT32 op)
 	ErrorLog("PowerPC hit an invalid instruction. Halting emulation until reset.");
 	DebugLog("ppc: Invalid opcode %08X PC : %X, %08X\n", op, ppc.pc, ppc.npc);
 	ppc.fatalError = true;
-	ppc.interrupt_pending |= 0x8;
 }
 
 #define DOUBLE_SIGN		(0x8000000000000000ULL)
@@ -2767,7 +2713,6 @@ static void ppc_mftb(UINT32 op)
 			ErrorLog("PowerPC read from an invalid register. Halting emulation until reset.");
 			DebugLog("ppc: Invalid timebase register %d at %08X\n", x, ppc.pc);
 			ppc.fatalError = true;
-			ppc.interrupt_pending |= 0x8;
 			break;
 	}
 }
@@ -3434,6 +3379,16 @@ FP_ROUNDED_OP(ppc_fsubsx)
 	}
 }
 
+/* The PowerPC rounds these once. That is only done where the host has an instruction for it,
+ * which its recompiler then has as well. */
+#if defined(__aarch64__) || defined(_M_ARM64)
+#define MULTIPLY_ADD(a, c, b)	fma((a), (c), (b))
+#define MULTIPLY_SUB(a, c, b)	fma((a), (c), -(b))
+#else
+#define MULTIPLY_ADD(a, c, b)	((a) * (c) + (b))
+#define MULTIPLY_SUB(a, c, b)	((a) * (c) - (b))
+#endif
+
 FP_ROUNDED_OP(ppc_fmaddx)
 {
 	UINT32 c = RC;
@@ -3446,7 +3401,7 @@ FP_ROUNDED_OP(ppc_fmaddx)
 	SET_VXSNAN(FPR(a), FPR(b));
 	SET_VXSNAN_1(FPR(c));
 
-	FPR(t).fd = ((FPR(a).fd * FPR(c).fd) + FPR(b).fd);
+	FPR(t).fd = MULTIPLY_ADD(FPR(a).fd, FPR(c).fd, FPR(b).fd);
 
 	set_fprf(FPR(t));
 	if( RCBIT ) {
@@ -3466,7 +3421,7 @@ FP_ROUNDED_OP(ppc_fmsubx)
 	SET_VXSNAN(FPR(a), FPR(b));
 	SET_VXSNAN_1(FPR(c));
 
-	FPR(t).fd = ((FPR(a).fd * FPR(c).fd) - FPR(b).fd);
+	FPR(t).fd = MULTIPLY_SUB(FPR(a).fd, FPR(c).fd, FPR(b).fd);
 
 	set_fprf(FPR(t));
 	if( RCBIT ) {
@@ -3504,7 +3459,7 @@ FP_ROUNDED_OP(ppc_fnmaddx)
 	SET_VXSNAN(FPR(a), FPR(b));
 	SET_VXSNAN_1(FPR(c));
 
-	FPR(t).fd = (-((FPR(a).fd * FPR(c).fd) + FPR(b).fd));
+	FPR(t).fd = (-MULTIPLY_ADD(FPR(a).fd, FPR(c).fd, FPR(b).fd));
 
 	set_fprf(FPR(t));
 	if( RCBIT ) {
@@ -3524,7 +3479,7 @@ FP_ROUNDED_OP(ppc_fnmsubx)
 	SET_VXSNAN(FPR(a), FPR(b));
 	SET_VXSNAN_1(FPR(c));
 
-	FPR(t).fd = (-((FPR(a).fd * FPR(c).fd) - FPR(b).fd));
+	FPR(t).fd = (-MULTIPLY_SUB(FPR(a).fd, FPR(c).fd, FPR(b).fd));
 
 	set_fprf(FPR(t));
 	if( RCBIT ) {
@@ -3560,7 +3515,7 @@ FP_ROUNDED_OP(ppc_fmaddsx)
 	SET_VXSNAN(FPR(a), FPR(b));
 	SET_VXSNAN_1(FPR(c));
 
-	FPR(t).fd = (float)((FPR(a).fd * FPR(c).fd) + FPR(b).fd);
+	FPR(t).fd = (float)MULTIPLY_ADD(FPR(a).fd, FPR(c).fd, FPR(b).fd);
 
 	set_fprf(FPR(t));
 	if( RCBIT ) {
@@ -3580,7 +3535,7 @@ FP_ROUNDED_OP(ppc_fmsubsx)
 	SET_VXSNAN(FPR(a), FPR(b));
 	SET_VXSNAN_1(FPR(c));
 
-	FPR(t).fd = (float)((FPR(a).fd * FPR(c).fd) - FPR(b).fd);
+	FPR(t).fd = (float)MULTIPLY_SUB(FPR(a).fd, FPR(c).fd, FPR(b).fd);
 
 	set_fprf(FPR(t));
 	if( RCBIT ) {
@@ -3617,7 +3572,7 @@ FP_ROUNDED_OP(ppc_fnmaddsx)
 	SET_VXSNAN(FPR(a), FPR(b));
 	SET_VXSNAN_1(FPR(c));
 
-	FPR(t).fd = (float)(-((FPR(a).fd * FPR(c).fd) + FPR(b).fd));
+	FPR(t).fd = (float)(-MULTIPLY_ADD(FPR(a).fd, FPR(c).fd, FPR(b).fd));
 
 	set_fprf(FPR(t));
 	if( RCBIT ) {
@@ -3637,7 +3592,7 @@ FP_ROUNDED_OP(ppc_fnmsubsx)
 	SET_VXSNAN(FPR(a), FPR(b));
 	SET_VXSNAN_1(FPR(c));
 
-	FPR(t).fd = (float)(-((FPR(a).fd * FPR(c).fd) - FPR(b).fd));
+	FPR(t).fd = (float)(-MULTIPLY_SUB(FPR(a).fd, FPR(c).fd, FPR(b).fd));
 
 	set_fprf(FPR(t));
 	if( RCBIT ) {
@@ -3987,20 +3942,11 @@ void ppc_set_irq_line(int irqline)
 {
 	if (irqline)
 	{
-		ppc.interrupt_pending |= 0x1 | 0x8;  /* 0x8 triggers JIT fast-exit (chained epilogue CBNZ) */
-		/* Guard: ppc603_check_interrupts() modifies MSR[EE] and npc via ppc603_exception().
-		 * Calling it while a JIT block is mid-execution corrupts those fields before the block
-		 * returns, leaving EE=0 so jit_done skips IRQ delivery permanently.
-		 * When s_jit_executing is true the interrupt_pending bits above are sufficient:
-		 * the chained epilogue's CBNZ exits the chain and jit_done delivers the interrupt safely. */
-		if (!s_jit_executing)
-			ppc603_check_interrupts();
+		ppc.interrupt_pending |= 0x1;
+		ppc603_check_interrupts();
 	}
 	else
-	{
-		ppc.interrupt_pending &= ~(0x1 | 0x8);
-		if (ppc.fatalError) ppc.interrupt_pending |= 0x8;
-	}
+		ppc.interrupt_pending &= ~0x1;
 }
 
 UINT32 ppc_get_pc(void)
@@ -4214,32 +4160,15 @@ bool ppc_fetch_continues(UINT32 pc)
 	return false;
 }
 
-void ppc_check_interrupts_jit(void)
-{
-	ppc603_check_interrupts();
-}
-
 /* Memory bridge functions: called directly by JIT-compiled blocks */
 UINT32 jit_read8(UINT32 addr)             { return (UINT32)bus_read8(ppc_bus, addr); }
 UINT32 jit_read16(UINT32 addr)            { return (UINT32)bus_read16(ppc_bus, addr); }
 UINT32 jit_read32(UINT32 addr)            { return bus_read32(ppc_bus, addr); }
 UINT64 jit_read64(UINT32 addr)            { return bus_read64(ppc_bus, addr); }
-UINT32 jit_read_tbl(void)                 { return (UINT32)ppc_read_timebase(); }
-UINT32 jit_read_tbu(void)                 { return (UINT32)(ppc_read_timebase() >> 32); }
 
 void   jit_write8(UINT32 addr, UINT32 d)  { jit_smc_write(addr); bus_write8(ppc_bus, addr, (UINT8)d); }
 void   jit_write16(UINT32 addr, UINT32 d) { jit_smc_write(addr); bus_write16(ppc_bus, addr, (UINT16)d); }
 void   jit_write32(UINT32 addr, UINT32 d) { jit_smc_write(addr); bus_write32(ppc_bus, addr, d); }
 void   jit_write64(UINT32 addr, UINT64 d) { jit_smc_write(addr); bus_write64(ppc_bus, addr, d); }
-
-/* FP helpers: called with argument in D0, return result in D0 (AAPCS64 FP ABI) */
-double jit_fres(double x)    { return (double)(1.0f / (float)x); }
-double jit_frsqrte(double x) { return 1.0 / sqrt(x); }
-double jit_frsp(double x)    { return (double)(float)x; }
-
-/* The interpreter's FP arithmetic updates FPSCR[FPRF] (result class/sign) via set_fprf().
- * The JIT computes the correct result but omitted this flag; Daytona 2's opponent AI reads
- * it back (mffs/mcrfs) and misbehaves without it. Call after a JIT FP op stores FPR[rD]. */
-void jit_set_fprf(UINT32 rD) { set_fprf(FPR(rD)); }
 
 #endif	/* PPC_JIT */
