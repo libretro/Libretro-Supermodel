@@ -220,8 +220,9 @@ typedef struct rhi_backend
    /* @texels: the first of the rectangle, in rows of RHI_BANK_WIDTH texels */
    void (*bank_upload)(unsigned page, unsigned level, unsigned x, unsigned y,
          unsigned width, unsigned height, const uint16_t *texels);
-   /* @texels: RGBA8, RHI_TILE_PITCH apart */
-   void (*tile_upload)(unsigned layer, const uint32_t *texels);
+   /* @texels: RGBA8, RHI_TILE_PITCH apart. They stay until the next ones or configure(). False
+    * if they did not get there. */
+   bool (*tile_upload)(unsigned layer, const uint32_t *texels);
    void (*ui_texture)(unsigned slot, unsigned width, unsigned height, const uint32_t *texels);
    /* Copies static vertices in */
    void (*rom_upload)(unsigned first, unsigned count, const void *vertices);

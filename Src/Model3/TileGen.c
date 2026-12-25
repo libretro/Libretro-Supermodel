@@ -50,6 +50,8 @@
 #define VRAM_SIZE       0x120000
 #define PALETTE_SIZE    0x8000
 #define OPAQUE          0x1000000   /* a colour of at least this has alpha */
+#define TABLES          0xF6000     /* what is not for patterns starts here */
+#define NAMES           0xF8000
 
 /*
  * Colours
@@ -130,16 +132,35 @@ static INLINE const UINT32 *colours_256(tilegen_t *tilegen, int pair, unsigned f
  * Memory and registers
  */
 
+/* Nothing is known of what is shown any more */
+static void forget_lines(tilegen_t *tilegen)
+{
+   tilegen->patterns_version++;
+}
+
 void tilegen_write_ram32(tilegen_t *tilegen, unsigned addr, UINT32 data)
 {
-   *(UINT32 *)&tilegen->vram[addr] = data;
+   UINT32 *word = (UINT32 *)&tilegen->vram[addr];
 
+   if (*word == data)
+      return;
+   *word = data;
    if (addr >= 0x100000)
    {
       /* A colour: into both decoded palettes */
-      const unsigned colour       = (addr - 0x100000) / 4;
-      tilegen->pal[0][colour]     = colour32(&tilegen->colour_offset[0], data);
-      tilegen->pal[1][colour]     = colour32(&tilegen->colour_offset[1], data);
+      const unsigned colour   = (addr - 0x100000) / 4;
+      tilegen->pal[0][colour] = colour32(&tilegen->colour_offset[0], data);
+      tilegen->pal[1][colour] = colour32(&tilegen->colour_offset[1], data);
+      tilegen->colours_version++;
+   }
+   else if (addr < TABLES)
+      tilegen->patterns_version++;
+   else
+   {
+      /* Lines have the values of the other tables */
+      if (addr >= NAMES)
+         tilegen->names_version[(addr - NAMES) / 0x2000][(addr / 128) & 63]++;
+      tilegen->tables_version++;
    }
 }
 
@@ -214,14 +235,16 @@ static UINT32 draw_4bit_pair(tilegen_t *tilegen, int pair, UINT32 tile_data, int
       const int start   = h_start > tile * 8 ? h_start : tile * 8;
       const int end     = h_end < tile * 8 + 8 ? h_end : tile * 8 + 8;
       const UINT32 *colours;
-      UINT32 pattern;
+      UINT32 pattern, at;
       int i;
 
       if (start >= end)
          continue;
 
       /* Each pattern word has the 8 pixels of a line of a tile, 4 bits each */
-      pattern = vram[(((name & 0x3FFF) << 1) | (name >> 15)) * 8 + v_fine];
+      at                     = (((name & 0x3FFF) << 1) | (name >> 15)) * 8 + v_fine;
+      pattern                = vram[at];
+      tilegen->reads_tables |= at >= TABLES / 4;
       colours = colours_16(tilegen, pair, name & 0x7FF0);
       if (pattern == 0 && colours[0] < OPAQUE)   /* blank tile */
          continue;
@@ -263,13 +286,15 @@ static UINT32 draw_8bit_pair(tilegen_t *tilegen, int pair, UINT32 tile_data, int
       const int start   = h_start > part * 4 ? h_start : part * 4;
       const int end     = h_end < part * 4 + 4 ? h_end : part * 4 + 4;
       const UINT32 *colours;
-      UINT32 pattern;
+      UINT32 pattern, at;
       int i;
 
       if (start >= end)
          continue;
 
-      pattern = vram[(name & 0x3FFF) * 16 + v_fine * 2 + (part & 1)];
+      at                     = (name & 0x3FFF) * 16 + v_fine * 2 + (part & 1);
+      pattern                = vram[at];
+      tilegen->reads_tables |= at >= TABLES / 4;
       colours = colours_256(tilegen, pair, name & 0x7F00);
       if (pattern == 0 && colours[0] < OPAQUE)   /* blank */
          continue;
@@ -300,7 +325,9 @@ static UINT32 draw_8bit_pair(tilegen_t *tilegen, int pair, UINT32 tile_data, int
 /* Whether the mask of a line has the primary layer at @x */
 #define PIXEL_MASK(line_mask, x)  ((((line_mask) >> (15 - ((x) / 32))) & 1) != 0)
 
-void tilegen_draw_line(tilegen_t *tilegen, int line)
+/* The line of each layer that is on, over what is there. @used: whether that gave each surface
+ * anything to see */
+static void draw_layers(tilegen_t *tilegen, int line, bool *used)
 {
    const UINT32 *vram = (const UINT32 *)tilegen->vram;
    const UINT32 *regs = tilegen->regs;
@@ -363,10 +390,117 @@ void tilegen_draw_line(tilegen_t *tilegen, int line)
       }
 
       if (drawn[0] >= OPAQUE)
-         tilegen->draw[above_3d[0]]->used = true;
+         used[above_3d[0]] = true;
       if (drawn[1] >= OPAQUE)
-         tilegen->draw[above_3d[1]]->used = true;
+         used[above_3d[1]] = true;
    }
+}
+
+static void find_source(const tilegen_t *tilegen, int line, tilegen_source_t *source)
+{
+   const UINT32 *vram = (const UINT32 *)tilegen->vram;
+   int i;
+
+   source->patterns = tilegen->patterns_version;
+   source->colours  = tilegen->colours_version;
+   source->mask     = vram[0xF7000 / 4 + line];
+   source->regs[0]  = tilegen->regs[0x20 / 4];
+   source->regs[1]  = tilegen->regs[0x40 / 4];
+   source->regs[2]  = tilegen->regs[0x44 / 4];
+   for (i = 0; i < 4; i++)
+   {
+      const UINT32 reg = tilegen->regs[0x60 / 4 + i];
+
+      source->regs[3 + i] = reg;
+      source->names[i]    = 0;
+      source->scroll[i]   = 0;
+      if (!(reg & 0x80000000))
+         continue;
+      source->names[i] = tilegen->names_version[i][((line + ((reg >> 16) & 0x1FF)) / 8) & 63];
+      if (reg & 0x8000)
+         source->scroll[i] = (vram[(0xF6000 + i * 0x400) / 4 + line / 2] >> ((1 - (line % 2)) * 16)) & 0xFFFF;
+   }
+}
+
+/* A line as it is shown. The surfaces drawn to are still empty there. */
+static void copy_line(tilegen_t *tilegen, int line)
+{
+   int i;
+
+   tilegen->lines[line] = tilegen->shown_lines[line];
+   for (i = 0; i < 2; i++)
+   {
+      if (!tilegen->lines[line].used[i])
+         continue;
+      memcpy(tilegen->draw[i]->data + TILEGEN_WIDTH * line, tilegen->shown[i]->data + TILEGEN_WIDTH * line,
+            TILEGEN_WIDTH * sizeof(UINT32));
+      tilegen->draw[i]->used = true;
+   }
+}
+
+/* This frame gets surfaces of its own: with the lines that did not need any so far */
+static void begin_drawing(tilegen_t *tilegen)
+{
+   int line;
+
+   if (!tilegen->unchanged)
+      return;
+   for (line = 0; line < tilegen->next_line; line++)
+      copy_line(tilegen, line);
+   tilegen->unchanged = false;
+}
+
+void tilegen_draw_line(tilegen_t *tilegen, int line)
+{
+   tilegen_line_t *drawn       = &tilegen->lines[line];
+   const tilegen_line_t *shown = &tilegen->shown_lines[line];
+   tilegen_source_t source;
+   int i;
+
+   if (line != tilegen->next_line && tilegen->in_order)
+   {
+      begin_drawing(tilegen);
+      tilegen->in_order = false;
+   }
+   if (!tilegen->in_order)
+   {
+      bool used[2];
+
+      used[0] = used[1] = false;
+      draw_layers(tilegen, line, used);
+      tilegen->draw[0]->used |= used[0];
+      tilegen->draw[1]->used |= used[1];
+      return;
+   }
+
+   find_source(tilegen, line, &source);
+   if (     shown->known && !memcmp(&source, &shown->source, sizeof(source))
+         && (!shown->reads_tables || shown->tables == tilegen->tables_version))
+   {
+      if (!tilegen->unchanged)
+         copy_line(tilegen, line);
+      tilegen->next_line = line + 1;
+      return;
+   }
+
+   begin_drawing(tilegen);
+   tilegen->reads_tables = false;
+   drawn->used[0]        = false;
+   drawn->used[1]        = false;
+   draw_layers(tilegen, line, drawn->used);
+   drawn->source         = source;
+   drawn->tables         = tilegen->tables_version;
+   drawn->reads_tables   = tilegen->reads_tables;
+   drawn->known          = true;
+   for (i = 0; i < 2; i++)
+   {
+      tilegen->draw[i]->used |= drawn->used[i];
+      if (tilegen->differs[i] || (!drawn->used[i] && !shown->used[i]))
+         continue;
+      tilegen->differs[i] = memcmp(tilegen->draw[i]->data + TILEGEN_WIDTH * line,
+            tilegen->shown[i]->data + TILEGEN_WIDTH * line, TILEGEN_WIDTH * sizeof(UINT32)) != 0;
+   }
+   tilegen->next_line = line + 1;
 }
 
 static void clear_surface(tilegen_buffer_t *surface)
@@ -380,17 +514,55 @@ void tilegen_begin_vblank(tilegen_t *tilegen)
 {
    clear_surface(tilegen->draw[0]);
    clear_surface(tilegen->draw[1]);
+   tilegen->next_line  = 0;
+   tilegen->in_order   = true;
+   tilegen->unchanged  = true;
+   tilegen->differs[0] = false;
+   tilegen->differs[1] = false;
 }
 
 void tilegen_sync_snapshots(tilegen_t *tilegen)
 {
+   static UINT32 last_version;      /* of all there have been: a renderer can outlive a tile generator */
+   const bool whole = tilegen->in_order && tilegen->next_line == TILEGEN_HEIGHT;
+   tilegen_line_t *lines;
    int i;
+
+   if (whole && tilegen->unchanged)
+   {
+      tilegen->in_order = false;    /* until there is a new frame */
+      return;
+   }
+   if (tilegen->in_order)
+      begin_drawing(tilegen);
+   if (!whole)
+   {
+      for (i = 0; i < TILEGEN_HEIGHT; i++)
+      {
+         tilegen->lines[i].known   = false;
+         tilegen->lines[i].used[0] = true;
+         tilegen->lines[i].used[1] = true;
+      }
+   }
    for (i = 0; i < 2; i++)
    {
       tilegen_buffer_t *drawn = tilegen->draw[i];
-      tilegen->draw[i]        = tilegen->shown[i];
-      tilegen->shown[i]       = drawn;
+
+      if (whole && !tilegen->differs[i])
+         drawn->version = tilegen->shown[i]->version;
+      else
+      {
+         if (!++last_version)
+            last_version = 1;
+         drawn->version = last_version;
+      }
+      tilegen->draw[i]  = tilegen->shown[i];
+      tilegen->shown[i] = drawn;
    }
+   lines                = tilegen->lines;
+   tilegen->lines       = tilegen->shown_lines;
+   tilegen->shown_lines = lines;
+   tilegen->in_order    = false;
 }
 
 /*
@@ -425,8 +597,8 @@ void tilegen_load_state(tilegen_t *tilegen, blockfile_t *file)
    forget_palette(tilegen, 1);
 
    /* And the frame that was on the screen */
-   clear_surface(tilegen->draw[0]);
-   clear_surface(tilegen->draw[1]);
+   forget_lines(tilegen);
+   tilegen_begin_vblank(tilegen);
    for (i = 0; i < TILEGEN_HEIGHT; i++)
       tilegen_draw_line(tilegen, i);
    tilegen_sync_snapshots(tilegen);
@@ -438,16 +610,16 @@ void tilegen_load_state(tilegen_t *tilegen, blockfile_t *file)
 
 void tilegen_reset(tilegen_t *tilegen)
 {
-   unsigned i;
+   int i;
 
-   /* The decoded palettes stay as they are */
-   for (i = 0; i < PALETTE_SIZE; i += 256)
-   {
-      colours_256(tilegen, 0, i);
-      colours_256(tilegen, 1, i);
-   }
    memset(tilegen->vram, 0, VRAM_SIZE);
    memset(tilegen->regs, 0, sizeof(tilegen->regs));
+   for (i = 0; i < 2; i++)
+   {
+      update_colour_offset(&tilegen->colour_offset[i], 0);
+      forget_palette(tilegen, i);
+   }
+   forget_lines(tilegen);
 }
 
 bool tilegen_init(tilegen_t *tilegen, irq_t *irq)
@@ -463,9 +635,12 @@ bool tilegen_init(tilegen_t *tilegen, irq_t *irq)
       tilegen->draw[i]  = (tilegen_buffer_t *)calloc(1, sizeof(tilegen_buffer_t));
       tilegen->shown[i] = (tilegen_buffer_t *)calloc(1, sizeof(tilegen_buffer_t));
       update_colour_offset(&tilegen->colour_offset[i], 0);
+      forget_palette(tilegen, i);
    }
-   if (!tilegen->vram || !tilegen->pal[0] || !tilegen->pal[1] || !tilegen->draw[0] || !tilegen->draw[1]
-         || !tilegen->shown[0] || !tilegen->shown[1])
+   tilegen->lines       = (tilegen_line_t *)calloc(TILEGEN_HEIGHT, sizeof(tilegen_line_t));
+   tilegen->shown_lines = (tilegen_line_t *)calloc(TILEGEN_HEIGHT, sizeof(tilegen_line_t));
+   if (!tilegen->lines || !tilegen->shown_lines || !tilegen->vram || !tilegen->pal[0] || !tilegen->pal[1]
+         || !tilegen->draw[0] || !tilegen->draw[1] || !tilegen->shown[0] || !tilegen->shown[1])
    {
       tilegen_free(tilegen);
       ErrorLog("Insufficient memory for tile generator object (needs %1.1f MB).",
@@ -479,7 +654,11 @@ void tilegen_free(tilegen_t *tilegen)
 {
    int i;
    free(tilegen->vram);
-   tilegen->vram = NULL;
+   free(tilegen->lines);
+   free(tilegen->shown_lines);
+   tilegen->vram        = NULL;
+   tilegen->lines       = NULL;
+   tilegen->shown_lines = NULL;
    for (i = 0; i < 2; i++)
    {
       free(tilegen->pal[i]);

@@ -525,7 +525,7 @@ static void *d3d12_staging_take(uint32_t size, ID3D12Resource **buffer, UINT64 *
 
 /* --- uploads --- */
 
-static void d3d12_copy(ID3D12Resource *texture, unsigned subresource, const rhi_rect_t *rect, DXGI_FORMAT format,
+static bool d3d12_copy(ID3D12Resource *texture, unsigned subresource, const rhi_rect_t *rect, DXGI_FORMAT format,
       const void *texels, size_t pitch, unsigned texel_size)
 {
    D3D12_TEXTURE_COPY_LOCATION dst, src;
@@ -538,7 +538,7 @@ static void d3d12_copy(ID3D12Resource *texture, unsigned subresource, const rhi_
    int y;
 
    if (!to)
-      return;
+      return false;
    for (y = 0; y < rect->height; y++, to += out_pitch, from += pitch)
       memcpy(to, from, row);
    src.pResource                          = buffer;
@@ -553,6 +553,7 @@ static void d3d12_copy(ID3D12Resource *texture, unsigned subresource, const rhi_
    dst.Type                               = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
    dst.SubresourceIndex                   = subresource;
    ID3D12GraphicsCommandList_CopyTextureRegion(dx.frame->cmd, &dst, (UINT)rect->x, (UINT)rect->y, 0, &src, NULL);
+   return true;
 }
 
 static void d3d12_bank_upload(unsigned page, unsigned level, unsigned x, unsigned y,
@@ -572,19 +573,21 @@ static void d3d12_bank_upload(unsigned page, unsigned level, unsigned x, unsigne
    d3d12_copy(dx.bank, page * RHI_BANK_LEVELS + level, &rect, DXGI_FORMAT_R16_UINT, texels, RHI_BANK_WIDTH * 2, 2);
 }
 
-static void d3d12_tile_upload(unsigned layer, const uint32_t *texels)
+static bool d3d12_tile_upload(unsigned layer, const uint32_t *texels)
 {
    rhi_rect_t rect;
+   bool done;
 
    if (!d3d12_record())
-      return;
+      return false;
    rect.x      = 0;
    rect.y      = 0;
    rect.width  = RHI_TILE_WIDTH;
    rect.height = RHI_TILE_HEIGHT;
    d3d12_barrier(dx.tiles[layer], D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
-   d3d12_copy(dx.tiles[layer], 0, &rect, COLOUR_FORMAT, texels, RHI_TILE_PITCH * 4, 4);
+   done = d3d12_copy(dx.tiles[layer], 0, &rect, COLOUR_FORMAT, texels, RHI_TILE_PITCH * 4, 4);
    d3d12_barrier(dx.tiles[layer], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+   return done;
 }
 
 static void d3d12_ui_texture(unsigned slot, unsigned width, unsigned height, const uint32_t *texels)

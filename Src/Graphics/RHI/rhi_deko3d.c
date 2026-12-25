@@ -570,7 +570,7 @@ static void deko3d_draw_begin(void)
    dk.drawn  = true;
 }
 
-static void deko3d_upload(deko3d_picture_t *p, unsigned layer, unsigned level, const rhi_rect_t *r, const void *texels,
+static bool deko3d_upload(deko3d_picture_t *p, unsigned layer, unsigned level, const rhi_rect_t *r, const void *texels,
       size_t pitch, unsigned texel_size)
 {
    size_t row          = (size_t)r->width * texel_size;
@@ -582,7 +582,7 @@ static void deko3d_upload(deko3d_picture_t *p, unsigned layer, unsigned level, c
    int y;
 
    if (!deko3d_record() || !(to = deko3d_staging_take((uint32_t)(row * r->height), &source.addr)))
-      return;
+      return false;
    for (y = 0; y < r->height; y++, to += row, from += pitch)
       memcpy(to, from, row);
    source.rowLength   = 0;
@@ -597,6 +597,7 @@ static void deko3d_upload(deko3d_picture_t *p, unsigned layer, unsigned level, c
    rect.depth          = 1;
    deko3d_copy_begin();
    dkCmdBufCopyBufferToImage(dk.frame->cmd, &source, &view, &rect, 0);
+   return true;
 }
 
 static void deko3d_bank_upload(unsigned page, unsigned level, unsigned x, unsigned y,
@@ -611,7 +612,7 @@ static void deko3d_bank_upload(unsigned page, unsigned level, unsigned x, unsign
    deko3d_upload(&dk.bank, page, level, &rect, texels, RHI_BANK_WIDTH * 2, 2);
 }
 
-static void deko3d_tile_upload(unsigned layer, const uint32_t *texels)
+static bool deko3d_tile_upload(unsigned layer, const uint32_t *texels)
 {
    rhi_rect_t rect;
 
@@ -619,7 +620,7 @@ static void deko3d_tile_upload(unsigned layer, const uint32_t *texels)
    rect.y      = 0;
    rect.width  = RHI_TILE_WIDTH;
    rect.height = RHI_TILE_HEIGHT;
-   deko3d_upload(&dk.tiles[layer], 0, 0, &rect, texels, RHI_TILE_PITCH * 4, 4);
+   return deko3d_upload(&dk.tiles[layer], 0, 0, &rect, texels, RHI_TILE_PITCH * 4, 4);
 }
 
 static void deko3d_ui_texture(unsigned slot, unsigned width, unsigned height, const uint32_t *texels)

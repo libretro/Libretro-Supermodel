@@ -61,6 +61,7 @@ typedef struct render2d
    GLuint aa_target;                /* framebuffer to draw to */
    GLuint vao;
    GLuint textures[2];
+   UINT32 uploaded[2];              /* the versions that the textures have, 0 for none */
    GLuint program;
    bool wide_background;            /* the bottom surface fills the whole display */
 } render2d_t;
@@ -74,7 +75,7 @@ void render2d_free(render2d_t *render);
 void render2d_configure(render2d_t *render, unsigned x_offset, unsigned y_offset, unsigned x_res, unsigned y_res,
       unsigned total_x_res, unsigned total_y_res, unsigned aa_target, int upscale_mode);
 
-/* Uploads the surfaces that have anything in them */
+/* Uploads the surfaces that have anything in them, if the textures do not have it yet */
 void render2d_pre_render_frame(render2d_t *render);
 void render2d_render_frame_bottom(render2d_t *render);
 void render2d_render_frame_top(render2d_t *render);

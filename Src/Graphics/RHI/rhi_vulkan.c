@@ -1381,20 +1381,22 @@ static void vulkan_bank_upload(unsigned page, unsigned level, unsigned x, unsign
    vk_copy_to_image(vk.bank.image, page, level, &rect, texels, RHI_BANK_WIDTH * 2, 2);
 }
 
-static void vulkan_tile_upload(unsigned layer, const uint32_t *texels)
+static bool vulkan_tile_upload(unsigned layer, const uint32_t *texels)
 {
    rhi_rect_t rect;
+   bool done;
 
    if (!vk_record())
-      return;
+      return false;
    vk_pass_end();
    rect.x      = 0;
    rect.y      = 0;
    rect.width  = RHI_TILE_WIDTH;
    rect.height = RHI_TILE_HEIGHT;
    vk_texture_barrier(vk.tiles[layer].image, VK_IMAGE_LAYOUT_UNDEFINED, true);
-   vk_copy_to_image(vk.tiles[layer].image, 0, 0, &rect, texels, RHI_TILE_PITCH * 4, 4);
+   done = vk_copy_to_image(vk.tiles[layer].image, 0, 0, &rect, texels, RHI_TILE_PITCH * 4, 4);
    vk_texture_barrier(vk.tiles[layer].image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
+   return done;
 }
 
 static void vulkan_ui_texture(unsigned slot, unsigned width, unsigned height, const uint32_t *texels)

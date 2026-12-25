@@ -690,23 +690,23 @@ void render2d_pre_render_frame(render2d_t *render)
 {
    int i;
 
-   if (render->rhi)
-   {
-      for (i = 0; i < 2; i++)
-         if (render->draw[i] && render->draw[i]->used)
-            render->rhi->tile_upload(i, render->draw[i]->data);
-      return;
-   }
-
-   glPixelStorei(GL_UNPACK_ROW_LENGTH, TILEGEN_WIDTH);   /* skip the non viewable data */
    for (i = 0; i < 2; i++)
    {
-      if (!render->draw[i] || !render->draw[i]->used)
+      const tilegen_buffer_t *surface = render->draw[i];
+
+      if (!surface || !surface->used || (surface->version && surface->version == render->uploaded[i]))
          continue;
+      if (render->rhi)
+      {
+         render->uploaded[i] = render->rhi->tile_upload(i, surface->data) ? surface->version : 0;
+         continue;
+      }
+      glPixelStorei(GL_UNPACK_ROW_LENGTH, TILEGEN_WIDTH);   /* skip the non viewable data */
       glBindTexture(GL_TEXTURE_2D, render->textures[i]);
-      glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 496, 384, GL_RGBA, GL_UNSIGNED_BYTE, render->draw[i]->data);
+      glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 496, 384, GL_RGBA, GL_UNSIGNED_BYTE, surface->data);
+      glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+      render->uploaded[i] = surface->version;
    }
-   glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
 }
 
 void render2d_render_frame_bottom(render2d_t *render)
@@ -739,6 +739,9 @@ void render2d_configure(render2d_t *render, unsigned x_offset, unsigned y_offset
    render->aa_target      = aa_target;
    /* At its own size there is nothing to filter */
    render->upscale_mode   = (x_res == 496 && y_res == 384) ? 0 : upscale_mode;
+
+   render->uploaded[0]    = 0;
+   render->uploaded[1]    = 0;
 
    if (render->rhi)
       return;     /* set up by rhi_backend_t.configure */

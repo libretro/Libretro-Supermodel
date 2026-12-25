@@ -48,7 +48,32 @@ typedef struct tilegen_buffer
 {
    UINT32 data[TILEGEN_WIDTH * TILEGEN_HEIGHT];
    bool used;        /* has visible pixels. If not, it is all zero and does not have to be cleared, uploaded or drawn. */
+   UINT32 version;   /* another one if there is something else in it than before, and never 0 */
 } tilegen_buffer_t;
+
+/*
+ * What the pixels of a line come from. If all of it is as it was for the last frame, so are
+ * the pixels, and the line does not have to be drawn. Memory that is written to with what it
+ * has already does not count as changed.
+ */
+typedef struct tilegen_source
+{
+   UINT32 patterns;                 /* the version of all patterns, */
+   UINT32 colours;                  /* of all colours, */
+   UINT32 names[4];                 /* and of each layer's row of names */
+   UINT32 scroll[4];                /* line scrolling */
+   UINT32 mask;
+   UINT32 regs[7];                  /* 0x20, 0x40, 0x44, 0x60 to 0x6C */
+} tilegen_source_t;
+
+typedef struct tilegen_line
+{
+   tilegen_source_t source;
+   UINT32 tables;                   /* the version of what is not for patterns, if some of it was taken for one */
+   bool reads_tables;
+   bool known;                      /* this is there, and all there is to it */
+   bool used[2];                    /* has visible pixels, on each surface */
+} tilegen_line_t;
 
 /* A colour offset register, and what it makes of each 5-bit component: the
  * 8-bit one at its position in the output colour */
@@ -74,6 +99,18 @@ typedef struct tilegen
    UINT32 pal_version[2];
    UINT32 pal16_version[2][0x8000 / 16];
    UINT32 pal256_version[2][0x8000 / 256];
+
+   UINT32 patterns_version;
+   UINT32 colours_version;
+   UINT32 names_version[4][64];
+   UINT32 tables_version;           /* all that is not for patterns */
+   tilegen_line_t *lines;           /* of the frame that is drawn, and of the one shown */
+   tilegen_line_t *shown_lines;
+   int    next_line;                /* the lines before this one are done */
+   bool   in_order;                 /* they have been, one after the other from an empty surface */
+   bool   unchanged;                /* and are all as shown: nothing has been drawn */
+   bool   differs[2];               /* a surface has other pixels than the one shown */
+   bool   reads_tables;             /* a pattern of the line was in the tables */
 } tilegen_t;
 
 /* False if there is no memory */
@@ -88,7 +125,7 @@ void   tilegen_load_state(tilegen_t *tilegen, blockfile_t *file);
 void   tilegen_begin_vblank(tilegen_t *tilegen);
 /* A line, 0 to 383, of every layer that is on */
 void   tilegen_draw_line(tilegen_t *tilegen, int line);
-/* The frame is drawn: its surfaces become the ones shown */
+/* The frame is drawn: its surfaces become the ones shown, if they are any different */
 void   tilegen_sync_snapshots(tilegen_t *tilegen);
 
 /* VRAM, with addresses from its start. Data is as the little endian host has it. */

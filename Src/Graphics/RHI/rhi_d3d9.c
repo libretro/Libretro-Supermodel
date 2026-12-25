@@ -662,23 +662,27 @@ static void d3d9_bank_upload(unsigned page, unsigned level, unsigned x, unsigned
 }
 
 /* Red and blue change places: the shaders put them back */
-static void d3d9_texels(IDirect3DTexture9 *texture, unsigned width, unsigned height, const uint32_t *texels, unsigned pitch)
+static bool d3d9_texels(IDirect3DTexture9 *texture, unsigned width, unsigned height, const uint32_t *texels, unsigned pitch)
 {
    D3DLOCKED_RECT map;
    unsigned row;
 
    if (FAILED(IDirect3DTexture9_LockRect(texture, 0, &map, NULL, D3DLOCK_DISCARD)))
-      return;
+      return false;
    for (row = 0; row < height; row++)
       memcpy((uint8_t *)map.pBits + (size_t)row * map.Pitch, texels + (size_t)row * pitch, width * 4);
    IDirect3DTexture9_UnlockRect(texture, 0);
+   return true;
 }
 
-static void d3d9_tile_upload(unsigned layer, const uint32_t *texels)
+static bool d3d9_tile_upload(unsigned layer, const uint32_t *texels)
 {
+   bool done;
+
    d3d9_enter();
-   d3d9_texels(dx.tiles[layer], RHI_TILE_WIDTH, RHI_TILE_HEIGHT, texels, RHI_TILE_PITCH);
+   done = d3d9_texels(dx.tiles[layer], RHI_TILE_WIDTH, RHI_TILE_HEIGHT, texels, RHI_TILE_PITCH);
    d3d9_done();
+   return done;
 }
 
 static bool d3d9_texture_make(IDirect3DTexture9 **out, unsigned width, unsigned height)

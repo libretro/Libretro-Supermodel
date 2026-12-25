@@ -595,7 +595,7 @@ static void mtl_upload_end(mtl_upload_t *u)
 
 /* Copies a rectangle of texels, @pitch bytes from row to row, into a level of a
  * texture, in as many pieces as the staging memory asks for */
-static void mtl_texture_upload(id texture, unsigned level, unsigned x, unsigned y, unsigned width, unsigned height,
+static bool mtl_texture_upload(id texture, unsigned level, unsigned x, unsigned y, unsigned width, unsigned height,
       const void *texels, size_t pitch, unsigned texel_size)
 {
    const uint8_t *src = (const uint8_t *)texels;
@@ -611,7 +611,7 @@ static void mtl_texture_upload(id texture, unsigned level, unsigned x, unsigned 
       unsigned i;
 
       if (!rows || !mtl_upload_begin(&u, (uint32_t)(row * rows)))
-         return;
+         return false;
       if (row == pitch)
          memcpy(u.bytes, src, row * rows);
       else
@@ -635,6 +635,7 @@ static void mtl_texture_upload(id texture, unsigned level, unsigned x, unsigned 
       y      += rows;
       height -= rows;
    }
+   return true;
 }
 
 static void metal_bank_upload(unsigned page, unsigned level, unsigned x, unsigned y,
@@ -646,11 +647,10 @@ static void metal_bank_upload(unsigned page, unsigned level, unsigned x, unsigne
          RHI_BANK_WIDTH * sizeof(uint16_t), sizeof(uint16_t));
 }
 
-static void metal_tile_upload(unsigned layer, const uint32_t *texels)
+static bool metal_tile_upload(unsigned layer, const uint32_t *texels)
 {
-   if (mt.tiles[layer])
-      mtl_texture_upload(mt.tiles[layer], 0, 0, 0, RHI_TILE_WIDTH, RHI_TILE_HEIGHT, texels,
-            RHI_TILE_PITCH * sizeof(uint32_t), sizeof(uint32_t));
+   return mt.tiles[layer] && mtl_texture_upload(mt.tiles[layer], 0, 0, 0, RHI_TILE_WIDTH, RHI_TILE_HEIGHT, texels,
+         RHI_TILE_PITCH * sizeof(uint32_t), sizeof(uint32_t));
 }
 
 static void metal_ui_texture(unsigned slot, unsigned width, unsigned height, const uint32_t *texels)
