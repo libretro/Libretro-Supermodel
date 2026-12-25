@@ -1728,6 +1728,7 @@ static void ppc_mcrxr(UINT32 op)
 {
 	CR(RT >> 2) = (XER >> 28) & 0x0F;
 	XER &= ~0xf0000000;
+	ppc.xer_ca = 0;
 }
 
 static void ppc_mfcr(UINT32 op)
