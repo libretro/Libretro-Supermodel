@@ -430,6 +430,45 @@ static void test_output(void)
    CHECK(!memcmp(whole, parts, sizeof(whole)));
 }
 
+/* The slots of the slave modulate each other, whatever the master plays */
+static void test_fm_of_slave(void)
+{
+   static float alone[FRAME];
+   int pass, i, moved = 0;
+
+   for (pass = 0; pass < 2; pass++)
+   {
+      init(false);
+      ramp(0x400, 60);
+      for (i = 0; i < 0x400; i++)
+         RAM8(1, 0x1000 + i) = (UINT8)(i * 37);
+      if (pass)
+      {
+         /* a slot of the master that writes to its sound stack */
+         for (i = 0; i < 32; i++)
+         {
+            key_on(0, i, 0x0020, 0x1000, 0, 0x3f0, 0x0155, 0);
+            SCSP_w16(0, i * 0x20 + 0x0c, 0x0100);
+         }
+      }
+      /* slot 0 of the slave is the modulator of its slot 1, and is not heard itself */
+      key_on(1, 0, 0x0030, 0x1000, 0, 0x3f0, 0, 0);
+      SCSP_w16(1, 0x0c, 0x0100);
+      SCSP_w16(1, 0x16, 0x0000);
+      key_on(1, 1, 0x0030, 0x1100, 0, 0x200, 0, 0);
+      SCSP_w16(1, 0x20 + 0x0e, 0xcfff);     /* MDL 12, both inputs the slot before */
+      run();
+      if (!pass)
+         memcpy(alone, out[2], sizeof(alone));
+   }
+   CHECK(!memcmp(alone, out[2], sizeof(alone)));
+
+   /* and they do modulate: without it the samples come one after the other */
+   for (i = 0; i < 64; i++)
+      moved += alone[i] != (float)((signed char)(UINT8)((i + 0x100) * 37) * 256);
+   CHECK(moved > 16);
+}
+
 int main(void)
 {
    ram = (UINT8 *)malloc(4 * RAM_SIZE);
@@ -446,6 +485,7 @@ int main(void)
    test_first_key_on();
    test_lfo_noise();
    test_output();
+   test_fm_of_slave();
 
    free(ram);
    if (failures)

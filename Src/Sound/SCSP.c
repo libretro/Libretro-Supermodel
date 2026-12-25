@@ -923,7 +923,7 @@ static void SCSP_StartSlot(struct _SLOT *slot)
 }
 
 /* A sample of a slot, before its level and panning */
-static INLINE signed int SCSP_UpdateSlot(const UINT8 *ram, struct _SLOT *slot)
+static INLINE signed int SCSP_UpdateSlot(const struct _SCSP *chip, struct _SLOT *slot)
 {
 	signed int sample;
 	int step = slot->step;
@@ -955,7 +955,8 @@ static INLINE signed int SCSP_UpdateSlot(const UINT8 *ram, struct _SLOT *slot)
 
 	if (MDL(slot) != 0 || MDXSL(slot) != 0 || MDYSL(slot) != 0)
 	{
-		signed int smp = (SCSPs->RINGBUF[(SCSPs->BUFPTR + MDXSL(slot)) & 63] + SCSPs->RINGBUF[(SCSPs->BUFPTR + MDYSL(slot)) & 63]) / 2;
+		/* The slots of a chip modulate each other through its own sound stack */
+		signed int smp = (chip->RINGBUF[(chip->BUFPTR + MDXSL(slot)) & 63] + chip->RINGBUF[(chip->BUFPTR + MDYSL(slot)) & 63]) / 2;
 		smp *= 1 << 0xA;	/* associate cycle with 1024 */
 		/* for MDL=0xF the sample range corresponds to +/- 64 pi (32=2^5 cycles) */
 		smp >>= 0x18 - MDL(slot);
@@ -974,8 +975,8 @@ static INLINE signed int SCSP_UpdateSlot(const UINT8 *ram, struct _SLOT *slot)
 	if (PCM8B(slot))	/* 8 bit signed */
 	{
 		/* The address wraps around in the 1 MB of sound RAM */
-		signed char p1 = (signed char) ram[((slot->start + addr1) & 0xFFFFF) ^ 1];
-		signed char p2 = (signed char) ram[((slot->start + addr2) & 0xFFFFF) ^ 1];
+		signed char p1 = (signed char) chip->SCSPRAM[((slot->start + addr1) & 0xFFFFF) ^ 1];
+		signed char p2 = (signed char) chip->SCSPRAM[((slot->start + addr2) & 0xFFFFF) ^ 1];
 		int s;
 		signed int fpart = slot->cur_addr&((1 << SHIFT) - 1);
 		s = (int)(p1 * 256)*((1 << SHIFT) - fpart) + (int)(p2 * 256)*fpart;
@@ -986,8 +987,8 @@ static INLINE signed int SCSP_UpdateSlot(const UINT8 *ram, struct _SLOT *slot)
 		signed short p1, p2;
 		int s;
 		signed int fpart = slot->cur_addr&((1 << SHIFT) - 1);
-		memcpy(&p1, &ram[(slot->start + addr1) & 0xFFFFE], sizeof(p1));
-		memcpy(&p2, &ram[(slot->start + addr2) & 0xFFFFE], sizeof(p2));
+		memcpy(&p1, &chip->SCSPRAM[(slot->start + addr1) & 0xFFFFE], sizeof(p1));
+		memcpy(&p2, &chip->SCSPRAM[(slot->start + addr2) & 0xFFFFE], sizeof(p2));
 		s = (int)(p1)*((1 << (SHIFT)) - fpart) + (int)(p2)*fpart;
 		sample = (s >> (SHIFT));
 	}
@@ -1480,7 +1481,7 @@ void SCSP_Update(INT16 *out, const float *music, int nsamples, const float *gain
 				struct _SLOT *slot = SCSPs[0].Slots + sl;
 				UINT16 Enc;
 
-				signed int sample = SCSP_UpdateSlot(SCSPs[0].SCSPRAM, slot);
+				signed int sample = SCSP_UpdateSlot(&SCSPs[0], slot);
 
 				Enc = ((TL(slot)) << 0x0) | ((IMXL(slot)) << 0xd);
 				SCSPs[0].DSP.MIXS[ISEL(slot)] += (sample*LPANTABLE[Enc]) >> (SHIFT - 2);
@@ -1497,7 +1498,7 @@ void SCSP_Update(INT16 *out, const float *music, int nsamples, const float *gain
 				struct _SLOT *slot = SCSPs[1].Slots + sl;
 				UINT16 Enc;
 
-				signed int sample = SCSP_UpdateSlot(SCSPs[1].SCSPRAM, slot);
+				signed int sample = SCSP_UpdateSlot(&SCSPs[1], slot);
 
 				Enc = ((TL(slot)) << 0x0) | ((IMXL(slot)) << 0xd);
 				SCSPs[1].DSP.MIXS[ISEL(slot)] += (sample*LPANTABLE[Enc]) >> (SHIFT - 2);
