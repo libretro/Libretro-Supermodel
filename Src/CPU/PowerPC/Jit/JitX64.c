@@ -114,7 +114,7 @@ enum { RAX = 0, RCX, RDX, RBX, RSP, RBP, RSI, RDI };
 /* Conditions */
 enum
 {
-   CC_B = 2, CC_AE, CC_E, CC_NE, CC_BE, CC_A, CC_S, CC_NS,
+   CC_B = 2, CC_AE, CC_E, CC_NE, CC_BE, CC_A, CC_S, CC_NS, CC_P = 10,
    CC_L = 12, CC_GE, CC_LE, CC_G
 };
 
@@ -952,6 +952,14 @@ static bool translate_31(cc_t *cc)
       case 1014:        /* dcbz, which does nothing here */
          return true;
 
+      case 535:  ea_reg(cc, ra, rb, false); access(cc, M_F32, false, false); return true;  /* lfsx */
+      case 567:  ea_reg(cc, ra, rb, true);  access(cc, M_F32, false, true);  return true;  /* lfsux */
+      case 599:  ea_reg(cc, ra, rb, false); access(cc, M_F64, false, false); return true;  /* lfdx */
+      case 631:  ea_reg(cc, ra, rb, true);  access(cc, M_F64, false, true);  return true;  /* lfdux */
+      case 663:  ea_reg(cc, ra, rb, false); access(cc, M_F32, true, false);  return true;  /* stfsx */
+      case 695:  ea_reg(cc, ra, rb, true);  access(cc, M_F32, true, true);   return true;  /* stfsux */
+      case 727:  ea_reg(cc, ra, rb, false); access(cc, M_F64, true, false);  return true;  /* stfdx */
+      case 759:  ea_reg(cc, ra, rb, true);  access(cc, M_F64, true, true);   return true;  /* stfdux */
       case 23:   ea_reg(cc, ra, rb, false); access(cc, M_32, false, false);  return true;  /* lwzx */
       case 55:   ea_reg(cc, ra, rb, true);  access(cc, M_32, false, true);   return true;  /* lwzux */
       case 87:   ea_reg(cc, ra, rb, false); access(cc, M_8, false, false);   return true;  /* lbzx */
@@ -1108,6 +1116,165 @@ static bool translate_19(cc_t *cc, int flags_crf, bool flags_unsigned)
       default:
          return false;
    }
+}
+
+
+/* xmm from or with a register of the PowerPC */
+#define XMM_M(prefix, code, xmm, n)  (E3(prefix, 0x0F, code), mem(cc, xmm, FPR(n)))
+#define XMM_R(prefix, code, dst, src) E4(prefix, 0x0F, code, 0xC0 | ((dst) << 3) | (src))
+enum { X_MOV = 0x10, X_UCOMI = 0x2E, X_ADD = 0x58, X_MUL = 0x59, X_CVT = 0x5A, X_SUB = 0x5C, X_DIV = 0x5E };
+
+/* Floating point: the arithmetic, when no operand is a NaN, the result is an
+ * ordinary number and rounding is to nearest. What else there is the
+ * interpreter does, which for these instructions needs nothing brought up to
+ * date and stops nothing. False for what is not compiled at all. */
+static bool translate_fp(cc_t *cc)
+{
+   const UINT32 op    = cc->op;
+   const unsigned t   = (op >> 21) & 31;
+   const unsigned a   = (op >> 16) & 31;
+   const unsigned b   = (op >> 11) & 31;
+   const unsigned c   = (op >> 6) & 31;
+   const unsigned xo  = (op >> 1) & 1023;
+   const bool single  = (op >> 26) == 59;
+   UINT8 *cold[5], *resume, *other = NULL;
+   unsigned i, num_cold = 0;
+   int code;
+
+   if (op & 1)          /* CR1 too */
+      return false;
+
+   if (!single)
+   {
+      switch (xo)
+      {
+         case 72:       /* fmr */
+         case 40:       /* fneg */
+         case 136:      /* fnabs */
+         case 264:      /* fabs */
+            E2(0x48, 0x8B);                  /* mov rax, [frB] */
+            mem(cc, RAX, FPR(b));
+            if (xo != 72)                    /* btc, bts, btr rax, 63 */
+               E4(0x48, 0x0F, 0xBA, xo == 40 ? 0xF8 : xo == 136 ? 0xE8 : 0xF0), E8(63);
+            E2(0x48, 0x89);                  /* mov [frD], rax */
+            mem(cc, RAX, FPR(t));
+            return true;
+         case 0:        /* fcmpu */
+         case 32:       /* fcmpo */
+            XMM_M(0xF2, X_MOV, 0, a);
+            XMM_M(0x66, X_UCOMI, 0, b);
+            cold[num_cold++] = jcc(cc, CC_P);
+            MOVI(RAX, 2);
+            MOVI(RCX, 8);
+            CMOV(CC_B, RAX, RCX);
+            MOVI(RCX, 4);
+            CMOV(CC_A, RAX, RCX);
+            ST8(OFS(cr) + (int)(t >> 2), RAX);
+            SHI(S_SHL, RAX, 12);
+            LD(RCX, OFS(fpscr));
+            opi(cc, I_AND, RCX, ~0x0001F000u);
+            OPR(0x09, RAX, RCX);             /* or ecx, eax */
+            ST(OFS(fpscr), RCX);
+            goto finish;
+         default:
+            break;
+      }
+   }
+
+   switch (xo & 31)
+   {
+      case 18: code = X_DIV; break;
+      case 20: code = X_SUB; break;
+      case 21: code = X_ADD; break;
+      case 25: code = X_MUL; break;
+#ifndef __FMA__         /* with it the interpreter's may be fused */
+      case 28:
+      case 30: code = X_SUB; break;
+      case 29:
+      case 31: code = X_ADD; break;
+#endif
+      default: return false;
+   }
+   if ((xo & 31) < 25 && xo >= 32)
+      return false;
+
+   E8(0xF6);                                /* test byte [fpscr], 3 */
+   mem(cc, 0, OFS(fpscr));
+   E8(3);
+   cold[num_cold++] = jcc(cc, CC_NE);
+   XMM_M(0xF2, X_MOV, 0, a);
+   if ((xo & 31) >= 25)
+   {
+      XMM_M(0xF2, X_MOV, 1, c);
+      XMM_R(0x66, X_UCOMI, 0, 1);
+      cold[num_cold++] = jcc(cc, CC_P);
+      XMM_R(0xF2, X_MUL, 0, 1);
+   }
+   if ((xo & 31) != 25)
+   {
+      /* A product that is a NaN came from no NaN, and goes through as it would
+       * either way round */
+      XMM_M(0xF2, X_MOV, 1, b);
+      if ((xo & 31) >= 25)
+         XMM_R(0x66, X_UCOMI, 1, 1);
+      else
+         XMM_R(0x66, X_UCOMI, 0, 1);
+      cold[num_cold++] = jcc(cc, CC_P);
+      XMM_R(0xF2, code, 0, 1);
+   }
+   if (single)
+   {
+      XMM_R(0xF2, X_CVT, 0, 0);             /* cvtsd2ss */
+      XMM_R(0xF3, X_CVT, 0, 0);             /* cvtss2sd */
+   }
+   E4(0x66, 0x48, 0x0F, 0x7E), E8(0xC0);    /* movq rax, xmm0 */
+   if ((xo & 31) >= 30)
+      E4(0x48, 0x0F, 0xBA, 0xF8), E8(63);   /* btc rax, 63 */
+   /* FPRF, of a normalized number */
+   E3(0x48, 0x89, 0xC1);                    /* mov rcx, rax */
+   E4(0x48, 0xC1, 0xE9, 52);                /* shr rcx, 52 */
+   E2(0xFF, 0xC9);                          /* dec ecx */
+   opi(cc, I_AND, RCX, 0x7ff);
+   opi(cc, I_CMP, RCX, 0x7fe);
+   other = jcc(cc, CC_AE);
+   E2(0x48, 0x89);                          /* mov [frD], rax */
+   mem(cc, RAX, FPR(t));
+   E4(0x48, 0xC1, 0xE8, 63);                /* shr rax, 63 */
+   SHI(S_SHL, RAX, 14);
+   opi(cc, I_ADD, RAX, 0x4000);
+   LD(RCX, OFS(fpscr));
+   opi(cc, I_AND, RCX, ~0x0001F000u);
+   OPR(0x09, RAX, RCX);                     /* or ecx, eax */
+   ST(OFS(fpscr), RCX);
+
+finish:
+   resume = cc->p;
+   SWAP_PLACE();
+   if (other)
+   {
+      /* A zero is common enough */
+      patch(other, cc->p);
+      E3(0x48, 0x89, 0xC1);                 /* mov rcx, rax */
+      E3(0x48, 0x01, 0xC9);                 /* add rcx, rcx */
+      cold[num_cold++] = jcc(cc, CC_NE);
+      E2(0x48, 0x89);                       /* mov [frD], rax */
+      mem(cc, RAX, FPR(t));
+      E4(0x48, 0xC1, 0xE8, 63);             /* shr rax, 63 */
+      SHI(S_SHL, RAX, 16);
+      opi(cc, I_OR, RAX, 0x2000);
+      LD(RCX, OFS(fpscr));
+      opi(cc, I_AND, RCX, ~0x0001F000u);
+      OPR(0x09, RAX, RCX);                  /* or ecx, eax */
+      ST(OFS(fpscr), RCX);
+      patch(jmp(cc), resume);
+   }
+   for (i = 0; i < num_cold; i++)
+      patch(cold[i], cc->p);
+   MOVI(ARG1, op);
+   call_fn(cc, FN_DISPATCH);
+   patch(jmp(cc), resume);
+   SWAP_PLACE();
+   return true;
 }
 
 /* bc */
@@ -1274,13 +1441,15 @@ static void translate(cc_t *cc, int flags_crf, bool flags_unsigned)
          break;
       case 59:          /* floating point */
       case 63:
+         native = translate_fp(cc);
+         break;
+      case 49:  ea_imm(cc, ra, simm, true);  access(cc, M_F32, false, true);  break;  /* lfsu */
+      case 51:  ea_imm(cc, ra, simm, true);  access(cc, M_F64, false, true);  break;  /* lfdu */
+      case 53:  ea_imm(cc, ra, simm, true);  access(cc, M_F32, true, true);   break;  /* stfsu */
+      case 55:  ea_imm(cc, ra, simm, true);  access(cc, M_F64, true, true);   break;  /* stfdu */
       case 46:          /* lmw */
       case 47:          /* stmw */
       case 3:           /* twi */
-      case 49:          /* the floating point loads and stores that update */
-      case 51:
-      case 53:
-      case 55:
          native = false;
          break;
       default:          /* nothing the interpreter knows either */
