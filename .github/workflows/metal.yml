@@ -27,9 +27,12 @@ on:
 permissions:
   contents: read
 
+# One that has begun is let finish: a Mac can take hours to be had, and with
+# each push starting over none would ever be reached. Of those that wait only
+# the newest is kept.
 concurrency:
   group: metal-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   stand-in:
