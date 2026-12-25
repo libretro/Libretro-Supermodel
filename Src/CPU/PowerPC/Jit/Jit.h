@@ -13,7 +13,7 @@ bool jit_init(void);
 void jit_shutdown(void);
 /* Forgets all blocks (on reset) */
 void jit_flush(void);
-/* Forgets the blocks if addr is in a page that has any. For every write to memory. */
+/* Forgets the blocks if addr is in a line that has any. For every write to memory. */
 void jit_smc_write(UINT32 addr);
 /* Runs blocks from npc on for as long as whole blocks fit in what is left of
  * the time slice, instruction for instruction as the interpreter would. Comes

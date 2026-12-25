@@ -27,7 +27,7 @@
  * Blocks are ARM code, not Thumb. In a block these registers have a purpose, and what is
  * left is scratch:
  *
- *    r4   the pages of RAM that have blocks in them (jit_code_pages)
+ *    r4   the lines of RAM that have blocks in them (jit_code_lines)
  *    r5   the addresses that have blocks (jit_targets)
  *    r6   the least icount a block may leave (jit_limit)
  *    r8   the base of RAM
@@ -45,7 +45,7 @@
 
 #include <retro_inline.h>
 
-enum { R0 = 0, R1, R2, R3, PAGES, TABLE, LIMIT, R7, RAM, ICOUNT, FPRS, PPC, IP, SP, LR, PC };
+enum { R0 = 0, R1, R2, R3, LINES, TABLE, LIMIT, R7, RAM, ICOUNT, FPRS, PPC, IP, SP, LR, PC };
 
 enum
 {
@@ -514,7 +514,7 @@ static void load(cc_t *cc, int kind, unsigned rt, bool keep)
    SWAP_PLACE();
 }
 
-/* Stores r2, and r3 above it for M_F64, at the address in r0. A store to a page that has
+/* Stores r2, and r3 above it for M_F64, at the address in r0. A store to a line that has
  * blocks in it is for the bus, which has them discarded. */
 static void store(cc_t *cc, int kind)
 {
@@ -525,8 +525,8 @@ static void store(cc_t *cc, int kind)
 
    check_address(cc, kind);
    slow = jump(cc, NE);
-   SHIFT(LSR, IP, R0, 12);
-   LDRBR(IP, PAGES, IP);
+   SHIFT(LSR, IP, R0, JIT_LINE_SHIFT);
+   LDRBR(IP, LINES, IP);
    CMPI(IP, 0);
    slow2 = jump(cc, NE);
    switch (kind)
@@ -1473,7 +1473,7 @@ void jit_host_start(UINT8 *code)
    opi(cc, SUB, SP, SP, 4);
    MOVR(PPC, R0);
    opi(cc, ADD, FPRS, PPC, OFS(fpr));
-   opi(cc, ADD, PAGES, PPC, OFS(jit_code_pages));
+   opi(cc, ADD, LINES, PPC, OFS(jit_code_lines));
    movi(cc, TABLE, (UINT32)(size_t)jit_targets);
    LD(LIMIT, OFS(jit_limit));
    LD(RAM, OFS(ram_ptr));

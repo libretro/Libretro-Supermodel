@@ -162,14 +162,14 @@ void jit_flush(void)
    if (!jit_code || !jit.num_blocks)
       return;
    flush();
-   memset(ppc->jit_code_pages, 0, sizeof(ppc->jit_code_pages));
+   memset(ppc->jit_code_lines, 0, sizeof(ppc->jit_code_lines));
    /* The block that runs now was one of them */
    ppc->jit_exit = 1;
 }
 
 void jit_smc_write(UINT32 addr)
 {
-   if ((addr >> 24) == 0 && ppc_get_state()->jit_code_pages[addr >> 12])
+   if (addr < 0x800000 && ppc_get_state()->jit_code_lines[addr >> JIT_LINE_SHIFT])
       jit_flush();
 }
 
@@ -194,7 +194,7 @@ static block_t *compile(PPC_REGS *ppc, UINT32 start)
    block_t *block;
    fixup_t *fixup;
    UINT8 *cold;
-   UINT32 slot, page, *link;
+   UINT32 slot, line, *link;
    unsigned i;
 
    if (jit.num_blocks == MAX_BLOCKS || jit.num_fixups + MAX_INSTS + 2 > MAX_FIXUPS)
@@ -262,9 +262,12 @@ static block_t *compile(PPC_REGS *ppc, UINT32 start)
    jit.hot  = cc->p;
    jit.cold = cc->other;
 
-   if ((start >> 24) == 0)
-      for (page = start >> 12; page <= (start + 4 * cc->index - 1) >> 12; page++)
-         ppc->jit_code_pages[page & 4095] = 1;
+   if (start < 0x800000)
+   {
+      const UINT32 last = (start + 4 * cc->index - 1) >> JIT_LINE_SHIFT;
+      for (line = start >> JIT_LINE_SHIFT; line <= last && line < sizeof(ppc->jit_code_lines); line++)
+         ppc->jit_code_lines[line] = 1;
+   }
 
    /* Its jumps wait for their targets, or go to them */
    for (i = 0; i < cc->num_pending; i++)

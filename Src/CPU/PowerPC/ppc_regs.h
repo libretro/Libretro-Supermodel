@@ -19,6 +19,8 @@
 #define PPC_JIT
 #endif
 
+#define JIT_LINE_SHIFT  6       /* the lines of jit_code_lines have 64 bytes */
+
 /* --------------------------------------------------------------------------- */
 /* Types shared between the interpreter (ppc.c) and the recompilers (Jit/)        */
 /* --------------------------------------------------------------------------- */
@@ -145,10 +147,11 @@ typedef struct {
     /* inline RAM reads/writes without a C++ function call. */
     UINT8   *ram_ptr;
 
-    /* The recompiler's: the least icount a block may leave, and which 4 KB pages of RAM have
-     * blocks in them */
+    /* The recompiler's: the least icount a block may leave, and which lines of RAM have
+     * instructions of blocks in them. A write to one of those has all blocks forgotten, so
+     * they are small enough to tell code from the data next to it. */
     int     jit_limit;
-    UINT8   jit_code_pages[4096];
+    UINT8   jit_code_lines[0x800000 >> JIT_LINE_SHIFT];
 
 #if HAS_PPC603
     int is603;

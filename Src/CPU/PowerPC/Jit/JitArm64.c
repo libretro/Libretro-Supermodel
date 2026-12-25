@@ -30,7 +30,7 @@
  *    x20  the base of RAM
  *    w21  icount. The one in memory is brought up to date for functions that are called.
  *    w22  the least icount a block may leave (jit_limit)
- *    x23  the pages of RAM that have blocks in them (jit_code_pages)
+ *    x23  the lines of RAM that have blocks in them (jit_code_lines)
  *    x24  the addresses that have blocks (jit_targets)
  *    x25  the start of the buffer, where the addresses of the functions are
  *    w26 to w28  2, 4 and 8, the bits of a CR field
@@ -57,7 +57,7 @@
 
 enum
 {
-   R0 = 0, R1, R2, R3, IP = 16, IP2, PPC = 19, RAM, ICOUNT, LIMIT, PAGES, TABLE, BASE,
+   R0 = 0, R1, R2, R3, IP = 16, IP2, PPC = 19, RAM, ICOUNT, LIMIT, LINES, TABLE, BASE,
    CR_EQ, CR_GT, CR_LT, FP = 29, LR, ZR, SP = 31
 };
 
@@ -695,7 +695,7 @@ static void load(cc_t *cc, int kind, unsigned rt, bool keep)
    SWAP_PLACE();
 }
 
-/* Stores @from at the address in w0. A store to a page that has blocks in it is for the bus,
+/* Stores @from at the address in w0. A store to a line that has blocks in it is for the bus,
  * which has them discarded. */
 static void store(cc_t *cc, int kind, unsigned from)
 {
@@ -705,8 +705,8 @@ static void store(cc_t *cc, int kind, unsigned from)
    UINT8 *slow, *slow2, *resume;
 
    slow = check_address(cc, kind);
-   SHRI(IP, R0, 12);
-   MEMR(LDR8R, IP, PAGES, IP);
+   SHRI(IP, R0, JIT_LINE_SHIFT);
+   MEMR(LDR8R, IP, LINES, IP);
    slow2 = jump_not_zero(cc, IP);
    switch (kind)
    {
@@ -1761,7 +1761,7 @@ void jit_host_start(UINT8 *code)
    for (i = 0; i < 4; i++)
       STPD(FIRST_FPR + 2 * i, FIRST_FPR + 2 * i + 1, 12 + 2 * i);
    DP(ORR | X, PPC, ZR, R0);
-   field(cc, PAGES, OFS(jit_code_pages));
+   field(cc, LINES, OFS(jit_code_lines));
    movx(cc, TABLE, (size_t)jit_targets);
    movx(cc, BASE, (size_t)(code + jit_run_distance));
    movi(cc, CR_EQ, 2);

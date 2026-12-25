@@ -379,6 +379,50 @@ static void make_calls(UINT32 p)
 }
 
 /* kind: 0 a random program, 1 one random instruction, 2 a loop over memory, 3 calls */
+/* A loop that changes instructions of its own, each time to another, by a word or a byte.
+ * They can be the next one or some way before or after, with a jump between them or not,
+ * and data is written right next to the code. */
+static void make_patches(UINT32 p)
+{
+   UINT32 patched[8], patch[8];
+   const UINT32 first = p;
+   UINT32 i, n;
+
+   for (i = 0; i < 8; i++)
+   {
+      patch[i] = p;
+      p       += 6;                                                     /* put there below */
+      for (n = rnd() % 20; n; n--)
+      {
+         const UINT32 a = 14 + rnd() % 8, b = 14 + rnd() % 8;
+         ram[p++] = rnd() % 8 ? 14u << 26 | a << 21 | b << 16 | (rnd() & 0xffff)      /* addi */
+            : 18u << 26 | 4;                                                          /* to the next one */
+      }
+      patched[i] = p;
+      ram[p++]   = 14u << 26 | 14u << 21 | 15u << 16;                   /* addi r14, r15, 0 */
+      if (rnd() % 2)
+      {
+         /* A word of data in the middle of it, and one after it */
+         ram[p]   = 18u << 26 | 8;
+         ram[p+1] = 0;
+         ram[p+2] = 36u << 26 | 14u << 21 | (p * 4 + 4);                /* stw r14, to the data */
+         p       += 3;
+      }
+   }
+   ram[p] = 18u << 26 | (((first - p) * 4) & 0x3fffffc);
+   for (i = 0; i < 8; i++)
+   {
+      const UINT32 at = patched[rnd() % 8] * 4;
+      p        = load_address(patch[i], 10, at);
+      ram[p++] = 32u << 26 | 11u << 21 | 10u << 16;                     /* lwz r11, 0(r10) */
+      ram[p++] = 14u << 26 | 11u << 21 | 11u << 16 | (1 + rnd() % 100); /* addi r11, r11 */
+      ram[p++] = 28u << 26 | 11u << 21 | 12u << 16 | 0xff;              /* andi. r12, r11, 0xff */
+      ram[p++] = 38u << 26 | 12u << 21 | 10u << 16 | 3;                 /* stb r12, 3(r10) */
+      if (rnd() % 2)
+         ram[p - 1] = 44u << 26 | 12u << 21 | 10u << 16 | 2;            /* sth r12, 2(r10) */
+   }
+}
+
 /* The instruction with the first eight registers in place of the others, so that what is in
  * them gets used again soon */
 static UINT32 few_registers(UINT32 op)
@@ -483,6 +527,11 @@ static void make_program(UINT32 seed, int kind, int fp)
       make_calls(p);
       return;
    }
+   if (kind == 4)
+   {
+      make_patches(p);
+      return;
+   }
    for (i = 0; i < count; i++)
       ram[p++] = seed % 2 ? few_registers(instruction(fp)) : instruction(fp);
    /* Around again, or for the single instruction: stay */
@@ -538,7 +587,8 @@ int main(int argc, char **argv)
       { 1, 0, 4,  40, "single instructions" },
       { 1, 1, 4,  40, "single instructions with floating point" },
       { 2, 0, 64,  0, "loop" },
-      { 3, 0, 64, 10, "calls" }
+      { 3, 0, 64, 10, "calls" },
+      { 4, 0, 64, 10, "programs that change themselves" }
    };
    PPC_FETCH_REGION fetch[3];
    PPC_CONFIG config;

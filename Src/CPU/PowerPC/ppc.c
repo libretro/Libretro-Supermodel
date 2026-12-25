@@ -4099,11 +4099,11 @@ void ppc_load_state(blockfile_t *file)
 void ppc_memory_written(UINT32 address, UINT32 size)
 {
 #ifdef PPC_JIT
-	UINT32 page;
+	UINT32 line;
 	if (!size)
 		return;
-	for (page = address >> 12; page <= (address + size - 1) >> 12; page++)
-		jit_smc_write(page << 12);
+	for (line = address >> JIT_LINE_SHIFT; line <= (address + size - 1) >> JIT_LINE_SHIFT; line++)
+		jit_smc_write(line << JIT_LINE_SHIFT);
 #else
 	(void)address;
 	(void)size;

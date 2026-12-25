@@ -551,7 +551,7 @@ static void load(cc_t *cc, int kind, unsigned rt, bool keep)
 }
 
 /* Stores edx, or rdx for M_F64, at the address in eax. For 32 bits M_F64 is the
- * register of the instruction, wherever that is. A store to a page
+ * register of the instruction, wherever that is. A store to a line
  * that has blocks in it is for the bus, which has them discarded. */
 static void store(cc_t *cc, int kind)
 {
@@ -568,9 +568,9 @@ static void store(cc_t *cc, int kind)
    e32(cc, ram_mask[kind]);
    slow = jcc(cc, CC_NE);
    MOVR(RCX, RAX);
-   SHI(S_SHR, RCX, 12);
-   E3(0x80, 0xBC, 0x0B);                    /* cmp byte [rbx + rcx + pages], 0 */
-   e32(cc, (UINT32)OFS(jit_code_pages));
+   SHI(S_SHR, RCX, JIT_LINE_SHIFT);
+   E3(0x80, 0xBC, 0x0B);                    /* cmp byte [rbx + rcx + lines], 0 */
+   e32(cc, (UINT32)OFS(jit_code_lines));
    E8(0);
    slow2 = jcc(cc, CC_NE);
    switch (kind)
