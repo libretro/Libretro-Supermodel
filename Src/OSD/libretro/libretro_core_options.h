@@ -1,14 +1,20 @@
-#include "libretro.h"
-#include "libretro_cbs.h"
-#include <cstdlib>
-#include <cstring>
-#include <OSD/Audio.h>
-#include "CoreOptionsTypes.h"   // renderer capability flags used by option_defs
-#include "../../Graphics/RHI/rhi.h"
-#include "../../CPU/PowerPC/ppc_regs.h"   // PPC_JIT
-#include <compat/strl.h>
+/*
+ * libretro_core_options.h
+ *
+ * The core options that every game has. libretroOptions.c adds those that depend
+ * on the game.
+ */
 
-// --- Core Options ---
+#ifndef INCLUDED_LIBRETRO_CORE_OPTIONS_H
+#define INCLUDED_LIBRETRO_CORE_OPTIONS_H
+
+#include <stddef.h>
+
+#include "libretro.h"
+
+#include "CoreOptionsTypes.h"
+#include "CPU/PowerPC/ppc_regs.h"   /* PPC_JIT */
+
 static struct retro_core_option_v2_category option_cats[] = {
    {
       "system",
@@ -38,8 +44,8 @@ static struct retro_core_option_v2_category option_cats[] = {
    { NULL, NULL, NULL },
 };
 
-static struct retro_core_option_v2_definition option_defs[] = {
-   // System
+static const struct retro_core_option_v2_definition option_defs[] = {
+   /* System */
    {
       "supermodel_initial_nvram_setup",
       "Automatic Initial NVRAM Setup",
@@ -68,7 +74,7 @@ static struct retro_core_option_v2_definition option_defs[] = {
       },
       "disabled"
    },
-   // Video
+   /* Video */
    {
       "supermodel_resolution",
       "Internal Resolution",
@@ -335,7 +341,7 @@ static struct retro_core_option_v2_definition option_defs[] = {
       },
       "auto"
    },
-   // Input
+   /* Input */
    {
       "supermodel_service_buttons",
       "Service / Test Button Mapping",
@@ -542,7 +548,7 @@ static struct retro_core_option_v2_definition option_defs[] = {
       },
       "100"
    },
-   // Audio
+   /* Audio */
    {
       "supermodel_sound_enable",
       "Sound Enable",
@@ -637,7 +643,7 @@ static struct retro_core_option_v2_definition option_defs[] = {
       },
       "new"
    },
-   // CPU
+   /* CPU */
    {
       "supermodel_frameskip",
       "Frame Skip",
@@ -724,200 +730,4 @@ static struct retro_core_option_v2_definition option_defs[] = {
    { NULL, NULL, NULL, NULL, NULL, NULL, {{NULL, NULL}}, NULL },
 };
 
-// --- Helper: Read Core Option ---
-static const char* option_get(const char* key, const char* default_value)
-{
-   struct retro_variable var = { key, NULL };
-   if (environ_cb && environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
-      return var.value;
-   return default_value;
-}
-
-// Cache for parsed options
-#include "CoreOptionsTypes.h"
-
-// --- Update Core Options ---
-void update_core_options(void)
-{
-   g_options.initial_nvram_setup =
-      strcmp(option_get("supermodel_initial_nvram_setup", "enabled"),
-             "enabled") == 0;
-
-   g_options.nvram_settings_enabled =
-      strcmp(option_get("supermodel_nvram_settings", "disabled"),
-             "enabled") == 0;
-
-   g_options.link_cable = strcmp(option_get("supermodel_link_cable", "enabled"), "disabled") != 0;
-   // network_board and network_cabinets are derived from the per-game Linked
-   // Cabinets option in libretro.cpp (configure_network_topology).
-
-   const char* resolution = option_get("supermodel_resolution", "native");
-   if (strcmp(resolution, "half") == 0)
-      g_options.resolution_multiplier = 0.5f;
-   else if (strcmp(resolution, "2x") == 0)
-      g_options.resolution_multiplier = 2.0f;
-   else if (strcmp(resolution, "3x") == 0)
-      g_options.resolution_multiplier = 3.0f;
-   else if (strcmp(resolution, "4x") == 0)
-      g_options.resolution_multiplier = 4.0f;
-   else
-      g_options.resolution_multiplier = 1.0f;  // native
-
-   g_options.timing_overlay = strcmp(option_get("supermodel_timing_overlay", "disabled"), "enabled") == 0;
-
-   {
-      const char *aspect = option_get("supermodel_aspect_ratio", "auto");
-      g_options.aspect_ratio = strcmp(aspect, "4_3") == 0  ? ASPECT_RATIO_4_3
-                             : strcmp(aspect, "16_9") == 0 ? ASPECT_RATIO_16_9
-                                                           : ASPECT_RATIO_AUTO;
-      const char *widescreen = option_get("supermodel_wide_screen", "disabled");
-      // 4:3 overrides the hack: the 3D view is not widened for a 4:3 frame.
-      g_options.widescreen = strcmp(widescreen, "disabled") != 0 &&
-                             g_options.aspect_ratio != ASPECT_RATIO_4_3;
-      g_options.wide_background = g_options.widescreen &&
-                                  strcmp(widescreen, "wide_background") == 0;
-   }
-#if defined(USE_LEGACY3D)
-   g_options.renderer_3d = RENDERER_3D_LEGACY3D;
-#elif defined(HAVE_LEGACY3D)
-   g_options.renderer_3d =
-      strcmp(option_get("supermodel_renderer_3d", "new3d"), "legacy3d") == 0
-         ? RENDERER_3D_LEGACY3D : RENDERER_3D_NEW3D;
-#else
-   g_options.renderer_3d = RENDERER_3D_NEW3D;
-#endif
-   // Legacy3D only draws with OpenGL. While content runs, g_rhi says that something else does.
-   if (g_rhi)
-      g_options.renderer_3d = RENDERER_3D_NEW3D;
-   strlcpy(g_options.renderer, option_get("supermodel_renderer", "auto"), sizeof(g_options.renderer));
-#ifdef HAVE_LEGACY3D
-   g_options.legacy_multi_texture =
-      strcmp(option_get("supermodel_legacy_multi_texture", "disabled"), "enabled") == 0;
-#else
-   g_options.legacy_multi_texture = false;
-#endif
-#ifdef HAVE_QUAD_RENDERING
-   g_options.quad_rendering =
-      strcmp(option_get("supermodel_quad_rendering", "disabled"), "enabled") == 0;
-#else
-   g_options.quad_rendering = false;
-#endif
-#ifdef HAVE_CRT_COLOURS
-   g_options.crt_colors = atoi(option_get("supermodel_crt_colors", "0"));
-   if (g_options.crt_colors < 0 || g_options.crt_colors > 5)
-      g_options.crt_colors = 0;
-#else
-   g_options.crt_colors = 0;
-#endif
-
-#ifdef HAVE_SUPERSAMPLING
-   g_options.supersampling = atoi(option_get("supermodel_supersampling", "1"));
-   if (g_options.supersampling < 1 || g_options.supersampling > 8)
-      g_options.supersampling = 1;
-#else
-   g_options.supersampling = 1;
-#endif
-
-   g_options.no_white_flash =
-      strcmp(option_get("supermodel_no_white_flash", "disabled"), "enabled") == 0;
-   g_options.av_timing_mode =
-      strcmp(option_get("supermodel_av_timing", "60hz"), "native") == 0
-         ? AV_TIMING_NATIVE : AV_TIMING_60_HZ;
-
-   g_options.upscale_mode = atoi(option_get("supermodel_upscale_mode", "2"));
-   if (g_options.upscale_mode < 0 || g_options.upscale_mode > 3)
-      g_options.upscale_mode = 2;
-   {
-      const char *crosshairs = option_get("supermodel_crosshairs", "auto");
-      // Accept the values used by earlier builds so an existing .opt file
-      // cannot leave the option in an undefined state.
-      g_options.crosshairs = strcmp(crosshairs, "auto") == 0 ? CROSSHAIRS_AUTOMATIC
-                           : strcmp(crosshairs, "enabled") == 0 ? 3u
-                           : strcmp(crosshairs, "disabled") == 0 ? 0u
-                           : static_cast<unsigned>(atoi(crosshairs)) & 3u;
-   }
-
-   g_options.sound_enable = strcmp(option_get("supermodel_sound_enable", "enabled"), "enabled") == 0;
-   g_options.sound_volume = atoi(option_get("supermodel_sound_volume", "100"));
-   g_options.music_volume = atoi(option_get("supermodel_music_volume", "100"));
-   g_options.legacy_sound_dsp =
-      strcmp(option_get("supermodel_scsp_dsp", "new"), "legacy") == 0;
-
-   g_options.service_on_sticks = strcmp(option_get("supermodel_service_buttons", "sticks"), "sticks") == 0;
-   {
-      const char *layout = option_get("supermodel_driving_layout", "triggers_hgate");
-      g_options.driving_layout = strcmp(layout, "triggers") == 0     ? DRIVING_LAYOUT_GATE
-                               : strcmp(layout, "triggers_seq") == 0 ? DRIVING_LAYOUT_SEQUENTIAL
-                               : strcmp(layout, "default") == 0      ? DRIVING_LAYOUT_DEFAULT
-                               : DRIVING_LAYOUT_H_GATE;
-   }
-   {
-      const char *gun_input = option_get("supermodel_gun_input", "hybrid");
-      g_options.gun_input = strcmp(gun_input, "lightgun") == 0 ? GUN_INPUT_LIGHTGUN
-                          : strcmp(gun_input, "mouse") == 0    ? GUN_INPUT_MOUSE
-                          : strcmp(gun_input, "mouse_analog") == 0 ? GUN_INPUT_MOUSE_ANALOG
-                          : strcmp(gun_input, "analog") == 0   ? GUN_INPUT_ANALOG_STICKS
-                          : GUN_INPUT_HYBRID;
-      g_options.offscreen_trigger_reload =
-         strcmp(option_get("supermodel_offscreen_reload_shortcut", "enabled"), "enabled") == 0;
-      g_options.mouse_edge_offscreen_reload =
-         strcmp(option_get("supermodel_mouse_edge_offscreen_reload", "disabled"), "enabled") == 0;
-      const char *star_wars_input = option_get("supermodel_star_wars_input", "hybrid");
-      g_options.star_wars_input = strcmp(star_wars_input, "lightgun") == 0 ? STAR_WARS_INPUT_LIGHTGUN
-                                : strcmp(star_wars_input, "mouse_analog") == 0 ? STAR_WARS_INPUT_MOUSE_ANALOG
-                                : strcmp(star_wars_input, "mouse") == 0  ? STAR_WARS_INPUT_MOUSE
-                                : strcmp(star_wars_input, "analog") == 0 ? STAR_WARS_INPUT_ANALOG_STICKS
-                                : STAR_WARS_INPUT_HYBRID;
-   }
-   g_options.star_wars_upright_x_inversion =
-      strcmp(option_get("supermodel_star_wars_upright_x_inversion", "enabled"),
-             "enabled") == 0;
-   g_options.force_feedback = strcmp(option_get("supermodel_force_feedback", "enabled"), "enabled") == 0;
-   g_options.steering_progressive =
-      strcmp(option_get("supermodel_steering_response", "linear"), "progressive") == 0;
-   g_options.steering_output_range =
-      atoi(option_get("supermodel_steering_output_range", "100"));
-   {
-      const char *accelerator_range = option_get("supermodel_accelerator_output_range", "100");
-      const char *brake_range = option_get("supermodel_brake_output_range", "100");
-      g_options.accelerator_output_range_per_mille =
-         strcmp(accelerator_range, "75.3") == 0 ? 753 : atoi(accelerator_range) * 10;
-      g_options.brake_output_range_per_mille =
-         strcmp(brake_range, "75.3") == 0 ? 753 : atoi(brake_range) * 10;
-   }
-
-   // Parse frame skip option
-   g_options.frameskip = atoi(option_get("supermodel_frameskip", "0"));
-   if (g_options.frameskip < 0) g_options.frameskip = 0;
-   if (g_options.frameskip > 3) g_options.frameskip = 3;
-
-   // Parse PowerPC frequency option
-   const char* ppc_freq = option_get("supermodel_ppc_frequency", "auto");
-   if (strcmp(ppc_freq, "auto") == 0)
-      g_options.ppc_frequency = 0;
-   else
-   {
-      int mhz = atoi(ppc_freq);
-      g_options.ppc_frequency = (mhz > 0) ? mhz : 0;
-   }
-
-   {
-      const char *threading = option_get("supermodel_emulation_threading", "multi_gpu");
-      g_options.emulation_threading =
-         strcmp(threading, "single") == 0 ? EMULATION_SINGLE_THREAD
-         : strcmp(threading, "multi") == 0 ? EMULATION_MULTI_THREADED
-         : EMULATION_MULTI_THREADED_GPU;
-   }
-
-#ifdef PPC_JIT
-   g_options.jit_enable = strcmp(option_get("supermodel_jit_enable", "enabled"), "enabled") == 0;
-#else
-   g_options.jit_enable = false;
-#endif
-
-   // if (log_cb)
-   // {
-   //    log_cb(RETRO_LOG_INFO, "[Supermodel] Options updated: Resolution=%dx, Widescreen=%d\n",
-   //           g_options.resolution_multiplier, g_options.widescreen);
-   // }
-}
+#endif  /* INCLUDED_LIBRETRO_CORE_OPTIONS_H */

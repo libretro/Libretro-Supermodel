@@ -1,0 +1,658 @@
+/**
+ ** Supermodel
+ ** A Sega Model 3 Arcade Emulator.
+ ** Copyright 2003-2026 The Supermodel Team
+ **
+ ** This file is part of Supermodel.
+ **
+ ** Supermodel is free software: you can redistribute it and/or modify it under
+ ** the terms of the GNU General Public License as published by the Free
+ ** Software Foundation, either version 3 of the License, or (at your option)
+ ** any later version.
+ **
+ ** Supermodel is distributed in the hope that it will be useful, but WITHOUT
+ ** ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ ** FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License for
+ ** more details.
+ **
+ ** You should have received a copy of the GNU General Public License along
+ ** with Supermodel.  If not, see <http://www.gnu.org/licenses/>.
+ **/
+
+/*
+ * libretroSession.c
+ *
+ * A game that runs.
+ */
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <compat/msvc.h>
+#include <compat/strl.h>
+#include <features/features_cpu.h>
+#include <file/file_path.h>
+#include <retro_miscellaneous.h>
+#include <streams/file_stream.h>
+
+#include "GameLoader.h"
+#include "Graphics/Legacy3D/Legacy3D.h"
+#include "Graphics/New3D/New3D.h"
+#include "Graphics/Render2D.h"
+#include "Graphics/Render3D.h"
+#include "Graphics/RHI/rhi.h"
+#include "OSD/Audio.h"
+#include "OSD/Logger.h"
+#include "OSD/Outputs.h"
+#include "OSD/Video.h"
+#include "Util/BMPFile.h"
+#include "Util/Config.h"
+#include "Version.h"
+
+#include "BundledGamesXml.h"
+#include "BundledSupermodelIni.h"
+#include "CoreOptionsTypes.h"
+#include "gl_api.h"
+#include "libretro_cbs.h"
+#include "libretroConfig.h"
+#include "libretroCrosshair.h"
+#include "libretroSession.h"
+#include "libretroState.h"
+
+#ifdef ANDROID
+#include <android/log.h>
+#endif
+
+session_t session = { NULL, NULL, { 0 }, FRAME_RATE_60_HZ, 0, 0, 0, 0, 1, 0, 0 };
+
+static config_t    config;
+static inputs_t    inputs;
+static outputs_t   outputs;
+static rom_set_t  *rom_set;         /* until the machine has the ROMs */
+
+static render2d_t  render2d;
+static render3d_t  render3d;
+static super_aa_t  super_aa;
+static bool        have_renderers;
+static GLuint      render_target;   /* the frontend's framebuffer */
+static bool        textures_lost;   /* new ones have to be given the game's textures */
+
+static unsigned    crosshairs;      /* a bit for each player */
+static unsigned    state_slot;
+static bool        paused;
+static uint64_t    audio_remainder;
+
+static char ini_path[PATH_MAX_LENGTH];
+static char games_path[PATH_MAX_LENGTH];
+static char music_path[PATH_MAX_LENGTH];
+static char assets_directory[PATH_MAX_LENGTH];
+static char saves_directory[PATH_MAX_LENGTH];
+
+/* All that the emulator has to say goes to the frontend's log */
+static void log_to_frontend(enum log_level level, const char *format, va_list args)
+{
+   char text[2048];
+
+   vsnprintf(text, sizeof(text), format, args);
+#ifdef ANDROID
+   __android_log_write(level == LOG_LEVEL_ERROR ? ANDROID_LOG_ERROR
+         : level == LOG_LEVEL_INFO ? ANDROID_LOG_INFO : ANDROID_LOG_DEBUG, "SupermodelCore", text);
+#endif
+   if (level == LOG_LEVEL_DEBUG)
+      log_cb(RETRO_LOG_DEBUG, "%s", text);
+   else
+      log_cb(level == LOG_LEVEL_ERROR ? RETRO_LOG_ERROR : RETRO_LOG_INFO, "%s\n", text);
+}
+
+/******************************************************************************
+ Files
+******************************************************************************/
+
+/*
+ * A file of the system directory, or of Config in it, where the first builds of this
+ * core had them. With neither it is written to the first from what is built in.
+ */
+static void find_file(char *path, const char *directory, const char *name, const void *data, unsigned size)
+{
+   char old[PATH_MAX_LENGTH];
+
+   fill_pathname_join(path, directory, name, PATH_MAX_LENGTH);
+   if (path_is_valid(path))
+      return;
+   fill_pathname_join(old, directory, "Config", sizeof(old));
+   strlcat(old, "/", sizeof(old));
+   strlcat(old, name, sizeof(old));
+   if (path_is_valid(old))
+      strlcpy(path, old, PATH_MAX_LENGTH);
+   else if (data && filestream_write_file(path, data, size))
+      InfoLog("[Supermodel] Extracted bundled asset: %s", path);
+}
+
+void session_set_paths(const char *system_directory, const char *save_directory)
+{
+   SetLogSink(log_to_frontend);
+   path_mkdir(system_directory);
+   find_file(ini_path,   system_directory, "Supermodel.ini", bundled_supermodel_ini, bundled_supermodel_ini_len);
+   find_file(games_path, system_directory, "Games.xml", bundled_games_xml, bundled_games_xml_len);
+   find_file(music_path, system_directory, "Music.xml", NULL, 0);
+   fill_pathname_join(assets_directory, system_directory, "Assets", sizeof(assets_directory));
+   strlcpy(saves_directory, save_directory, sizeof(saves_directory));
+   InfoLog("[Supermodel] Games.xml: %s", games_path);
+   InfoLog("[Supermodel] Supermodel.ini: %s", ini_path);
+}
+
+static bool open_game(const char *path)
+{
+   char *xml    = NULL;
+   int64_t size = 0;
+
+   if (filestream_read_file(games_path, (void **)&xml, &size) && size > 0)
+      InfoLog("Loaded Games.xml (%s)", games_path);
+   else
+   {
+      /* A copy, as reading it changes it */
+      free(xml);
+      InfoLog("Using bundled Games.xml");
+      size = bundled_games_xml_len;
+      if (!(xml = (char *)malloc((size_t)size + 1)))
+         return false;
+      memcpy(xml, bundled_games_xml, (size_t)size);
+      xml[size] = '\0';
+   }
+   rom_set = rom_set_open(&session.game, xml, (size_t)size, games_path, path);
+   return rom_set != NULL;
+}
+
+/* The defaults, what Supermodel.ini has for all games and for this one, and then the
+ * core options */
+static void load_config(void)
+{
+   const bool legacy = g_options.renderer_3d == RENDERER_3D_LEGACY3D;
+   float frames;
+   void *ini    = NULL;
+   int64_t size = 0;
+
+   config_free(&config);
+   config_set_defaults(&config);
+   if (filestream_exists(ini_path) && filestream_read_file(ini_path, &ini, &size) && ini)
+   {
+      InfoLog("Using configuration file: %s", ini_path);
+      config_set_ini(&config, (const char *)ini, "Global", ini_path);
+      config_set_ini(&config, (const char *)ini, session.game.name, NULL);
+   }
+   free(ini);
+
+   config_apply_layouts(&config, session.game.inputs);
+   config_set_int(&config,  "UpscaleMode",      g_options.upscale_mode);
+   config_set_bool(&config, "New3DEngine",      !legacy);
+   config_set_bool(&config, "MultiTexture",     legacy && g_options.legacy_multi_texture);
+   config_set_bool(&config, "QuadRendering",    !legacy && g_options.quad_rendering);
+   config_set_int(&config,  "Supersampling",    g_options.supersampling);
+   config_set_bool(&config, "NoWhiteFlash",     g_options.no_white_flash);
+   config_set_bool(&config, "EmulateSound",     g_options.sound_enable);
+   config_set_bool(&config, "ForceFeedback",    g_options.force_feedback);   /* for the drive board */
+   config_set_int(&config,  "CRTcolors",        legacy ? 0 : g_options.crt_colors);
+   config_set_bool(&config, "LegacySoundDSP",   g_options.legacy_sound_dsp);
+   config_set_bool(&config, "MultiThreaded",    g_options.emulation_threading != EMULATION_SINGLE_THREAD);
+   config_set_bool(&config, "GPUMultiThreaded", g_options.emulation_threading == EMULATION_MULTI_THREADED_GPU);
+   InfoLog("Libretro emulation threading: MultiThreaded=%d, GPUMultiThreaded=%d",
+         g_options.emulation_threading != EMULATION_SINGLE_THREAD,
+         g_options.emulation_threading == EMULATION_MULTI_THREADED_GPU);
+
+   session.frame_rate = g_options.av_timing_mode == AV_TIMING_NATIVE ? FRAME_RATE_NATIVE : FRAME_RATE_60_HZ;
+   frames             = (float)(session.frame_rate / 1000000.0);
+   config_set_float(&config, "RefreshRate", frames);
+   config_set_float(&config, "SoundFreq",   frames);
+   InfoLog("Libretro timing: %.6f Hz video, %u Hz audio", session.frame_rate / 1000000.0, AUDIO_SAMPLE_RATE);
+}
+
+/******************************************************************************
+ The game
+******************************************************************************/
+
+bool session_load(const char *path)
+{
+   InfoLog("Supermodel Version " SUPERMODEL_VERSION);
+   if (session.machine)
+   {
+      ErrorLog("A Supermodel session is already active.");
+      return false;
+   }
+   if (!open_game(path))
+      return false;
+   load_config();
+   session.aa = config_get_int(&config, "Supersampling", 1);
+
+   if (!(session.machine = model3_create(&config)))
+      return false;
+   inputs_init(&inputs);
+   inputs_load(&inputs, &config);
+   session.inputs = &inputs;
+   return true;
+}
+
+bool session_start(void)
+{
+   struct retro_rumble_interface rumble;
+   const char *state;
+
+   paused          = false;
+   audio_remainder = 0;
+   if (!model3_load(session.machine, &session.game, rom_set))
+      return false;
+   rom_set_close(rom_set);
+   rom_set = NULL;
+   load_custom_music(music_path, &session.game);
+
+   session.view_width  = config_get_unsigned(&config, "XResolution", 0);
+   session.view_height = config_get_unsigned(&config, "YResolution", 0);
+   session.width       = session.view_width;
+   session.height      = session.view_height;
+
+   if (environ_cb(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble))
+      inputs.devices.set_rumble = rumble.set_rumble_state;
+   memset(&outputs, 0, sizeof(outputs));
+   session.machine->inputs  = &inputs;
+   session.machine->outputs = &outputs;
+   model3_reset(session.machine);
+
+   state = config_get(&config, "InitStateFile", "");
+   if (*state)
+   {
+      state_load_file(session.machine, state);
+      textures_lost = true;      /* the renderers come later */
+   }
+   return true;
+}
+
+void session_end(void)
+{
+   if (session.machine)
+   {
+      model3_wait(session.machine);
+      /* While the frontend still takes them */
+      if (session.inputs)
+         input_devices_stop_effects(&inputs.devices);
+      CloseAudio();
+      model3_free(session.machine);
+      session.machine = NULL;
+   }
+   if (session.inputs)
+      inputs_free(&inputs);
+   session.inputs = NULL;
+   session_free_renderers();
+   textures_lost = false;
+   rom_set_close(rom_set);
+   rom_set = NULL;
+   memset(&session.game, 0, sizeof(session.game));
+}
+
+void session_reset(void)
+{
+   if (!session.machine)
+      return;
+   model3_wait(session.machine);
+   /* The motors do not stop by themselves */
+   input_devices_stop_effects(&inputs.devices);
+   model3_reset(session.machine);
+   audio_remainder = 0;
+   InfoLog("Model 3 reset.");
+}
+
+/******************************************************************************
+ The renderers
+******************************************************************************/
+
+/*
+ * With OpenGL the context has to be current. When it goes away this can't wait for the
+ * next one: there the names of these objects are those of the frontend's.
+ */
+void session_free_renderers(void)
+{
+   if (!have_renderers)
+      return;
+   model3_wait(session.machine);
+   render2d_free(&render2d);
+   if (render3d.free)
+      render3d.free(render3d.real3d.object);
+   memset(&render3d, 0, sizeof(render3d));
+   super_aa_free(&super_aa);
+   have_renderers = false;
+   textures_lost  = true;
+}
+
+static bool configure_rhi(int crt_colors, int upscale_mode)
+{
+   const unsigned aa = (unsigned)MAX(1, session.aa);
+   const bool quads  = config_get_bool(&config, "QuadRendering", false);
+   /* At the resolution of the Model 3 there is nothing to filter */
+   const bool native = session.view_width * aa == 496 && session.view_height * aa == 384;
+   rhi_config_t rhi;
+
+   rhi.main_size     = RHI_PACK(session.width * aa, session.height * aa);
+   rhi.output_size   = RHI_PACK(session.width, session.height);
+   rhi.supersampling = (int)aa;
+   rhi.tile_filter   = native ? 0 : upscale_mode;
+   rhi.resolve       = aa > 1 || crt_colors != 0;
+   rhi.quads         = quads && (g_rhi->caps() & RHI_CAP_QUADS);
+   if (quads && !rhi.quads)
+      InfoLog("%s: no quad rendering here, quads are drawn as triangles.", g_rhi->label);
+   if (!g_rhi->configure(&rhi))
+   {
+      ErrorLog("%s: unable to set up %ux%u.", g_rhi->label, session.width * aa, session.height * aa);
+      return false;
+   }
+   return true;
+}
+
+#if defined(HAVE_LEGACY3D) || defined(USE_LEGACY3D)
+static bool create_legacy3d(void)
+{
+   legacy3d_config_t legacy;
+
+   legacy.vertex_shader          = config_get(&config, "VertexShader", "");
+   legacy.fragment_shader        = config_get(&config, "FragmentShader", "");
+   legacy.max_texture_maps       = config_get_int(&config, "MaxTexMaps", LEGACY3D_MAX_TEXTURE_MAPS);
+   legacy.max_texture_map_extent = config_get_int(&config, "MaxTexMapExtent", 4);
+   legacy.multi_texture          = config_get_bool(&config, "MultiTexture", false);
+   legacy.wide_screen            = config_get_bool(&config, "WideScreen", false);
+   legacy.no_white_flash         = config_get_bool(&config, "NoWhiteFlash", false);
+#ifdef DEBUG
+   legacy.highlight_poly_word    = config_get_int(&config, "Debug/HighlightPolyHeaderIdx", -1);
+   legacy.highlight_poly_mask    = config_get_unsigned(&config, "Debug/HighlightPolyHeaderMask", 0);
+   legacy.highlight_node_word    = config_get_int(&config, "Debug/HighlightCullingNodeIdx", -1);
+   legacy.highlight_node_mask    = config_get_unsigned(&config, "Debug/HighlightCullingNodeMask", 0);
+   legacy.flush_models           = config_get_bool(&config, "Debug/ForceFlushModels", false);
+#endif
+   return legacy3d_create(&render3d, &legacy);
+}
+#endif
+
+static bool create_new3d(void)
+{
+   new3d_config_t new3d;
+
+   new3d.rhi            = g_rhi;
+   new3d.quads          = config_get_bool(&config, "QuadRendering", false);
+   new3d.wide_screen    = config_get_bool(&config, "WideScreen", false);
+   new3d.no_white_flash = config_get_bool(&config, "NoWhiteFlash", false);
+   return new3d_create(&render3d, &new3d);
+}
+
+/* Builds with both have an option for it. The other renderers only have New3D. */
+static bool create_render3d(void)
+{
+#if defined(USE_LEGACY3D)
+   if (!g_rhi)
+      return create_legacy3d();
+#elif defined(HAVE_LEGACY3D)
+   if (!g_rhi && !config_get_bool(&config, "New3DEngine", false))
+      return create_legacy3d();
+#endif
+   return create_new3d();
+}
+
+bool session_create_renderers(void)
+{
+   const int crt_colors   = config_get_int(&config, "CRTcolors", 0);
+   const int upscale_mode = config_get_int(&config, "UpscaleMode", 0);
+   const unsigned aa      = (unsigned)session.aa;
+   const unsigned x       = (session.width - session.view_width) / 2 * aa;
+   const unsigned y       = (session.height - session.view_height) / 2 * aa;
+   GLuint target;
+
+   session_free_renderers();
+   if (g_rhi && !configure_rhi(crt_colors, upscale_mode))
+      return false;
+
+   super_aa_init(&super_aa, session.aa, crt_colors, g_rhi);
+   super_aa_resize(&super_aa, (int)session.width, (int)session.height);
+   render2d_init(&render2d, g_rhi);
+   have_renderers = true;
+   if (!create_render3d())
+   {
+      ErrorLog("No memory for the 3D renderer.");
+      return false;
+   }
+
+   /* 0 without supersampling or CRT colours, see session_set_target() */
+   target = super_aa_target(&super_aa);
+   render2d_configure(&render2d, x, y, session.view_width * aa, session.view_height * aa,
+         session.width * aa, session.height * aa, target, upscale_mode);
+   if (!render3d.configure(render3d.real3d.object, x, y, session.view_width * aa, session.view_height * aa,
+         session.width * aa, session.height * aa, target))
+      return false;
+   model3_attach_renderers(session.machine, &render2d, &render3d.real3d, &super_aa);
+
+   /* The game does not write its textures again just because these are new */
+   if (textures_lost)
+      render3d.real3d.upload_textures(render3d.real3d.object, 0, 0, 0, 2048, 2048);
+   textures_lost = false;
+   return true;
+}
+
+bool session_resize(unsigned view_width, unsigned view_height, unsigned width, unsigned height)
+{
+   view_width  = MIN(view_width, width);
+   view_height = MIN(view_height, height);
+   if (  have_renderers && view_width == session.view_width && view_height == session.view_height
+      && width == session.width && height == session.height)
+      return true;
+   session.view_width  = view_width;
+   session.view_height = view_height;
+   session.width       = width;
+   session.height      = height;
+   return session_create_renderers();
+}
+
+void session_set_widescreen(bool enabled, bool wide_background)
+{
+   /* This one is looked at for every frame */
+   config_set_bool(&config, "WideBackground", enabled && wide_background);
+   if (config_get_bool(&config, "WideScreen", false) == enabled)
+      return;
+   config_set_bool(&config, "WideScreen", enabled);
+   session_free_renderers();
+}
+
+void session_set_target(unsigned framebuffer)
+{
+   if (g_rhi)
+      return;
+   /* The renderers draw into the framebuffer, or that of the pass that does */
+   if (super_aa_target(&super_aa))
+      super_aa_set_output_target(&super_aa, framebuffer);
+   else
+   {
+      render2d_set_render_target(&render2d, framebuffer);
+      render3d.set_render_target(render3d.real3d.object, framebuffer);
+   }
+   render_target = framebuffer;
+}
+
+void video_end_frame(void)
+{
+   const uint32_t guns = GAME_INPUT_GUN1 | GAME_INPUT_GUN2 | GAME_INPUT_ANALOG_GUN1 | GAME_INPUT_ANALOG_GUN2;
+   rhi_rect_t view;
+
+   if (!crosshairs || !(session.game.inputs & guns))
+      return;
+   /* The renderers leave the window's */
+   if (!g_rhi)
+      glBindFramebuffer(GL_FRAMEBUFFER, render_target);
+   view.x      = (int)(session.width - session.view_width) / 2;
+   view.width  = (int)session.view_width;
+   view.height = (int)session.view_height;
+   view.y      = (int)session.height - (int)(session.height - session.view_height) / 2 - view.height;
+   crosshair_draw(&inputs, session.game.inputs, crosshairs, &view, session.height);
+}
+
+/******************************************************************************
+ A frame
+******************************************************************************/
+
+/* The first number that there is no file of */
+static void take_screenshot(void)
+{
+   char path[PATH_MAX_LENGTH];
+   char name[32];
+   unsigned number = 0;
+   uint8_t *pixels;
+
+   if (g_rhi)
+   {
+      ErrorLog("%s: the frontend has to take the screenshot.", g_rhi->label);
+      return;
+   }
+   do
+   {
+      snprintf(name, sizeof(name), "Screenshot_%04u.bmp", number++);
+      fill_pathname_join(path, saves_directory, name, sizeof(path));
+   } while (path_is_valid(path));
+
+   if (!(pixels = (uint8_t *)malloc((size_t)session.width * session.height * 4)))
+      return;
+   glReadPixels(0, 0, (GLsizei)session.width, (GLsizei)session.height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+   if (bmp_write(path, BMP_FORMAT_RGBA8, pixels, session.width, session.height, true))
+      InfoLog("Screenshot created: %s", path);
+   free(pixels);
+}
+
+static void state_path(char *path)
+{
+   char name[sizeof(session.game.name) + 16];
+
+   snprintf(name, sizeof(name), "%s.st%u", session.game.name, state_slot);
+   fill_pathname_join(path, saves_directory, name, PATH_MAX_LENGTH);
+}
+
+static void add_volume(const char *key, int change)
+{
+   const int volume = config_get_int(&config, key, 0) + change;
+   config_set_int(&config, key, MAX(0, MIN(200, volume)));
+}
+
+/* What the player can do besides playing, if Supermodel.ini has something for it */
+static void handle_ui(void)
+{
+   char path[PATH_MAX_LENGTH];
+
+   if (INPUT_PRESSED(inputs.ui_reset))
+      session_reset();
+   else if (INPUT_PRESSED(inputs.ui_pause))
+   {
+      paused = !paused;
+      model3_wait(session.machine);
+      outputs.values[OUTPUT_PAUSE] = paused;
+   }
+   else if (INPUT_PRESSED(inputs.ui_save_state))
+   {
+      state_path(path);
+      state_save_file(session.machine, path);
+   }
+   else if (INPUT_PRESSED(inputs.ui_change_slot))
+   {
+      state_slot = (state_slot + 1) % 10;
+      InfoLog("Save slot: %u", state_slot);
+   }
+   else if (INPUT_PRESSED(inputs.ui_load_state))
+   {
+      state_path(path);
+      state_load_file(session.machine, path);
+   }
+   else if (INPUT_PRESSED(inputs.ui_music_vol_up) || INPUT_PRESSED(inputs.ui_music_vol_down))
+   {
+      if (*session.game.mpeg_board)
+         add_volume("MusicVolume", INPUT_PRESSED(inputs.ui_music_vol_up) ? 10 : -10);
+   }
+   else if (INPUT_PRESSED(inputs.ui_sound_vol_up))
+      add_volume("SoundVolume", 10);
+   else if (INPUT_PRESSED(inputs.ui_sound_vol_down))
+      add_volume("SoundVolume", -10);
+   else if (INPUT_PRESSED(inputs.ui_select_crosshairs))
+      crosshairs = (crosshairs + 1) & 3;
+   else if (INPUT_PRESSED(inputs.ui_clear_nvram))
+   {
+      model3_wait(session.machine);
+      model3_clear_nvram(session.machine);
+      InfoLog("NVRAM cleared.");
+   }
+   else if (INPUT_PRESSED(inputs.ui_screenshot))
+      take_screenshot();
+}
+
+/* 735 frames of audio at 60 Hz. Natively it is 766 or 767, for exactly the sample rate
+ * in the long run. */
+static unsigned next_audio_frames(void)
+{
+   unsigned frames;
+
+   audio_remainder += (uint64_t)AUDIO_SAMPLE_RATE * 1000000;
+   frames           = (unsigned)(audio_remainder / session.frame_rate);
+   audio_remainder %= session.frame_rate;
+   return MIN(frames, AUDIO_MAX_FRAMES);
+}
+
+static uint64_t timing_now(void)
+{
+   return g_options.timing_overlay ? (uint64_t)cpu_features_get_perf_counter() : 0;
+}
+
+void session_run(bool skip_render)
+{
+   const uint64_t start  = timing_now();
+   const unsigned frames = next_audio_frames();
+   uint64_t audio;
+
+   /* The sound board writes the audio to where the frontend takes it from */
+   if (paused)
+   {
+      if (!skip_render)
+         model3_render_frame(session.machine);
+      memset(audio_frames, 0, frames * 2 * sizeof(*audio_frames));
+   }
+   else
+      model3_run_frame(session.machine, skip_render, audio_frames, frames);
+   audio                = timing_now();
+   session.engine_ticks = audio - start;
+   PlayAudio(frames);
+   session.audio_ticks  = timing_now() - audio;
+   handle_ui();
+}
+
+/******************************************************************************
+ Settings
+******************************************************************************/
+
+void session_set_crosshairs(unsigned players)
+{
+   crosshairs = players & 3;
+}
+
+void session_set_network(unsigned cabinets)
+{
+   config_set_bool(&config, "Network", cabinets >= 2);
+   config_set_int(&config, "NetworkCabinets", (int)MAX(1, MIN(17, cabinets)));
+}
+
+void session_set_volumes(int sound, int music)
+{
+   config_set_int(&config, "SoundVolume", sound);
+   config_set_int(&config, "MusicVolume", music);
+}
+
+void session_set_driving_layout(void)
+{
+   config_apply_driving_layout(&config);
+   if (!session.inputs)
+      return;
+   model3_wait(session.machine);
+   inputs_load(&inputs, &config);
+}
+
+void session_create_crosshairs(void)
+{
+   crosshair_init(config_get(&config, "CrosshairStyle", "vector"), assets_directory);
+}

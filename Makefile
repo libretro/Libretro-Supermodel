@@ -55,7 +55,6 @@ LIBRETRO_COMM_DIR := $(CORE_DIR)/Src/OSD/libretro/libretro-common
 DEPS_DIR := $(CORE_DIR)/deps
 
 INCFLAGS := -I$(CORE_DIR) \
-            -I$(DEPS_DIR)/ugui \
             -I$(LIBRETRO_COMM_DIR)/include \
             -I$(CORE_DIR)/Src/OSD/libretro \
             -I$(CORE_DIR)/Src \
@@ -76,8 +75,6 @@ SOURCES_C := $(CORE_DIR)/Src/Pkgs/unzip.c \
              $(CORE_DIR)/Src/CPU/68K/Musashi/generated/m68kopac.c \
              $(CORE_DIR)/Src/CPU/68K/Musashi/generated/m68kopdm.c \
              $(CORE_DIR)/Src/CPU/68K/Musashi/generated/m68kopnz.c \
-             $(DEPS_DIR)/ugui/ugui.c \
-             $(CORE_DIR)/Src/ugui_tools.c \
              $(CORE_DIR)/Src/BlockFile.c \
              $(CORE_DIR)/Src/GameLoader.c \
              $(CORE_DIR)/Src/Inputs/Inputs.c \
@@ -85,6 +82,16 @@ SOURCES_C := $(CORE_DIR)/Src/Pkgs/unzip.c \
              $(CORE_DIR)/Src/Util/BMPFile.c \
              $(CORE_DIR)/Src/Util/ByteSwap.c \
              $(CORE_DIR)/Src/OSD/libretro/libretroConfig.c \
+             $(CORE_DIR)/Src/OSD/libretro/libretro.c \
+             $(CORE_DIR)/Src/OSD/libretro/libretroOptions.c \
+             $(CORE_DIR)/Src/OSD/libretro/libretroSession.c \
+             $(CORE_DIR)/Src/OSD/libretro/libretroNvram.c \
+             $(CORE_DIR)/Src/OSD/libretro/libretroState.c \
+             $(CORE_DIR)/Src/OSD/libretro/libretroUI.c \
+             $(CORE_DIR)/Src/OSD/libretro/libretroCrosshair.c \
+             $(CORE_DIR)/Src/OSD/libretro/libretroOverlay.c \
+             $(CORE_DIR)/Src/OSD/libretro/nvram_settings.c \
+             $(CORE_DIR)/Src/OSD/libretro/nvram_templates.c \
              $(CORE_DIR)/Src/OSD/libretro/libretroInput.c \
              $(CORE_DIR)/Src/CPU/Bus.c \
              $(CORE_DIR)/Src/Network/net_board.c \
@@ -144,17 +151,6 @@ else
     SOURCES_C += $(LIBRETRO_COMM_DIR)/glsym/glsym_gl.c \
                  $(LIBRETRO_COMM_DIR)/glsym/rglgen.c
 endif
-
-# C++ Source Files
-SOURCES_CXX := $(CORE_DIR)/Src/Pkgs/imgui/imgui.cpp \
-               $(CORE_DIR)/Src/Pkgs/imgui/imgui_draw.cpp \
-               $(CORE_DIR)/Src/Pkgs/imgui/imgui_tables.cpp \
-               $(CORE_DIR)/Src/Pkgs/imgui/imgui_widgets.cpp \
-               $(CORE_DIR)/Src/Pkgs/imgui/imgui_impl_opengl3.cpp \
-               $(CORE_DIR)/Src/OSD/libretro/libretroCrosshair.cpp \
-               $(CORE_DIR)/Src/OSD/libretro/libretroGui.cpp \
-               $(CORE_DIR)/Src/OSD/libretro/LibretroWrapper.cpp \
-               $(CORE_DIR)/Src/OSD/libretro/libretro.cpp
 
 # Renderer selection: new3d (default) or legacy.
 #   make platform=rpi64 RENDERER=legacy
@@ -318,7 +314,6 @@ ifeq ($(platform),unix)
     TARGET := $(TARGET_NAME)_libretro.so
     LDFLAGS += -shared -fPIC -Wl,--version-script=$(CORE_DIR)/link.T
     CFLAGS += -fPIC
-    CXXFLAGS += -fPIC
     ifeq ($(GLES),1)
         PLATFORM_DEFINES += -DGL_GLEXT_PROTOTYPES
         PLATFORM_DEFINES += -DGLES -Dgles -DHAVE_OPENGLES=1 -DHAVE_OPENGLES3=1 -DCORE_GLES -D__glext_h_ -D__GLEXT_H_
@@ -341,13 +336,11 @@ ifeq ($(platform),linux-aarch64)
     SHARED  := -shared -Wl,--version-script=$(CORE_DIR)/link.T -Wl,-no-undefined
     LDFLAGS += $(SHARED)
     CFLAGS  += -fPIC
-    CXXFLAGS += -fPIC
     LIBS    += -ldl -lm -lz -lpthread -lGLESv2
 
     PLATFORM_DEFINES += -DARM -D__aarch64__ -DLSB_FIRST -DGL_GLEXT_PROTOTYPES -DHAVE_PPC_JIT
     PLATFORM_DEFINES += -DGLES -Dgles -DHAVE_OPENGLES=1 -DHAVE_OPENGLES3=1 -DCORE_GLES -D__glext_h_ -D__GLEXT_H_
 
-    CXXFLAGS += -std=c++17
 endif
 
 # ============ iOS / tvOS (arm64) ============
@@ -386,11 +379,9 @@ ifneq ($(filter $(platform),ios-arm64 tvos-arm64),)
     endif
 
     CC  := clang
-    CXX := clang++
 
     ARCHFLAGS := -arch arm64 -isysroot $(APPLE_SDK) $(APPLE_MIN)
     CFLAGS   += -fPIC $(ARCHFLAGS)
-    CXXFLAGS += -fPIC $(ARCHFLAGS) -std=c++17
     LDFLAGS  += -dynamiclib -fPIC $(ARCHFLAGS)
 
     # dlopen lives in libc on these systems, so there is no -ldl to link.
@@ -408,7 +399,6 @@ ifeq ($(platform),osx)
     # importable so missing core dependencies still fail at link time.
     LDFLAGS += -dynamiclib -fPIC -Wl,-U,___gcov_dump
     CFLAGS += -fPIC
-    CXXFLAGS += -fPIC
     LIBS += -lm -framework OpenGL -framework CoreFoundation
     PLATFORM_DEFINES += -DGL_SILENCE_DEPRECATION
 
@@ -418,7 +408,6 @@ ifeq ($(platform),osx)
         NATIVE_ARCH := $(shell uname -m)
         ARCHFLAGS := -arch $(NATIVE_ARCH) -mmacosx-version-min=10.15
         CFLAGS += $(ARCHFLAGS)
-        CXXFLAGS += $(ARCHFLAGS)
         LDFLAGS += $(ARCHFLAGS)
 
         # Apple Silicon requires MAP_JIT plus per-thread W^X switching. Keep
@@ -431,27 +420,23 @@ ifeq ($(platform),osx)
         OSXCROSS_ROOT ?= /opt/osxcross
         OSXCROSS_PATH := $(OSXCROSS_ROOT)/target/bin
 
-        ifeq ($(wildcard $(OSXCROSS_PATH)/o64-clang++),)
+        ifeq ($(wildcard $(OSXCROSS_PATH)/o64-clang),)
             $(error osxcross not found at $(OSXCROSS_ROOT). Install: cd /tmp && git clone https://github.com/tpoechtrager/osxcross.git && cd osxcross && wget -nc https://github.com/rtrussell/osxcross-build/releases/download/12.0/MacOSX12.0.sdk.tar.xz -O tarballs/MacOSX12.0.sdk.tar.xz && ./build.sh)
         endif
 
         export PATH := $(OSXCROSS_PATH):$(PATH)
         export LD_LIBRARY_PATH := $(OSXCROSS_ROOT)/target/lib:$(LD_LIBRARY_PATH)
         override CC  := o64-clang
-        override CXX := o64-clang++
-        override LD  := o64-clang++
+        override LD  := o64-clang
 
         ARCHFLAGS := -arch x86_64 -arch arm64
         CFLAGS  += $(ARCHFLAGS)
-        CXXFLAGS += $(ARCHFLAGS)
         LDFLAGS += $(ARCHFLAGS)
 
         MACOSX_SDK ?= /opt/osxcross/target/SDK/MacOSX12.0.sdk
         CFLAGS   += -isysroot $(MACOSX_SDK)
-        CXXFLAGS += -isysroot $(MACOSX_SDK)
         LDFLAGS  += -isysroot $(MACOSX_SDK)
 
-        LDFLAGS += -static-libstdc++
     endif
 endif
 
@@ -463,7 +448,7 @@ ifeq ($(platform),android)
     PLATFORM_DEFINES += -DANDROID -D__LIBRETRO__ -DPSS_STYLE=1 -D_FILE_OFFSET_BITS=64
     PLATFORM_DEFINES += -D_POSIX_C_SOURCE=200809L -D_GNU_SOURCE
     PLATFORM_DEFINES += -DEGL_EGLEXT_PROTOTYPES
-    LIBS += -lGLESv3 -llog -lz
+    LIBS += -lGLESv3 -llog -lz -lm
     
     PLATFORM_DEFINES += -DGLES -Dgles -DHAVE_OPENGLES=1 -DHAVE_OPENGLES3=1 -DCORE_GLES -D__glext_h_ -D__GLEXT_H_
     
@@ -507,21 +492,16 @@ ifeq ($(platform),android)
         
         TOOLCHAIN := $(NDK_ROOT)/toolchains/llvm/prebuilt/linux-x86_64/bin
         CC  := $(TOOLCHAIN)/$(CLANG_TRIPLE)-clang
-        CXX := $(TOOLCHAIN)/$(CLANG_TRIPLE)-clang++
-        LD  := $(CXX)
+        LD  := $(CC)
         
         # Android Clang usually needs some extra flags
         CFLAGS   += -ffunction-sections -fdata-sections
-        CXXFLAGS += -ffunction-sections -fdata-sections
         LDFLAGS  += $(SHARED) -Wl,-soname,$(TARGET) -Wl,--no-undefined
         
-        # Link C++ library statically to avoid dlopen issues on device
-        LDFLAGS  += -static-libstdc++
     else
         # Fallback to generic names if NDK not found
         CC  = arm-linux-androideabi-gcc
-        CXX = arm-linux-androideabi-g++
-        LD  := $(CXX)
+        LD  := $(CC)
     endif
     
     ifeq ($(HAVE_NEON),1)
@@ -533,28 +513,21 @@ ifeq ($(platform),android)
     LIBM    := -lm
     WARNING_DEFINES := -Wno-write-strings
     
-    # Ensure CXXFLAGS is appended
-    CXXFLAGS += -std=c++17
     
     ifeq ($(DEBUG),1)
         CFLAGS   += -O0 -g -DDEBUG
-        CXXFLAGS += -O0 -g -DDEBUG
     else
         CFLAGS   += -O3 -DNDEBUG
-        CXXFLAGS += -O3 -DNDEBUG
         
         # General Performance Optimizations
         CFLAGS   += -ffast-math -funsafe-math-optimizations -fomit-frame-pointer
-        CXXFLAGS += -ffast-math -funsafe-math-optimizations -fomit-frame-pointer
         
         # Visibility Optimizations
         CFLAGS   += -fvisibility=hidden
-        CXXFLAGS += -fvisibility=hidden -fvisibility-inlines-hidden
         
         # LTO (Link Time Optimization)
         ifeq ($(HAVE_LTCG),1)
             CFLAGS   += -flto
-            CXXFLAGS += -flto
             LDFLAGS  += -flto
         endif
     endif
@@ -565,15 +538,11 @@ ifeq ($(platform),win)
     TARGET := $(TARGET_NAME)_libretro.dll
     LDFLAGS += -shared
     CFLAGS += -D_WIN32 -DWIN32
-    CXXFLAGS += -D_WIN32 -DWIN32
     
     ifeq ($(system_platform),win)
         # Native Windows build with MinGW
         ifeq ($(origin CC),default)
             CC := gcc
-        endif
-        ifeq ($(origin CXX),default)
-            CXX := g++
         endif
     else
         # Cross-compile to Windows (from Linux). Only fall back to the plain
@@ -588,25 +557,21 @@ ifeq ($(platform),win)
         ifeq ($(origin CC),default)
             CC := $(MINGW_PREFIX)-gcc
         endif
-        ifeq ($(origin CXX),default)
-            CXX := $(MINGW_PREFIX)-g++
-        endif
         ifeq ($(origin AR),default)
             AR := $(MINGW_PREFIX)-ar
         endif
     endif
     
     # Static-link MinGW runtimes and zlib so the DLL is self-contained — no
-    # libgcc_s_seh-1.dll / libstdc++-6.dll / zlib1.dll required on the user's system.
-    LDFLAGS += -static-libgcc -static-libstdc++
+    # libgcc_s_seh-1.dll / zlib1.dll required on the user's system.
+    LDFLAGS += -static-libgcc
     LIBS += -lm -Wl,-Bstatic -lz -Wl,-Bdynamic -lopengl32 -lgdi32
 endif
 
 # ============ Raspberry Pi 64-bit ============
 ifeq ($(platform),rpi64)
     CC  = aarch64-linux-gnu-gcc
-    CXX = aarch64-linux-gnu-g++
-    LD  = aarch64-linux-gnu-g++
+    LD  = aarch64-linux-gnu-gcc
     
     TARGET := $(TARGET_NAME)_libretro_aarch64.so
     fpic   := -fPIC
@@ -633,15 +598,12 @@ ifeq ($(platform),rpi64)
     LDFLAGS += $(SHARED) -L/usr/lib/aarch64-linux-gnu
     LIBS := -lGLESv2 -lz -lm -lpthread
 
-    # 4. CXXFLAGS
-    CXXFLAGS += -std=c++17
 endif
 
 # ============ aarch64 (Generic ARM64) ============
 ifeq ($(platform),aarch64)
     CC  = aarch64-linux-gnu-gcc
-    CXX = aarch64-linux-gnu-g++
-    LD  = aarch64-linux-gnu-g++
+    LD  = aarch64-linux-gnu-gcc
     
     TARGET := $(TARGET_NAME)_libretro.so
     fpic   := -fPIC
@@ -657,8 +619,6 @@ ifeq ($(platform),aarch64)
     LDFLAGS += $(SHARED) -L/usr/lib/aarch64-linux-gnu
     LIBS := -lGLESv2 -lz -lm -lpthread
     
-    # 3. CXXFLAGS
-    CXXFLAGS += -std=c++17
 endif
 
 # ============ Nintendo Switch (devkitA64, libnx) ============
@@ -668,7 +628,6 @@ ifeq ($(platform),libnx)
         $(error Set DEVKITPRO to where devkitPro is installed)
     endif
     CC  = $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-gcc
-    CXX = $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-g++
     AR  = $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-ar
     TARGET := $(TARGET_NAME)_libretro_libnx.a
     STATIC_LINKING := 1
@@ -682,7 +641,6 @@ endif
 ifeq ($(platform),libounce)
     include $(DEVKITPRO)/libounce/switch2_rules
     CC  := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-gcc
-    CXX := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-g++
     AR  := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-ar
     TARGET := $(TARGET_NAME)_libretro_libounce.elf
     fpic := $(SWITCH2_SHARED_ARCH)
@@ -711,14 +669,13 @@ ifneq (,$(or $(findstring webos,$(CROSS_COMPILE)),$(findstring starfish,$(CROSS_
     LIBS := -lGLESv2 -lz -lm -lpthread
 endif
 
-OBJECTS := $(SOURCES_C:.c=.o) $(SOURCES_CXX:.cpp=.o)
+OBJECTS := $(SOURCES_C:.c=.o)
 DEPFILES := $(OBJECTS:.o=.d)
 
 # ============ COMMON COMPILER FLAGS ============
 
 # C compiler defaults
 CC ?= gcc
-CXX ?= g++
 AR ?= ar
 
 # Assemble final DEFINES from COREDEFINES and PLATFORM_DEFINES (mirrors old build system)
@@ -730,16 +687,13 @@ WARNING_DEFINES ?= -Wno-write-strings
 
 # Base optimization and warning flags
 CFLAGS := $(CFLAGS) -Wall -Wextra -O3 -ffast-math -DHAVE_ZLIB $(fpic)
-CXXFLAGS := $(CXXFLAGS) -Wall -Wextra -std=c++17 -O3 -ffast-math -DHAVE_ZLIB $(fpic)
 
 # Include path flags and final defines assembly
 CFLAGS += $(INCFLAGS) $(DEFINES)
-CXXFLAGS += $(INCFLAGS) $(DEFINES)
 
 # Debug settings
 ifeq ($(DEBUG),1)
     CFLAGS := $(filter-out -O3,$(CFLAGS)) -g -O0 -DDEBUG
-    CXXFLAGS := $(filter-out -O3,$(CXXFLAGS)) -g -O0 -DDEBUG
     LDFLAGS += -g
 endif
 
@@ -760,7 +714,7 @@ endif
 BUNDLED_GAMES_XML_H  := $(CORE_DIR)/Src/OSD/libretro/BundledGamesXml.h
 BUNDLED_SUPERMODEL_H := $(CORE_DIR)/Src/OSD/libretro/BundledSupermodelIni.h
 
-$(CORE_DIR)/Src/OSD/libretro/LibretroWrapper.o: \
+$(CORE_DIR)/Src/OSD/libretro/libretroSession.o: \
 	$(BUNDLED_GAMES_XML_H) \
 	$(BUNDLED_SUPERMODEL_H)
 
@@ -784,7 +738,7 @@ ifeq ($(STATIC_LINKING),1)
 	rm -f $@
 	$(AR) rcs $@ $(OBJECTS)
 else
-	$(CXX) $(LDFLAGS) $(OBJECTS) $(LIBS) -o $@
+	$(CC) $(LDFLAGS) $(OBJECTS) $(LIBS) -o $@
 endif
 	@echo "Build complete: $@"
 
@@ -807,14 +761,6 @@ $(CORE_DIR)/Src/CPU/PowerPC/ppc.o: CFLAGS += -Wno-unused-parameter
 IEEE_FP_RENDERER_OBJECTS := $(CORE_DIR)/Src/Graphics/New3D/New3D.o \
                             $(CORE_DIR)/Src/Graphics/Legacy3D/Legacy3D.o
 $(IEEE_FP_RENDERER_OBJECTS): CFLAGS   += -fno-finite-math-only
-# where there is no library to load OpenGL from, the menus have it as the renderer
-ifneq (,$(filter libnx libounce,$(platform)))
-$(CORE_DIR)/Src/Pkgs/imgui/imgui_impl_opengl3.o: CXXFLAGS += -DIMGUI_IMPL_OPENGL_LOADER_CUSTOM -include $(CORE_DIR)/Src/OSD/libretro/gl_api.h
-endif
-# (OpenGL ES there)
-ifeq ($(platform),libounce)
-$(CORE_DIR)/Src/Pkgs/imgui/imgui_impl_opengl3.o: CXXFLAGS += -DIMGUI_IMPL_OPENGL_ES3
-endif
 ifeq ($(platform),android)
   ifeq ($(DEBUG),1)
     $(CORE_DIR)/Src/CPU/PowerPC/ppc.o: CFLAGS += -fPIC
@@ -833,14 +779,13 @@ LIBRETRO_COMMON_WARNING_OBJECTS := $(LIBRETRO_COMM_DIR)/file/file_path.o \
                                    $(LIBRETRO_COMM_DIR)/vfs/vfs_implementation.o
 
 $(MUSASHI_OBJECTS): CFLAGS += -Wno-unused-parameter
-$(DEPS_DIR)/ugui/ugui.o: CFLAGS += -Wno-sign-compare -Wno-bitwise-op-parentheses -Wno-unused-but-set-variable
 $(LIBRETRO_COMMON_WARNING_OBJECTS): CFLAGS += -Wno-unused-parameter -Wno-sign-compare
 
 %.o: %.c
 	$(CC) $(CFLAGS) -MMD -MP -c -o $@ $<
 
-%.o: %.cpp
-	$(CXX) $(CXXFLAGS) -MMD -MP -c -o $@ $<
+# An older build's dependencies can still name the C++ file that a C file was
+$(SOURCES_C:.c=.cpp): ;
 
 clean:
 	@echo "Cleaning..."
@@ -851,8 +796,6 @@ info:
 	@echo "Platform: $(platform)"
 	@echo "Target: $(TARGET)"
 	@echo "CC: $(CC)"
-	@echo "CXX: $(CXX)"
 	@echo "CFLAGS: $(CFLAGS)"
-	@echo "CXXFLAGS: $(CXXFLAGS)"
 	@echo "LDFLAGS: $(LDFLAGS)"
 	@echo "LIBS: $(LIBS)"

@@ -117,7 +117,7 @@ typedef struct rhi_vertex
    float texture_np;
 } rhi_vertex_t;
 
-/* The timing overlay's vertex (ImDrawVert). Positions are 0 to 1 over the
+/* A vertex of the timing overlay or a crosshair. Positions are 0 to 1 over the
  * output's viewport after rhi_ui_t's scale and offset, y down. */
 typedef struct rhi_ui_vertex
 {

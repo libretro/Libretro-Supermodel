@@ -21,7 +21,7 @@ PPC_SOURCES := ppc_jit_test.c $(ROOT)/Src/CPU/PowerPC/ppc.c $(ROOT)/Src/CPU/Powe
                $(ROOT)/Src/CPU/PowerPC/Jit/JitArm64.c $(ROOT)/Src/CPU/Bus.c $(ROOT)/Src/BlockFile.c
 PPC_HEADERS := $(ROOT)/Src/CPU/PowerPC/ppc.h $(ROOT)/Src/CPU/PowerPC/ppc_regs.h $(ROOT)/Src/CPU/PowerPC/Jit/Jit.h
 
-all: board_thread_test$(EXE) blockfile_test$(EXE) net_board_test$(EXE) scsp_test$(EXE) dsb_test$(EXE) ppc_jit_test$(EXE) real3d_test$(EXE) new3d_test$(EXE) legacy3d_test$(EXE) inputs_test$(EXE) game_loader_test$(EXE)
+all: board_thread_test$(EXE) blockfile_test$(EXE) net_board_test$(EXE) scsp_test$(EXE) dsb_test$(EXE) ppc_jit_test$(EXE) real3d_test$(EXE) new3d_test$(EXE) legacy3d_test$(EXE) inputs_test$(EXE) game_loader_test$(EXE) options_test$(EXE)
 
 board_thread_test$(EXE): $(SOURCES) ../board_thread.h
 	$(CC) $(CFLAGS) $(SOURCES) $(LDFLAGS) $(LIBS) -o $@
@@ -78,6 +78,11 @@ GAME_LOADER_SOURCES := game_loader_test.c $(ROOT)/Src/GameLoader.c $(ROOT)/Src/U
 game_loader_test$(EXE): $(GAME_LOADER_SOURCES) $(ROOT)/Src/GameLoader.h
 	$(CC) $(CFLAGS) $(GAME_LOADER_SOURCES) $(LDFLAGS) $(LIBS) -lz -lm -o $@
 
+OPTIONS_SOURCES := options_test.c ../libretroOptions.c ../nvram_settings.c ../nvram_templates.c $(COMMON)/compat/compat_strl.c
+
+options_test$(EXE): $(OPTIONS_SOURCES) ../libretroOptions.h ../libretro_core_options.h ../nvram_settings.h
+	$(CC) $(CFLAGS) $(OPTIONS_SOURCES) $(LDFLAGS) $(LIBS) -o $@
+
 check: all
 	./board_thread_test$(EXE)
 	./blockfile_test$(EXE)
@@ -90,8 +95,9 @@ check: all
 	./legacy3d_test$(EXE)
 	./inputs_test$(EXE)
 	./game_loader_test$(EXE)
+	./options_test$(EXE)
 
 clean:
-	rm -f board_thread_test board_thread_test.exe blockfile_test blockfile_test.exe net_board_test net_board_test.exe scsp_test scsp_test.exe dsb_test dsb_test.exe ppc_jit_test ppc_jit_test.exe real3d_test real3d_test.exe new3d_test new3d_test.exe legacy3d_test legacy3d_test.exe inputs_test inputs_test.exe game_loader_test game_loader_test.exe
+	rm -f board_thread_test board_thread_test.exe blockfile_test blockfile_test.exe net_board_test net_board_test.exe scsp_test scsp_test.exe dsb_test dsb_test.exe ppc_jit_test ppc_jit_test.exe real3d_test real3d_test.exe new3d_test new3d_test.exe legacy3d_test legacy3d_test.exe inputs_test inputs_test.exe game_loader_test game_loader_test.exe options_test options_test.exe
 
 .PHONY: all check clean

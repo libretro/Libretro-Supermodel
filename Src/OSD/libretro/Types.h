@@ -22,21 +22,13 @@
 /*
  * Types.h
  * 
- * Fundamental data types. This file is used by both C++ and C modules, so it
- * must NOT include any C++-specific constructs. Some modules may elect to 
- * include it directly rather than through Supermodel.h.
- *
- * All ports must define this file.
+ * Fundamental data types.
  */
  
 #ifndef INCLUDED_TYPES_H
 #define INCLUDED_TYPES_H
 
-#ifdef __cplusplus
-	enum class Result { OKAY, FAIL };
-#else
-	enum Result { OKAY, FAIL };
-#endif
+enum Result { OKAY, FAIL };
 
 /* Types */
 typedef unsigned long long	UINT64;

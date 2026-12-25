@@ -102,7 +102,7 @@ struct CoreOptions {
    enum EmulationThreading emulation_threading;
    bool sound_enable;
    bool jit_enable;
-   bool timing_overlay;      /* draw the ImGui frame-timing overlay (costs a draw pass every frame) */
+   bool timing_overlay;      /* show what a frame takes */
    enum DrivingLayout driving_layout;
    enum GunInput gun_input;
    bool offscreen_trigger_reload;     /* The Lost World: Reload/right button/A force an off-screen shot */

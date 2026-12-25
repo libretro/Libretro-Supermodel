@@ -1,7 +1,7 @@
 /**
  ** Supermodel
  ** A Sega Model 3 Arcade Emulator.
- ** Copyright 2003-2023 The Supermodel Team
+ ** Copyright 2003-2026 The Supermodel Team
  **
  ** This file is part of Supermodel.
  **
@@ -19,64 +19,32 @@
  ** with Supermodel.  If not, see <http://www.gnu.org/licenses/>.
  **/
 
-#ifndef INCLUDED_CROSSHAIR_H
-#define INCLUDED_CROSSHAIR_H
+/*
+ * libretroCrosshair.h
+ *
+ * Where the light guns point.
+ */
 
-#include "Supermodel.h"
+#ifndef INCLUDED_LIBRETROCROSSHAIR_H
+#define INCLUDED_LIBRETROCROSSHAIR_H
+
+#include <boolean.h>
+#include <retro_common_api.h>
+
 #include "Graphics/RHI/rhi.h"
-#include "OSD/libretro/gl_api.h"
-#include "Util/Config.h"
-#include <string>
-#include <vector>
 #include "Inputs/Inputs.h"
 
-class CCrosshair
-{
-private:
-  const config_t& m_config;
-  bool m_isBitmapCrosshair = false;
-  GLuint m_crosshairTexId[2] = { 0 };
-  int m_p1CrosshairW = 0, m_p1CrosshairH = 0, m_p2CrosshairW = 0, m_p2CrosshairH = 0;
-  float m_diagDpi = 0.0f, m_hDpi = 0.0f, m_vDpi = 0.0f;
-  const float m_base = 0.01f, m_height = 0.02f; // geometric parameters of each triangle
-  const float m_dist = 0.004f;                  // distance of triangle tip from center
-  const float m_squareSize = 1.0f;
-  float m_dpiMultiplicator = 0.0f;
-  const float m_scaleBitmap = 0.1f;
+RETRO_BEGIN_DECLS
 
-  struct BasicVertex
-  {
-    BasicVertex(float x, float y, float z) : x(x), y(y), z(z) {}
-    BasicVertex(float x, float y) : x(x), y(y), z(0.0f) {}
-    float x, y, z;
-  };
+/* The style is "vector" or "bmp", which is p1crosshair.bmp and p2crosshair.bmp in the
+ * directory. Without those it is "vector" too. Comes after ui_init(). */
+void crosshair_init(const char *style, const char *directory);
 
-  struct UVCoords
-  {
-    UVCoords(float x, float y) : x(x), y(y) {}
-    float x, y;
-  };
+/* Draws those of the players in the mask, but for guns that point off the screen.
+ * The game's area is given in pixels from the top. */
+void crosshair_draw(const inputs_t *inputs, uint32_t game_inputs, unsigned players,
+      const rhi_rect_t *view, unsigned output_height);
 
-  std::vector<BasicVertex> m_verts;
-  std::vector<UVCoords> m_uvCoord;
+RETRO_END_DECLS
 
-  GLuint m_program = 0;
-  GLint m_mvpLoc = -1, m_colourLoc = -1, m_isBitmapLoc = -1;
-  GLuint m_vbo = 0;
-  GLuint m_textvbo = 0;
-  GLuint m_vao = 0;
-
-  void BuildCrosshairVertices();
-  void DrawCrosshairRhi(float x, float y, int player, const rhi_rect_t& viewport);
-  void DrawCrosshair(float x, float y, int player, unsigned int xRes, unsigned int yRes);
-  void GunToViewCoords(float* x, float* y);
-
-public:
-  CCrosshair(const config_t& config);
-  ~CCrosshair();
-  Result Init();
-  void Free();        // gives back what Init() made of OpenGL objects
-  void Update(uint32_t currentInputs, const inputs_t* Inputs, unsigned int xOffset, unsigned int yOffset, unsigned int xRes, unsigned int yRes, unsigned int totalYRes);
-};
-
-#endif
+#endif  /* INCLUDED_LIBRETROCROSSHAIR_H */

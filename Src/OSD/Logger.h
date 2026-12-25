@@ -62,11 +62,7 @@ void DebugLogMessage(const char *fmt, ...);
 void InfoLog(const char *fmt, ...);
 
 /* Errors. Always gives FAIL, to be returned. */
-#ifdef __cplusplus
-Result ErrorLog(const char *fmt, ...);
-#else
 enum Result ErrorLog(const char *fmt, ...);
-#endif
 
 #ifdef __cplusplus
 }

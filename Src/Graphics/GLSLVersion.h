@@ -45,7 +45,6 @@
 #define GLSL_VERSION_R3D         GLSL_VERSION_3D_ADVANCED
 #define GLSL_VERSION_R3D_FRAGMENT \
    GLSL_ES_VERSION GLSL_ES_INT GLSL_ES_SAMPLER_UINT GLSL_ES_SAMPLER_INT GLSL_ES_ANDROID "precision mediump float;\n"
-#define GLSL_VERSION_IMGUI       "#version 300 es"
 
 #else
 
@@ -55,7 +54,6 @@
 #define GLSL_VERSION_3D_ADVANCED  "#version 410 core\n"
 #define GLSL_VERSION_R3D          "#version 410 core\n"
 #define GLSL_VERSION_R3D_FRAGMENT "#version 410 core\n"
-#define GLSL_VERSION_IMGUI        "#version 410"
 
 #endif
 

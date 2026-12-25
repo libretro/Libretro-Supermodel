@@ -17,7 +17,6 @@ COREFLAGS := \
     -ffunction-sections -fdata-sections \
     -Wno-write-strings \
     -I$(CORE_DIR) \
-    -I$(DEPS_DIR)/ugui \
     -I$(COMM_DIR)/include \
     -I$(CORE_DIR)/Src/OSD/libretro \
     -I$(CORE_DIR)/Src \
@@ -33,8 +32,6 @@ SOURCES_C := \
     $(CORE_DIR)/Src/CPU/68K/Musashi/generated/m68kopac.c \
     $(CORE_DIR)/Src/CPU/68K/Musashi/generated/m68kopdm.c \
     $(CORE_DIR)/Src/CPU/68K/Musashi/generated/m68kopnz.c \
-    $(DEPS_DIR)/ugui/ugui.c \
-    $(CORE_DIR)/Src/ugui_tools.c \
     $(CORE_DIR)/Src/BlockFile.c \
     $(CORE_DIR)/Src/GameLoader.c \
     $(CORE_DIR)/Src/Inputs/Inputs.c \
@@ -42,6 +39,16 @@ SOURCES_C := \
     $(CORE_DIR)/Src/Util/BMPFile.c \
     $(CORE_DIR)/Src/Util/ByteSwap.c \
     $(CORE_DIR)/Src/OSD/libretro/libretroConfig.c \
+    $(CORE_DIR)/Src/OSD/libretro/libretro.c \
+    $(CORE_DIR)/Src/OSD/libretro/libretroOptions.c \
+    $(CORE_DIR)/Src/OSD/libretro/libretroSession.c \
+    $(CORE_DIR)/Src/OSD/libretro/libretroNvram.c \
+    $(CORE_DIR)/Src/OSD/libretro/libretroState.c \
+    $(CORE_DIR)/Src/OSD/libretro/libretroUI.c \
+    $(CORE_DIR)/Src/OSD/libretro/libretroCrosshair.c \
+    $(CORE_DIR)/Src/OSD/libretro/libretroOverlay.c \
+    $(CORE_DIR)/Src/OSD/libretro/nvram_settings.c \
+    $(CORE_DIR)/Src/OSD/libretro/nvram_templates.c \
     $(CORE_DIR)/Src/OSD/libretro/libretroInput.c \
     $(CORE_DIR)/Src/CPU/Bus.c \
     $(CORE_DIR)/Src/Network/net_board.c \
@@ -95,38 +102,24 @@ SOURCES_C := \
     $(CORE_DIR)/Src/OSD/libretro/board_thread.c \
     $(COMM_DIR)/glsym/glsym_es3.c
 
-SOURCES_CXX := \
-    $(CORE_DIR)/Src/Pkgs/imgui/imgui.cpp \
-    $(CORE_DIR)/Src/Pkgs/imgui/imgui_draw.cpp \
-    $(CORE_DIR)/Src/Pkgs/imgui/imgui_tables.cpp \
-    $(CORE_DIR)/Src/Pkgs/imgui/imgui_widgets.cpp \
-    $(CORE_DIR)/Src/Pkgs/imgui/imgui_impl_opengl3.cpp \
-    $(CORE_DIR)/Src/OSD/libretro/libretroCrosshair.cpp \
-    $(CORE_DIR)/Src/OSD/libretro/libretroGui.cpp \
-    $(CORE_DIR)/Src/OSD/libretro/LibretroWrapper.cpp \
-    $(CORE_DIR)/Src/OSD/libretro/libretro.cpp
-
 include $(CLEAR_VARS)
 LOCAL_MODULE := retro
 
-LOCAL_SRC_FILES := $(SOURCES_C) $(SOURCES_CXX)
+LOCAL_SRC_FILES := $(SOURCES_C)
 
 LOCAL_CFLAGS   := $(COREFLAGS)
-LOCAL_CXXFLAGS := $(COREFLAGS) -std=c++17
 LOCAL_LDFLAGS  := -Wl,--no-undefined -Wl,-version-script,$(CORE_DIR)/link.T
-LOCAL_LDLIBS   := -lGLESv3 -llog -lz
+LOCAL_LDLIBS   := -lGLESv3 -llog -lz -lm
 
 # arm64-v8a: JIT dynarec + NEON
 ifeq ($(TARGET_ARCH_ABI),arm64-v8a)
     LOCAL_CFLAGS   += -DHAVE_PPC_JIT -DHAVE_NEON -D__ARM_NEON__
-    LOCAL_CXXFLAGS += -DHAVE_PPC_JIT -DHAVE_NEON -D__ARM_NEON__
 endif
 
 # armeabi-v7a: NEON
 ifeq ($(TARGET_ARCH_ABI),armeabi-v7a)
     LOCAL_ARM_NEON  := true
     LOCAL_CFLAGS   += -DHAVE_NEON -D__ARM_NEON__ -march=armv7-a -mfloat-abi=softfp -mfpu=neon
-    LOCAL_CXXFLAGS += -DHAVE_NEON -D__ARM_NEON__ -march=armv7-a -mfloat-abi=softfp -mfpu=neon
 endif
 
 include $(BUILD_SHARED_LIBRARY)

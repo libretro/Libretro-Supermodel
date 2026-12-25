@@ -1,0 +1,1155 @@
+/**
+ ** Supermodel
+ ** A Sega Model 3 Arcade Emulator.
+ ** Copyright 2003-2026 The Supermodel Team
+ **
+ ** This file is part of Supermodel.
+ **
+ ** Supermodel is free software: you can redistribute it and/or modify it under
+ ** the terms of the GNU General Public License as published by the Free
+ ** Software Foundation, either version 3 of the License, or (at your option)
+ ** any later version.
+ **
+ ** Supermodel is distributed in the hope that it will be useful, but WITHOUT
+ ** ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ ** FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License for
+ ** more details.
+ **
+ ** You should have received a copy of the GNU General Public License along
+ ** with Supermodel.  If not, see <http://www.gnu.org/licenses/>.
+ **/
+
+/*
+ * libretro.c
+ *
+ * The libretro core.
+ */
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <compat/msvc.h>
+#include <compat/strl.h>
+#include <features/features_cpu.h>
+#include <file/file_path.h>
+#include <retro_miscellaneous.h>
+#include <streams/file_stream.h>
+
+#include "CPU/PowerPC/ppc.h"
+#include "Graphics/RHI/rhi.h"
+#include "Network/net_board.h"
+
+#include "CoreOptionsTypes.h"
+#include "gl_api.h"
+#include "libretro_cbs.h"
+#include "libretroInput.h"
+#include "libretroNvram.h"
+#include "libretroOptions.h"
+#include "libretroOverlay.h"
+#include "libretroSession.h"
+#include "libretroState.h"
+#include "libretroUI.h"
+#include "net_link.h"
+#include "net_packet.h"
+
+#if !defined(ANDROID) && !defined(CORE_GLES)
+#include <glsym/rglgen.h>
+#endif
+
+/* Frames that the timings are averaged over. It has no factor in common with a cycle
+ * of the frame skip (1 to 4), as every frame of those takes a different time. */
+#define TIMING_FRAMES 61
+
+retro_video_refresh_t      video_cb;
+retro_environment_t        environ_cb;
+retro_audio_sample_t       audio_cb;
+retro_audio_sample_batch_t audio_batch_cb;
+retro_input_poll_t         input_poll_cb;
+retro_input_state_t        input_state_cb;
+retro_log_printf_t         log_cb;
+
+struct retro_hw_render_callback hw_render;
+
+bool g_joypad_enabled[2] = { true, true };
+
+static char save_directory[PATH_MAX_LENGTH];
+static char system_directory[PATH_MAX_LENGTH];
+
+/* What the frontend was told of the picture */
+static unsigned output_width;
+static unsigned output_height;
+static float    output_aspect;
+
+static bool     context_ready;
+static bool     first_frame;
+static bool     drive_board_forces;    /* it was started with force feedback */
+static unsigned skip_counter;
+static unsigned linked_cabinets;       /* when the machine was last reset */
+static size_t   serialize_size;        /* 0 until it is known */
+
+/* The frontend says only once that options have changed. While its menu is open that is
+ * not to a frame, so it is kept for the next one. */
+static bool     options_changed;
+
+/* The driving inputs as they are before the ranges are applied. Those of keys go on
+ * from where they were. */
+static bool     raw_valid;
+static uint16_t raw_steering;
+static uint16_t raw_accelerator;
+static uint16_t raw_brake;
+
+/******************************************************************************
+ Helpers
+******************************************************************************/
+
+static void fallback_log(enum retro_log_level level, const char *format, ...)
+{
+   va_list args;
+
+   (void)level;
+   va_start(args, format);
+   vfprintf(stderr, format, args);
+   va_end(args);
+}
+
+static void show_message(const char *text, unsigned frames)
+{
+   struct retro_message message;
+   unsigned version = 0;
+
+   if (environ_cb(RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION, &version) && version >= 1)
+   {
+      struct retro_message_ext extended;
+
+      extended.msg      = text;
+      extended.duration = frames * 1000 / 60;
+      extended.priority = 1;
+      extended.level    = RETRO_LOG_INFO;
+      extended.target   = RETRO_MESSAGE_TARGET_OSD;
+      extended.type     = RETRO_MESSAGE_TYPE_NOTIFICATION;
+      extended.progress = -1;
+      if (environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &extended))
+         return;
+   }
+   message.msg    = text;
+   message.frames = frames;
+   environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+}
+
+/* A build that makes a profile writes it when the program ends, which a frontend can do
+ * without that. So it is written wherever the core is known to come by. */
+#if defined(__GNUC__)
+#if defined(__APPLE__)
+extern void __gcov_dump(void) __attribute__((weak_import));
+#else
+extern void __gcov_dump(void) __attribute__((weak));
+#endif
+
+static void write_profile(void)
+{
+   if (!__gcov_dump)
+      return;
+   __gcov_dump();
+   log_cb(RETRO_LOG_INFO, "[PGO] profile flushed\n");
+}
+#else
+#define write_profile() ((void)0)
+#endif
+
+/******************************************************************************
+ The picture
+******************************************************************************/
+
+static unsigned scaled(unsigned size)
+{
+   return MAX(1, (unsigned)((float)size * g_options.resolution_multiplier + 0.5f));
+}
+
+/* To the nearest: 683 for the Model 3's 384 */
+static unsigned wide_width(unsigned height)
+{
+   return MAX(1, (height * 16 + 4) / 9);
+}
+
+/* The 4:3 area of the game, and the frame that it is in the middle of. In widescreen
+ * that is a real 16:9 one, not 4:3 for the frontend to stretch. */
+static void get_size(unsigned *view_width, unsigned *view_height, unsigned *width, unsigned *height)
+{
+   *view_width  = scaled(496);
+   *view_height = scaled(384);
+   *height      = *view_height;
+   *width       = g_options.widescreen ? wide_width(*height) : *view_width;
+}
+
+/* There is room for widescreen, so that turning it on is only another geometry */
+static void get_geometry(struct retro_game_geometry *geometry)
+{
+   unsigned view_width, view_height;
+
+   get_size(&view_width, &view_height, &geometry->base_width, &geometry->base_height);
+   geometry->max_width    = MAX(view_width, wide_width(view_height));
+   geometry->max_height   = view_height;
+   geometry->aspect_ratio = g_options.aspect_ratio == ASPECT_RATIO_16_9 || g_options.widescreen
+      ? 16.0f / 9.0f : 4.0f / 3.0f;
+}
+
+/* The gun of The Lost World can't do without one. L.A. Machineguns and The Ocean Hunter
+ * have their own. */
+static unsigned get_crosshairs(void)
+{
+   if (g_options.crosshairs != CROSSHAIRS_AUTOMATIC)
+      return g_options.crosshairs & 3;
+   return options_game_is("lostwsga") ? 1 : 0;
+}
+
+/******************************************************************************
+ The context
+******************************************************************************/
+
+/* The time that the GPU takes. OpenGL ES has a query for it, whose result is there a
+ * frame later. */
+static float gpu_ms;
+
+#if defined(CORE_GLES)
+static GLuint   gpu_queries[2];
+static unsigned gpu_query;
+
+static void create_gpu_queries(void)
+{
+   if (glGenQueriesEXT && glBeginQueryEXT && glEndQueryEXT && glGetQueryObjectuivEXT && glGetQueryObjectui64vEXT)
+      glGenQueriesEXT(2, gpu_queries);
+}
+
+static void free_gpu_queries(void)
+{
+   if (gpu_queries[0])
+      glDeleteQueriesEXT(2, gpu_queries);
+   gpu_queries[0] = 0;
+   gpu_queries[1] = 0;
+}
+
+static void begin_gpu_query(void)
+{
+   const GLuint last = gpu_queries[gpu_query ^ 1];
+   GLuint available  = 0;
+
+   if (g_rhi || !last)
+      return;
+   glGetQueryObjectuivEXT(last, GL_QUERY_RESULT_AVAILABLE_EXT, &available);
+   if (available)
+   {
+      GLuint64 elapsed = 0;
+
+      glGetQueryObjectui64vEXT(last, GL_QUERY_RESULT_EXT, &elapsed);
+      gpu_ms = (float)elapsed / 1000000.0f;
+   }
+   glBeginQueryEXT(GL_TIME_ELAPSED_EXT, gpu_queries[gpu_query]);
+}
+
+static void end_gpu_query(void)
+{
+   if (g_rhi || !gpu_queries[0])
+      return;
+   glEndQueryEXT(GL_TIME_ELAPSED_EXT);
+   gpu_query ^= 1;
+}
+#else
+#define create_gpu_queries() ((void)0)
+#define free_gpu_queries()   ((void)0)
+#define begin_gpu_query()    ((void)0)
+#define end_gpu_query()      ((void)0)
+#endif
+
+static void context_reset(void)
+{
+   context_ready = false;
+   gpu_ms        = 0.0f;
+   if (!session.machine)
+      return;
+   model3_wait(session.machine);
+
+   if (g_rhi)
+   {
+      if (!g_rhi->reset(&hw_render, environ_cb, log_cb))
+      {
+         log_cb(RETRO_LOG_ERROR, "[Supermodel] %s: the context cannot be used.\n", g_rhi->label);
+         show_message("The renderer could not start. Choose another one in the core options.", 600);
+         return;
+      }
+   }
+   else
+   {
+#if !defined(ANDROID) && !defined(CORE_GLES)
+      static bool resolved = false;
+
+      if (!resolved)
+         rglgen_resolve_symbols(hw_render.get_proc_address);
+      resolved = true;
+#endif
+      /* The width of a texture can be any */
+      glPixelStorei(GL_PACK_ALIGNMENT, 1);
+      glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+      glDisable(GL_DITHER);
+      glEnable(GL_DEPTH_TEST);
+      glDepthFunc(GL_LESS);
+      create_gpu_queries();
+   }
+
+   if (!session_create_renderers())
+   {
+      log_cb(RETRO_LOG_ERROR, "[Supermodel] %s renderer initialization failed.\n", g_rhi ? g_rhi->label : "OpenGL");
+      return;
+   }
+   ui_init();
+   overlay_init();
+   session_create_crosshairs();
+   context_ready = true;
+
+   /* This is the size that the frontend was given. Telling it again has some make a new
+    * context. */
+   output_width  = session.width;
+   output_height = session.height;
+}
+
+static void context_destroy(void)
+{
+   context_ready = false;
+   session_free_renderers();
+   if (g_rhi)
+      g_rhi->destroy();
+   else
+   {
+      ui_free();
+      free_gpu_queries();
+   }
+}
+
+/* Asks the frontend for the context that a renderer draws with, OpenGL's for NULL */
+static bool request_context(const rhi_backend_t *rhi)
+{
+   const bool legacy = !rhi && g_options.renderer_3d == RENDERER_3D_LEGACY3D;
+
+   hw_render.context_reset      = context_reset;
+   hw_render.context_destroy    = context_destroy;
+   hw_render.depth              = !rhi;
+   hw_render.stencil            = !rhi;
+   hw_render.bottom_left_origin = !rhi;
+   hw_render.cache_context      = false;
+
+   if (rhi)
+      rhi->setup(&hw_render, environ_cb);
+   else
+   {
+#if defined(ANDROID) || defined(CORE_GLES)
+      hw_render.context_type  = RETRO_HW_CONTEXT_OPENGLES3;
+      hw_render.version_major = 3;
+      hw_render.version_minor = 0;
+#else
+      /* Legacy3D uses what a core profile no longer has. New3D needs one: without it
+       * macOS only has OpenGL 2.1. */
+      hw_render.context_type  = legacy ? RETRO_HW_CONTEXT_OPENGL : RETRO_HW_CONTEXT_OPENGL_CORE;
+      hw_render.version_major = legacy ? 0 : 4;
+      hw_render.version_minor = legacy ? 0 : 1;
+#endif
+   }
+   if (!environ_cb(RETRO_ENVIRONMENT_SET_HW_RENDER, &hw_render))
+   {
+      log_cb(RETRO_LOG_WARN, "[Supermodel] The frontend offers no %s context.\n", rhi ? rhi->label : "OpenGL");
+      return false;
+   }
+   g_rhi = rhi;
+   if (rhi)
+      g_options.renderer_3d = RENDERER_3D_NEW3D;
+   log_cb(RETRO_LOG_INFO, "[Supermodel] Renderer: %s, 3D engine: %s, context version %u.%u%s\n",
+         rhi ? rhi->label : "OpenGL", legacy ? "Legacy3D" : "New3D",
+         hw_render.version_major, hw_render.version_minor,
+         !legacy && g_options.quad_rendering ? ", Quad Rendering" : "");
+   return true;
+}
+
+/* The renderer of the option, then that of the frontend's own driver, then OpenGL */
+static bool select_renderer(void)
+{
+   const bool automatic = !strcmp(g_options.renderer, "auto");
+   const bool legacy    = g_options.renderer_3d == RENDERER_3D_LEGACY3D;
+   const rhi_backend_t *tried[3];
+   unsigned count = 0;
+   unsigned i, k;
+
+   tried[count++] = automatic && legacy ? NULL : rhi_select(g_options.renderer, environ_cb, log_cb);
+   if (!automatic || legacy)
+      tried[count++] = rhi_select("auto", environ_cb, log_cb);
+   tried[count++] = NULL;
+
+   for (i = 0; i < count; i++)
+   {
+      for (k = 0; k < i && tried[k] != tried[i]; k++);
+      if (k < i || !request_context(tried[i]))
+         continue;
+      if (i > 0)
+         log_cb(RETRO_LOG_WARN, "[Supermodel] Fell back to the %s renderer.\n", g_rhi ? g_rhi->label : "OpenGL");
+      return true;
+   }
+#ifdef HAVE_ARB2
+   /* There can be an OpenGL without a core profile */
+   if (request_context(&rhi_backend_arb2))
+      return true;
+#endif
+   return false;
+}
+
+/******************************************************************************
+ Linked cabinets
+******************************************************************************/
+
+/* The network board is there when there is a cabinet to link with. The machine looks at
+ * this when it is reset. */
+static void set_up_network(void)
+{
+   linked_cabinets            = net_link_cabinets();
+   g_options.network_cabinets = options_cabinets();
+   g_options.network_board    = g_options.network_cabinets >= 2;
+   session_set_network(g_options.network_cabinets);
+}
+
+/* Any console that can be linked is there for the others, whatever its options say */
+static void open_link(void)
+{
+   const game_t *game  = &session.game;
+   const unsigned most = options_max_cabinets();
+   const char *family  = net_board_family_name(game->name, game->parent);
+
+   if (family && most && game->netboard_present && strcmp(game->stepping, "1.0"))
+      net_link_open(environ_cb, family, session.frame_rate, most);
+}
+
+static void reset_machine(void)
+{
+   session_reset();
+   nvram_changed();
+}
+
+/******************************************************************************
+ Inputs
+******************************************************************************/
+
+static void set_input_descriptors(void)
+{
+   /* What the shoulder buttons and the sticks' are depends on an option */
+   static const char *const button_labels[2][6] =
+   {
+      { "Test (Test Menu)", "Service", "Test 2", "Service 2", "L3", "R3" },
+      { "Gear Shift Down", "Gear Shift Up", "Brake", "Accelerator", "Test (Test Menu)", "Service" }
+   };
+   static struct retro_input_descriptor descriptors[] =
+   {
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L,      NULL },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R,      NULL },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2,     NULL },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2,     NULL },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L3,     NULL },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R3,     NULL },
+
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT,   "D-Pad Left / View 3" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP,     "D-Pad Up / View 1 / View Change" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT,  "D-Pad Right / View 4" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN,   "D-Pad Down / View 2" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B,      "Punch / Handbrake / Rear Brake" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A,      "Kick / Music Select" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_Y,      "Guard / Neutral Gear" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_X,      "Escape" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START,  "Start" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT, "Coin" },
+      { 0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,  RETRO_DEVICE_ID_ANALOG_X, "Steering / Move X" },
+      { 0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,  RETRO_DEVICE_ID_ANALOG_Y, "Move Y" },
+      { 0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_X, "Right Stick X / Gear Gate" },
+      { 0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y, "Right Stick Y / Gear Shift" },
+
+      { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT,   "P2 D-Pad Left" },
+      { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP,     "P2 D-Pad Up" },
+      { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT,  "P2 D-Pad Right" },
+      { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN,   "P2 D-Pad Down" },
+      { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B,      "P2 Punch" },
+      { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A,      "P2 Kick" },
+      { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_Y,      "P2 Guard" },
+      { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_X,      "P2 Escape" },
+      { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START,  "P2 Start" },
+      { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT, "P2 Coin" },
+      { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L3,     "P2 Test" },
+      { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R3,     "P2 Service" },
+      { 0, 0, 0, 0, NULL }
+   };
+   unsigned i;
+
+   for (i = 0; i < ARRAY_SIZE(button_labels[0]); i++)
+      descriptors[i].description = button_labels[g_options.service_on_sticks][i];
+   environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, descriptors);
+}
+
+static uint16_t scale_pedal(uint16_t value, int range)
+{
+   const int input = MIN(value, 0xff);
+
+   range = MAX(500, MIN(1500, range));
+   return (uint16_t)MIN(0xff, (input * range + 500) / 1000);
+}
+
+/* Below 100% the wheel does not turn as far, above it does so before the end of the
+ * stick. Progressive is finer in the middle. */
+static uint16_t scale_steering(uint16_t value)
+{
+   const int range = MAX(50, MIN(150, g_options.steering_output_range));
+   int offset      = MIN(value, 0xff) - 0x80;
+
+   if (g_options.steering_progressive)
+   {
+      const int most = offset < 0 ? 0x80 : 0x7f;
+      const int half = offset < 0 ? -(most / 2) : most / 2;
+
+      offset = (offset * abs(offset) + half) / most;
+   }
+   offset = 0x80 + offset * range / 100;
+   return (uint16_t)MAX(0, MIN(0xff, offset));
+}
+
+static void poll_inputs(void)
+{
+   const bool driving = (session.game.inputs & GAME_INPUT_VEHICLE) != 0;
+   inputs_t *inputs   = session.inputs;
+
+   if (driving && raw_valid)
+   {
+      inputs->steering.value    = raw_steering;
+      inputs->accelerator.value = raw_accelerator;
+      inputs->brake.value       = raw_brake;
+   }
+   inputs_poll(inputs, session.game.inputs, (session.width - session.view_width) / 2,
+         (session.height - session.view_height) / 2, session.view_width, session.view_height);
+   if (!driving)
+      return;
+   raw_valid                 = true;
+   raw_steering              = inputs->steering.value;
+   raw_accelerator           = inputs->accelerator.value;
+   raw_brake                 = inputs->brake.value;
+   inputs->steering.value    = scale_steering(raw_steering);
+   inputs->accelerator.value = scale_pedal(raw_accelerator, g_options.accelerator_output_range_per_mille);
+   inputs->brake.value       = scale_pedal(raw_brake, g_options.brake_output_range_per_mille);
+}
+
+/******************************************************************************
+ Options
+******************************************************************************/
+
+/* Called while the menu is open */
+static bool update_display(void)
+{
+   bool updated = false;
+
+   if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated)
+      options_changed = true;
+   options_update_visibility();
+   return options_visibility_changed();
+}
+
+static void apply_options(void)
+{
+   const struct CoreOptions *o  = &g_options;
+   const struct CoreOptions old = g_options;
+   bool network, nvram;
+
+   options_read();
+   set_up_network();
+   ppc_set_jit_enabled(o->jit_enable);
+   options_update_visibility();
+
+   /* These two are for the machine to see when it starts */
+   network = o->network_board != old.network_board
+          || (net_link_cabinets() >= 2 && o->link_cable != old.link_cable)
+          || (o->network_board && o->network_cabinets != old.network_cabinets);
+   nvram   = nvram_apply_options();
+   if ((network || nvram) && !first_frame)
+   {
+      reset_machine();
+      show_message(network ? "Network settings applied; the machine was reset."
+                           : "NVRAM settings applied; the machine was reset.", 180);
+   }
+
+   session_set_widescreen(o->widescreen, o->wide_background);
+   if (o->widescreen != old.widescreen)
+      output_width = 0;
+   if (o->resolution_multiplier != old.resolution_multiplier)
+   {
+      struct retro_system_av_info info;
+
+      output_width  = 0;
+      output_height = 0;
+      retro_get_system_av_info(&info);
+      environ_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &info);
+   }
+   if (o->service_on_sticks != old.service_on_sticks)
+   {
+      session.inputs->devices.service_on_sticks = o->service_on_sticks;
+      set_input_descriptors();
+   }
+   if (o->crosshairs != old.crosshairs)
+      session_set_crosshairs(get_crosshairs());
+   if (o->driving_layout != old.driving_layout)
+      session_set_driving_layout();
+   session_set_volumes(o->sound_volume, o->music_volume);
+   session.inputs->devices.effects_enabled = o->force_feedback;
+   if (!o->force_feedback)
+      input_devices_stop_effects(&session.inputs->devices);
+   if (o->star_wars_upright_x_inversion != old.star_wars_upright_x_inversion)
+      log_cb(RETRO_LOG_INFO, "[Supermodel] Star Wars Upright X-axis inversion %s.\n",
+            o->star_wars_upright_x_inversion ? "enabled" : "disabled");
+
+   /* And these are only looked at when content is loaded */
+   if (  o->upscale_mode         != old.upscale_mode
+      || o->renderer_3d          != old.renderer_3d
+      || o->legacy_multi_texture != old.legacy_multi_texture
+      || o->quad_rendering       != old.quad_rendering
+      || o->crt_colors           != old.crt_colors
+      || o->supersampling        != old.supersampling
+      || o->no_white_flash       != old.no_white_flash
+      || o->legacy_sound_dsp     != old.legacy_sound_dsp
+      || strcmp(o->renderer, old.renderer))
+      show_message("Renderer/audio engine changes will apply after restarting the content.", 180);
+   if (o->av_timing_mode != old.av_timing_mode)
+      show_message("Model 3 Timing Mode will apply after restarting the content.", 180);
+   if (o->sound_enable != old.sound_enable)
+      show_message("Sound Enable will apply after restarting the content.", 180);
+   if (o->emulation_threading != old.emulation_threading)
+      show_message("Emulation Threading will apply after restarting the content.", 180);
+   /* Off is off at once, but the drive board has to be started with it on */
+   if (o->force_feedback && !old.force_feedback && !drive_board_forces)
+      show_message("Force Feedback will apply after restarting the content.", 180);
+}
+
+/******************************************************************************
+ Timings
+******************************************************************************/
+
+/* The sums over the last frames, in ticks. The rate of the counter does not matter: all
+ * of this is shown relative to the time from one frame to the next. */
+typedef struct timing_sums
+{
+   uint64_t interval;
+   uint64_t core;
+   uint64_t present;
+   uint64_t worst;
+   uint64_t engine;
+   uint64_t audio;
+   uint64_t overlay;
+   uint64_t ppc;
+   uint64_t render;
+   unsigned intervals;
+   unsigned frames;
+} timing_sums_t;
+
+static timing_sums_t  sums;
+static core_timings_t averages;
+static uint64_t       last_start;      /* of the frame before this one, 0 if there is none */
+
+/* The counter is only read while the overlay is on */
+static uint64_t timing_now(void)
+{
+   return g_options.timing_overlay ? (uint64_t)cpu_features_get_perf_counter() : 0;
+}
+
+static void begin_timing(uint64_t start)
+{
+   if (start && last_start)
+   {
+      sums.interval += start - last_start;
+      sums.intervals++;
+   }
+   last_start = start;
+}
+
+/* @present is the frontend's part: its shaders, and waiting for the display */
+static void add_timing(uint64_t core, uint64_t overlay, uint64_t present)
+{
+   const frame_timings_t *frame = &session.machine->timings;
+   core_timings_t *a            = &averages;
+   double interval, scale;
+
+   sums.core    += core;
+   sums.overlay += overlay;
+   sums.present += present;
+   sums.worst    = MAX(sums.worst, core + present);
+   sums.engine  += session.engine_ticks;
+   sums.audio   += session.audio_ticks;
+   sums.ppc     += frame->ppc;
+   sums.render  += frame->render;
+   if (++sums.frames < TIMING_FRAMES)
+      return;
+
+   interval     = sums.intervals ? (double)sums.interval / sums.intervals : 0.0;
+   scale        = interval > 0.0 ? 100.0 / (interval * sums.frames) : 0.0;
+   a->interval  = (uint64_t)interval;
+   a->engine    = (float)((double)sums.engine * scale);
+   a->audio     = (float)((double)sums.audio * scale);
+   a->overlay   = (float)((double)sums.overlay * scale);
+   a->core      = (float)((double)sums.core * scale);
+   a->other     = MAX(0.0f, a->core - a->engine - a->audio - a->overlay);
+   a->present   = (float)((double)sums.present * scale);
+   a->retro_run = (float)((double)(sums.core + sums.present) * scale);
+   a->worst     = (float)((double)sums.worst * scale * sums.frames);
+   log_cb(RETRO_LOG_INFO,
+         "[Timing] %% of a frame, avg over %u | PPC:%5.1f  Render:%5.1f  "
+         "engine:%5.1f  audio:%5.1f  overlay:%5.1f  other:%5.1f  "
+         "core:%5.1f  present:%5.1f  retro_run:%5.1f  worst:%5.1f\n",
+         sums.frames, (double)sums.ppc * scale, (double)sums.render * scale,
+         a->engine, a->audio, a->overlay, a->other, a->core, a->present, a->retro_run, a->worst);
+   memset(&sums, 0, sizeof(sums));
+}
+
+/******************************************************************************
+ A frame
+******************************************************************************/
+
+/* What OpenGL is left with by the frontend is anything */
+static void begin_gl_frame(unsigned framebuffer)
+{
+   const GLsizei aa = (GLsizei)MAX(1, session.aa);
+
+   glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+   glDisable(GL_SCISSOR_TEST);
+   glDisable(GL_STENCIL_TEST);
+   glEnable(GL_DEPTH_TEST);
+   glDepthFunc(GL_LESS);
+   glDepthMask(GL_TRUE);
+   glDisable(GL_BLEND);
+   glDisable(GL_CULL_FACE);
+   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+   glViewport(0, 0, (GLsizei)session.width, (GLsizei)session.height);
+   /* The renderers turn this on, and theirs is the supersampled size */
+   glScissor(0, 0, (GLsizei)session.width * aa, (GLsizei)session.height * aa);
+   glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+   glClearDepth(1.0);
+   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+}
+
+static void end_gl_frame(unsigned framebuffer)
+{
+   glViewport(0, 0, (GLsizei)session.width, (GLsizei)session.height);
+   glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+}
+
+static void draw_frame(uint64_t start)
+{
+   const unsigned framebuffer = g_rhi ? 0 : (unsigned)hw_render.get_current_framebuffer();
+   uint64_t overlay, end;
+
+   session_set_target(framebuffer);
+   if (!g_rhi)
+      begin_gl_frame(framebuffer);
+   if (g_options.timing_overlay)
+      begin_gpu_query();
+   session_run(false);
+   if (g_options.timing_overlay)
+      end_gpu_query();
+   if (!g_rhi)
+      end_gl_frame(framebuffer);
+
+   overlay = timing_now();
+   if (g_options.timing_overlay)
+      overlay_draw(&session.machine->timings, &averages, gpu_ms, session.width, session.height);
+   overlay = timing_now() - overlay;
+
+   if (g_rhi)
+      g_rhi->frame_end();
+   else
+   {
+      glDisable(GL_SCISSOR_TEST);
+      glDisable(GL_STENCIL_TEST);
+      glDisable(GL_DEPTH_TEST);
+   }
+
+   end = timing_now();
+   video_cb(RETRO_HW_FRAME_BUFFER_VALID, session.width, session.height, 0);
+   if (g_options.timing_overlay)
+      add_timing(end - start, overlay, timing_now() - end);
+}
+
+/* Sends the size and the shape of the picture if they are others */
+static bool update_geometry(void)
+{
+   struct retro_game_geometry geometry;
+   unsigned view_width, view_height, width, height;
+
+   get_size(&view_width, &view_height, &width, &height);
+   get_geometry(&geometry);
+   if (width != output_width || height != output_height)
+   {
+      if (!session_resize(view_width, view_height, width, height))
+         return false;
+   }
+   else if (geometry.aspect_ratio == output_aspect)
+      return true;
+   environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &geometry);
+   output_width  = width;
+   output_height = height;
+   output_aspect = geometry.aspect_ratio;
+   return true;
+}
+
+static void run_frame(void)
+{
+   const uint64_t start = timing_now();
+   bool changed         = false;
+   bool skip            = false;
+
+   begin_timing(start);
+   /* A context that can't be used is not something that a frontend can be told */
+   if (!context_ready)
+   {
+      video_cb(NULL, 0, 0, 0);
+      return;
+   }
+
+   environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &changed);
+   if (changed || options_changed)
+   {
+      options_changed = false;
+      apply_options();
+   }
+   if (first_frame)
+   {
+      first_frame = false;
+      session_set_volumes(g_options.sound_volume, g_options.music_volume);
+      nvram_start(session.machine, save_directory);
+   }
+
+   /* Who is linked is known since this frame has started. A machine only looks when it
+    * is reset. */
+   if (net_link_cabinets() > linked_cabinets && !net_link_ready())
+   {
+      set_up_network();
+      nvram_apply_options();
+      reset_machine();
+   }
+   if (net_link_failed())
+      show_message("The link between the cabinets has ended. Restart to link them again.", 180);
+
+   if (!update_geometry())
+   {
+      context_ready = false;
+      video_cb(NULL, 0, 0, 0);
+      return;
+   }
+   input_poll_cb();
+   poll_inputs();
+
+   if (g_options.frameskip > 0)
+   {
+      skip_counter = (skip_counter + 1) % ((unsigned)g_options.frameskip + 1);
+      skip         = skip_counter != 0;
+   }
+   /* Without anything to draw into the machine goes on */
+   if (skip || (g_rhi && !g_rhi->frame_begin()))
+   {
+      session_run(true);
+      video_cb(NULL, session.width, session.height, 0);
+   }
+   else
+      draw_frame(start);
+}
+
+void retro_run(void)
+{
+   net_link_begin_frame();
+   run_frame();
+   net_link_end_frame();
+}
+
+/******************************************************************************
+ The content
+******************************************************************************/
+
+/* Nothing of one game may be left for the next */
+static void reset_state(void)
+{
+   output_width    = 0;
+   output_height   = 0;
+   output_aspect   = 0.0f;
+   context_ready   = false;
+   first_frame     = true;
+   skip_counter    = 0;
+   serialize_size  = 0;
+   options_changed = false;
+   raw_valid       = false;
+   last_start      = 0;
+   memset(&sums, 0, sizeof(sums));
+   memset(&averages, 0, sizeof(averages));
+}
+
+bool retro_load_game(const struct retro_game_info *info)
+{
+   enum retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
+   input_devices_t *devices;
+
+   if (!info || !info->path || !*info->path)
+   {
+      log_cb(RETRO_LOG_ERROR, "[Supermodel] A full content path is required.\n");
+      return false;
+   }
+   reset_state();
+   nvram_reset();
+   g_rhi = NULL;
+
+   /* What context to ask for is one of the options */
+   options_read();
+   if (!select_renderer())
+   {
+      log_cb(RETRO_LOG_ERROR, "[Supermodel] HW Render Context negotiation failed.\n");
+      return false;
+   }
+   if (!environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format))
+      return false;
+   ppc_set_jit_enabled(g_options.jit_enable);
+   session_set_paths(system_directory, save_directory);
+
+   log_cb(RETRO_LOG_INFO, "[Supermodel] Loading ROM: %s\n", info->path);
+   drive_board_forces = g_options.force_feedback;
+   if (!session_load(info->path))
+   {
+      session_end();
+      return false;
+   }
+
+   /* Now it is known what game it is, and there is no machine yet that has started */
+   options_set_game(&session.game);
+   set_up_network();
+   open_link();
+   options_update_visibility();
+   devices                        = &session.inputs->devices;
+   devices->gun_reloads_offscreen = options_game_is("lostwsga");
+   devices->effects_enabled       = g_options.force_feedback;
+   devices->service_on_sticks     = g_options.service_on_sticks;
+   session_set_widescreen(g_options.widescreen, g_options.wide_background);
+   session_set_crosshairs(get_crosshairs());
+   if (session_start())
+      return true;
+
+   log_cb(RETRO_LOG_ERROR, "[Supermodel] Emulator initialization failed.\n");
+   net_link_close();
+   options_set_game(NULL);
+   session_end();
+   return false;
+}
+
+bool retro_load_game_special(unsigned type, const struct retro_game_info *info, size_t count)
+{
+   (void)type;
+   (void)info;
+   (void)count;
+   return false;
+}
+
+void retro_unload_game(void)
+{
+   nvram_stop();
+   net_link_close();
+   options_set_game(NULL);
+   session_end();
+   reset_state();
+   options_update_visibility();
+   write_profile();
+}
+
+void retro_reset(void)
+{
+   if (!session.machine)
+      return;
+   /* With what the options have now, but only one reset for all of it */
+   options_read();
+   net_link_refresh();
+   set_up_network();
+   options_update_visibility();
+   nvram_apply_options();
+   reset_machine();
+   options_changed = false;
+}
+
+size_t retro_serialize_size(void)
+{
+   if (!serialize_size && session.machine)
+      serialize_size = state_size(session.machine);
+   return serialize_size;
+}
+
+bool retro_serialize(void *data, size_t size)
+{
+   const size_t needed = retro_serialize_size();
+
+   if (!data || !needed)
+      return false;
+   if (size < needed)
+   {
+      log_cb(RETRO_LOG_ERROR, "[Supermodel] Save State buffer is too small (%u supplied, %u required)\n",
+            (unsigned)size, (unsigned)needed);
+      return false;
+   }
+   return state_save(session.machine, data, needed);
+}
+
+bool retro_unserialize(const void *data, size_t size)
+{
+   if (!data || !size || !session.machine || !state_load(session.machine, data, size))
+      return false;
+   nvram_changed();     /* it is in there too */
+   return true;
+}
+
+void *retro_get_memory_data(unsigned id)
+{
+   return id == RETRO_MEMORY_SAVE_RAM ? nvram_memory() : NULL;
+}
+
+size_t retro_get_memory_size(unsigned id)
+{
+   return id == RETRO_MEMORY_SAVE_RAM ? NVRAM_FILE_SIZE : 0;
+}
+
+/******************************************************************************
+ The core
+******************************************************************************/
+
+void retro_set_environment(retro_environment_t cb)
+{
+   struct retro_vfs_interface_info vfs;
+   struct retro_core_options_update_display_callback display;
+   bool updated = false;
+
+   environ_cb = cb;
+
+   vfs.required_interface_version = 2;
+   vfs.iface                      = NULL;
+   if (environ_cb(RETRO_ENVIRONMENT_GET_VFS_INTERFACE, &vfs))
+      filestream_vfs_init(&vfs);
+
+   options_register();
+   display.callback = update_display;
+   environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK, &display);
+   environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated);
+   options_changed = false;
+   set_input_descriptors();
+}
+
+void retro_init(void)
+{
+   struct retro_vfs_interface_info vfs;
+   struct retro_log_callback log;
+   const char *directory = NULL;
+
+   log_cb = environ_cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &log) ? log.log : fallback_log;
+
+   /* Games.xml, Supermodel.ini and Music.xml are in a directory of its own */
+   if (environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &directory) && directory)
+      fill_pathname_join(system_directory, directory, "supermodel", sizeof(system_directory));
+   else
+      strlcpy(system_directory, "supermodel", sizeof(system_directory));
+   /* The frontend can have one for each core, or even for each content */
+   directory = NULL;
+   if (environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &directory) && directory)
+      strlcpy(save_directory, directory, sizeof(save_directory));
+   else
+      strlcpy(save_directory, system_directory, sizeof(save_directory));
+   log_cb(RETRO_LOG_INFO, "[Supermodel] System Path: %s\n", system_directory);
+   log_cb(RETRO_LOG_INFO, "[Supermodel] Frontend Save Path: %s\n", save_directory);
+
+   if (net_packet_register(environ_cb))
+      log_cb(RETRO_LOG_INFO, "[Supermodel] Libretro netpacket interface available.\n");
+   else
+      log_cb(RETRO_LOG_WARN, "[Supermodel] Libretro netpacket interface unavailable; linked cabinets are disabled.\n");
+
+   /* The third version can make directories */
+   vfs.required_interface_version = 3;
+   vfs.iface                      = NULL;
+   if (environ_cb(RETRO_ENVIRONMENT_GET_VFS_INTERFACE, &vfs))
+      path_vfs_init(&vfs);
+}
+
+void retro_deinit(void)
+{
+   net_packet_deinit();
+   ppc_shutdown();
+   options_deinit();
+   write_profile();
+}
+
+unsigned retro_api_version(void)
+{
+   return RETRO_API_VERSION;
+}
+
+/* The version is that of supermodel_libretro.info */
+void retro_get_system_info(struct retro_system_info *info)
+{
+   memset(info, 0, sizeof(*info));
+   info->library_name     = "Supermodel";
+   info->library_version  = "v0.3a";
+   info->valid_extensions = "zip";
+   info->need_fullpath    = true;
+   info->block_extract    = true;
+}
+
+void retro_get_system_av_info(struct retro_system_av_info *info)
+{
+   get_geometry(&info->geometry);
+   info->timing.fps         = session.frame_rate / 1000000.0;
+   info->timing.sample_rate = AUDIO_SAMPLE_RATE;
+}
+
+unsigned retro_get_region(void)
+{
+   return RETRO_REGION_NTSC;
+}
+
+/* There is no list of devices, so it is a RetroPad or nothing. Older builds had a
+ * RetroPad of their own. */
+void retro_set_controller_port_device(unsigned port, unsigned device)
+{
+   log_cb(RETRO_LOG_INFO, "Plugging device %u into port %u\n", device, port);
+   if (port < 2 && (device == RETRO_DEVICE_NONE || (device & RETRO_DEVICE_MASK) == RETRO_DEVICE_JOYPAD))
+      g_joypad_enabled[port] = device != RETRO_DEVICE_NONE;
+}
+
+void retro_set_video_refresh(retro_video_refresh_t cb)
+{
+   video_cb = cb;
+}
+
+void retro_set_audio_sample(retro_audio_sample_t cb)
+{
+   audio_cb = cb;
+}
+
+void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb)
+{
+   audio_batch_cb = cb;
+}
+
+void retro_set_input_poll(retro_input_poll_t cb)
+{
+   input_poll_cb = cb;
+}
+
+void retro_set_input_state(retro_input_state_t cb)
+{
+   input_state_cb = cb;
+}
+
+void retro_cheat_reset(void)
+{
+}
+
+void retro_cheat_set(unsigned index, bool enabled, const char *code)
+{
+   (void)index;
+   (void)enabled;
+   (void)code;
+}
