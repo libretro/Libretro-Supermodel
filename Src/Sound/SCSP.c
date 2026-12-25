@@ -226,7 +226,7 @@ struct _SLOT
 		UINT8 datab[0x20];
 	};
 	UINT8 active;		/* this slot is currently playing */
-	UINT8 *base;		/* samples base address */
+	UINT32 start;		/* of the samples in the sound RAM */
 	UINT32 cur_addr;
 	UINT32 nxt_addr;	/* current play address (20.12) */
 	UINT32 step;		/* pitch step (20.12) */
@@ -911,9 +911,9 @@ static void SCSP_StartSlot(struct _SLOT *slot)
 	slot->Back = 0;
 	slot->nxt_addr = 1 << SHIFT;
 	slot->cur_addr = 0;
-	start_offset = PCM8B(slot) ? SA(slot) : SA(slot) & 0x7FFFE;
+	start_offset = PCM8B(slot) ? SA(slot) : SA(slot) & 0xFFFFE;	/* 16 bit samples are word aligned */
 	slot->step = SCSP_Step(slot);
-	slot->base = SCSP->SCSPRAM + start_offset;
+	slot->start = start_offset;
 	Compute_EG(slot);
 	slot->EG.state = ATTACK;
 	slot->EG.volume = 0x17F << EG_SHIFT;
@@ -922,7 +922,7 @@ static void SCSP_StartSlot(struct _SLOT *slot)
 }
 
 /* A sample of a slot, before its level and panning */
-static INLINE signed int SCSP_UpdateSlot(struct _SLOT *slot)
+static INLINE signed int SCSP_UpdateSlot(const UINT8 *ram, struct _SLOT *slot)
 {
 	signed int sample;
 	int step = slot->step;
@@ -973,8 +973,9 @@ static INLINE signed int SCSP_UpdateSlot(struct _SLOT *slot)
 
 	if (PCM8B(slot))	/* 8 bit signed */
 	{
-		signed char p1 = *(signed char *) &(slot->base[addr1 ^ 1]);
-		signed char p2 = *(signed char *) &(slot->base[addr2 ^ 1]);
+		/* The address wraps around in the 1 MB of sound RAM */
+		signed char p1 = (signed char) ram[((slot->start + addr1) & 0xFFFFF) ^ 1];
+		signed char p2 = (signed char) ram[((slot->start + addr2) & 0xFFFFF) ^ 1];
 		int s;
 		signed int fpart = slot->cur_addr&((1 << SHIFT) - 1);
 		s = (int)(p1 * 256)*((1 << SHIFT) - fpart) + (int)(p2 * 256)*fpart;
@@ -985,8 +986,8 @@ static INLINE signed int SCSP_UpdateSlot(struct _SLOT *slot)
 		signed short p1, p2;
 		int s;
 		signed int fpart = slot->cur_addr&((1 << SHIFT) - 1);
-		memcpy(&p1, &slot->base[addr1], sizeof(p1));	/* the start may be odd */
-		memcpy(&p2, &slot->base[addr2], sizeof(p2));
+		memcpy(&p1, &ram[(slot->start + addr1) & 0xFFFFE], sizeof(p1));
+		memcpy(&p2, &ram[(slot->start + addr2) & 0xFFFFE], sizeof(p2));
 		s = (int)(p1)*((1 << (SHIFT)) - fpart) + (int)(p2)*fpart;
 		sample = (s >> (SHIFT));
 	}
@@ -1486,7 +1487,7 @@ void SCSP_Update(float *buffl, float *buffr, float *bufrl, float *bufrr, int nsa
 				struct _SLOT *slot = SCSPs[0].Slots + sl;
 				UINT16 Enc;
 
-				signed int sample = (int)(masterBalance*(float)SCSP_UpdateSlot(slot));
+				signed int sample = (int)(masterBalance*(float)SCSP_UpdateSlot(SCSPs[0].SCSPRAM, slot));
 
 				Enc = ((TL(slot)) << 0x0) | ((IMXL(slot)) << 0xd);
 				SCSPs[0].DSP.MIXS[ISEL(slot)] += (sample*LPANTABLE[Enc]) >> (SHIFT - 2);
@@ -1503,7 +1504,7 @@ void SCSP_Update(float *buffl, float *buffr, float *bufrl, float *bufrr, int nsa
 				struct _SLOT *slot = SCSPs[1].Slots + sl;
 				UINT16 Enc;
 
-				signed int sample = (int)(slaveBalance*(float)SCSP_UpdateSlot(slot));
+				signed int sample = (int)(slaveBalance*(float)SCSP_UpdateSlot(SCSPs[1].SCSPRAM, slot));
 
 				Enc = ((TL(slot)) << 0x0) | ((IMXL(slot)) << 0xd);
 				SCSPs[1].DSP.MIXS[ISEL(slot)] += (sample*LPANTABLE[Enc]) >> (SHIFT - 2);
@@ -1732,7 +1733,7 @@ void SCSP_SaveState(blockfile_t *StateFile)
 
 			blockfile_write(StateFile, slot->datab, sizeof(slot->datab));
 			blockfile_write(StateFile, &(slot->active), sizeof(slot->active));
-			baseOffset = slot->base ? (UINT64) (slot->base - SCSPs[i].SCSPRAM) : 0;	/* no base until the slot is first started */
+			baseOffset = slot->start;
 			blockfile_write(StateFile, &baseOffset, sizeof(baseOffset));
 			blockfile_write(StateFile, &(slot->cur_addr), sizeof(slot->cur_addr));
 			blockfile_write(StateFile, &(slot->nxt_addr), sizeof(slot->nxt_addr));
@@ -1822,7 +1823,7 @@ void SCSP_LoadState(blockfile_t *StateFile)
 			blockfile_read(StateFile, slot->datab, sizeof(slot->datab));
 			blockfile_read(StateFile, &(slot->active), sizeof(slot->active));
 			blockfile_read(StateFile, &baseOffset, sizeof(baseOffset));
-			slot->base = &(SCSPs[i].SCSPRAM[baseOffset&0xFFFFF]);	/* clamp to 1 MB */
+			slot->start = (UINT32)(baseOffset&0xFFFFF);
 			blockfile_read(StateFile, &(slot->cur_addr), sizeof(slot->cur_addr));
 			blockfile_read(StateFile, &(slot->nxt_addr), sizeof(slot->nxt_addr));
 			blockfile_read(StateFile, &(slot->step), sizeof(slot->step));

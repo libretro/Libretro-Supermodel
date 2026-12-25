@@ -41,6 +41,44 @@ static size_t save(UINT8 *state)
    return blockfile_finish(&file) ? file.offset : 0;
 }
 
+#define FRAME 256
+static float out[4][FRAME];     /* front left and right, rear left and right */
+
+/* Byte @addr of a chip's sound RAM, which holds 68K words in host order */
+#define RAM8(chip, addr) ram[(chip) * 2 * RAM_SIZE + ((addr) ^ 1)]
+
+static void put16(int chip, UINT32 addr, int value)
+{
+   RAM8(chip, addr)     = (UINT8)(value >> 8);
+   RAM8(chip, addr + 1) = (UINT8)value;
+}
+
+/*
+ * Sets up a slot and keys it on: no envelope, level or LFO (SDIR), straight to
+ * the left output at full level, where a 16 bit sample comes out as it is.
+ * @control: SBCTL, SSCTL, LPCTL and PCM8B of register 0.
+ */
+static void key_on(int chip, int slot, UINT16 control, UINT32 sa, UINT16 lsa, UINT16 lea, UINT16 pitch, UINT16 lfo)
+{
+   UINT32 base = slot * 0x20;
+
+   SCSP_w16(chip, base + 0x00, 0x1000);                 /* key off */
+   SCSP_w16(chip, base + 0x02, (UINT16)sa);
+   SCSP_w16(chip, base + 0x04, lsa);
+   SCSP_w16(chip, base + 0x06, lea);
+   SCSP_w16(chip, base + 0x08, 0x003f);                 /* EGHOLD, fastest attack */
+   SCSP_w16(chip, base + 0x0a, 0x001f);
+   SCSP_w16(chip, base + 0x0c, 0x0300);                 /* SDIR, STWINH */
+   SCSP_w16(chip, base + 0x0e, 0);
+   SCSP_w16(chip, base + 0x10, pitch);
+   SCSP_w16(chip, base + 0x12, lfo);
+   SCSP_w16(chip, base + 0x14, 0);
+   SCSP_w16(chip, base + 0x16, 0xe000);                 /* DISDL 7, DIPAN 0 */
+   SCSP_w16(chip, base + 0x00, (UINT16)(0x1800 | control | (sa >> 16)));
+}
+
+#define run() SCSP_Update(out[0], out[1], out[2], out[3], FRAME)
+
 /* Accesses that hit no register change nothing and read as 0 */
 static void test_register_bounds(void)
 {
@@ -137,6 +175,36 @@ static void test_madrs(void)
    }
 }
 
+/* Samples are read from the 1 MB of sound RAM, around its end and from any address in it */
+static void test_sample_addresses(void)
+{
+   static const UINT8 bytes[8] = { 10, 20, 30, 40, 50, 60, 70, 80 };
+   int chip, odd, i;
+
+   for (chip = 0; chip < 2; chip++)
+      for (odd = 0; odd < 2; odd++)
+      {
+         /* 8 bit samples that start 4 or 3 bytes before the end of the RAM */
+         init(false);
+         for (i = 0; i < 8; i++)
+            RAM8(chip, (0xffffc + i) & 0xfffff) = bytes[i];
+         key_on(chip, 3, 0x0010, 0xffffc + odd, 0, 8, 0, 0);
+         run();
+         for (i = 0; i < 7 - odd; i++)
+            CHECK(out[chip * 2][i] == bytes[i + odd] * 256.0f);
+      }
+
+   /* 16 bit samples in the upper half of the RAM */
+   init(false);
+   put16(0, 0x00000, 0x0111);
+   put16(0, 0x80000, 0x1234);
+   put16(0, 0x80002, 0x2345);
+   key_on(0, 0, 0, 0x80000, 0, 8, 0, 0);
+   run();
+   CHECK(out[0][0] == (float)0x1234);
+   CHECK(out[0][1] == (float)0x2345);
+}
+
 int main(void)
 {
    ram = (UINT8 *)malloc(4 * RAM_SIZE);
@@ -146,6 +214,7 @@ int main(void)
    test_register_bounds();
    test_long_writes();
    test_madrs();
+   test_sample_addresses();
 
    free(ram);
    if (failures)
