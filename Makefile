@@ -81,6 +81,7 @@ SOURCES_C := $(CORE_DIR)/Src/Pkgs/unzip.c \
              $(CORE_DIR)/Src/BlockFile.c \
              $(CORE_DIR)/Src/CPU/Bus.c \
              $(CORE_DIR)/Src/Network/net_board.c \
+             $(CORE_DIR)/Src/Sound/SCSP.c \
              $(CORE_DIR)/Src/OSD/libretro/net_packet.c \
              $(CORE_DIR)/Src/OSD/libretro/net_link.c \
              $(CORE_DIR)/Src/CPU/PowerPC/ppc.c \
@@ -161,8 +162,6 @@ SOURCES_CXX := $(CORE_DIR)/Src/Pkgs/imgui/imgui.cpp \
                $(CORE_DIR)/Src/Model3/TileGen.cpp \
                $(CORE_DIR)/Src/Model3/Model3.cpp \
                $(CORE_DIR)/Src/Model3/SoundBoard.cpp \
-               $(CORE_DIR)/Src/Sound/SCSP.cpp \
-               $(CORE_DIR)/Src/Sound/SCSPDSP.cpp \
                $(CORE_DIR)/Src/Model3/DSB.cpp \
                $(CORE_DIR)/Src/Model3/DriveBoard/DriveBoard.cpp \
                $(CORE_DIR)/Src/Model3/DriveBoard/WheelBoard.cpp \

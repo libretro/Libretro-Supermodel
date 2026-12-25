@@ -6,7 +6,7 @@
  ** This file is part of Supermodel.
  **
  ** Supermodel is free software: you can redistribute it and/or modify it under
- ** the terms of the GNU General Public License as published by the Free 
+ ** the terms of the GNU General Public License as published by the Free
  ** Software Foundation, either version 3 of the License, or (at your option)
  ** any later version.
  **
@@ -18,68 +18,58 @@
  ** You should have received a copy of the GNU General Public License along
  ** with Supermodel.  If not, see <http://www.gnu.org/licenses/>.
  **/
- 
+
 /*
  * SCSP.h
- * 
- * Header file defining for SCSP emulation.
+ *
+ * The two SCSPs (Sega Custom Sound Processor) of the sound board and the
+ * 68K that programs them. The first chip is the master: it has the timers,
+ * the interrupts and the MIDI port.
  */
-#define MAX_SCSP	2
+
 #ifndef INCLUDED_SCSP_H
 #define INCLUDED_SCSP_H
 
+#include <boolean.h>
+
 #include "BlockFile.h"
 #include "Types.h"
-#include "Util/NewConfig.h"
 
-void SCSP_w8(UINT32 addr,UINT8 val);
-void SCSP_w16(UINT32 addr,UINT16 val);
-void SCSP_w32(UINT32 addr,UINT32 val);
-UINT8 SCSP_r8(UINT32 addr);
-UINT16 SCSP_r16(UINT32 addr);
-UINT32 SCSP_r32(UINT32 addr);
+#ifdef __cplusplus
+extern "C" {
+#endif
 
-void SCSP_SetCB(int (*Run68k)(int cycles),void (*Int68k)(int irq));
-void SCSP_Update();
-void SCSP_MidiIn(UINT8);
-void SCSP_CpuRunScanline();
+#define MAX_SCSP 2
 
 /*
- * SCSP_Init(n):
- *
- * Initializes the SCSPs, and allocates internal memory. Call SCSP_SetCB() and SCSP_SetBuffers() before calling
- * this.
- *
- * Parameters:
- *		n	Number of SCSPs to create. Always use 2! 
- *
- * Returns:
- *		FAIL if an error occured (prints own error messages), OKAY otherwise.
+ * @ram1, @ram2: the 1 MB of sound RAM of each chip, in the byte order of the
+ * host. @balance: -100 (slave only) to 100 (master only). The 68K context of
+ * the sound board has to be the active one when the chips are used.
  */
-Result SCSP_Init(const Util::Config::Node &config, int n);
+void SCSP_Init(UINT8 *ram1, UINT8 *ram2, float balance, bool legacy_dsp);
 
-void SCSP_SetRAM(int n,UINT8 *r);
-void SCSP_RTECheck();
-int SCSP_IRQCB(int);
+/* Register accesses of the 68K. @chip: 0 is the master */
+void SCSP_w8(int chip, UINT32 addr, UINT8 val);
+void SCSP_w16(int chip, UINT32 addr, UINT16 val);
+void SCSP_w32(int chip, UINT32 addr, UINT32 val);
+UINT8 SCSP_r8(int chip, UINT32 addr);
+UINT16 SCSP_r16(int chip, UINT32 addr);
+UINT32 SCSP_r32(int chip, UINT32 addr);
 
-void SCSP_Master_w8(UINT32 addr,UINT8 val);
-void SCSP_Master_w16(UINT32 addr,UINT16 val);
-void SCSP_Master_w32(UINT32 addr,UINT32 val);
-void SCSP_Slave_w8(UINT32 addr,UINT8 val);
-void SCSP_Slave_w16(UINT32 addr,UINT16 val);
-void SCSP_Slave_w32(UINT32 addr,UINT32 val);
-UINT8 SCSP_Master_r8(UINT32 addr);
-UINT16 SCSP_Master_r16(UINT32 addr);
-UINT32 SCSP_Master_r32(UINT32 addr);
-UINT8 SCSP_Slave_r8(UINT32 addr);
-UINT16 SCSP_Slave_r16(UINT32 addr);
-UINT32 SCSP_Slave_r32(UINT32 addr);
+/* A byte from the main board. Its thread is the only one to call this. */
+void SCSP_MidiIn(UINT8 val);
 
-// Supermodel interface functions
+/*
+ * Runs the chips and the 68K for @length samples at 44.1 kHz. The master's
+ * output goes to the front channels and the slave's to the rear ones.
+ */
+void SCSP_Update(float *front_left, float *front_right, float *rear_left, float *rear_right, int length);
+
 void SCSP_SaveState(blockfile_t *StateFile);
 void SCSP_LoadState(blockfile_t *StateFile);
-void SCSP_SetBuffers(float *leftBufferPtr, float *rightBufferPtr, float* leftRearBufferPtr, float* rightRearBufferPtr, int bufferLength);
-void SCSP_Deinit(void);
 
+#ifdef __cplusplus
+}
+#endif
 
-#endif	// INCLUDED_SCSP_H
+#endif	/* INCLUDED_SCSP_H */

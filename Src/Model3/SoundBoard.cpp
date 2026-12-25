@@ -99,13 +99,13 @@ UINT8 CSoundBoard::Read8(UINT32 a)
 		return ram1[a^1];
 		
 	case 0x1:	// SCSP registers (master): 100000-10FFFF (unlike real hardware, we mirror up to 1FFFFF)
-		return SCSP_Master_r8(a);
+		return SCSP_r8(0, a);
 		
 	case 0x2:	// SCSP RAM 2 (slave): 200000-2FFFFF
 		return ram2[(a&0x0FFFFF)^1];
 	
 	case 0x3:	// SCSP registers (slave): 300000-30FFFF (unlike real hardware, we mirror up to 3FFFFF)
-		return SCSP_Slave_r8(a);
+		return SCSP_r8(1, a);
 		
 	case 0x6:	// Program ROM: 600000-67FFFF (unlike real hardware, we mirror up to 6FFFFF here)	
 		return soundROM[(a&0x07FFFF)^1];
@@ -136,13 +136,13 @@ UINT16 CSoundBoard::Read16(UINT32 a)
 		return *(UINT16 *) &ram1[a];
 		
 	case 0x1:	// SCSP registers (master): 100000-10FFFF
-		return SCSP_Master_r16(a);
+		return SCSP_r16(0, a);
 		
 	case 0x2:	// SCSP RAM 2 (slave): 200000-2FFFFF
 		return *(UINT16 *) &ram2[a&0x0FFFFF];
 	
 	case 0x3:	// SCSP registers (slave): 300000-30FFFF
-		return SCSP_Slave_r16(a);
+		return SCSP_r16(1, a);
 		
 	case 0x6:	// Program ROM: 600000-67FFFF
 		return *(UINT16 *) &soundROM[a&0x07FFFF];
@@ -177,7 +177,7 @@ UINT32 CSoundBoard::Read32(UINT32 a)
 		return (hi<<16)|lo;
 
 	case 0x1:	// SCSP registers (master): 100000-10FFFF
-		return SCSP_Master_r32(a);
+		return SCSP_r32(0, a);
 
 	case 0x2:	// SCSP RAM 2 (slave): 200000-2FFFFF
 		hi = *(UINT16 *) &ram2[a&0x0FFFFF];
@@ -185,7 +185,7 @@ UINT32 CSoundBoard::Read32(UINT32 a)
 		return (hi<<16)|lo;
 
 	case 0x3:	// SCSP registers (slave): 300000-30FFFF
-		return SCSP_Slave_r32(a);
+		return SCSP_r32(1, a);
 
 	case 0x6:	// Program ROM: 600000-67FFFF
 		hi = *(UINT16 *) &soundROM[a&0x07FFFF];
@@ -221,7 +221,7 @@ void CSoundBoard::Write8(unsigned int a,unsigned char d)
 		break;
 		
 	case 0x1:	// SCSP registers (master): 100000-10FFFF
-		SCSP_Master_w8(a,d);
+		SCSP_w8(0, a, d);
 		break;
 		
 	case 0x2:	// SCSP RAM 2 (slave): 200000-2FFFFF
@@ -229,7 +229,7 @@ void CSoundBoard::Write8(unsigned int a,unsigned char d)
 		break;
 	
 	case 0x3:	// SCSP registers (slave): 300000-30FFFF
-		SCSP_Slave_w8(a,d);
+		SCSP_w8(1, a, d);
 		break;
 	
 	default:
@@ -253,7 +253,7 @@ void CSoundBoard::Write16(unsigned int a,unsigned short d)
 		break;
 		
 	case 0x1:	// SCSP registers (master): 100000-10FFFF
-		SCSP_Master_w16(a,d);
+		SCSP_w16(0, a, d);
 		break;
 		
 	case 0x2:	// SCSP RAM 2 (slave): 200000-2FFFFF
@@ -261,7 +261,7 @@ void CSoundBoard::Write16(unsigned int a,unsigned short d)
 		break;
 	
 	case 0x3:	// SCSP registers (slave): 300000-30FFFF
-		SCSP_Slave_w16(a,d);
+		SCSP_w16(1, a, d);
 		break;
 	
 	default:
@@ -280,7 +280,7 @@ void CSoundBoard::Write32(unsigned int a,unsigned int d)
 		break;
 		
 	case 0x1:	// SCSP registers (master): 100000-10FFFF
-		SCSP_Master_w32(a,d);
+		SCSP_w32(0, a, d);
 		break;
 		
 	case 0x2:	// SCSP RAM 2 (slave): 200000-2FFFFF
@@ -289,7 +289,7 @@ void CSoundBoard::Write32(unsigned int a,unsigned int d)
 		break;
 	
 	case 0x3:	// SCSP registers (slave): 300000-30FFFF
-		SCSP_Slave_w32(a,d);
+		SCSP_w32(1, a, d);
 		break;
 	
 	default:
@@ -300,10 +300,7 @@ void CSoundBoard::Write32(unsigned int a,unsigned int d)
 
 
 /******************************************************************************
- SCSP 68K Callbacks
- 
- The SCSP emulator drives the 68K via callbacks. These have to live outside of
- the CSoundBoard object for now, unfortunately.
+ 68K Callbacks
 ******************************************************************************/
 
 // Interrupt acknowledge callback; do not automatically clear interrupts!
@@ -311,20 +308,6 @@ int IRQAck(int irqLevel)
 {
 	return M68K_IRQ_AUTOVECTOR;
 }
-
-// SCSP callback for generating IRQs
-void SCSP68KIRQCallback(int irqLevel)
-{
-	// SCSP is responsible for IRQ arbitration logic
-	M68KSetIRQ(irqLevel);
-}
-
-// SCSP callback for running the 68K
-int SCSP68KRunCallback(int numCycles)
-{
-	return M68KRun(numCycles) - numCycles;
-}
-
 
 /******************************************************************************
  Sound Board Interface
@@ -357,7 +340,7 @@ bool CSoundBoard::RunFrame(void)
 	if (m_config["EmulateSound"].ValueAs<bool>())
 	{
 		M68KSetContext(&M68K);
-		SCSP_Update();
+		SCSP_Update(audioFL, audioFR, audioRL, audioRR, NUM_SAMPLES_PER_FRAME);
 		M68KGetContext(&M68K);
 	}
 	else
@@ -519,12 +502,7 @@ Result CSoundBoard::Init(const UINT8 *soundROMPtr, const UINT8 *sampleROMPtr)
 	M68KGetContext(&M68K);
 		
 	// Initialize SCSPs
-	SCSP_SetBuffers(audioFL, audioFR, audioRL, audioRR, NUM_SAMPLES_PER_FRAME);
-	SCSP_SetCB(SCSP68KRunCallback, SCSP68KIRQCallback);
-	if (Result::OKAY != SCSP_Init(m_config, 2))
-		return Result::FAIL;
-	SCSP_SetRAM(0, ram1);
-	SCSP_SetRAM(1, ram2);
+	SCSP_Init(ram1, ram2, m_config["Balance"].ValueAs<float>(), m_config["LegacySoundDSP"].ValueAs<bool>());
 	
 	// Binary logging
 #ifdef SUPERMODEL_LOG_AUDIO
@@ -567,8 +545,6 @@ CSoundBoard::~CSoundBoard(void)
 	// close binary log file
 	fclose(soundFP);
 #endif
-
-	SCSP_Deinit();
 
 	DSB = NULL;
 
