@@ -1,0 +1,147 @@
+/* Checks the Digital Sound Board: its Z80 starts a stream of silent MPEG
+ * frames, and the music is taken from it at the stream's own rate. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "BlockFile.h"
+#include "Model3/DSB.h"
+#include "CPU/68K/68K.h"
+#include "OSD/Logger.h"
+
+#define STREAM_START  0x100
+#define STREAM_FRAMES 600
+#define STATE_SIZE    0x10000
+
+static int failures;
+static UINT8 prog_rom[0x8000];
+static UINT8 mpeg_rom[0x80000];
+static float audio[2][NUM_SAMPLES_PER_FRAME];
+
+#define CHECK(x) \
+   do { if (!(x)) { printf("line %d: %s\n", __LINE__, #x); failures++; } } while (0)
+
+/* What the board needs of the rest of the machine; type 2's 68K is not there */
+void M68KInit(const bus_t *bus, m68k_irq_ack_t irq_ack) { (void)bus; (void)irq_ack; }
+void M68KReset(void) { }
+int M68KRun(int cycles) { return cycles; }
+void M68KSetIRQ(int level) { (void)level; }
+void M68KGetContext(M68KCtx *ctx) { (void)ctx; }
+void M68KSetContext(const M68KCtx *ctx) { (void)ctx; }
+void M68KSaveState(blockfile_t *file, const char *name) { blockfile_new_block(file, name, ""); }
+void M68KLoadState(blockfile_t *file, const char *name) { (void)file; (void)name; }
+enum Result ErrorLog(const char *fmt, ...) { (void)fmt; failures++; return FAIL; }
+void DebugLogMessage(const char *fmt, ...) { (void)fmt; }
+int64_t filestream_read_file(const char *path, void **buf, int64_t *len) { (void)path; (void)buf; (void)len; return 0; }
+
+/* A stream of MPEG-1 layer II frames at 128 kbit/s that decode to silence.
+ * @rate_index: 1 for 48 kHz, 2 for 32 kHz. Returns its size. */
+static int make_stream(int rate_index)
+{
+   const int frame_size = rate_index == 1 ? 384 : 576;
+   int i;
+
+   memset(mpeg_rom, 0, sizeof(mpeg_rom));
+   for (i = 0; i < STREAM_FRAMES; i++)
+   {
+      UINT8 *frame = &mpeg_rom[STREAM_START + i * frame_size];
+      frame[0] = 0xff;
+      frame[1] = 0xfd;
+      frame[2] = (UINT8)(0x80 | (rate_index << 2));
+      frame[3] = 0x04;
+   }
+   return STREAM_FRAMES * frame_size;
+}
+
+/* The Z80 sets the start and the end of the stream and the volume, plays, and waits */
+static void make_program(int size)
+{
+   static const UINT8 ports[6] = { 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7 };
+   const UINT32 end            = STREAM_START + size;
+   UINT8 values[6];
+   UINT8 *p = prog_rom;
+   int i;
+
+   values[0] = (UINT8)(STREAM_START >> 16);
+   values[1] = (UINT8)(STREAM_START >> 8);
+   values[2] = (UINT8)STREAM_START;
+   values[3] = (UINT8)(end >> 16);
+   values[4] = (UINT8)(end >> 8);
+   values[5] = (UINT8)end;
+
+   memset(prog_rom, 0, sizeof(prog_rom));
+   for (i = 0; i < 6; i++)
+   {
+      *p++ = 0x3e; *p++ = values[i];    /* ld a,value */
+      *p++ = 0xd3; *p++ = ports[i];     /* out (port),a */
+   }
+   *p++ = 0x3e; *p++ = 0x00; *p++ = 0xd3; *p++ = 0xe8;   /* full volume */
+   *p++ = 0x3e; *p++ = 0x01; *p++ = 0xd3; *p++ = 0xe0;   /* play */
+   *p++ = 0x18; *p++ = 0xfe;                             /* jr $ */
+}
+
+/* Where the decoder is in the stream, as the save state has it */
+static UINT32 position(dsb_t *dsb)
+{
+   static UINT8 state[STATE_SIZE];
+   blockfile_t file;
+   UINT32 pos      = 0;
+   UINT8 is_playing = 0;
+
+   blockfile_open_write(&file, state, sizeof(state));
+   dsb_save_state(dsb, &file);
+   CHECK(blockfile_finish(&file));
+   blockfile_open_read(&file, state, file.offset);
+   CHECK(blockfile_find_block(&file, "DSB1"));
+   CHECK(blockfile_read(&file, &is_playing, sizeof(is_playing)));
+   CHECK(blockfile_read(&file, &pos, sizeof(pos)));
+   CHECK(is_playing);
+   return pos;
+}
+
+/*
+ * After @frames frames of 735 samples at 44.1 kHz the music has been played
+ * for as long, and the decoder is at most the two samples ahead that are
+ * interpolated between: so many whole frames of 1152 samples have been read.
+ */
+static void test_rate(int rate_index, int rate, int frames)
+{
+   const int frame_size = rate_index == 1 ? 384 : 576;
+   const long played    = (long)frames * NUM_SAMPLES_PER_FRAME * rate / 44100;
+   dsb_t *dsb;
+   UINT32 pos;
+   int i, j;
+
+   make_program(make_stream(rate_index));
+   dsb = dsb_create(DSB_TYPE_1, prog_rom, mpeg_rom, true);
+   CHECK(dsb != NULL);
+   if (!dsb)
+      return;
+   dsb_reset(dsb);
+
+   for (i = 0; i < frames; i++)
+   {
+      memset(audio, 0, sizeof(audio));
+      dsb_run_frame(dsb, audio[0], audio[1], 100);
+      for (j = 0; j < NUM_SAMPLES_PER_FRAME; j++)
+         if (audio[0][j] != 0.0f || audio[1][j] != 0.0f)
+            break;
+      CHECK(j == NUM_SAMPLES_PER_FRAME);
+   }
+
+   pos = position(dsb);
+   CHECK(pos % frame_size == 0);
+   CHECK((long)(pos / frame_size) >= (played + 1151) / 1152);
+   CHECK((long)(pos / frame_size) <= (played + 2 + 1151) / 1152);
+   free(dsb);
+}
+
+int main(void)
+{
+   test_rate(2, 32000, 400);
+   test_rate(1, 48000, 400);
+
+   if (failures)
+      printf("dsb_test: %d failure(s)\n", failures);
+   return failures != 0;
+}

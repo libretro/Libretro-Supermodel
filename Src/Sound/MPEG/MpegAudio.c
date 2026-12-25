@@ -25,7 +25,6 @@
  * MPEG music playback and custom tracks.
  */
 
-#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -210,36 +209,6 @@ void mpeg_audio_update_memory(mpeg_audio_t *dec, const uint8_t *data, int offset
    dec->loop = loop;
 }
 
-static int16_t to_int16(float sample)
-{
-   float scaled = sample * 32768.0f;
-
-   scaled = (scaled < 32767.0f) ? scaled : 32767.0f;
-   scaled = (-32768.0f < scaled) ? scaled : -32768.0f;
-   return (int16_t)lrintf(scaled);
-}
-
-/* Gives what is left of the decoded frame */
-static int flush_buffer(mpeg_audio_t *dec, int16_t **left, int16_t **right, int count)
-{
-   int channels = dec->info.channels;
-   int16_t *l   = *left;
-   int16_t *r   = *right;
-   int i        = dec->pcm_pos;
-
-   for (; i < (dec->num_samples * channels) && count; i += channels)
-   {
-      *l++ = to_int16(dec->pcm[i]);
-      *r++ = to_int16(dec->pcm[i + channels - 1]);
-      count--;
-   }
-
-   dec->pcm_pos = i;
-   *left        = l;
-   *right       = r;
-   return count;
-}
-
 /* Whether the stream goes on with a frame like the last one */
 static bool in_sync(const mpeg_audio_t *dec)
 {
@@ -254,20 +223,17 @@ static bool in_sync(const mpeg_audio_t *dec)
       && ((last[2] & 0xf0) == 0) == ((next[2] & 0xf0) == 0) && (next[2] & 0xf0) != 0xf0;
 }
 
-void mpeg_audio_decode(mpeg_audio_t *dec, int16_t *left, int16_t *right, int count)
+bool mpeg_audio_next_frame(mpeg_audio_t *dec)
 {
    bool restarted = false;
 
+   dec->num_samples = 0;
+   dec->pcm_pos     = 0;
+
    if (dec->stopped || !dec->buffer)
-   {
-      memset(left, 0, (size_t)count * sizeof(*left));
-      memset(right, 0, (size_t)count * sizeof(*right));
-      return;
-   }
+      return false;
 
-   count = flush_buffer(dec, &left, &right, count);
-
-   while (count)
+   for (;;)
    {
       /* Loops that start on a frame play on without a gap, anywhere else the decoder has to start afresh */
       if (!in_sync(dec))
@@ -276,9 +242,6 @@ void mpeg_audio_decode(mpeg_audio_t *dec, int16_t *left, int16_t *right, int cou
       dec->num_samples = rmp3dec_decode_f32(&dec->mp3d, dec->buffer + dec->pos,
             dec->size - dec->pos, dec->pcm, &dec->info);
       dec->pos        += dec->info.frame_bytes;
-      dec->pcm_pos     = 0;
-
-      count = flush_buffer(dec, &left, &right, count);
 
       /* No progress means that there is no whole frame left */
       if (dec->pos >= dec->size - MPEG_HEADER_SIZE || dec->info.frame_bytes == 0)
@@ -290,11 +253,10 @@ void mpeg_audio_decode(mpeg_audio_t *dec, int16_t *left, int16_t *right, int cou
             restarted = true;
          }
          else
-         {
-            memset(left, 0, (size_t)count * sizeof(*left));
-            memset(right, 0, (size_t)count * sizeof(*right));
-            count = 0;
-         }
+            return dec->num_samples > 0;
       }
+
+      if (dec->num_samples > 0)
+         return true;
    }
 }

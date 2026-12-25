@@ -48,7 +48,7 @@ typedef struct mpeg_audio
    int size;
    int pos;                     /* in the stream, of the next frame */
    int num_samples;             /* in pcm, per channel */
-   int pcm_pos;                 /* of the next sample to play */
+   int pcm_pos;                 /* of the next sample to play, counted by the caller */
    bool loop;
    bool stopped;
 } mpeg_audio_t;
@@ -71,8 +71,12 @@ void mpeg_audio_set_memory(mpeg_audio_t *dec, const uint8_t *data, int offset, i
 /* Moves the start and the end of the stream that is playing, which goes on
  * from where it is */
 void mpeg_audio_update_memory(mpeg_audio_t *dec, const uint8_t *data, int offset, int length, bool loop);
-/* The next @count samples of each channel; silence once the stream has ended */
-void mpeg_audio_decode(mpeg_audio_t *dec, int16_t *left, int16_t *right, int count);
+/*
+ * Decodes the next frame into pcm, for the caller to take and to count in
+ * pcm_pos. False if the stream is stopped or has ended: there is nothing in
+ * pcm then.
+ */
+bool mpeg_audio_next_frame(mpeg_audio_t *dec);
 
 #ifdef __cplusplus
 }

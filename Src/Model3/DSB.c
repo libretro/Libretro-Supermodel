@@ -29,18 +29,11 @@
  *
  * Resampling
  * ----------
- * The music is brought to 44.1 kHz by linear interpolation. For two adjacent
- * input samples in[p] and in[n] and an output sample at time t between them,
- *
- *     out[t] = pFrac * in[p] + nFrac * in[n]
- *
- * where nFrac = (t-p)/(n-p) and pFrac = 1 - nFrac. Each output sample adds
- * fin/fout to nFrac; once pFrac has gone down to 0 the next pair of input
- * samples is taken. The fractions are 24.8 fixed point and carry over from one
- * frame to the next, as do the input samples that are still needed: those are
- * moved to the start of the buffer, in front of what the next frame decodes.
- * Two samples more than a frame's worth are decoded, so that the last pair is
- * always there.
+ * The music is brought to 44.1 kHz by linear interpolation between the last
+ * two samples that were taken from the decoder. The position between them is
+ * counted in units of 1/44100 of an input sample: each output sample adds the
+ * stream's own rate to it, and every 44100 of it take the next input sample.
+ * So streams of any rate play at their speed, and exactly.
  */
 
 #include <stdlib.h>
@@ -58,9 +51,8 @@
 #define FIFO_STACK_SIZE      0x100
 #define FIFO_STACK_SIZE_MASK (FIFO_STACK_SIZE - 1)
 
-#define MPEG_RATE            32000
-#define MPEG_FRAME_SAMPLES   (MPEG_RATE/60+2)   /* decoded per frame, the two extra ones included */
-#define MPEG_BUFFER_SAMPLES  (48000/60+2)
+#define OUTPUT_RATE          44100
+#define MPEG_RATE            32000   /* before a stream says otherwise */
 
 #define DSB2_FRAME_PERIOD    (11000000/60)
 #define DSB2_TIMER_PERIOD    (11000000/1000)    /* 1 kHz timer */
@@ -109,10 +101,10 @@ struct dsb
 
    enum dsb_type type;
 
-   /* Resampler: fractions of the next and of the previous sample (24.8) */
-   int n_frac;
-   int p_frac;
-   int retained_samples;        /* MPEG samples carried over from the previous frame */
+   /* Resampler: the two input samples the output is in between, and where (in 1/44100) */
+   float prev[2];
+   float next[2];
+   UINT32 phase;
 
    /* Command FIFO */
    retro_atomic_int_t fifo[FIFO_STACK_SIZE];
@@ -141,10 +133,6 @@ struct dsb
    int cycles_elapsed_this_frame;
    int next_timer_interrupt_cycles;
 
-   /* Decoded MPEG, a frame and what was retained of the one before */
-   INT16 mpeg_left[MPEG_BUFFER_SAMPLES];
-   INT16 mpeg_right[MPEG_BUFFER_SAMPLES];
-
    UINT8 ram[0x20000];          /* 32 KB of type 1, 128 KB of type 2 */
    UINT8 status;                /* type 1 */
    UINT8 volume[2];             /* type 1: one, 0x00-0x7F; type 2: left and right, 0x00-0xFF */
@@ -158,66 +146,54 @@ struct dsb
 ******************************************************************************/
 
 /*
- * Mixes a frame of music into the output. Returns the number of samples copied
- * back to the start of the input buffers, which is where the next ones have
- * to be decoded to.
+ * Mixes @count samples of music into the output. @left and @right say which
+ * channel of the stream goes to which side, and the volumes are factors.
  */
-static int up_sample_and_mix(dsb_t *dsb, float *outL, float *outR, INT16 *inL, INT16 *inR,
-      UINT8 volumeL, UINT8 volumeR, int music_volume, int sizeOut, int sizeIn, int outRate, int inRate)
+static void resample_and_mix(dsb_t *dsb, float *outL, float *outR, int count,
+      int left, int right, float volumeL, float volumeR)
 {
-   int   delta = (inRate<<8)/outRate;   /* (1/fout)/(1/fin)=fin/fout, 24.8 fixed point */
-   int   outIdx = 0;
-   int   inIdx = 0;
-   int   nFrac = dsb->n_frac;
-   int   pFrac = dsb->p_frac;
-   int   i, j;
-   float v[2], musicVol;
+   mpeg_audio_t *mpeg = &dsb->mpeg;
+   UINT32 phase       = dsb->phase;
+   float prevL        = dsb->prev[left];
+   float prevR        = dsb->prev[right];
+   float nextL        = dsb->next[left];
+   float nextR        = dsb->next[right];
+   int i;
 
-   musicVol = (float)(music_volume < 0 ? 0 : (music_volume > 200 ? 200 : music_volume));
-   musicVol = musicVol * (float) (1.0 / 100.0);
-
-   /* 256 corrects for the fixed point interpolation below */
-   v[0] = musicVol * (float) volumeL * (float) (1.0 / (255.0*256.0));
-   v[1] = musicVol * (float) volumeR * (float) (1.0 / (255.0*256.0));
-
-   while (outIdx < sizeOut)
+   for (i = 0; i < count; i++)
    {
-      /* nFrac, pFrac never exceed 1.0 (0x100), as delta does not exceed 1 */
-      INT32 leftSample  = (int)inL[inIdx]*pFrac+(int)inL[inIdx+1]*nFrac;
-      INT32 rightSample = (int)inR[inIdx]*pFrac+(int)inR[inIdx+1]*nFrac;
+      const float frac = (float)phase * (1.0f / OUTPUT_RATE);
 
-      /* Apply DSB volume and overall music volume setting, and mix into output */
-      outL[outIdx] += (float)leftSample  * v[0];
-      outR[outIdx] += (float)rightSample * v[1];
-      outIdx++;
+      outL[i] += (prevL + (nextL - prevL) * frac) * volumeL;
+      outR[i] += (prevR + (nextR - prevR) * frac) * volumeR;
 
-      /* Time step */
-      pFrac -= delta;
-      nFrac += delta;
-
-      /* When pFrac becomes 0, advance samples and reset pFrac to 1 */
-      if (pFrac <= 0)
+      phase += (mpeg->num_samples > 0 && mpeg->info.hz > 0) ? (UINT32)mpeg->info.hz : MPEG_RATE;
+      while (phase >= OUTPUT_RATE)
       {
-         pFrac += (1<<8);
-         nFrac -= (1<<8);
-         inIdx++;
+         int channels;
+
+         phase -= OUTPUT_RATE;
+         dsb->prev[0] = dsb->next[0];
+         dsb->prev[1] = dsb->next[1];
+         dsb->next[0] = 0.0f;
+         dsb->next[1] = 0.0f;
+         /* Straight from the decoder's frame, which is refilled when it has been played */
+         channels = mpeg->info.channels;
+         if (!mpeg->stopped && (mpeg->pcm_pos < mpeg->num_samples * channels || mpeg_audio_next_frame(mpeg)))
+         {
+            channels       = mpeg->info.channels;
+            dsb->next[0]   = mpeg->pcm[mpeg->pcm_pos];
+            dsb->next[1]   = mpeg->pcm[mpeg->pcm_pos + channels - 1];
+            mpeg->pcm_pos += channels;
+         }
+         prevL = dsb->prev[left];
+         prevR = dsb->prev[right];
+         nextL = dsb->next[left];
+         nextR = dsb->next[right];
       }
    }
 
-   dsb->n_frac = nFrac;
-   dsb->p_frac = pFrac;
-
-   /* Copy remaining "active" input samples to start of buffer */
-   i = 0;
-   j = inIdx;
-   while (j < sizeIn)
-   {
-      inL[i] = inL[j];
-      inR[i] = inR[j];
-      i++;
-      j++;
-   }
-   return i;
+   dsb->phase = phase;
 }
 
 
@@ -396,7 +372,7 @@ static int dsb1_irq_callback(z80_t *z80)
 static void dsb1_run_frame(dsb_t *dsb, float *audioL, float *audioR, int music_volume)
 {
    int   cycles;
-   UINT8 v;
+   float v;
 
    /* While FIFO not empty, fire interrupts, run for up to one frame */
    for (cycles = (4000000/60); (cycles > 0) && (dsb->fifo_idx_r != retro_atomic_load_acquire_int(&dsb->fifo_idx_w));  )
@@ -408,14 +384,10 @@ static void dsb1_run_frame(dsb_t *dsb, float *audioL, float *audioR, int music_v
    /* Run remaining cycles */
    z80_run(&dsb->cpu.z80, cycles);
 
-   /* Convert volume from 0x00-0x7F -> 0x00-0xFF */
-   v = (UINT8) ((float) dsb->volume[0] * (float)(255.0/127.0));
-
-   /* Decode MPEG for this frame */
-   mpeg_audio_decode(&dsb->mpeg, &dsb->mpeg_left[dsb->retained_samples], &dsb->mpeg_right[dsb->retained_samples],
-         MPEG_FRAME_SAMPLES - dsb->retained_samples);
-   dsb->retained_samples = up_sample_and_mix(dsb, audioL, audioR, dsb->mpeg_left, dsb->mpeg_right, v, v, music_volume,
-         NUM_SAMPLES_PER_FRAME, MPEG_FRAME_SAMPLES, 44100, MPEG_RATE);
+   /* Volume 0x00-0x7F and the music volume setting, for samples of +-1.0 */
+   v = (float)(music_volume < 0 ? 0 : (music_volume > 200 ? 200 : music_volume)) * (32768.0f / 100.0f)
+         * (float)dsb->volume[0] * (1.0f / 127.0f);
+   resample_and_mix(dsb, audioL, audioR, NUM_SAMPLES_PER_FRAME, 0, 1, v, v);
 }
 
 static void dsb1_save_state(dsb_t *dsb, blockfile_t *StateFile)
@@ -768,9 +740,8 @@ static void dsb2_write32(void *object, UINT32 addr, UINT32 data)
 
 static void dsb2_run_frame(dsb_t *dsb, float *audioL, float *audioR, int music_volume)
 {
-   INT16 *leftChannelSource;
-   INT16 *rightChannelSource;
-   UINT8 volL, volR;
+   const float volume = (float)(music_volume < 0 ? 0 : (music_volume > 200 ? 200 : music_volume))
+         * (32768.0f / 100.0f) * (1.0f / 255.0f);
 
    M68KSetContext(&dsb->cpu.m68k);
 
@@ -809,35 +780,22 @@ static void dsb2_run_frame(dsb_t *dsb, float *audioL, float *audioR, int music_v
 
    M68KGetContext(&dsb->cpu.m68k);
 
-   /* Decode MPEG for this frame */
-   mpeg_audio_decode(&dsb->mpeg, &dsb->mpeg_left[dsb->retained_samples], &dsb->mpeg_right[dsb->retained_samples],
-         MPEG_FRAME_SAMPLES - dsb->retained_samples);
-
    switch (dsb->stereo)
    {
       default:
       case DSB2_STEREO:
-         leftChannelSource  = dsb->mpeg_left;
-         rightChannelSource = dsb->mpeg_right;
-         volL = dsb->volume[0];
-         volR = dsb->volume[1];
+         resample_and_mix(dsb, audioL, audioR, NUM_SAMPLES_PER_FRAME, 0, 1,
+               volume * (float)dsb->volume[0], volume * (float)dsb->volume[1]);
          break;
       case DSB2_MONO_LEFT:
-         leftChannelSource  = dsb->mpeg_left;
-         rightChannelSource = dsb->mpeg_left;
-         volL = dsb->volume[0];
-         volR = dsb->volume[0];
+         resample_and_mix(dsb, audioL, audioR, NUM_SAMPLES_PER_FRAME, 0, 0,
+               volume * (float)dsb->volume[0], volume * (float)dsb->volume[0]);
          break;
       case DSB2_MONO_RIGHT:
-         leftChannelSource  = dsb->mpeg_right;
-         rightChannelSource = dsb->mpeg_right;
-         volL = dsb->volume[1];
-         volR = dsb->volume[1];
+         resample_and_mix(dsb, audioL, audioR, NUM_SAMPLES_PER_FRAME, 1, 1,
+               volume * (float)dsb->volume[1], volume * (float)dsb->volume[1]);
          break;
    }
-
-   dsb->retained_samples = up_sample_and_mix(dsb, audioL, audioR, leftChannelSource, rightChannelSource, volL, volR,
-         music_volume, NUM_SAMPLES_PER_FRAME, MPEG_FRAME_SAMPLES, 44100, MPEG_RATE);
 }
 
 static void dsb2_save_state(dsb_t *dsb, blockfile_t *StateFile)
@@ -952,14 +910,8 @@ void dsb_send_command(dsb_t *dsb, UINT8 data)
 void dsb_run_frame(dsb_t *dsb, float *audioL, float *audioR, int music_volume)
 {
    if (!dsb->emulate)
-   {
-      /* The resampler goes on, with silence */
-      memset(dsb->mpeg_left, 0, MPEG_FRAME_SAMPLES*sizeof(INT16));
-      memset(dsb->mpeg_right, 0, MPEG_FRAME_SAMPLES*sizeof(INT16));
-      dsb->retained_samples = up_sample_and_mix(dsb, audioL, audioR, dsb->mpeg_left, dsb->mpeg_right, 0, 0,
-            music_volume, NUM_SAMPLES_PER_FRAME, MPEG_FRAME_SAMPLES, 44100, MPEG_RATE);
-   }
-   else if (dsb->type == DSB_TYPE_1)
+      return;
+   if (dsb->type == DSB_TYPE_1)
       dsb1_run_frame(dsb, audioL, audioR, music_volume);
    else
       dsb2_run_frame(dsb, audioL, audioR, music_volume);
@@ -970,9 +922,9 @@ void dsb_reset(dsb_t *dsb)
    int i;
 
    dsb->mpeg.stopped     = true;
-   dsb->n_frac           = 0<<8;
-   dsb->p_frac           = 1<<8;
-   dsb->retained_samples = 0;
+   dsb->phase            = 0;
+   dsb->prev[0]          = dsb->prev[1] = 0.0f;
+   dsb->next[0]          = dsb->next[1] = 0.0f;
 
    for (i = 0; i < FIFO_STACK_SIZE; i++)
       retro_atomic_store_relaxed_int(&dsb->fifo[i], 0);
@@ -1038,8 +990,6 @@ dsb_t *dsb_create(enum dsb_type type, const UINT8 *prog_rom, const UINT8 *mpeg_r
    dsb->prog_rom = prog_rom;
    dsb->mpeg_rom = mpeg_rom;
    dsb->emulate  = emulate;
-   dsb->n_frac   = 0<<8;
-   dsb->p_frac   = 1<<8;
    for (i = 0; i < FIFO_STACK_SIZE; i++)
       retro_atomic_int_init(&dsb->fifo[i], 0);
    retro_atomic_int_init(&dsb->fifo_idx_w, 0);
