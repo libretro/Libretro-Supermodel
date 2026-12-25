@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -220,6 +221,16 @@ static int RETRO_CALLCONV vfs_mkdir(const char *path)
    return -2;
 }
 
+static int RETRO_CALLCONV vfs_stat(const char *path, int32_t *size)
+{
+   struct stat st;
+   if (stat(path, &st))
+      return 0;
+   if (size)
+      *size = (int32_t)st.st_size;
+   return RETRO_VFS_STAT_IS_VALID | (S_ISDIR(st.st_mode) ? RETRO_VFS_STAT_IS_DIRECTORY : 0);
+}
+
 static struct retro_vfs_interface vfs;
 
 static bool environment(unsigned cmd, void *data)
@@ -245,6 +256,7 @@ static bool environment(unsigned cmd, void *data)
          vfs.read     = vfs_read;
          vfs.write    = vfs_write;
          vfs.flush    = vfs_flush;
+         vfs.stat     = vfs_stat;
          vfs.mkdir    = vfs_mkdir;
          ((struct retro_vfs_interface_info *)data)->iface = &vfs;
          return true;

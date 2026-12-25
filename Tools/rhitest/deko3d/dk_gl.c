@@ -236,6 +236,7 @@ typedef struct
    DkImageLayoutMaker m;
    GLuint tex, stencil;
    GLenum target;
+   unsigned sampled;                     /* st.waits then, plus one: 0 for never */
 } image_t;
 static image_t images[MAX_IMAGES];
 static struct { const void *at; u64 iova; DkImageView v; } descs[MAX_DESCS];
@@ -291,6 +292,8 @@ static struct
    DkViewport vp;
    int turned;
    int drawn, copied;                    /* since the barrier that has the other wait */
+   unsigned waits;                       /* barriers that have fragments wait */
+   u64 colour[3];
    int stencil_write, stencil_ref, stencil_mask;
    float bias[2];
    int have_target;
@@ -526,6 +529,7 @@ static void draw_state(void)
          bad("a texture whose image is gone or never was");
          continue;
       }
+      im->sampled = st.waits + 1;
       gl = texture(im);
       for (k = (unsigned)((uintptr_t)d >> 5) % MAX_DESCS; descs[k].at != d; k = (k + 1) % MAX_DESCS) ;
       if (descs[k].v.dsSource == DkDsSource_Stencil)
@@ -666,6 +670,10 @@ static void run_op(const op_t *o)
       case OP_DRAW: case OP_DRAW_INDEXED: case OP_CLEAR: case OP_CLEAR_DS:
          if (st.copied)
             bad("a draw with no full barrier after a copy");
+         /* nor does a draw for the pixels of those before it */
+         for (i = 0; i < 3 && o->kind != OP_CLEAR_DS; i++)
+            if (st.colour[i] && (im = image_at(st.colour[i])) && im->sampled == st.waits + 1)
+               bad("a target that a draw before may still be sampling");
          st.drawn = 1;
          break;
       case OP_COPY: case OP_UPLOAD: case OP_READ: case OP_COPY_BUFFER:
@@ -677,6 +685,8 @@ static void run_op(const op_t *o)
    switch (o->kind)
    {
       case OP_BARRIER:
+         if (o->n >= DkBarrier_Fragments)
+            st.waits++;
          if (o->n == DkBarrier_Full)
             st.copied = 0;
          if (o->n >= DkBarrier_Primitives)
@@ -751,6 +761,8 @@ static void run_op(const op_t *o)
          {
             u64 at = i < 3 ? o->u.to.colour[i] : o->u.to.depth;
             im     = image_at(at);
+            if (i < 3)
+               st.colour[i] = at;
             if (at && (!im || !(im->m.flags & DkImageFlags_UsageRender)))
             {
                bad("a target that is none");

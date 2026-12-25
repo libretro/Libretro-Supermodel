@@ -482,8 +482,9 @@ static bool deko3d_record(void)
    dkCmdBufBindUniformBuffer(cmd, DkStage_Fragment, 1, dk.uniforms.gpu + VIEW_SIZE, DRAW_SIZE);
    dkCmdBufBindSamplerDescriptorSet(cmd, dk.descriptors.gpu, SAMPLER_COUNT);
    dkCmdBufBindImageDescriptorSet(cmd, dk.descriptors.gpu + SAMPLER_COUNT * sizeof(DkSamplerDescriptor), IMAGE_COUNT);
-   /* they may have been written since */
-   dkCmdBufBarrier(cmd, DkBarrier_None, DkInvalidateFlags_Descriptors);
+   /* The descriptors may have been written since, and what is drawn into is
+    * what the frame before this one sampled */
+   dkCmdBufBarrier(cmd, DkBarrier_Fragments, DkInvalidateFlags_Descriptors | DkInvalidateFlags_Image);
    dkRasterizerStateDefaults(&raster);
    raster.cullMode = DkFace_None;
    dkCmdBufBindRasterizerState(cmd, &raster);
@@ -1003,6 +1004,8 @@ static void deko3d_scene_begin(void)
    if (!deko3d_record())
       return;
    deko3d_draw_begin();
+   /* (a scene before it in the frame has been composited from them) */
+   dkCmdBufBarrier(dk.frame->cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
    deko3d_scene_targets(NULL);
    for (i = 0; i < 3; i++)
       dkCmdBufClearColor(dk.frame->cmd, i, DkColorMask_RGBA, none);
