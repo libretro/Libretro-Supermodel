@@ -274,6 +274,33 @@ static void test_pitch_lfo(void)
       }
 }
 
+/* The interrupts and the DAC of the master are its own, whichever chip was accessed last */
+static void test_master(void)
+{
+   init(false);
+
+   /* a MIDI byte is pending in the master's SCIPD while its interrupt is not enabled */
+   SCSP_r16(1, 0x400);
+   SCSP_MidiIn(0x42);
+   SCSP_Update(out[0], out[1], out[2], out[3], 1);
+   CHECK(SCSP_r16(0, 0x420) & 0x0008);
+   CHECK(!(SCSP_r16(1, 0x420) & 0x0008));
+
+   /* 18 bit output of the master: four times the level, and none of it on the slave */
+   init(false);
+   put16(0, 0x1000, 0x1000);
+   put16(0, 0x1002, 0x1000);
+   put16(1, 0x1000, 0x1000);
+   put16(1, 0x1002, 0x1000);
+   key_on(0, 0, 0, 0x1000, 0, 8, 0, 0);
+   key_on(1, 0, 0, 0x1000, 0, 8, 0, 0);
+   SCSP_w16(0, 0x400, 0x0100);
+   SCSP_w16(1, 0x400, 0x0000);
+   SCSP_Update(out[0], out[1], out[2], out[3], 1);
+   CHECK(out[0][0] == (float)0x4000);
+   CHECK(out[2][0] == (float)0x1000);
+}
+
 int main(void)
 {
    ram = (UINT8 *)malloc(4 * RAM_SIZE);
@@ -286,6 +313,7 @@ int main(void)
    test_sample_addresses();
    test_pitch_lfo();
    test_pitch_lfo_high_octave();
+   test_master();
 
    free(ram);
    if (failures)

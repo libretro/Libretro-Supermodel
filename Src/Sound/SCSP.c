@@ -730,7 +730,7 @@ static void CheckPendingIRQ(void)
 
 	if(MidiR != retro_atomic_load_acquire_int(&MidiW))
 	{
-		SCSP->data[0x20 / 2] |= 8;
+		SCSPs->data[0x20 / 2] |= 8;
 		pend |= 8;
 	}
 
@@ -743,7 +743,7 @@ static void CheckPendingIRQ(void)
 	if (pend & en & 0x8)
 	{
 		irqLevel = (IrqMidi > irqLevel) ? IrqMidi : irqLevel;
-		SCSP->data[0x20 / 2] &= ~8;
+		SCSPs->data[0x20 / 2] &= ~8;
 	}
 
 	/* The SCSP arbitrates between its interrupts */
@@ -1539,7 +1539,7 @@ void SCSP_Update(float *buffl, float *buffr, float *bufrl, float *bufrr, int nsa
 			}
 		}
 
-		if (DAC18B((&SCSP[0])))
+		if (DAC18B((&SCSPs[0])))
 		{
 			smpfl = ICLIP18(smpfl);
 			smpfr = ICLIP18(smpfr);
