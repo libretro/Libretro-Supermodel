@@ -30,6 +30,8 @@
 
 #include "Types.h"
 #include "CPU/Bus.h"
+#include "CPU/68K/68K.h"
+#include "Util/NewConfig.h"
 #include "Model3/DSB.h"
 
 /*
@@ -128,18 +130,8 @@ public:
 	 * Parameters:
 	 *		DSBPtr	Pointer to DSB object.
 	 */
-	void AttachDSB(CDSB *DSBPtr);
+	void AttachDSB(dsb_t *DSBPtr);
 	
-
-	/*
-	 * GetDSB(void):
-	 * 
-	 * Returns a reference the Digital Sound Board (if attached).
-	 *
-	 * Returns:
-	 *		A pointer to the DSB object or NULL if not attached.
-	 */
-	CDSB *GetDSB(void);
 
 	/*
 	 * Init(soundROMPtr, sampleROMPtr):
@@ -177,7 +169,7 @@ private:
 	const Util::Config::Node &m_config;
 
 	// Digital Sound Board
-	CDSB		*DSB;
+	dsb_t		*DSB;
 	
 	// 68K context
 	bus_t		bus;

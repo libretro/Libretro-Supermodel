@@ -1,21 +1,81 @@
-#ifndef _MPEG_AUDIO_H_
-#define _MPEG_AUDIO_H_
+/**
+ ** Supermodel
+ ** A Sega Model 3 Arcade Emulator.
+ ** Copyright 2003-2024 The Supermodel Team
+ **
+ ** This file is part of Supermodel.
+ **
+ ** Supermodel is free software: you can redistribute it and/or modify it under
+ ** the terms of the GNU General Public License as published by the Free
+ ** Software Foundation, either version 3 of the License, or (at your option)
+ ** any later version.
+ **
+ ** Supermodel is distributed in the hope that it will be useful, but WITHOUT
+ ** ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ ** FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License for
+ ** more details.
+ **
+ ** You should have received a copy of the GNU General Public License along
+ ** with Supermodel.  If not, see <http://www.gnu.org/licenses/>.
+ **/
 
-#include "Game.h"
-#include <cstdint>
+/*
+ * MpegAudio.h
+ *
+ * The music of the Digital Sound Board: an MPEG audio stream in its ROM, or
+ * the custom track that replaces it, decoded a frame of samples at a time.
+ */
 
+#ifndef INCLUDED_MPEGAUDIO_H
+#define INCLUDED_MPEGAUDIO_H
 
-namespace MpegDec
-{
-  void  LoadCustomTracks(const std::string &music_filepath, const Game &game);
-  void	SetMemory(const uint8_t *data, int offset, int length, bool loop);
-	void	UpdateMemory(const uint8_t *data, int offset, int length, bool loop);
-	int		GetPosition();
-	void	SetPosition(int pos);
-	void	DecodeAudio(int16_t* left, int16_t* right, int numStereoSamples);
-	void	Stop();
-	bool	IsLoaded();
-}
+#include <stddef.h>
+#include <stdint.h>
+#include <boolean.h>
+#include <formats/rmp3.h>
 
+#ifdef __cplusplus
+extern "C" {
 #endif
 
+typedef struct mpeg_audio
+{
+   const uint8_t *buffer;       /* the stream, NULL before the first one */
+   const uint8_t *custom;       /* the custom track's file, NULL when playing from the ROM */
+   rmp3dec mp3d;
+   rmp3dec_frame_info info;     /* of the frame in pcm */
+   float pcm[RMP3_MAX_SAMPLES_PER_FRAME];
+   int size;
+   int pos;                     /* in the stream, of the next frame */
+   int num_samples;             /* in pcm, per channel */
+   int pcm_pos;                 /* of the next sample to play */
+   bool loop;
+   bool stopped;
+} mpeg_audio_t;
+
+enum mpeg_audio_custom_track
+{
+   MPEG_AUDIO_TRACK_ADDED = 0,
+   MPEG_AUDIO_TRACK_DUPLICATE,  /* the ROM offset has a track already */
+   MPEG_AUDIO_TRACK_UNREADABLE
+};
+
+/* Custom tracks play in place of the streams that start at their ROM offset.
+ * They are shared by all decoders and loaded before the machine runs. */
+void mpeg_audio_clear_custom_tracks(void);
+enum mpeg_audio_custom_track mpeg_audio_add_custom_track(uint32_t rom_offset,
+      const char *path, size_t file_start_offset);
+
+/* Starts a stream of @length bytes at @offset of the ROM @data */
+void mpeg_audio_set_memory(mpeg_audio_t *dec, const uint8_t *data, int offset, int length, bool loop);
+/* Moves the start and the end of the stream that is playing, which goes on
+ * from where it is */
+void mpeg_audio_update_memory(mpeg_audio_t *dec, const uint8_t *data, int offset, int length, bool loop);
+/* The next @count samples of each channel; silence once the stream has ended */
+void mpeg_audio_decode(mpeg_audio_t *dec, int16_t *left, int16_t *right, int count);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

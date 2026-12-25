@@ -317,7 +317,7 @@ void CSoundBoard::WriteMIDIPort(UINT8 data)
 {
 	SCSP_MidiIn(data);
 	if (NULL != DSB)	// DSB receives all commands as well
-		DSB->SendCommand(data);
+		dsb_send_command(DSB, data);
 }
 
 #ifdef SUPERMODEL_LOG_AUDIO
@@ -365,13 +365,8 @@ bool CSoundBoard::RunFrame(void)
 
 	// Run DSB and mix with existing audio, apply music volume
 	if (NULL != DSB) {
-		// Will need to mix with proper front, rear channels or both (game specific)
-		constexpr bool mixDSBWithFront = true; // Everything to front channels for now
-		// Case "both" not handled for now
-		if (mixDSBWithFront)
-			DSB->RunFrame(audioFL, audioFR);
-		else
-			DSB->RunFrame(audioRL, audioRR);
+		// Everything goes to the front channels
+		dsb_run_frame(DSB, audioFL, audioFR, m_config["MusicVolume"].ValueAs<int>());
 	}
 
 	// Output the audio buffers
@@ -406,7 +401,7 @@ void CSoundBoard::Reset(void)
 	M68KReset();
 	M68KGetContext(&M68K);
 	if (NULL != DSB)
-		DSB->Reset();
+		dsb_reset(DSB);
 	DebugLog("Sound Board Reset\n");
 }
 
@@ -422,7 +417,7 @@ void CSoundBoard::SaveState(blockfile_t *SaveState)
 	M68KSaveState(SaveState, "Sound Board 68K");
 	SCSP_SaveState(SaveState);
 	if (NULL != DSB)
-		DSB->SaveState(SaveState);
+		dsb_save_state(DSB, SaveState);
 }
 
 void CSoundBoard::LoadState(blockfile_t *SaveState)
@@ -444,7 +439,7 @@ void CSoundBoard::LoadState(blockfile_t *SaveState)
 	M68KGetContext(&M68K);
 	SCSP_LoadState(SaveState);
 	if (NULL != DSB)
-		DSB->LoadState(SaveState);
+		dsb_load_state(DSB, SaveState);
 }
 
 
@@ -452,7 +447,7 @@ void CSoundBoard::LoadState(blockfile_t *SaveState)
  Configuration, Initialization, and Shutdown
 ******************************************************************************/
 
-void CSoundBoard::AttachDSB(CDSB *DSBPtr)
+void CSoundBoard::AttachDSB(dsb_t *DSBPtr)
 {
 	DSB = DSBPtr;
 	DebugLog("Sound Board connected to DSB\n");
@@ -512,11 +507,6 @@ Result CSoundBoard::Init(const UINT8 *soundROMPtr, const UINT8 *sampleROMPtr)
 #endif
 
 	return Result::OKAY;
-}
-
-CDSB *CSoundBoard::GetDSB(void)
-{
-	return DSB;
 }
 
 CSoundBoard::CSoundBoard(const Util::Config::Node &config)

@@ -2467,16 +2467,13 @@ Result CModel3::LoadGame(const Game &game, const ROMSet &rom_set)
   // MPEG board (if present)
   if (rom_set.get_rom("mpeg_program").size)
   {
-    if (game.mpeg_board == "DSB1")
+    const bool emulateDSB = m_config["EmulateDSB"].ValueAs<bool>();
+    if (game.mpeg_board == "DSB1" || game.mpeg_board == "DSB2")
     {
-      DSB = new(std::nothrow) CDSB1(m_config);
-      if (NULL == DSB)
-        return ErrorLog("Insufficient memory for Digital Sound Board object.");
-    }
-    else if (game.mpeg_board == "DSB2")
-    {
-      Util::FlipEndian16(dsbROM, 128*1024); // 68K program needs to be byte swapped
-      DSB = new(std::nothrow) CDSB2(m_config);
+      const bool type2 = game.mpeg_board == "DSB2";
+      if (type2)
+        Util::FlipEndian16(dsbROM, 128*1024); // 68K program needs to be byte swapped
+      DSB = dsb_create(type2 ? DSB_TYPE_2 : DSB_TYPE_1, dsbROM, mpegROM, emulateDSB);
       if (NULL == DSB)
         return ErrorLog("Insufficient memory for Digital Sound Board object.");
     }
@@ -2484,8 +2481,6 @@ Result CModel3::LoadGame(const Game &game, const ROMSet &rom_set)
       ErrorLog("No MPEG board type defined in game XML for MPEG ROMs.");
     else
       ErrorLog("Unknown MPEG board type '%s'. Only 'DSB1' and 'DSB2' are supported.", game.mpeg_board.c_str());
-    if (DSB && Result::OKAY != DSB->Init(dsbROM, mpegROM))
-      return Result::FAIL;
   }
   SoundBoard.AttachDSB(DSB);
 
@@ -2811,11 +2806,8 @@ CModel3::~CModel3(void)
     memoryPool = NULL;
   }
 
-  if (DSB != NULL)
-  {
-    delete DSB;
-    DSB = NULL;
-  }
+  free(DSB);
+  DSB = NULL;
 
   if (DriveBoard != NULL)
   {

@@ -270,7 +270,7 @@ private:
   CTileGen    TileGen;        // Sega 2D tile generator
   CReal3D     GPU;            // Real3D graphics hardware
   CSoundBoard SoundBoard;     // Sound board
-  CDSB        *DSB;           // Digital Sound Board (type determined dynamically at load time)
+  dsb_t       *DSB;           // Digital Sound Board (type determined dynamically at load time)
   CDriveBoard *DriveBoard;    // Drive board
   crypto_t    m_cryptoDevice; // Encryption device
   jtag_t      m_jtag;         // JTAG interface

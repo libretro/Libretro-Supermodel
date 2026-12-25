@@ -91,6 +91,81 @@ std::string LibretroWrapper::s_musicXMLFilePath;
 std::string LibretroWrapper::s_savePath;
 std::string LibretroWrapper::s_assetsPath;
 
+/*
+ * Custom music: tracks that play in place of the MPEG ROM's.
+ *
+ * <games>
+ *  <game name="...">
+ *    <track mpeg_rom_start_offset="" file_start_offset="0" filepath="song1.mp3" />
+ *    <track mpeg_rom_start_offset="" file_start_offset="0x1000" filepath="song2.mp3" />
+ *  </game>
+ * </games>
+ */
+static void LoadCustomTracks(const std::string &music_filepath, const Game &game)
+{
+  mpeg_audio_clear_custom_tracks();
+
+  // No MPEG board, or no configuration file, which is optional
+  if (game.mpeg_board.empty() || !filestream_exists(music_filepath.c_str()))
+    return;
+
+  Util::Config::Node xml("xml");
+  if (Util::Config::FromXMLFile(&xml, music_filepath))
+  {
+    ErrorLog("Custom music configuration file could not be loaded. Original game tracks will be used.");
+    return;
+  }
+
+  for (auto it = xml.begin(); it != xml.end(); ++it)
+  {
+    auto &root_node = *it;
+    if (root_node.Key() != "games")
+      continue;
+
+    for (auto &game_node: root_node)
+    {
+      if (game_node.Key() != "game" || game_node["name"].Empty() ||
+          game_node["name"].ValueAs<std::string>() != game.name)
+        continue;
+
+      for (auto &track_node: game_node)
+      {
+        if (track_node.Key() != "track")
+          continue;
+
+        size_t file_start_offset = 0;
+        if (track_node["mpeg_rom_start_offset"].Empty())
+        {
+          ErrorLog("%s: Track in '%s' is missing 'mpeg_rom_start_offset' attribute and will be ignored.", music_filepath.c_str(), game.name.c_str());
+          continue;
+        }
+        if (track_node["filepath"].Empty())
+        {
+          ErrorLog("%s: Track in '%s' is missing 'filepath' attribute and will be ignored.", music_filepath.c_str(), game.name.c_str());
+          continue;
+        }
+        if (track_node["file_start_offset"].Exists())
+          file_start_offset = track_node["file_start_offset"].ValueAs<size_t>();
+        const std::string filepath = track_node["filepath"].ValueAs<std::string>();
+        const uint32_t mpeg_rom_start_offset = track_node["mpeg_rom_start_offset"].ValueAs<uint32_t>();
+
+        switch (mpeg_audio_add_custom_track(mpeg_rom_start_offset, filepath.c_str(), file_start_offset))
+        {
+        case MPEG_AUDIO_TRACK_ADDED:
+          InfoLog("Loaded custom track: %s.", filepath.c_str());
+          break;
+        case MPEG_AUDIO_TRACK_DUPLICATE:
+          ErrorLog("%s: Multiple tracks defined for '%s' MPEG ROM offset 0x%08x. Only the first will be used.", music_filepath.c_str(), game.name.c_str(), mpeg_rom_start_offset);
+          break;
+        case MPEG_AUDIO_TRACK_UNREADABLE:
+          ErrorLog("Unable to load music track from disk: %s.", filepath.c_str());
+          break;
+        }
+      }
+    }
+  }
+}
+
 static Util::Config::Node s_runtime_config("Global");
 static LibretroWrapper* g_ctx = nullptr;
 
@@ -495,7 +570,7 @@ int LibretroWrapper::SuperModelInit(const Game &game) {
     return 1;
   rom_set = ROMSet();  
 
-  MpegDec::LoadCustomTracks(s_musicXMLFilePath, game);
+  LoadCustomTracks(s_musicXMLFilePath, game);
 
   totalXRes = xRes = s_runtime_config["XResolution"].ValueAs<unsigned>();
   totalYRes = yRes = s_runtime_config["YResolution"].ValueAs<unsigned>();
