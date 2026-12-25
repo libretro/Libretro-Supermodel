@@ -232,7 +232,7 @@ static void draw_frame(real3d_t *gpu)
       gpu->renderer.set_block_culling(gpu->renderer.object, gpu->block_culling_ro);
 }
 
-static void upload_texture(real3d_t *gpu, UINT32 header, const UINT16 *tex_data);
+static void upload_texture(real3d_t *gpu, UINT32 header, const UINT16 *tex_data, UINT32 available);
 
 static void flush_textures(real3d_t *gpu)
 {
@@ -249,7 +249,8 @@ static void flush_textures(real3d_t *gpu)
 
          if (size == 0)   /* would loop forever */
             break;
-         upload_texture(gpu, header, (const UINT16 *)&gpu->texture_fifo[i + 2]);
+         /* Its data is what was written of it: a header can ask for more */
+         upload_texture(gpu, header, (const UINT16 *)&gpu->texture_fifo[i + 2], 2 * (gpu->fifo_idx - (i + 2)));
          i += size;
       }
    }
@@ -455,9 +456,10 @@ static void queue_upload(real3d_upload_queue_t *queue, unsigned level, unsigned 
 }
 
 /* Decodes a texture into the texture RAM and tells the renderer. Gives the
- * number of 16-bit words of @tex_data that it was. */
+ * number of 16-bit words of @tex_data that it was. There are @available of
+ * them: a texture that would be more is decoded as far as they go. */
 static UINT32 store_texture(real3d_t *gpu, unsigned level, unsigned x_pos, unsigned y_pos, unsigned width,
-      unsigned height, const UINT16 *tex_data, bool sixteen_bit, bool write_lsb, bool write_msb)
+      unsigned height, const UINT16 *tex_data, UINT32 available, bool sixteen_bit, bool write_lsb, bool write_msb)
 {
    const UINT32 tile_x       = width < 8 ? width : 8;
    const UINT32 tile_y       = height < 8 ? height : 8;
@@ -474,6 +476,8 @@ static UINT32 store_texture(real3d_t *gpu, unsigned level, unsigned x_pos, unsig
          for (x = x_pos; x < x_pos + width; x += tile_x)
          {
             UINT32 dest_offset = y * 2048 + x;
+            if (available - used < tile_y * tile_x)
+               goto done;
             for (yy = 0; yy < tile_y && dest_offset + tile_x <= tex_ram_size; yy++)
             {
                UINT16 *dest        = tex_ram + dest_offset;
@@ -500,6 +504,8 @@ static UINT32 store_texture(real3d_t *gpu, unsigned level, unsigned x_pos, unsig
          for (x = x_pos; x < x_pos + width; x += tile_x)
          {
             UINT32 dest_offset = y * 2048 + x;
+            if (available - used < offset)
+               goto done;
             for (yy = 0; yy < tile_y && (write_lsb || write_msb) && dest_offset + tile_x <= tex_ram_size; yy++)
             {
                UINT16 *dest = tex_ram + dest_offset;
@@ -518,6 +524,7 @@ static UINT32 store_texture(real3d_t *gpu, unsigned level, unsigned x_pos, unsig
       }
    }
 
+done:
    /* A line of the texture RAM is a page (2048 texels of 2 bytes). A texture
     * that runs past the right edge goes on in the lines below. */
    if (gpu->multi_threaded && (sixteen_bit || write_lsb || write_msb))
@@ -554,7 +561,7 @@ xxxxxxxx -------- -------- -------- Texture type:
 */
 
 /* Texture data will be in little endian format */
-static void upload_texture(real3d_t *gpu, UINT32 header, const UINT16 *tex_data)
+static void upload_texture(real3d_t *gpu, UINT32 header, const UINT16 *tex_data, UINT32 available)
 {
    const UINT32 x        = 32 * (header & 0x3F);
    const UINT32 y        = 32 * ((header >> 7) & 0x1F);
@@ -565,13 +572,16 @@ static void upload_texture(real3d_t *gpu, UINT32 header, const UINT16 *tex_data)
    const bool sixteen    = ((header >> 23) & 1) != 0;
    const bool write_msb  = ((header >> 22) & 1) != 0;
    const bool write_lsb  = ((header >> 21) & 1) != 0;
+   UINT32 used;
    int i;
 
    switch (type)
    {
       case 0x00:  /* texture w/ mipmaps */
       case 0x01:  /* texture w/out mipmaps */
-         tex_data += store_texture(gpu, 0, x, y + page * 1024, width, height, tex_data, sixteen, write_lsb, write_msb);
+         used       = store_texture(gpu, 0, x, y + page * 1024, width, height, tex_data, available, sixteen, write_lsb, write_msb);
+         tex_data  += used;
+         available -= used;
          if (type == 0x01)
             break;
          /* fall through */
@@ -582,8 +592,10 @@ static void upload_texture(real3d_t *gpu, UINT32 header, const UINT16 *tex_data)
             const int y_pos = mip_y_base[i] + (int)(y / (UINT32)mip_divisor[i]);
             width  /= 2;
             height /= 2;
-            tex_data += store_texture(gpu, (unsigned)i, (unsigned)x_pos, (unsigned)y_pos + page * 1024, width, height,
-                  tex_data, sixteen, write_lsb, write_msb);
+            used       = store_texture(gpu, (unsigned)i, (unsigned)x_pos, (unsigned)y_pos + page * 1024, width, height,
+                  tex_data, available, sixteen, write_lsb, write_msb);
+            tex_data  += used;
+            available -= used;
          }
          break;
       default:    /* 0x80: MAME thinks these might be a gamma table (vf3 uploads this as the first texture); others unknown */
@@ -751,10 +763,11 @@ void real3d_write_texture_port(real3d_t *gpu, unsigned reg, UINT32 data)
       const UINT32 addr   = gpu->vrom_texture_fifo[0];
       const UINT32 header = gpu->vrom_texture_fifo[1];
 
+      /* Up to the end of the memory it is in */
       if (addr < 0x100000)
-         upload_texture(gpu, header, (const UINT16 *)&gpu->poly_ram[addr & 0xFFFFFF]);
+         upload_texture(gpu, header, (const UINT16 *)&gpu->poly_ram[addr], 2 * (0x100000 - addr));
       else
-         upload_texture(gpu, header, (const UINT16 *)&gpu->vrom[addr & 0xFFFFFF]);
+         upload_texture(gpu, header, (const UINT16 *)&gpu->vrom[addr & 0xFFFFFF], 2 * (0x1000000 - (addr & 0xFFFFFF)));
       gpu->vrom_texture_fifo_idx = 0;
    }
    else

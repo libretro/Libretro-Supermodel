@@ -21,7 +21,7 @@ PPC_SOURCES := ppc_jit_test.c $(ROOT)/Src/CPU/PowerPC/ppc.c $(ROOT)/Src/CPU/Powe
                $(ROOT)/Src/CPU/PowerPC/Jit/JitArm64.c $(ROOT)/Src/CPU/Bus.c $(ROOT)/Src/BlockFile.c
 PPC_HEADERS := $(ROOT)/Src/CPU/PowerPC/ppc.h $(ROOT)/Src/CPU/PowerPC/ppc_regs.h $(ROOT)/Src/CPU/PowerPC/Jit/Jit.h
 
-all: board_thread_test$(EXE) blockfile_test$(EXE) net_board_test$(EXE) scsp_test$(EXE) dsb_test$(EXE) ppc_jit_test$(EXE)
+all: board_thread_test$(EXE) blockfile_test$(EXE) net_board_test$(EXE) scsp_test$(EXE) dsb_test$(EXE) ppc_jit_test$(EXE) real3d_test$(EXE)
 
 board_thread_test$(EXE): $(SOURCES) ../board_thread.h
 	$(CC) $(CFLAGS) $(SOURCES) $(LDFLAGS) $(LIBS) -o $@
@@ -45,6 +45,11 @@ dsb_test$(EXE): $(DSB_SOURCES) $(ROOT)/Src/Model3/DSB.h $(ROOT)/Src/Sound/MPEG/M
 ppc_jit_test$(EXE): $(PPC_SOURCES) $(PPC_HEADERS)
 	$(CC) $(CFLAGS) $(if $(filter win64,$(JIT_ABI)),-DJIT_TEST_WIN64_ABI) $(PPC_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
 
+REAL3D_SOURCES := real3d_test.c $(ROOT)/Src/Model3/Real3D.c $(ROOT)/Src/Model3/IRQ.c $(ROOT)/Src/CPU/Bus.c $(ROOT)/Src/BlockFile.c
+
+real3d_test$(EXE): $(REAL3D_SOURCES) $(ROOT)/Src/Model3/Real3D.h
+	$(CC) $(CFLAGS) $(REAL3D_SOURCES) $(LDFLAGS) $(LIBS) -o $@
+
 check: all
 	./board_thread_test$(EXE)
 	./blockfile_test$(EXE)
@@ -52,8 +57,9 @@ check: all
 	./scsp_test$(EXE)
 	./dsb_test$(EXE)
 	./ppc_jit_test$(EXE)
+	./real3d_test$(EXE)
 
 clean:
-	rm -f board_thread_test board_thread_test.exe blockfile_test blockfile_test.exe net_board_test net_board_test.exe scsp_test scsp_test.exe dsb_test dsb_test.exe ppc_jit_test ppc_jit_test.exe
+	rm -f board_thread_test board_thread_test.exe blockfile_test blockfile_test.exe net_board_test net_board_test.exe scsp_test scsp_test.exe dsb_test dsb_test.exe ppc_jit_test ppc_jit_test.exe real3d_test real3d_test.exe
 
 .PHONY: all check clean
