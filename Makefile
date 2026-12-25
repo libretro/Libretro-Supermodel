@@ -724,7 +724,7 @@ ifeq ($(platform),libounce)
     PLATFORM_DEFINES += -DGL_GLEXT_PROTOTYPES -DGLES -Dgles -DHAVE_OPENGLES=1 -DHAVE_OPENGLES3=1 -DCORE_GLES -D__glext_h_ -D__GLEXT_H_
     INCFLAGS += -I$(DEVKITPRO)/portlibs/switch2/include -I$(DEVKITPRO)/portlibs/switch/include -I$(DEVKITPRO)/libounce/include
     LDFLAGS += -shared -Wl,-soname,$(TARGET:.elf=.nro) -Wl,--version-script=$(CORE_DIR)/link.T $(fpic)
-    LIBS := -L$(DEVKITPRO)/portlibs/switch2/lib -L$(DEVKITPRO)/portlibs/switch/lib -lGLESv2 -lnx -lm
+    LIBS := -L$(DEVKITPRO)/portlibs/switch2/lib -L$(DEVKITPRO)/portlibs/switch/lib -lGLESv2 -lz -lnx -lm
 endif
 
 # ============ webOS ============
@@ -842,8 +842,12 @@ IEEE_FP_RENDERER_OBJECTS := $(CORE_DIR)/Src/Graphics/New3D/New3D.o \
                             $(CORE_DIR)/Src/Graphics/Legacy3D/Legacy3D.o
 $(IEEE_FP_RENDERER_OBJECTS): CXXFLAGS += -fno-finite-math-only
 # where there is no library to load OpenGL from, the menus have it as the renderer
-ifeq ($(platform),libnx)
+ifneq (,$(filter libnx libounce,$(platform)))
 $(CORE_DIR)/Src/Pkgs/imgui/imgui_impl_opengl3.o: CXXFLAGS += -DIMGUI_IMPL_OPENGL_LOADER_CUSTOM -include $(CORE_DIR)/Src/OSD/libretro/gl_api.h
+endif
+# (OpenGL ES there)
+ifeq ($(platform),libounce)
+$(CORE_DIR)/Src/Pkgs/imgui/imgui_impl_opengl3.o: CXXFLAGS += -DIMGUI_IMPL_OPENGL_ES3
 endif
 ifeq ($(platform),android)
   ifeq ($(DEBUG),1)
