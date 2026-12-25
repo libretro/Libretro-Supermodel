@@ -1558,13 +1558,6 @@ bool retro_load_game(const struct retro_game_info *info)
                                 : GunSecondaryInput::AuxAOrReload);
       }
    }
-   if (wrapper.NativeTimingUnavailable())
-   {
-      static const struct retro_message message = {
-         "Native Model 3 timing needs a multi-threaded Emulation Threading mode; using 60 Hz.", 300
-      };
-      environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, (void *)&message);
-   }
    wrapper.SetWidescreen(g_options.widescreen, g_options.wide_background);
    wrapper.SetCrosshairs(effective_crosshair_mask());
    wrapper.SetServiceOnSticks(g_options.service_on_sticks);

@@ -22,42 +22,28 @@
 /*
  * Audio.h
  *
- * Audio output: what the sound board produces, on its way to the frontend.
+ * Audio output: the stereo frames of a video frame, which the sound board
+ * writes and the frontend then takes from where they are.
  */
 
 #ifndef INCLUDED_AUDIO_H
 #define INCLUDED_AUDIO_H
 
-#include <boolean.h>
+#include "Types.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-typedef void (*AudioCallbackFPtr)(void *data);
+#define AUDIO_MAX_FRAMES 1024
 
-/* @callback is called whenever audio has been played, by the thread that plays it */
-void SetAudioCallback(AudioCallbackFPtr callback, void *data);
+extern INT16 audio_frames[2 * AUDIO_MAX_FRAMES];
 
-/*
- * The balances go from -100 to 100; @sound_freq is the number of video frames
- * per second. @flip_stereo: the game has its left and right channels swapped.
- * Fails if there is no memory.
- */
-bool OpenAudio(float balance_left_right, float balance_front_rear, float sound_freq, bool flip_stereo);
+/* Gives the frontend the first @frames of audio_frames */
+void PlayAudio(unsigned frames);
+
+/* Reports what the frontend did not take, if anything */
 void CloseAudio(void);
-
-/* Empties the output, for a machine that starts afresh. The sound board must not be running. */
-void ResetLibretroAudio(void);
-
-/*
- * Mixes a chunk of the four channels down to stereo and queues it for the
- * frontend. Returns whether the queue holds all that it should.
- */
-bool OutputAudio(unsigned numSamples, const float* leftFrontBuffer, const float* rightFrontBuffer, const float* leftRearBuffer, const float* rightRearBuffer, bool flipStereo);
-
-/* Gives the frontend @frames stereo frames */
-void PlayCallback(unsigned frames);
 
 #ifdef __cplusplus
 }

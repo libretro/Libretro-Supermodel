@@ -574,12 +574,6 @@ int LibretroWrapper::SuperModelInit(const Game &game) {
   xOffset = yOffset = 0;
   snprintf(baseTitleStr, sizeof(baseTitleStr), "Supermodel - %s", game.title.c_str());
 
-  // Games with swapped channels have them swapped back
-  const bool flipStereo = game.audio == Game::STEREO_RL || game.audio == Game::QUAD_1_FRL_2_RRL ||
-      game.audio == Game::QUAD_1_RRL_2_FRL;
-  if (!OpenAudio(s_runtime_config["BalanceLeftRight"].ValueAs<float>(), s_runtime_config["BalanceFrontRear"].ValueAs<float>(),
-      s_runtime_config["SoundFreq"].ValueAs<float>(), flipStereo))
-    return 1;
 
   gameHasLightguns = !!(game.inputs &
     (Game::INPUT_GUN1 | Game::INPUT_GUN2 |
@@ -638,35 +632,24 @@ int LibretroWrapper::Supermodel(const Game &game, bool skipRender)
 {
     (void)game;
     const auto engineStart = TimingNow();
+    // One video frame carries exactly 44.1 kHz worth of audio for the selected
+    // Model 3 Timing Mode: 735 frames of it at 60 Hz, 766 or 767 in turn at the
+    // native 57.524 Hz. The sound board runs for as long and writes them where
+    // the frontend takes them from.
+    const unsigned audioFrames = (std::min)((unsigned)AUDIO_MAX_FRAMES,
+        LibretroTiming::NextAudioFrames(m_frameRateMicroHz, m_audioFrameRemainder));
     if (paused)
     {
         Model3->RenderFrame();
-        lastEngineTicks = TimingNow() - engineStart;
-        lastAudioSubmitTicks = 0;
+        memset(audio_frames, 0, audioFrames * 2 * sizeof(INT16));
     }
     else
-    {
-        Model3->RunFrame(skipRender);
+        Model3->RunFrame(skipRender, audio_frames, audioFrames);
 
-        const auto audioStart = TimingNow();
-        lastEngineTicks = audioStart - engineStart;
-
-        // One video frame carries exactly 44.1 kHz worth of audio for the selected
-        // Model 3 Timing Mode: a fixed 735 samples at 60 Hz (the sound board's own
-        // chunk), a 766/767 cadence at native 57.524 Hz. This used to be computed from the MEASURED
-        // framerate instead, which is a positive feedback loop under RetroArch's
-        // synchronous audio driver: fps dips -> 44100/fps sends MORE samples than
-        // real time -> the driver blocks in audio_batch_cb to absorb the excess ->
-        // fps dips further -> even more samples. Measured on Daytona 2: the sample
-        // count climbed 766 -> 1047 while audio_batch_cb blocked for up to 36 ms
-        // per frame, producing exactly the recurring 30-50 ms frame spikes.
-        // The frontend already resamples to keep audio and video in sync; the core
-        // must simply hand it one frame of audio per frame.
-        const unsigned audioFrames = LibretroTiming::NextAudioFrames(
-            m_frameRateMicroHz, m_audioFrameRemainder);
-        PlayCallback(audioFrames);
-        lastAudioSubmitTicks = TimingNow() - audioStart;
-    }
+    const auto audioStart = TimingNow();
+    lastEngineTicks = audioStart - engineStart;
+    PlayAudio(audioFrames);
+    lastAudioSubmitTicks = TimingNow() - audioStart;
 
     if (Inputs->uiExit->Pressed())
     {
@@ -825,9 +808,6 @@ void LibretroWrapper::Reset()
     auto libretroInput = std::static_pointer_cast<CLibretroInputSystem>(m_inputSystem);
     if (libretroInput) libretroInput->StopAllRumble();
     Model3->Reset();
-    // Start the audio queue afresh: the sound board restarts from silence and the
-    // frames queued before the reset would otherwise play first.
-    ResetLibretroAudio();
     m_audioFrameRemainder = 0;
     if (!paused) Model3->ResumeThreads();
     InfoLog("Model 3 reset.");
@@ -926,23 +906,15 @@ int LibretroWrapper::Emulate(const char* romPath)
                 s_runtime_config["MultiThreaded"].ValueAs<bool>(),
                 s_runtime_config["GPUMultiThreaded"].ValueAs<bool>());
 
-        // Native timing drains 766/767 samples per frame. Only the multi-threaded
-        // sound board produces audio on demand; single-threaded it runs one
-        // 735-sample chunk per frame, so native timing would underrun.
-        const bool wantNative = g_options.av_timing_mode == AVTimingMode::Native57524Hz;
-        const bool nativeTiming = wantNative &&
-            g_options.emulation_threading != EmulationThreading::SingleThread;
-        m_nativeTimingUnavailable = wantNative && !nativeTiming;
+        const bool nativeTiming = g_options.av_timing_mode == AVTimingMode::Native57524Hz;
         m_frameRateMicroHz = LibretroTiming::FrameRateMicroHz(nativeTiming);
         m_audioFrameRemainder = 0;
-        // Supermodel's RefreshRate and SoundFreq follow the timing mode, as in the
-        // standalone build; OpenAudio() sizes its per-frame buffer from SoundFreq.
+        // Supermodel's RefreshRate and SoundFreq follow the timing mode
         const float framesPerSecond = static_cast<float>(GetFramesPerSecond());
         s_runtime_config.Get("RefreshRate").SetValue(framesPerSecond);
         s_runtime_config.Get("SoundFreq").SetValue(framesPerSecond);
-        InfoLog("Libretro timing: %.6f Hz video, %u Hz audio%s", GetFramesPerSecond(),
-                LibretroTiming::kAudioSampleRate,
-                m_nativeTimingUnavailable ? " (native needs multi-threading)" : "");
+        InfoLog("Libretro timing: %.6f Hz video, %u Hz audio", GetFramesPerSecond(),
+                LibretroTiming::kAudioSampleRate);
     }
 
     if (Model3 || Inputs || Outputs)

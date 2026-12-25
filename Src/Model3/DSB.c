@@ -54,8 +54,9 @@
 #define OUTPUT_RATE          44100
 #define MPEG_RATE            32000   /* before a stream says otherwise */
 
-#define DSB2_FRAME_PERIOD    (11000000/60)
-#define DSB2_TIMER_PERIOD    (11000000/1000)    /* 1 kHz timer */
+#define DSB1_CLOCK            4000000
+#define DSB2_CLOCK            11000000
+#define DSB2_TIMER_PERIOD    (DSB2_CLOCK/1000)  /* 1 kHz timer */
 
 /* Stereo mode of type 2. The values are those of the save state. */
 #define DSB2_STEREO          0   /* both channels */
@@ -146,10 +147,10 @@ struct dsb
 ******************************************************************************/
 
 /*
- * Mixes @count samples of music into the output. @left and @right say which
- * channel of the stream goes to which side, and the volumes are factors.
+ * Writes @count stereo frames of music. @left and @right say which channel of
+ * the stream goes to which side, and the volumes are factors.
  */
-static void resample_and_mix(dsb_t *dsb, float *outL, float *outR, int count,
+static void resample(dsb_t *dsb, float *out, int count,
       int left, int right, float volumeL, float volumeR)
 {
    mpeg_audio_t *mpeg = &dsb->mpeg;
@@ -164,8 +165,8 @@ static void resample_and_mix(dsb_t *dsb, float *outL, float *outR, int count,
    {
       const float frac = (float)phase * (1.0f / OUTPUT_RATE);
 
-      outL[i] += (prevL + (nextL - prevL) * frac) * volumeL;
-      outR[i] += (prevR + (nextR - prevR) * frac) * volumeR;
+      *out++ = (prevL + (nextL - prevL) * frac) * volumeL;
+      *out++ = (prevR + (nextR - prevR) * frac) * volumeR;
 
       phase += (mpeg->num_samples > 0 && mpeg->info.hz > 0) ? (UINT32)mpeg->info.hz : MPEG_RATE;
       while (phase >= OUTPUT_RATE)
@@ -369,13 +370,13 @@ static int dsb1_irq_callback(z80_t *z80)
    return 0x38;
 }
 
-static void dsb1_run_frame(dsb_t *dsb, float *audioL, float *audioR, int music_volume)
+static void dsb1_run_frame(dsb_t *dsb, float *music, int frames, int music_volume)
 {
    int   cycles;
    float v;
 
    /* While FIFO not empty, fire interrupts, run for up to one frame */
-   for (cycles = (4000000/60); (cycles > 0) && (dsb->fifo_idx_r != retro_atomic_load_acquire_int(&dsb->fifo_idx_w));  )
+   for (cycles = (int)(((INT64)DSB1_CLOCK * frames) / OUTPUT_RATE); (cycles > 0) && (dsb->fifo_idx_r != retro_atomic_load_acquire_int(&dsb->fifo_idx_w));  )
    {
       z80_set_int(&dsb->cpu.z80, true);   /* fire an IRQ to indicate pending command */
       cycles -= z80_run(&dsb->cpu.z80, 500);
@@ -387,7 +388,7 @@ static void dsb1_run_frame(dsb_t *dsb, float *audioL, float *audioR, int music_v
    /* Volume 0x00-0x7F and the music volume setting, for samples of +-1.0 */
    v = (float)(music_volume < 0 ? 0 : (music_volume > 200 ? 200 : music_volume)) * (32768.0f / 100.0f)
          * (float)dsb->volume[0] * (1.0f / 127.0f);
-   resample_and_mix(dsb, audioL, audioR, NUM_SAMPLES_PER_FRAME, 0, 1, v, v);
+   resample(dsb, music, frames, 0, 1, v, v);
 }
 
 static void dsb1_save_state(dsb_t *dsb, blockfile_t *StateFile)
@@ -738,8 +739,9 @@ static void dsb2_write32(void *object, UINT32 addr, UINT32 data)
    }
 }
 
-static void dsb2_run_frame(dsb_t *dsb, float *audioL, float *audioR, int music_volume)
+static void dsb2_run_frame(dsb_t *dsb, float *music, int frames, int music_volume)
 {
+   const int frame_period = (int)(((INT64)DSB2_CLOCK * frames) / OUTPUT_RATE);
    const float volume = (float)(music_volume < 0 ? 0 : (music_volume > 200 ? 200 : music_volume))
          * (32768.0f / 100.0f) * (1.0f / 255.0f);
 
@@ -761,7 +763,7 @@ static void dsb2_run_frame(dsb_t *dsb, float *audioL, float *audioR, int music_v
     * Daniels'): music fades and timing depend on it. The timer is likely to be
     * configurable.
     */
-   while (dsb->cycles_elapsed_this_frame < DSB2_FRAME_PERIOD)
+   while (dsb->cycles_elapsed_this_frame < frame_period)
    {
       int cyclesToRun;
 
@@ -771,12 +773,12 @@ static void dsb2_run_frame(dsb_t *dsb, float *audioL, float *audioR, int music_v
          M68KSetIRQ(2);
          dsb->next_timer_interrupt_cycles += DSB2_TIMER_PERIOD;
       }
-      cyclesToRun = (dsb->next_timer_interrupt_cycles < DSB2_FRAME_PERIOD ? dsb->next_timer_interrupt_cycles : DSB2_FRAME_PERIOD)
+      cyclesToRun = (dsb->next_timer_interrupt_cycles < frame_period ? dsb->next_timer_interrupt_cycles : frame_period)
             - dsb->cycles_elapsed_this_frame;
       dsb->cycles_elapsed_this_frame += M68KRun(cyclesToRun);
    }
-   dsb->cycles_elapsed_this_frame   -= DSB2_FRAME_PERIOD;
-   dsb->next_timer_interrupt_cycles -= DSB2_FRAME_PERIOD;
+   dsb->cycles_elapsed_this_frame   -= frame_period;
+   dsb->next_timer_interrupt_cycles -= frame_period;
 
    M68KGetContext(&dsb->cpu.m68k);
 
@@ -784,15 +786,15 @@ static void dsb2_run_frame(dsb_t *dsb, float *audioL, float *audioR, int music_v
    {
       default:
       case DSB2_STEREO:
-         resample_and_mix(dsb, audioL, audioR, NUM_SAMPLES_PER_FRAME, 0, 1,
+         resample(dsb, music, frames, 0, 1,
                volume * (float)dsb->volume[0], volume * (float)dsb->volume[1]);
          break;
       case DSB2_MONO_LEFT:
-         resample_and_mix(dsb, audioL, audioR, NUM_SAMPLES_PER_FRAME, 0, 0,
+         resample(dsb, music, frames, 0, 0,
                volume * (float)dsb->volume[0], volume * (float)dsb->volume[0]);
          break;
       case DSB2_MONO_RIGHT:
-         resample_and_mix(dsb, audioL, audioR, NUM_SAMPLES_PER_FRAME, 1, 1,
+         resample(dsb, music, frames, 1, 1,
                volume * (float)dsb->volume[1], volume * (float)dsb->volume[1]);
          break;
    }
@@ -907,14 +909,14 @@ void dsb_send_command(dsb_t *dsb, UINT8 data)
    retro_atomic_store_release_int(&dsb->fifo_idx_w, (idxW + 1) & FIFO_STACK_SIZE_MASK);
 }
 
-void dsb_run_frame(dsb_t *dsb, float *audioL, float *audioR, int music_volume)
+void dsb_run_frame(dsb_t *dsb, float *music, int frames, int music_volume)
 {
    if (!dsb->emulate)
-      return;
-   if (dsb->type == DSB_TYPE_1)
-      dsb1_run_frame(dsb, audioL, audioR, music_volume);
+      memset(music, 0, (size_t)frames * 2 * sizeof(*music));
+   else if (dsb->type == DSB_TYPE_1)
+      dsb1_run_frame(dsb, music, frames, music_volume);
    else
-      dsb2_run_frame(dsb, audioL, audioR, music_volume);
+      dsb2_run_frame(dsb, music, frames, music_volume);
 }
 
 void dsb_reset(dsb_t *dsb)

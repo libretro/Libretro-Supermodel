@@ -83,7 +83,7 @@ public:
   void SaveNVRAM(blockfile_t *NVRAM);
   void LoadNVRAM(blockfile_t *NVRAM);
   void ClearNVRAM(void);
-  void RunFrame(bool skipRender = false);
+  void RunFrame(bool skipRender, INT16 *audio, unsigned audioFrames);
   void RenderFrame(void);
   void Reset(void);
   const Game &GetGame(void) const;
@@ -174,7 +174,7 @@ private:
 
   void RunMainBoardFrame(bool skipRender = false);    // Runs PPC main board for a frame
   void SyncGPUs(void);                                // Sync's up GPUs in preparation for rendering - must be called when PPC is not running
-  bool RunSoundBoardFrame(void);                      // Runs sound board for a frame
+  void RunSoundBoardFrame(void);                      // Runs sound board for a frame
   void RunDriveBoardFrame(void);                      // Runs drive board for a frame
   void AttachNetBoard(void);                          // Connects or disconnects the net board as configured
 
@@ -182,10 +182,9 @@ private:
   void    StopThreads(void);                          // Stops all threads
 
   static void RunMainBoardThread(void *data);         // Runs PPC main board for a frame, in step with render thread
-  static void RunSoundBoardThread(void *data);        // Runs sound board until the audio buffer is full, at its own pace
+  static void RunSoundBoardThread(void *data);        // Runs sound board for a frame, once the main board has run its own
   static void RunDriveBoardThread(void *data);        // Runs drive board for a frame, in step with render thread
 
-  static void AudioCallback(void *data);              // Audio buffer callback, wakes sound board thread
 
   // Runtime configuration
   Util::Config::Node &m_config;
@@ -240,14 +239,15 @@ private:
   // Multiple threading
   bool        gpusReady;           // True if GPUs are ready to render
   bool        startedThreads;      // True if threads have been created and started
-  retro_atomic_int_t pauseThreads; // Set if the sound board thread should pause
+  INT16   *m_audio;         // Where the sound board writes the frame's audio
+  unsigned m_audioFrames;   // Stereo frames of it
   board_thread_t m_ppcBoardThread = {};   // PPC main board thread
   board_thread_t m_soundBoardThread = {}; // Sound board thread
   board_thread_t m_driveBoardThread = {}; // Drive board thread
 
   // Frame timings
   FrameTimings timings;
-  retro_atomic_size_t m_soundTicks;  // written by the sound board thread, which is not in step with the frame
+  UINT64 m_soundTicks;
 
   // Other devices
   bus_t       m_bus;          // this machine's address space

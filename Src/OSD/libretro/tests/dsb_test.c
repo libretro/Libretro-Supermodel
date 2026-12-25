@@ -9,6 +9,7 @@
 #include "CPU/68K/68K.h"
 #include "OSD/Logger.h"
 
+#define MAX_SAMPLES_PER_FRAME 767
 #define STREAM_START  0x100
 #define STREAM_FRAMES 600
 #define STATE_SIZE    0x10000
@@ -16,7 +17,7 @@
 static int failures;
 static UINT8 prog_rom[0x8000];
 static UINT8 mpeg_rom[0x80000];
-static float audio[2][NUM_SAMPLES_PER_FRAME];
+static float music[2 * MAX_SAMPLES_PER_FRAME + 1];
 
 #define CHECK(x) \
    do { if (!(x)) { printf("line %d: %s\n", __LINE__, #x); failures++; } } while (0)
@@ -100,14 +101,16 @@ static UINT32 position(dsb_t *dsb)
 }
 
 /*
- * After @frames frames of 735 samples at 44.1 kHz the music has been played
- * for as long, and the decoder is at most the two samples ahead that are
- * interpolated between: so many whole frames of 1152 samples have been read.
+ * After some frames the music has been played for as long as they were, and
+ * the decoder is at most the two samples ahead that are interpolated between:
+ * so many whole frames of 1152 samples have been read. @count: samples of a
+ * frame; 0 for 766 and 767 in turn.
  */
-static void test_rate(int rate_index, int rate, int frames)
+static void test_rate(int rate_index, int rate, int count)
 {
    const int frame_size = rate_index == 1 ? 384 : 576;
-   const long played    = (long)frames * NUM_SAMPLES_PER_FRAME * rate / 44100;
+   long samples         = 0;
+   long played;
    dsb_t *dsb;
    UINT32 pos;
    int i, j;
@@ -119,17 +122,22 @@ static void test_rate(int rate_index, int rate, int frames)
       return;
    dsb_reset(dsb);
 
-   for (i = 0; i < frames; i++)
+   for (i = 0; i < 400; i++)
    {
-      memset(audio, 0, sizeof(audio));
-      dsb_run_frame(dsb, audio[0], audio[1], 100);
-      for (j = 0; j < NUM_SAMPLES_PER_FRAME; j++)
-         if (audio[0][j] != 0.0f || audio[1][j] != 0.0f)
+      const int frames = count ? count : 766 + (i & 1);
+
+      memset(music, 0x55, sizeof(music));
+      dsb_run_frame(dsb, music, frames, 100);
+      for (j = 0; j < 2 * frames; j++)
+         if (music[j] != 0.0f)
             break;
-      CHECK(j == NUM_SAMPLES_PER_FRAME);
+      CHECK(j == 2 * frames);
+      CHECK(music[2 * frames] != 0.0f);         /* nothing is written past the frame */
+      samples += frames;
    }
 
-   pos = position(dsb);
+   played = (long)((double)samples * rate / 44100.0);
+   pos    = position(dsb);
    CHECK(pos % frame_size == 0);
    CHECK((long)(pos / frame_size) >= (played + 1151) / 1152);
    CHECK((long)(pos / frame_size) <= (played + 2 + 1151) / 1152);
@@ -138,8 +146,10 @@ static void test_rate(int rate_index, int rate, int frames)
 
 int main(void)
 {
-   test_rate(2, 32000, 400);
-   test_rate(1, 48000, 400);
+   test_rate(2, 32000, 735);
+   test_rate(1, 48000, 735);
+   test_rate(2, 32000, 0);
+   test_rate(2, 32000, 1);
 
    if (failures)
       printf("dsb_test: %d failure(s)\n", failures);

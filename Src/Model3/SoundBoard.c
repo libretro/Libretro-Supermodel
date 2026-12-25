@@ -36,20 +36,15 @@
 #include <string.h>
 
 #include "SoundBoard.h"
-#include "OSD/Audio.h"
 #include "OSD/Logger.h"
-#include "Sound/SCSP.h"
 
 /* Offsets of memory regions within sound board's pool */
 #define OFFSET_RAM1             0           /* 1 MB SCSP1 RAM */
 #define OFFSET_RAM2             0x100000    /* 1 MB SCSP2 RAM */
-#define LENGTH_CHANNEL_BUFFER   (sizeof(float)*NUM_SAMPLES_PER_FRAME)   /* 32 bits x 44.1 KHz x 1/60th second */
-#define OFFSET_AUDIO_FRONTLEFT  0x200000
-#define OFFSET_AUDIO_FRONTRIGHT (OFFSET_AUDIO_FRONTLEFT + LENGTH_CHANNEL_BUFFER)
-#define OFFSET_AUDIO_REARLEFT   (OFFSET_AUDIO_FRONTRIGHT + LENGTH_CHANNEL_BUFFER)
-#define OFFSET_AUDIO_REARRIGHT  (OFFSET_AUDIO_REARLEFT + LENGTH_CHANNEL_BUFFER)
+#define OFFSET_MUSIC            0x200000    /* a frame of stereo music */
+#define LENGTH_MUSIC            (2*sizeof(float)*SOUND_BOARD_MAX_FRAMES)
 
-#define MEMORY_POOL_SIZE        (0x100000 + 0x100000 + 4*LENGTH_CHANNEL_BUFFER)
+#define MEMORY_POOL_SIZE        (0x100000 + 0x100000 + LENGTH_MUSIC)
 
 #define UPDATE_ROM_BANKS(board) \
    ((board)->sample_bank = &(board)->sample_rom[((board)->ctrl_reg & 0x10) ? 0x800000 : 0x000000])
@@ -280,30 +275,30 @@ void sound_board_write_midi(sound_board_t *board, UINT8 data)
       dsb_send_command(board->dsb, data);
 }
 
-bool sound_board_run_frame(sound_board_t *board, int sound_volume, int music_volume, bool flip_stereo)
+void sound_board_run_frame(sound_board_t *board, INT16 *out, unsigned frames,
+      int sound_volume, int music_volume, bool flip_stereo)
 {
-   float soundVol = (float)(sound_volume < 0 ? 0 : (sound_volume > 200 ? 200 : sound_volume));
-   int i;
+   /* The sound volume setting is for the SCSPs only, the DSB has its own */
+   const float soundVol = (float)(sound_volume < 0 ? 0 : (sound_volume > 200 ? 200 : sound_volume)) * (1.0f / 100.0f);
+   float gains[SCSP_GAINS];
 
-   M68KSetContext(&board->m68k);
-   SCSP_Update(board->audio_fl, board->audio_fr, board->audio_rl, board->audio_rr, NUM_SAMPLES_PER_FRAME);
-   M68KGetContext(&board->m68k);
+   gains[SCSP_GAIN_FRONT]     = board->gains[SCSP_GAIN_FRONT] * soundVol;
+   gains[SCSP_GAIN_FRONT + 1] = board->gains[SCSP_GAIN_FRONT + 1] * soundVol;
+   gains[SCSP_GAIN_REAR]      = board->gains[SCSP_GAIN_REAR] * soundVol;
+   gains[SCSP_GAIN_REAR + 1]  = board->gains[SCSP_GAIN_REAR + 1] * soundVol;
+   gains[SCSP_GAIN_MUSIC]     = board->gains[SCSP_GAIN_MUSIC];
+   gains[SCSP_GAIN_MUSIC + 1] = board->gains[SCSP_GAIN_MUSIC + 1];
 
-   /* The sound volume setting is for the SCSP channels only */
-   soundVol = soundVol * (float)(1.0 / 100.0);
-   for (i = 0; i < NUM_SAMPLES_PER_FRAME; i++)
-   {
-      board->audio_fl[i] *= soundVol;
-      board->audio_fr[i] *= soundVol;
-      board->audio_rl[i] *= soundVol;
-      board->audio_rr[i] *= soundVol;
-   }
+   if (frames > SOUND_BOARD_MAX_FRAMES)
+      frames = SOUND_BOARD_MAX_FRAMES;
 
-   /* The DSB's music goes to the front channels, at its own volume */
    if (board->dsb)
-      dsb_run_frame(board->dsb, board->audio_fl, board->audio_fr, music_volume);
+      dsb_run_frame(board->dsb, board->music, (int)frames, music_volume);
 
-   return OutputAudio(NUM_SAMPLES_PER_FRAME, board->audio_fl, board->audio_fr, board->audio_rl, board->audio_rr, flip_stereo);
+   /* The SCSPs mix the frame where the frontend takes it from */
+   M68KSetContext(&board->m68k);
+   SCSP_Update(out, board->dsb ? board->music : NULL, (int)frames, gains, flip_stereo != board->flip_game);
+   M68KGetContext(&board->m68k);
 }
 
 void sound_board_reset(sound_board_t *board)
@@ -354,8 +349,10 @@ void sound_board_load_state(sound_board_t *board, blockfile_t *file)
 }
 
 bool sound_board_init(sound_board_t *board, const UINT8 *sound_rom, const UINT8 *sample_rom,
-      float balance, bool legacy_dsp)
+      float balance, float balance_left_right, float balance_front_rear, bool legacy_dsp)
 {
+   float left, right, front, rear;
+
    memset(board, 0, sizeof(*board));
 
    board->sound_rom  = sound_rom;
@@ -366,12 +363,25 @@ bool sound_board_init(sound_board_t *board, const UINT8 *sound_rom, const UINT8 
    if (!board->memory_pool)
       return false;
 
-   board->ram1     = &board->memory_pool[OFFSET_RAM1];
-   board->ram2     = &board->memory_pool[OFFSET_RAM2];
-   board->audio_fl = (float*)&board->memory_pool[OFFSET_AUDIO_FRONTLEFT];
-   board->audio_fr = (float*)&board->memory_pool[OFFSET_AUDIO_FRONTRIGHT];
-   board->audio_rl = (float*)&board->memory_pool[OFFSET_AUDIO_REARLEFT];
-   board->audio_rr = (float*)&board->memory_pool[OFFSET_AUDIO_REARRIGHT];
+   board->ram1  = &board->memory_pool[OFFSET_RAM1];
+   board->ram2  = &board->memory_pool[OFFSET_RAM2];
+   board->music = (float *)&board->memory_pool[OFFSET_MUSIC];
+
+   /* A balance takes from one side and leaves the other as it is. The music
+    * plays on the front channels, whatever the balance of the SCSPs. */
+   balance            = (balance < -100.f ? -100.f : (balance > 100.f ? 100.f : balance)) * 0.01f;
+   balance_left_right = (balance_left_right < -100.f ? -100.f : (balance_left_right > 100.f ? 100.f : balance_left_right)) * 0.01f;
+   balance_front_rear = (balance_front_rear < -100.f ? -100.f : (balance_front_rear > 100.f ? 100.f : balance_front_rear)) * 0.01f;
+   left  = 0.5f * (balance_left_right < 0.f ? 1.f + balance_left_right : 1.f);
+   right = 0.5f * (balance_left_right > 0.f ? 1.f - balance_left_right : 1.f);
+   front = balance_front_rear < 0.f ? 1.f + balance_front_rear : 1.f;
+   rear  = balance_front_rear > 0.f ? 1.f - balance_front_rear : 1.f;
+   board->gains[SCSP_GAIN_MUSIC]     = left * front;
+   board->gains[SCSP_GAIN_MUSIC + 1] = right * front;
+   board->gains[SCSP_GAIN_FRONT]     = left * front * (1.0f + balance);
+   board->gains[SCSP_GAIN_FRONT + 1] = right * front * (1.0f + balance);
+   board->gains[SCSP_GAIN_REAR]      = left * rear * (1.0f - balance);
+   board->gains[SCSP_GAIN_REAR + 1]  = right * rear * (1.0f - balance);
 
    bus_init(&board->bus, board);
    board->bus.read8   = sound_read8;
@@ -383,7 +393,7 @@ bool sound_board_init(sound_board_t *board, const UINT8 *sound_rom, const UINT8 
    M68KInit(&board->bus, irq_ack);
    M68KGetContext(&board->m68k);
 
-   SCSP_Init(board->ram1, board->ram2, balance, legacy_dsp);
+   SCSP_Init(board->ram1, board->ram2, legacy_dsp);
 
    return true;
 }

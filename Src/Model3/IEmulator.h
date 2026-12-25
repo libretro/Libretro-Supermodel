@@ -98,11 +98,12 @@ public:
   virtual void ClearNVRAM(void) = 0;
   
   /*
-   * RunFrame(void):
+   * RunFrame(skipRender, audio, audioFrames):
    *
-   * Runs one video frame.
+   * Runs one video frame, and writes the stereo frames of audio that it has to
+   * audio.
    */
-  virtual void RunFrame(bool skipRender = false) = 0;
+  virtual void RunFrame(bool skipRender, INT16 *audio, unsigned audioFrames) = 0;
 
   /*
    * RenderFrame(void):

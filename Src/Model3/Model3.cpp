@@ -230,7 +230,6 @@
 #include "OSD/libretro/net_link.h"
 #include "OSD/libretro/net_packet.h"
 #include <features/features_cpu.h>
-#include "OSD/Audio.h"
 #include "OSD/Video.h"
 #include "Util/Format.h"
 #include "Util/ByteSwap.h"
@@ -1961,9 +1960,12 @@ static UINT64 TimingTicks(void)
   return g_options.timing_overlay ? (UINT64)cpu_features_get_perf_counter() : 0;
 }
 
-void CModel3::RunFrame(bool skipRender)
+void CModel3::RunFrame(bool skipRender, INT16 *audio, unsigned audioFrames)
 {
   UINT64 start = TimingTicks();
+
+  m_audio = audio;
+  m_audioFrames = audioFrames;
 
   // Falls back to a single thread if the board threads cannot be started
   if (m_multiThreaded && StartThreads())
@@ -1977,10 +1979,13 @@ void CModel3::RunFrame(bool skipRender)
     if (DriveBoard->IsAttached())
       board_thread_post(&m_driveBoardThread);
 
-    // If not multi-threading GPU, then run PPC main board for a frame and sync GPUs now in this thread
+    // If not multi-threading GPU, then run PPC main board for a frame and sync GPUs now in this thread.
+    // The sound board runs its frame once the main board has sent it all the commands of its own,
+    // as it does without threads: what it plays does not depend on how fast either thread is.
     if (!m_gpuMultiThreaded)
     {
       RunMainBoardFrame(skipRender);
+      board_thread_post(&m_soundBoardThread);
       if (!skipRender)
         SyncGPUs();
     }
@@ -1991,6 +1996,8 @@ void CModel3::RunFrame(bool skipRender)
 
     // Wait for PPC main board and drive board threads to finish their work (if they are running and haven't finished already)
     board_thread_wait(&m_ppcBoardThread);
+    if (m_gpuMultiThreaded)
+      board_thread_post(&m_soundBoardThread);
     board_thread_wait(&m_driveBoardThread);
 
     // If multi-threading GPU, then sync GPUs last (only if rendering this frame)
@@ -1998,6 +2005,9 @@ void CModel3::RunFrame(bool skipRender)
       SyncGPUs();
 
     net_board_run_frame(&NetBoard);
+
+    // The frame's audio is complete when the frame is
+    board_thread_wait(&m_soundBoardThread);
   }
   else
   {
@@ -2180,18 +2190,18 @@ void CModel3::RenderFrame(void)
   timings.renderTicks = TimingTicks() - start;
 }
 
-bool CModel3::RunSoundBoardFrame(void)
+void CModel3::RunSoundBoardFrame(void)
 {
-  // Sound emulation is configured when content is loaded. Keep this tied to
-  // the active Model 3 configuration so changing the core option cannot leave
-  // the SCSP and DSB paths in a partially updated state.
+  // Sound emulation is configured when content is loaded. Without it the frame is silent.
   if (!m_config["EmulateSound"].ValueAs<bool>())
-    return false;
+  {
+    memset(m_audio, 0, m_audioFrames * 2 * sizeof(INT16));
+    return;
+  }
   UINT64 start = TimingTicks();
-  bool bufferFull = sound_board_run_frame(&SoundBoard, m_config["SoundVolume"].ValueAs<int>(),
+  sound_board_run_frame(&SoundBoard, m_audio, m_audioFrames, m_config["SoundVolume"].ValueAs<int>(),
       m_config["MusicVolume"].ValueAs<int>(), m_config["FlipStereo"].ValueAs<bool>());
-  retro_atomic_store_release_size(&m_soundTicks, (size_t)(TimingTicks() - start));
-  return bufferFull;
+  m_soundTicks = TimingTicks() - start;
 }
 
 void CModel3::RunDriveBoardFrame(void)
@@ -2206,8 +2216,6 @@ bool CModel3::StartThreads(void)
   if (startedThreads)
     return true;
 
-  retro_atomic_int_init(&pauseThreads, 0);
-
   // Create PPC main board thread if multi-threading GPU, sound board thread, and drive board thread if one is attached
   if ((m_gpuMultiThreaded && !board_thread_start(&m_ppcBoardThread, RunMainBoardThread, this)) ||
       !board_thread_start(&m_soundBoardThread, RunSoundBoardThread, this) ||
@@ -2221,9 +2229,6 @@ bool CModel3::StartThreads(void)
     return false;
   }
 
-  // The sound board refills the audio buffer whenever some of it has been played
-  SetAudioCallback(AudioCallback, this);
-
   startedThreads = true;
   return true;
 }
@@ -2233,8 +2238,7 @@ bool CModel3::PauseThreads(void)
   if (!startedThreads)
     return true;
 
-  // The sound board stops after its current frame, the others are done with everything they were given
-  retro_atomic_store_release_int(&pauseThreads, 1);
+  // The boards are done with everything they were given
   board_thread_wait(&m_ppcBoardThread);
   board_thread_wait(&m_soundBoardThread);
   board_thread_wait(&m_driveBoardThread);
@@ -2243,8 +2247,6 @@ bool CModel3::PauseThreads(void)
 
 bool CModel3::ResumeThreads(void)
 {
-  if (startedThreads)
-    retro_atomic_store_release_int(&pauseThreads, 0);
   return true;
 }
 
@@ -2253,7 +2255,6 @@ void CModel3::StopThreads(void)
   if (!startedThreads)
     return;
 
-  SetAudioCallback(NULL, NULL);
   PauseThreads();
   board_thread_stop(&m_ppcBoardThread);
   board_thread_stop(&m_soundBoardThread);
@@ -2264,7 +2265,7 @@ void CModel3::StopThreads(void)
 FrameTimings CModel3::GetTimings(void)
 {
   FrameTimings t = timings;
-  t.sndTicks = retro_atomic_load_acquire_size(&m_soundTicks);
+  t.sndTicks = m_soundTicks;
   return t;
 }
 
@@ -2276,23 +2277,14 @@ void CModel3::RunMainBoardThread(void *data)
 
 void CModel3::RunSoundBoardThread(void *data)
 {
-  // Keep processing frames until pausing or audio buffer is full
   CModel3 *model3 = (CModel3*)data;
-  while (!retro_atomic_load_acquire_int(&model3->pauseThreads) && !model3->RunSoundBoardFrame())
-    ;
+  model3->RunSoundBoardFrame();
 }
 
 void CModel3::RunDriveBoardThread(void *data)
 {
   CModel3 *model3 = (CModel3*)data;
   model3->RunDriveBoardFrame();
-}
-
-void CModel3::AudioCallback(void *data)
-{
-  // Wake sound board thread
-  CModel3 *model3 = (CModel3*)data;
-  board_thread_post(&model3->m_soundBoardThread);
 }
 
 void CModel3::Reset(void)
@@ -2338,7 +2330,7 @@ void CModel3::Reset(void)
   timings.syncSize = 0;
   timings.syncTicks = 0;
   timings.renderTicks = 0;
-  retro_atomic_store_release_size(&m_soundTicks, 0);
+  m_soundTicks = 0;
   timings.drvTicks = 0;
   timings.netTicks = 0;
   // Apply frontend board/topology changes with the normal machine reset.
@@ -2484,6 +2476,9 @@ Result CModel3::LoadGame(const Game &game, const ROMSet &rom_set)
       ErrorLog("Unknown MPEG board type '%s'. Only 'DSB1' and 'DSB2' are supported.", game.mpeg_board.c_str());
   }
   SoundBoard.dsb = DSB;
+  // Games with swapped channels have them swapped back
+  SoundBoard.flip_game = game.audio == Game::STEREO_RL || game.audio == Game::QUAD_1_FRL_2_RRL ||
+      game.audio == Game::QUAD_1_RRL_2_FRL;
 
   // Drive board (if present)
   if (game.driveboard_type == Game::DRIVE_BOARD_WHEEL && rom_set.get_rom("driveboard_program").size)
@@ -2678,6 +2673,7 @@ Result CModel3::Init(void)
   if (Result::OKAY != GPU.Init(vrom,&m_bus,&IRQ,0x100)) // same for Real3D DMA interrupt
     return Result::FAIL;
   if (!sound_board_init(&SoundBoard, soundROM, sampleROM, m_config["Balance"].ValueAs<float>(),
+      m_config["BalanceLeftRight"].ValueAs<float>(), m_config["BalanceFrontRear"].ValueAs<float>(),
       m_config["LegacySoundDSP"].ValueAs<bool>()))
     return ErrorLog("Insufficient memory for sound board.");
 
@@ -2742,7 +2738,6 @@ CModel3::CModel3(Util::Config::Node &config)
 
   startedThreads = false;
   m_skipRender = false;
-  retro_atomic_int_init(&pauseThreads, 0);
 
   m_stepping = 0;
   inputBank = 0;
@@ -2758,7 +2753,9 @@ CModel3::CModel3(Util::Config::Node &config)
   memset(PPCFetchRegions, 0, sizeof(PPCFetchRegions));
   gpusReady = false;
   memset(&timings, 0, sizeof(FrameTimings));
-  retro_atomic_size_init(&m_soundTicks, 0);
+  m_soundTicks = 0;
+  m_audio = NULL;
+  m_audioFrames = 0;
 
   DebugLog("Built Model 3\n");
 }

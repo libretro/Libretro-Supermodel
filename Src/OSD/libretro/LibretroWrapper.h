@@ -56,7 +56,6 @@ public:
     }
     uint64_t GetFrameRateMicroHz() const { return m_frameRateMicroHz; }
     // Native timing was selected but Single Thread emulation forced 60 Hz.
-    bool NativeTimingUnavailable() const { return m_nativeTimingUnavailable; }
     uint64_t GetLastEngineTicks() const { return lastEngineTicks; }
     uint64_t GetLastAudioSubmitTicks() const { return lastAudioSubmitTicks; }
     std::shared_ptr<CInputSystem> getInputSystem() const { return m_inputSystem; }
@@ -105,7 +104,6 @@ private:
     uint64_t m_lastFrameTime = 0;
     uint64_t m_frameRateMicroHz = LibretroTiming::kDefaultFrameRateMicroHz;
     uint64_t m_audioFrameRemainder = 0;
-    bool m_nativeTimingUnavailable = false;
     bool m_glObjectsReleased = false;      // DestroyGLScreen ran; InitRenderers re-uploads textures
     static const char* s_outputNames[];
     struct retro_hw_render_callback hw_render{};

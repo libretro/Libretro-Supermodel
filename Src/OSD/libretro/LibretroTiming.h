@@ -7,9 +7,9 @@ namespace LibretroTiming {
 
 // Supermodel defaults to 60 Hz to avoid judder on ordinary displays, while
 // native Model 3 timing is 57.524160 Hz. Libretro always receives the original
-// 44.1 kHz audio stream: at 60 Hz that is a fixed 735 samples per frame, the
-// sound board's own chunk; native timing packetizes it into a deterministic
-// 766/767-sample cadence instead of changing or resampling the stream.
+// 44.1 kHz audio stream: at 60 Hz that is a fixed 735 samples per frame, with
+// native timing 766 or 767 of them in a fixed order. The sound board runs for
+// as many samples as the frame has.
 inline constexpr std::uint64_t kMicroHzScale = 1000000;
 inline constexpr std::uint64_t kDefaultFrameRateMicroHz = 60000000;
 inline constexpr std::uint64_t kNativeFrameRateMicroHz = 57524160;

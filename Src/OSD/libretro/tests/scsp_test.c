@@ -29,7 +29,7 @@ static void init(bool legacy_dsp)
    memset(ram, 0, 4 * RAM_SIZE);
    memset(ram + RAM_SIZE, 0x55, RAM_SIZE);
    memset(ram + 3 * RAM_SIZE, 0x55, RAM_SIZE);
-   SCSP_Init(ram, ram + 2 * RAM_SIZE, 0.0f, legacy_dsp);
+   SCSP_Init(ram, ram + 2 * RAM_SIZE, legacy_dsp);
 }
 
 static size_t save(UINT8 *state)
@@ -42,7 +42,8 @@ static size_t save(UINT8 *state)
 }
 
 #define FRAME 256
-static float out[4][FRAME];     /* front left and right, rear left and right */
+static float out[4][FRAME];     /* left channel of the front (0) and of the rear (2) */
+static INT16 stereo[2 * FRAME + 2];
 
 /* Byte @addr of a chip's sound RAM, which holds 68K words in host order */
 #define RAM8(chip, addr) ram[(chip) * 2 * RAM_SIZE + ((addr) ^ 1)]
@@ -77,7 +78,22 @@ static void key_on(int chip, int slot, UINT16 control, UINT32 sa, UINT16 lsa, UI
    SCSP_w16(chip, base + 0x00, (UINT16)(0x1800 | control | (sa >> 16)));
 }
 
-#define run() SCSP_Update(out[0], out[1], out[2], out[3], FRAME)
+/* Runs the chips for @count samples, with the front on the left and the rear,
+ * whose slots are not panned in these tests, on the right */
+static void run_samples(int count)
+{
+   static const float gains[SCSP_GAINS] = { 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f };
+   int i;
+
+   SCSP_Update(stereo, NULL, count, gains, false);
+   for (i = 0; i < count; i++)
+   {
+      out[0][i] = stereo[2 * i];
+      out[2][i] = stereo[2 * i + 1];
+   }
+}
+
+#define run() run_samples(FRAME)
 
 /* Accesses that hit no register change nothing and read as 0 */
 static void test_register_bounds(void)
@@ -282,7 +298,7 @@ static void test_master(void)
    /* a MIDI byte is pending in the master's SCIPD while its interrupt is not enabled */
    SCSP_r16(1, 0x400);
    SCSP_MidiIn(0x42);
-   SCSP_Update(out[0], out[1], out[2], out[3], 1);
+   run_samples(1);
    CHECK(SCSP_r16(0, 0x420) & 0x0008);
    CHECK(!(SCSP_r16(1, 0x420) & 0x0008));
 
@@ -296,7 +312,7 @@ static void test_master(void)
    key_on(1, 0, 0, 0x1000, 0, 8, 0, 0);
    SCSP_w16(0, 0x400, 0x0100);
    SCSP_w16(1, 0x400, 0x0000);
-   SCSP_Update(out[0], out[1], out[2], out[3], 1);
+   run_samples(1);
    CHECK(out[0][0] == (float)0x4000);
    CHECK(out[2][0] == (float)0x1000);
 }
@@ -317,7 +333,7 @@ static void test_first_key_on(void)
       SCSP_w16(chip, 0x0c, 0x0300);
       SCSP_w16(chip, 0x16, 0xe000);
       SCSP_w16(chip, 0x00, 0x1800);
-      SCSP_Update(out[0], out[1], out[2], out[3], 1);
+      run_samples(1);
       CHECK(out[chip * 2][0] == (float)0x1000);
    }
 }
@@ -350,6 +366,70 @@ static void test_lfo_noise(void)
    }
 }
 
+/* A slot of each chip that plays the same 16 bit sample over and over */
+static void constant(int front, int rear)
+{
+   init(false);
+   put16(0, 0x1000, front);
+   put16(0, 0x1002, front);
+   put16(1, 0x1000, rear);
+   put16(1, 0x1002, rear);
+   key_on(0, 0, 0x0020, 0x1000, 0, 1, 0, 0);
+   key_on(1, 0, 0x0020, 0x1000, 0, 1, 0, 0);
+}
+
+/* The output: as many stereo frames as asked for, mixed with the gains and rounded */
+static void test_output(void)
+{
+   static const float mean[SCSP_GAINS]  = { 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.25f };
+   static const float front[SCSP_GAINS] = { 1.0f, 2.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+   static const float music[2 * 3]      = { 100.0f, -100.0f, 0.25f, -0.25f, 40000.0f, -400000.0f };
+   static const int counts[4]           = { 1, 735, 766, 767 };
+   static INT16 whole[2 * 2269], parts[2 * 2269 + 2];   /* 1 + 735 + 766 + 767 frames */
+   int pass, i, done;
+
+   /* the mean of front and rear, to the nearest of the 16 bit steps */
+   constant(0x1001, 0x0002);
+   SCSP_Update(stereo, NULL, 2, mean, false);
+   CHECK(stereo[2] == 0x0802 && stereo[3] == 0x0802);    /* 2049.5 */
+   constant(-0x1001, -0x0002);
+   SCSP_Update(stereo, NULL, 2, mean, false);
+   CHECK(stereo[2] == -0x0802 && stereo[3] == -0x0802);
+
+   /* each side has its gain, the output stays within 16 bits and can be swapped */
+   constant(0x5000, 0);
+   SCSP_Update(stereo, NULL, 1, front, false);
+   CHECK(stereo[0] == 0x5000 && stereo[1] == 32767);
+   constant(-0x5000, 0);
+   SCSP_Update(stereo, NULL, 1, front, true);
+   CHECK(stereo[0] == -32768 && stereo[1] == -0x5000);
+
+   /* music is mixed in */
+   constant(0x0100, 0x0200);
+   SCSP_Update(stereo, music, 3, mean, false);
+   CHECK(stereo[0] == 0x0180 + 50 && stereo[1] == 0x0180 - 25);
+   CHECK(stereo[2] == 0x0180 && stereo[3] == 0x0180);    /* an eighth and a sixteenth */
+   CHECK(stereo[4] == 0x0180 + 20000 && stereo[5] == -32768);
+
+   /* a run of samples is the same however it is cut into frames, and nothing is written past them */
+   for (pass = 0; pass < 2; pass++)
+   {
+      init(false);
+      ramp(0x400, 64);
+      key_on(0, 0, 0x0020, 0x1000, 0, 0x3f0, 0x0123, 0x7de7);
+      if (!pass)
+         SCSP_Update(whole, NULL, 2269, mean, false);
+      else
+         for (i = 0, done = 0; i < 4; done += counts[i], i++)
+         {
+            parts[2 * (done + counts[i])] = 0x1234;
+            SCSP_Update(parts + 2 * done, NULL, counts[i], mean, false);
+            CHECK(parts[2 * (done + counts[i])] == 0x1234);
+         }
+   }
+   CHECK(!memcmp(whole, parts, sizeof(whole)));
+}
+
 int main(void)
 {
    ram = (UINT8 *)malloc(4 * RAM_SIZE);
@@ -365,6 +445,7 @@ int main(void)
    test_master();
    test_first_key_on();
    test_lfo_noise();
+   test_output();
 
    free(ram);
    if (failures)

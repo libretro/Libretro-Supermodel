@@ -43,10 +43,10 @@ extern "C" {
 
 /*
  * @ram1, @ram2: the 1 MB of sound RAM of each chip, in the byte order of the
- * host. @balance: -100 (slave only) to 100 (master only). The 68K context of
- * the sound board has to be the active one when the chips are used.
+ * host. The 68K context of the sound board has to be the active one when the
+ * chips are used.
  */
-void SCSP_Init(UINT8 *ram1, UINT8 *ram2, float balance, bool legacy_dsp);
+void SCSP_Init(UINT8 *ram1, UINT8 *ram2, bool legacy_dsp);
 
 /* Register accesses of the 68K. @chip: 0 is the master */
 void SCSP_w8(int chip, UINT32 addr, UINT8 val);
@@ -59,11 +59,22 @@ UINT32 SCSP_r32(int chip, UINT32 addr);
 /* A byte from the main board. Its thread is the only one to call this. */
 void SCSP_MidiIn(UINT8 val);
 
+/* What the output is mixed from, each with a gain for the left and the right channel */
+enum
+{
+   SCSP_GAIN_FRONT = 0,     /* the master's output */
+   SCSP_GAIN_REAR  = 2,     /* the slave's */
+   SCSP_GAIN_MUSIC = 4,
+   SCSP_GAINS      = 6
+};
+
 /*
- * Runs the chips and the 68K for @length samples at 44.1 kHz. The master's
- * output goes to the front channels and the slave's to the rear ones.
+ * Runs the chips and the 68K for @length samples at 44.1 kHz and writes them
+ * to @out as stereo frames of 16 bits. A chip's own output is 16 bits, or 18
+ * bits at four times the level. @music: stereo frames to mix in, or NULL.
+ * @flip_stereo: the right channel comes first.
  */
-void SCSP_Update(float *front_left, float *front_right, float *rear_left, float *rear_right, int length);
+void SCSP_Update(INT16 *out, const float *music, int length, const float *gains, bool flip_stereo);
 
 void SCSP_SaveState(blockfile_t *StateFile);
 void SCSP_LoadState(blockfile_t *StateFile);

@@ -38,8 +38,6 @@
 extern "C" {
 #endif
 
-#define NUM_SAMPLES_PER_FRAME   (44100/60)
-
 enum dsb_type
 {
    DSB_TYPE_1 = 1,
@@ -60,10 +58,10 @@ void dsb_reset(dsb_t *dsb);
 void dsb_send_command(dsb_t *dsb, UINT8 data);
 
 /*
- * Runs the board for a frame and adds its NUM_SAMPLES_PER_FRAME samples to
- * the two channels. @music_volume: percent, 0 to 200.
+ * Runs the board for the time of @frames samples at 44.1 kHz and writes as
+ * many stereo frames of its music to @music. @music_volume: percent, 0 to 200.
  */
-void dsb_run_frame(dsb_t *dsb, float *audio_left, float *audio_right, int music_volume);
+void dsb_run_frame(dsb_t *dsb, float *music, int frames, int music_volume);
 
 void dsb_save_state(dsb_t *dsb, blockfile_t *file);
 void dsb_load_state(dsb_t *dsb, blockfile_t *file);

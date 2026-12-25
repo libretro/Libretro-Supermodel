@@ -292,7 +292,6 @@ static int TimPris[3];
 static int TimCnt[3];
 static int LastDiff;				/* cycles the 68K ran beyond its last sample */
 
-static float Balance;
 static bool LegacySound;
 
 static INT32 EG_TABLE[0x400];
@@ -1460,20 +1459,13 @@ void SCSP_MidiIn(UINT8 val)
  Output
 ******************************************************************************/
 
-void SCSP_Update(float *buffl, float *buffr, float *bufrl, float *bufrr, int nsamples)
-{
-	/*
-	 * Relative master/slave SCSP balance (note: master is often used for the
-	 * front speakers). Equal balance is a 1.0 scale factor for both. When one
-	 * SCSP is fully attenuated, the other's samples will be multiplied by 2.
-	 */
-	float balance = Balance < -100.f ? -100.f : (Balance > 100.f ? 100.f : Balance);
-	float masterBalance, slaveBalance;
-	INT32 s, sl, i;
+/* A sample of the mix, rounded to the 16 bits of the output */
+#define OUTPUT16(x) ((x) >= 32767.0f ? 32767 : ((x) <= -32768.0f ? -32768 : (INT16)((x) < 0.0f ? (x) - 0.5f : (x) + 0.5f)))
 
-	balance *= 0.01f;
-	masterBalance = 1.0f + balance;
-	slaveBalance = 1.0f - balance;
+void SCSP_Update(INT16 *out, const float *music, int nsamples, const float *gains, bool flip_stereo)
+{
+	const int leftOut = flip_stereo ? 1 : 0;
+	INT32 s, sl, i;
 
 	for (s = 0; s < nsamples; ++s)
 	{
@@ -1488,7 +1480,7 @@ void SCSP_Update(float *buffl, float *buffr, float *bufrl, float *bufrr, int nsa
 				struct _SLOT *slot = SCSPs[0].Slots + sl;
 				UINT16 Enc;
 
-				signed int sample = (int)(masterBalance*(float)SCSP_UpdateSlot(SCSPs[0].SCSPRAM, slot));
+				signed int sample = SCSP_UpdateSlot(SCSPs[0].SCSPRAM, slot);
 
 				Enc = ((TL(slot)) << 0x0) | ((IMXL(slot)) << 0xd);
 				SCSPs[0].DSP.MIXS[ISEL(slot)] += (sample*LPANTABLE[Enc]) >> (SHIFT - 2);
@@ -1505,7 +1497,7 @@ void SCSP_Update(float *buffl, float *buffr, float *bufrl, float *bufrr, int nsa
 				struct _SLOT *slot = SCSPs[1].Slots + sl;
 				UINT16 Enc;
 
-				signed int sample = (int)(slaveBalance*(float)SCSP_UpdateSlot(SCSPs[1].SCSPRAM, slot));
+				signed int sample = SCSP_UpdateSlot(SCSPs[1].SCSPRAM, slot);
 
 				Enc = ((TL(slot)) << 0x0) | ((IMXL(slot)) << 0xd);
 				SCSPs[1].DSP.MIXS[ISEL(slot)] += (sample*LPANTABLE[Enc]) >> (SHIFT - 2);
@@ -1530,14 +1522,14 @@ void SCSP_Update(float *buffl, float *buffr, float *bufrl, float *bufrr, int nsa
 			if (EFSDL(slot))
 			{
 				UINT16 Enc = ((EFPAN(slot)) << 0x8) | ((EFSDL(slot)) << sdlShift);
-				smpfl += (int)(masterBalance*(float)(((SCSPs[0].DSP.EFREG[i] * LPANTABLE[Enc]) >> SHIFT)));
-				smpfr += (int)(masterBalance*(float)(((SCSPs[0].DSP.EFREG[i] * RPANTABLE[Enc]) >> SHIFT)));
+				smpfl += (SCSPs[0].DSP.EFREG[i] * LPANTABLE[Enc]) >> SHIFT;
+				smpfr += (SCSPs[0].DSP.EFREG[i] * RPANTABLE[Enc]) >> SHIFT;
 			}
 			if (EFSDL(slot1))
 			{
 				UINT16 Enc = ((EFPAN(slot1)) << 0x8) | ((EFSDL(slot1)) << sdlShift);
-				smprl += (int)(slaveBalance*(float)(((SCSPs[1].DSP.EFREG[i] * LPANTABLE[Enc]) >> SHIFT)));
-				smprr += (int)(slaveBalance*(float)(((SCSPs[1].DSP.EFREG[i] * RPANTABLE[Enc]) >> SHIFT)));
+				smprl += (SCSPs[1].DSP.EFREG[i] * LPANTABLE[Enc]) >> SHIFT;
+				smprr += (SCSPs[1].DSP.EFREG[i] * RPANTABLE[Enc]) >> SHIFT;
 			}
 		}
 
@@ -1551,8 +1543,6 @@ void SCSP_Update(float *buffl, float *buffr, float *bufrl, float *bufrr, int nsa
 			smpfl = ICLIP16(smpfl >> 2);
 			smpfr = ICLIP16(smpfr >> 2);
 		}
-		*buffl++ = (float)smpfl;
-		*buffr++ = (float)smpfr;
 
 		if (DAC18B((&SCSPs[1])))
 		{
@@ -1564,8 +1554,22 @@ void SCSP_Update(float *buffl, float *buffr, float *bufrl, float *bufrr, int nsa
 			smprl = ICLIP16(smprl >> 2);
 			smprr = ICLIP16(smprr >> 2);
 		}
-		*bufrl++ = (float)smprl;
-		*bufrr++ = (float)smprr;
+
+		/* The four channels and the music become the stereo output */
+		{
+			float left  = (float)smpfl * gains[SCSP_GAIN_FRONT]     + (float)smprl * gains[SCSP_GAIN_REAR];
+			float right = (float)smpfr * gains[SCSP_GAIN_FRONT + 1] + (float)smprr * gains[SCSP_GAIN_REAR + 1];
+
+			if (music)
+			{
+				left  += music[0] * gains[SCSP_GAIN_MUSIC];
+				right += music[1] * gains[SCSP_GAIN_MUSIC + 1];
+				music += 2;
+			}
+			out[leftOut]     = OUTPUT16(left);
+			out[leftOut ^ 1] = OUTPUT16(right);
+			out += 2;
+		}
 
 		SCSP_TimersAddTicks(1);
 		CheckPendingIRQ();
@@ -1578,11 +1582,10 @@ void SCSP_Update(float *buffl, float *buffr, float *bufrl, float *bufrr, int nsa
  Initialization and Save States
 ******************************************************************************/
 
-void SCSP_Init(UINT8 *ram1, UINT8 *ram2, float balance, bool legacy_dsp)
+void SCSP_Init(UINT8 *ram1, UINT8 *ram2, bool legacy_dsp)
 {
 	int i;
 
-	Balance = balance;
 	LegacySound = legacy_dsp;
 
 	SCSP=SCSPs+1;

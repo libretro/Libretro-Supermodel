@@ -37,10 +37,14 @@
 #include "CPU/Bus.h"
 #include "CPU/68K/68K.h"
 #include "Model3/DSB.h"
+#include "Sound/SCSP.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* The most samples a video frame can have */
+#define SOUND_BOARD_MAX_FRAMES 1024
 
 typedef struct sound_board
 {
@@ -53,29 +57,32 @@ typedef struct sound_board
    UINT8 *memory_pool;          /* all that follows; freed with free() */
    UINT8 *ram1;                 /* RAM of the SCSPs */
    UINT8 *ram2;
-   float *audio_fl;             /* a frame of the front and rear channels */
-   float *audio_fr;
-   float *audio_rl;
-   float *audio_rr;
+   float *music;                /* a frame of the DSB's */
+   float gains[SCSP_GAINS];     /* of the mix, before the volume settings */
    UINT8 ctrl_reg;              /* ROM banking */
+   bool flip_game;              /* the game has its left and right channels swapped */
 } sound_board_t;
 
 /*
- * The ROMs are in the byte order of the host. @balance: of the SCSPs, -100
- * (rear only) to 100 (front only). Fails if there is no memory.
+ * The ROMs are in the byte order of the host. The balances go from -100 to
+ * 100: @balance between the rear and the front SCSP, the others between the
+ * channels of the output, whose left and right are the mean of the front and
+ * rear ones. Fails if there is no memory.
  */
 bool sound_board_init(sound_board_t *board, const UINT8 *sound_rom, const UINT8 *sample_rom,
-      float balance, bool legacy_dsp);
+      float balance, float balance_left_right, float balance_front_rear, bool legacy_dsp);
 void sound_board_reset(sound_board_t *board);
 
 /* A byte from the main board, whose thread is the only one to call this */
 void sound_board_write_midi(sound_board_t *board, UINT8 data);
 
 /*
- * Runs the board for a frame and outputs its audio. The volumes are percents,
- * 0 to 200. Returns whether the audio output has all it can take.
+ * Runs the board for the time of @frames samples at 44.1 kHz, which is what a
+ * video frame has of them, and writes as many stereo frames to @out. The
+ * volumes are percents, 0 to 200.
  */
-bool sound_board_run_frame(sound_board_t *board, int sound_volume, int music_volume, bool flip_stereo);
+void sound_board_run_frame(sound_board_t *board, INT16 *out, unsigned frames,
+      int sound_volume, int music_volume, bool flip_stereo);
 
 /* The DSB is part of the state */
 void sound_board_save_state(sound_board_t *board, blockfile_t *file);
