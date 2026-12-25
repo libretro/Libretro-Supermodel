@@ -427,7 +427,7 @@ static void make_patches(UINT32 p)
  * about it there, branches, other ways to round and writes to the code. */
 static void make_looks(UINT32 p)
 {
-   static const UINT8 moves[] = { 72, 40, 136, 264, 15 };       /* fmr, fneg, fnabs, fabs, fctiwz */
+   static const UINT16 moves[] = { 72, 40, 136, 264, 15 };       /* fmr, fneg, fnabs, fabs, fctiwz */
    static const UINT8 sums[]  = { 18, 20, 21, 25, 28, 29, 30, 31 };
    const UINT32 first = p;
    UINT32 i;
@@ -450,7 +450,10 @@ static void make_looks(UINT32 p)
       else if (k < 18)
          ram[p++] = 63u << 26 | t << 21 | a << 16 | b << 11 | c << 6 | 23 << 1;          /* fsel */
       else if (k < 19)
-         ram[p++] = 63u << 26 | t << 21 | b << 11 | 12 << 1;                             /* frsp */
+      {
+         static const UINT32 others[] = { 63u << 26 | 12 << 1, 59u << 26 | 24 << 1, 63u << 26 | 26 << 1 };
+         ram[p++] = others[rnd() % 3] | t << 21 | b << 11;                               /* frsp, fres, frsqrte */
+      }
       else if (k < 20)
          ram[p++] = 63u << 26 | (rnd() % 8) << 23 | a << 16 | b << 11;                   /* fcmpu */
       else if (k < 21)
@@ -484,6 +487,113 @@ static void make_looks(UINT32 p)
    ram[p] = 18u << 26 | (((first - p) * 4) & 0x3fffffc);
 }
 
+/* Many registers written and read at once, at all kinds of places: in RAM, at its end and
+ * across it, not aligned, not in RAM, and on the program itself with what is there. In
+ * between the registers get used, and CR is read and written as a whole. */
+static void make_saves(UINT32 p)
+{
+   const UINT32 first = p;
+   UINT32 i;
+
+   for (i = 0; i < 512; i++)
+   {
+      const UINT32 a = 11 + rnd() % 21, b = 11 + rnd() % 21, c = 11 + rnd() % 21;
+      const UINT32 r = 11 + rnd() % 21;
+      const UINT32 k = rnd() % 16;
+      UINT32 at      = 0x100000 + rnd() % 256 * 4;
+
+      if (k < 7)
+      {
+         const UINT32 where = rnd() % 16;
+         if (where == 0)
+            at = 0x800000 - rnd() % 40 * 4;
+         else if (where == 1)
+            at += 1 + rnd() % 3;
+         else if (where == 2)
+            at += 0xF0000000u;
+         else if (where < 5)
+            at = (first + rnd() % 1500) * 4;
+         p = load_address(p, 10, at);
+         if (where >= 3 && where < 5)
+            ram[p++] = 46u << 26 | r << 21 | 10u << 16;                                  /* lmw, and back */
+         ram[p++] = (where >= 3 && where < 5 ? 47u : 46u + rnd() % 2) << 26 | r << 21 | 10u << 16;
+      }
+      else if (k < 8)
+         ram[p++] = (46u + rnd() % 2) << 26 | (rnd() % 32) << 21 | (0x2400 + rnd() % 64 * 4);
+      else if (k < 10)
+         ram[p++] = 31u << 26 | a << 21 | b << 16 | c << 11 | 266 << 1 | rnd() % 2;      /* add */
+      else if (k < 12)
+         ram[p++] = 14u << 26 | a << 21 | b << 16 | (rnd() & 0xffff);                    /* addi */
+      else if (k < 13)
+         ram[p++] = 11u << 26 | (rnd() % 8) << 23 | a << 16 | (rnd() & 0xffff);          /* cmpwi */
+      else if (k < 14)
+         ram[p++] = 31u << 26 | a << 21 | 19 << 1;                                       /* mfcr */
+      else if (k < 15)
+         ram[p++] = 31u << 26 | a << 21 | (rnd() & 0xff) << 12 | 144 << 1;               /* mtcrf */
+      else
+         ram[p++] = 16u << 26 | (rnd() % 2 ? 12u : 4u) << 21 | (rnd() % 32) << 16
+            | 4 * (1 + rnd() % 5);                                                       /* bc */
+   }
+   ram[p] = 18u << 26 | (((first - p) * 4) & 0x3fffffc);
+}
+
+/* A loop that writes many words at once over code of its own, one of two versions each time.
+ * The code is among data that is written with it, so that it can be in any of the lines that
+ * the write is to, and may be the next to run. One write that is noticed has all blocks
+ * discarded, so that in half of the programs there is only one. */
+static void make_loads(UINT32 p)
+{
+   const UINT32 first = p;
+   const UINT32 count = rnd() % 2 ? 1 : 48;
+   UINT32 i, k, n;
+
+   for (i = 0; i < count; i++)
+   {
+      const bool alone    = count == 1 || rnd() % 2;                     /* in lines without any other code */
+      const UINT32 words  = alone ? 21 - (rnd() % 2 ? 0 : rnd() % 8) : 1 + rnd() % 21;         /* up to r11 */
+      const UINT32 code   = alone ? 2 : 1 + rnd() % (words < 4 ? words : 4);
+      const UINT32 before = alone || rnd() % 3 ? rnd() % (words - code + 1) : 0;
+      const UINT32 after  = words - code - before;
+      const UINT32 r      = 32 - words;
+      const UINT32 from   = 0x180000 + i * 0x100;
+      const bool jump     = alone || before;
+      UINT32 at           = p + 9 + jump;
+      UINT32 next;
+
+      if (alone)
+         at = ((at + 15) & ~15u) + (rnd() % 2 ? 15 - rnd() % 4 : rnd() % 16);
+      next = alone ? (at + words + 15) & ~15u : at + words;
+      p         = load_address(p, 10, from);
+      ram[p++]  = 32u << 26 | 9u << 21 | 10u << 16 | 0xFC;                   /* lwz r9, 0xfc(r10) */
+      ram[p++]  = 26u << 26 | 9u << 21 | 9u << 16 | 0x80;                    /* xori r9, r9, 0x80 */
+      ram[p++]  = 36u << 26 | 9u << 21 | 10u << 16 | 0xFC;                   /* stw r9, 0xfc(r10) */
+      ram[p++]  = 31u << 26 | 10u << 21 | 10u << 16 | 9u << 11 | 266 << 1;   /* add r10, r10, r9 */
+      ram[p++]  = 46u << 26 | r << 21 | 10u << 16;                           /* lmw */
+      ram[p++]  = 15u << 26 | 10u << 21 | ((at * 4) >> 16);                  /* lis r10 */
+      ram[p++]  = 47u << 26 | r << 21 | 10u << 16 | ((at * 4) & 0xFFFF);     /* stmw */
+      ram[(from + 0xFC) / 4] = 0;
+      if (jump)
+         ram[p]   = 18u << 26 | (at + before - p) * 4;                       /* to the code */
+      p = at;
+      for (k = 0; k < 2; k++)
+      {
+         for (n = 0; n < words; n++)
+         {
+            UINT32 word = rnd();
+            if (n >= before && n < before + code)
+               word = 14u << 26 | 8u << 21 | 8u << 16 | (rnd() & 0x7FFF);    /* addi r8, r8 */
+            if (n == before + code - 1 && (alone || after))
+               word = 18u << 26 | (next - at - n) * 4;                       /* past the data */
+            ram[from / 4 + 0x20 * k + n] = word;
+            if (!k)
+               ram[p + n] = word;
+         }
+      }
+      p = next;
+   }
+   ram[p] = 18u << 26 | (((first - p) * 4) & 0x3fffffc);
+}
+
 /* The instruction with the first eight registers in place of the others, so that what is in
  * them gets used again soon */
 static UINT32 few_registers(UINT32 op)
@@ -501,7 +611,8 @@ static UINT32 few_registers(UINT32 op)
 }
 
 /* kind: 0 a random program, 1 one random instruction, 2 a loop over memory, 3 calls,
- * 4 one that changes itself, 5 one that looks at FPSCR */
+ * 4 one that changes itself, 5 one that looks at FPSCR, 6 one that saves registers,
+ * 7 one that loads itself */
 static void make_program(UINT32 seed, int kind, int fp)
 {
    static const UINT32 loop[] = {
@@ -600,6 +711,16 @@ static void make_program(UINT32 seed, int kind, int fp)
       make_looks(p);
       return;
    }
+   if (kind == 6)
+   {
+      make_saves(p);
+      return;
+   }
+   if (kind == 7)
+   {
+      make_loads(p);
+      return;
+   }
    for (i = 0; i < count; i++)
       ram[p++] = seed % 2 ? few_registers(instruction(fp)) : instruction(fp);
    /* Around again, or for the single instruction: stay */
@@ -657,7 +778,9 @@ int main(int argc, char **argv)
       { 2, 0, 64,  0, "loop" },
       { 3, 0, 64, 10, "calls" },
       { 4, 0, 64, 10, "programs that change themselves" },
-      { 5, 1, 32,  4, "programs that look at FPSCR" }
+      { 5, 1, 32,  4, "programs that look at FPSCR" },
+      { 6, 0, 32,  4, "programs that save registers" },
+      { 7, 0, 64,  4, "programs that load themselves" }
    };
    PPC_FETCH_REGION fetch[3];
    PPC_CONFIG config;

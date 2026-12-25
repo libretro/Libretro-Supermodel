@@ -731,6 +731,82 @@ static void access(cc_t *cc, int kind, bool is_store, bool update)
    }
 }
 
+/* lmw and stmw from the address in eax: all of it in RAM is copied here, the registers are
+ * in memory after all. What else there is the interpreter does. */
+static void multiple(cc_t *cc, unsigned rt, bool is_store)
+{
+   const unsigned last = 4 * (31 - rt);
+   UINT8 *slow[5], *resume;
+   unsigned i, num_slow = 0;
+   const unsigned n = cc->index - cc->counted;
+
+   E8(0xA9);                                /* test eax, ... */
+   e32(cc, ram_mask[M_32]);
+   slow[num_slow++] = jcc(cc, CC_NE);
+   opi(cc, I_CMP, RAX, 0x7FFFFCu - last);
+   slow[num_slow++] = jcc(cc, CC_A);
+   if (is_store)
+   {
+      /* It is in up to three lines, none of which may have blocks in it */
+      for (i = 0;; i = last - i > 64 ? i + 64 : last)
+      {
+         MOVR(RCX, RAX);
+         if (i)
+            opi(cc, I_ADD, RCX, i);
+         SHI(S_SHR, RCX, JIT_LINE_SHIFT);
+         E3(0x80, 0xBC, 0x0B);              /* cmp byte [rbx + rcx + lines], 0 */
+         e32(cc, (UINT32)OFS(jit_code_lines));
+         E8(0);
+         slow[num_slow++] = jcc(cc, CC_NE);
+         if (i == last)
+            break;
+      }
+   }
+   for (i = 0; i <= last; )
+   {
+      const unsigned size = last + 4 - i >= 16 ? 16 : last + 4 - i >= 8 ? 8 : 4;
+      unsigned k;
+
+      /* movups, movsd or movss, from one and to the other */
+      for (k = 0; k < 2; k++)
+      {
+         if (size != 16)
+            E8(size == 8 ? 0xF2 : 0xF3);
+         if ((k == 1) == is_store)
+         {
+            REX_RAM();
+            E2(0x0F, 0x10 | k);
+#ifdef JIT_X86_32
+            E3(0x44, 0x06, i);              /* [esi + eax + i] */
+#else
+            E3(0x44, 0x04, i);              /* [r12 + rax + i] */
+#endif
+         }
+         else
+         {
+            E2(0x0F, 0x10 | k);
+            mem(cc, 0, GPR(rt) + (int)i);
+         }
+      }
+      i += size;
+   }
+   resume = cc->p;
+
+   SWAP_PLACE();
+   for (i = 0; i < num_slow; i++)
+      patch(slow[i], cc->p);
+   if (n)
+      opmi(cc, I_SUB, OFS(icount), n);
+   STI(OFS(pc), cc->pc);
+   STI(OFS(npc), cc->pc + 4);
+   arg_imm(cc, cc->op);
+   call_fn(cc, FN_DISPATCH);
+   if (n)
+      opmi(cc, I_ADD, OFS(icount), n);
+   check_exit(cc, resume);
+   SWAP_PLACE();
+}
+
 /* Sets the host's carry to XER[CA] */
 #define LOAD_CA() (LD8(RCX, OFS(xer_ca)), opi(cc, I_ADD, RCX, 0xFFFFFFFFu))
 #define STORE_CA(cond) (SETCCM(cond, OFS(xer_ca)), cc->ca_dirty = true)
@@ -747,6 +823,7 @@ static bool translate_31(cc_t *cc)
    const unsigned rb = (op >> 11) & 31;
    const bool rc     = op & 1;
    UINT8 *skip, *skip2;
+   unsigned i;
 
    switch ((op >> 1) & 0x3FF)
    {
@@ -975,6 +1052,28 @@ static bool translate_31(cc_t *cc)
          }
          return true;
       }
+      case 19:          /* mfcr */
+         LD8(RAX, CR(0));
+         for (i = 1; i < 8; i++)
+         {
+            SHI(S_SHL, RAX, 4);
+            OPM(0x0A, RAX, CR(i));          /* or al, [cr] */
+         }
+         ST(GPR(rt), RAX);
+         return true;
+      case 144:         /* mtcrf */
+         LD(RAX, GPR(rt));
+         for (i = 0; i < 8; i++)
+         {
+            if (!(op >> (19 - i) & 1))
+               continue;
+            MOVR(RCX, RAX);
+            if (i < 7)
+               SHI(S_SHR, RCX, 28 - 4 * i);
+            opi(cc, I_AND, RCX, 15);
+            ST8(CR(i), RCX);
+         }
+         return true;
       case 83:          /* mfmsr */
          LD(RAX, OFS(msr));
          ST(GPR(rt), RAX);
@@ -1172,7 +1271,7 @@ static bool translate_19(cc_t *cc, int flags_crf, bool flags_unsigned)
 /* xmm from or with a register of the PowerPC */
 #define XMM_M(prefix, code, xmm, n)  (E3(prefix, 0x0F, code), mem(cc, xmm, FPR(n)))
 #define XMM_R(prefix, code, dst, src) E4(prefix, 0x0F, code, 0xC0 | ((dst) << 3) | (src))
-enum { X_MOV = 0x10, X_STORE = 0x11, X_UCOMI = 0x2E, X_XOR = 0x57, X_ADD = 0x58, X_MUL = 0x59, X_CVT = 0x5A, X_SUB = 0x5C, X_DIV = 0x5E };
+enum { X_MOV = 0x10, X_STORE = 0x11, X_UCOMI = 0x2E, X_SQRT = 0x51, X_XOR = 0x57, X_ADD = 0x58, X_MUL = 0x59, X_CVT = 0x5A, X_SUB = 0x5C, X_DIV = 0x5E };
 
 /* Floating point: the arithmetic, when no operand is a NaN and rounding is to nearest. What
  * else there is the interpreter does, which for these instructions needs nothing brought up
@@ -1290,6 +1389,12 @@ static bool translate_fp(cc_t *cc)
       case 18: code = X_DIV; break;
       case 20: code = X_SUB; break;
       case 21: code = X_ADD; break;
+      case 24:          /* fres: 1 / frB */
+      case 26:          /* frsqrte: 1 / sqrt(frB) */
+         if (xo != (single ? 24 : 26))
+            return false;
+         code = X_DIV;
+         break;
       case 25: code = X_MUL; break;
 #ifndef __FMA__         /* with it the interpreter's may be fused */
       case 28:
@@ -1299,7 +1404,7 @@ static bool translate_fp(cc_t *cc)
 #endif
       default: return false;
    }
-   if ((xo & 31) < 25 && xo >= 32)
+   if ((xo & 31) < 24 && xo >= 32)
       return false;
 
    /* Only an instruction that is the interpreter's changes how to round. If it is another
@@ -1311,6 +1416,25 @@ static bool translate_fp(cc_t *cc)
       E8(3);
       rounds = jcc(cc, CC_NE);
       cc->rounds_nearest = true;
+   }
+   if (xo == 24 || xo == 26)
+   {
+      XMM_M(0xF2, X_MOV, 1, b);
+      XMM_R(0x66, X_UCOMI, 1, 1);
+      cold[num_cold++] = jcc(cc, CC_P);
+      if (xo == 26)
+         XMM_R(0xF2, X_SQRT, 1, 1);
+      MOVI(RAX, 0x3FF00000);                /* 1.0 */
+      E4(0x66, 0x0F, 0x6E, 0xC0);           /* movd xmm0, eax */
+      E4(0x66, 0x0F, 0x73, 0xF0), E8(32);   /* psllq xmm0, 32 */
+      XMM_R(0xF2, code, 0, 1);
+      if (xo == 26)
+      {
+         /* Of a number below 0 it is a NaN, with a sign that is up to the library */
+         XMM_R(0x66, X_UCOMI, 0, 0);
+         cold[num_cold++] = jcc(cc, CC_P);
+      }
+      goto result;
    }
    XMM_M(0xF2, X_MOV, 0, a);
    if ((xo & 31) >= 25)
@@ -1332,6 +1456,7 @@ static bool translate_fp(cc_t *cc)
       cold[num_cold++] = jcc(cc, CC_P);
       XMM_R(0xF2, code, 0, 1);
    }
+result:
    if (single)
    {
       XMM_R(0xF2, X_CVT, 0, 0);             /* cvtsd2ss */
@@ -1557,6 +1682,9 @@ void jit_host_translate(cc_t *cc, int flags_crf, bool flags_unsigned)
       case 55:  ea_imm(cc, ra, simm, true);  access(cc, M_F64, true, true);   break;  /* stfdu */
       case 46:          /* lmw */
       case 47:          /* stmw */
+         ea_imm(cc, ra, simm, false);
+         multiple(cc, rt, (op >> 26) == 47);
+         break;
       case 3:           /* twi */
          native = false;
          break;

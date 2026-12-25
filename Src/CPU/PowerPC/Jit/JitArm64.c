@@ -175,6 +175,8 @@ static void emit(cc_t *cc, UINT32 op)
 #define FCVT_SD(d, n)         DP(0x1E624000u, d, n, 0)          /* a float from a double */
 #define FCVT_DS(d, n)         DP(0x1E22C000u, d, n, 0)
 #define FMOV(d, n)             DP(0x1E604000u, d, n, 0)
+#define FSQRT(d, n)            DP(0x1E61C000u, d, n, 0)
+#define FMOV_1(d)              OP(0x1E6E1000u | (d))       /* 1.0 */
 #define FABS(d, n)             DP(0x1E60C000u, d, n, 0)
 #define FNEG(d, n)             DP(0x1E614000u, d, n, 0)
 #define FMOV_DX(d, rn)         DP(0x9E670000u, d, rn, 0)
@@ -830,6 +832,86 @@ static void access(cc_t *cc, int kind, bool is_store, bool update)
       load(cc, kind, rt, !update || rt != ra || kind >= M_F32);
 }
 
+/* lmw and stmw from the address in w0: all of it in RAM is copied here, the registers are
+ * in memory after all. What else there is the interpreter does. */
+static void multiple(cc_t *cc, unsigned rt, bool is_store)
+{
+   const unsigned last = 4 * (31 - rt);
+   UINT8 *slow[5], *resume;
+   unsigned i, num_slow = 0;
+
+   slow[num_slow++] = check_address(cc, M_32);
+   CMPI(R0, 0x7FFFFCu - last);
+   slow[num_slow++] = jump(cc, HI);
+   if (is_store)
+   {
+      /* It is in up to three lines, none of which may have blocks in it */
+      for (i = 0;; i = last - i > 64 ? i + 64 : last)
+      {
+         addi(cc, ADD, IP, R0, i);
+         SHRI(IP, IP, JIT_LINE_SHIFT);
+         MEMR(LDR8R, IP, LINES, IP);
+         slow[num_slow++] = jump_not_zero(cc, IP);
+         if (i == last)
+            break;
+      }
+   }
+   OP(0x91000000u | GPR(rt) << 10 | PPC << 5 | (is_store ? R1 : R2));   /* the registers */
+   DP(ADD | X, is_store ? R2 : R1, RAM, R0);
+   /* From x1 to x2 */
+   for (i = 0; i <= last; )
+   {
+      const unsigned left = last + 4 - i;
+      if (left >= 32)
+      {
+         OP(0xAD400000u | (i / 16) << 15 | 1 << 10 | R1 << 5);     /* ldp q0, q1 */
+         OP(0xAD000000u | (i / 16) << 15 | 1 << 10 | R2 << 5);
+         i += 32;
+      }
+      else if (left >= 16)
+      {
+         MEM(0x3DC00000u, 0, R1, i / 16);             /* ldr q0 */
+         MEM(0x3D800000u, 0, R2, i / 16);
+         i += 16;
+      }
+      else if (left >= 8)
+      {
+         MEM(0xFD400000u, 0, R1, i / 8);              /* ldr d0 */
+         MEM(0xFD000000u, 0, R2, i / 8);
+         i += 8;
+      }
+      else
+      {
+         MEM(0xBD400000u, 0, R1, i / 4);              /* ldr s0 */
+         MEM(0xBD000000u, 0, R2, i / 4);
+         i += 4;
+      }
+   }
+   resume = cc->p;
+
+   /* What is in ours of the registers that were loaded is old */
+   for (i = rt; i < 32 && !is_store; i++)
+   {
+      const unsigned at = gprs.where[i];
+      if (!at)
+         continue;
+      gprs.where[i]     = 0;
+      gprs.what[at - 1] = 0;
+      gprs.used[at - 1] = 0;
+   }
+
+   SWAP_PLACE();
+   for (i = 0; i < num_slow; i++)
+      HERE(slow[i]);
+   before_call(cc);
+   movi(cc, R0, cc->op);
+   call_fn(cc, FN_DISPATCH);
+   after_call(cc);
+   reload(cc);
+   check_exit(cc, resume);
+   SWAP_PLACE();
+}
+
 /* The carry is XER[CA] */
 #define LOAD_CA() (LD8(R3, OFS(xer_ca)), CMPI(R3, 1))
 
@@ -1070,6 +1152,32 @@ static bool translate_31(cc_t *cc)
             to = set(rt);
             LD(to, spr == 8 ? OFS(lr) : OFS(ctr));
             put(cc, rt);
+         }
+         return true;
+      }
+      case 19:          /* mfcr */
+      {
+         unsigned i;
+         LD8(R0, CRF(0));
+         for (i = 1; i < 8; i++)
+         {
+            LD8(R1, CRF(i));
+            DPS(ORR, R0, R1, R0, LSL, 4);
+         }
+         MOVR(set(rt), R0);
+         put(cc, rt);
+         return true;
+      }
+      case 144:         /* mtcrf */
+      {
+         const unsigned from = get(cc, rt);
+         unsigned i;
+         for (i = 0; i < 8; i++)
+         {
+            if (!(op >> (19 - i) & 1))
+               continue;
+            UBFM(R0, from, 28 - 4 * i, 31 - 4 * i);
+            ST8(CRF(i), R0);
          }
          return true;
       }
@@ -1367,6 +1475,11 @@ static bool translate_fp(cc_t *cc)
          if (xo >= 32)
             return false;
          break;
+      case 24 | 0x20:   /* fres: 1 / frB */
+      case 26:          /* frsqrte: 1 / sqrt(frB) */
+         if (xo != (single ? 24 : 26))
+            return false;
+         break;
       case 25: case 25 | 0x20:
       case 28: case 28 | 0x20:
       case 29: case 29 | 0x20:
@@ -1377,9 +1490,14 @@ static bool translate_fp(cc_t *cc)
          return false;
    }
 
-   fa = getf(cc, a);
-   fb = getf(cc, (xo & 31) >= 25 ? c : b);
-   if ((xo & 31) > 25)
+   if (xo == 24 || xo == 26)
+      fa = fb = getf(cc, b);
+   else
+   {
+      fa = getf(cc, a);
+      fb = getf(cc, (xo & 31) >= 25 ? c : b);
+   }
+   if ((xo & 31) > 26)
       fc = getf(cc, b);
    /* From here on it may be the interpreter's: all that is read is there by now.
     * Only an instruction that is the interpreter's changes how to round. If it is another
@@ -1393,7 +1511,23 @@ static bool translate_fp(cc_t *cc)
    }
    FCMP(fa, fb);
    cold[num_cold++] = jump(cc, VS);
-   if ((xo & 31) > 25)
+   if (xo == 24 || xo == 26)
+   {
+      if (xo == 26)
+      {
+         FSQRT(1, fb);
+         fb = 1;
+      }
+      FMOV_1(0);
+      DP(FDIV, 0, 0, fb);
+      if (xo == 26)
+      {
+         /* Of a number below 0 it is a NaN, with a sign that is up to the library */
+         FCMP(0, 0);
+         cold[num_cold++] = jump(cc, VS);
+      }
+   }
+   else if ((xo & 31) > 25)
    {
       FCMP(fc, fc);
       cold[num_cold++] = jump(cc, VS);
@@ -1683,6 +1817,9 @@ void jit_host_translate(cc_t *cc, int flags_crf, bool flags_unsigned)
          break;
       case 46:          /* lmw */
       case 47:          /* stmw */
+         ea_imm(cc, ra, simm, false);
+         multiple(cc, rt, (op >> 26) == 47);
+         break;
       case 3:           /* twi */
          native = false;
          break;

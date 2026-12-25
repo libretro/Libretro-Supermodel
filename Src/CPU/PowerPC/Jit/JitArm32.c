@@ -145,6 +145,10 @@ static void emit(cc_t *cc, UINT32 op)
 #define VMUL                  0x0E200B00
 #define VDIV                  0x0E800B00
 #define VCMP(d, m)            (OP(0x0EB40B40 | (d) << 12 | (m)), OP(0x0EF1FA10))    /* and vmrs */
+#define VCMP0(d)              (OP(0x0EB50B40 | (d) << 12), OP(0x0EF1FA10))          /* with 0 */
+#define VSQRT(d, m)           OP(0x0EB10BC0 | (d) << 12 | (m))
+#define VMOV_1(d)             OP(0x0EB70B00 | (d) << 12)                            /* 1.0 */
+#define VCVT_WS(d)            OP(0x0EBD0BC0 | (d))                                  /* a number without fraction in s0 from d */
 #define VCVT_SD(d)            OP(0x0EB70BC0 | (d))                                  /* s0 from d */
 #define VCVT_DS(d)            OP(0x0EB70AC0 | (d) << 12)                            /* d from s0 */
 #define VMOV_S0(rt)           OP(0x0E000A10 | (rt) << 12)
@@ -646,6 +650,62 @@ static void access(cc_t *cc, int kind, bool is_store, bool update)
    }
 }
 
+/* lmw and stmw from the address in r0: all of it in RAM is copied here, the registers are
+ * in memory after all. What else there is the interpreter does. */
+static void multiple(cc_t *cc, unsigned rt, bool is_store)
+{
+   const unsigned last = 4 * (31 - rt);
+   UINT8 *slow[5], *resume;
+   unsigned i, num_slow = 0;
+
+   check_address(cc, M_32);
+   slow[num_slow++] = jump(cc, NE);
+   CMPI(R0, 0x7FFFFCu - last);
+   slow[num_slow++] = jump(cc, HI);
+   if (is_store)
+   {
+      /* It is in up to three lines, none of which may have blocks in it */
+      for (i = 0;; i = last - i > 64 ? i + 64 : last)
+      {
+         opi(cc, ADD, IP, R0, i);
+         SHIFT(LSR, IP, IP, JIT_LINE_SHIFT);
+         LDRBR(IP, LINES, IP);
+         CMPI(IP, 0);
+         slow[num_slow++] = jump(cc, NE);
+         if (i == last)
+            break;
+      }
+   }
+   /* From r1 to r2 */
+   opi(cc, ADD, is_store ? R1 : R2, PPC, GPR(rt));
+   DP(ADD, is_store ? R2 : R1, RAM, R0);
+   i = 32 - rt;
+   if (i & 1)
+   {
+      OP(0x04900004 | R1 << 16 | R3 << 12);           /* ldr r3, [r1], #4 */
+      OP(0x04800004 | R2 << 16 | R3 << 12);
+      i--;
+   }
+   while (i)
+   {
+      const unsigned n = i > 16 ? 16 : i;
+      OP(0x0CB00B00 | R1 << 16 | n);                  /* vldmia r1!, {d0 to d7 at most} */
+      OP(0x0CA00B00 | R2 << 16 | n);
+      i -= n;
+   }
+   resume = cc->p;
+
+   SWAP_PLACE();
+   for (i = 0; i < num_slow; i++)
+      HERE(slow[i]);
+   before_call(cc);
+   movi(cc, R0, cc->op);
+   call_fn(cc, FN_DISPATCH);
+   after_call(cc);
+   check_exit(cc, resume);
+   SWAP_PLACE();
+}
+
 /* The carry is XER[CA] */
 #define LOAD_CA() (LD8(R3, OFS(xer_ca)), CMPI(R3, 1))
 
@@ -684,6 +744,7 @@ static bool translate_31(cc_t *cc)
    const unsigned ra = (op >> 16) & 31;
    const unsigned rb = (op >> 11) & 31;
    const bool rc     = op & 1;
+   unsigned i;
 
    switch ((op >> 1) & 0x3FF)
    {
@@ -896,6 +957,25 @@ static bool translate_31(cc_t *cc)
          }
          return true;
       }
+      case 19:          /* mfcr */
+         LD8(R0, CRF(0));
+         for (i = 1; i < 8; i++)
+         {
+            LD8(R1, CRF(i));
+            DPS(ORR, R0, R1, R0, LSL, 4);
+         }
+         ST(GPR(rt), R0);
+         return true;
+      case 144:         /* mtcrf */
+         LD(R0, GPR(rt));
+         for (i = 0; i < 8; i++)
+         {
+            if (!(op >> (19 - i) & 1))
+               continue;
+            UBFX(R1, R0, 28 - 4 * i, 4);
+            ST8(CRF(i), R1);
+         }
+         return true;
       case 83:          /* mfmsr */
          LD(R0, OFS(msr));
          ST(GPR(rt), R0);
@@ -1137,8 +1217,39 @@ static bool translate_fp(cc_t *cc)
             set_fprf(cc);
             cc->fprf = -1;
             goto finish;
+         case 12:       /* frsp, which rounds to nearest whatever FPSCR says */
+            VLDR(0, FPRS, FPR(b));
+            VCMP(0, 0);
+            cold[num_cold++] = jump(cc, VS);
+            VCVT_SD(0);
+            VCVT_DS(0);
+            VSTR(0, FPRS, FPR(t));
+            cc->fprf = (int)t;
+            goto finish;
+         case 15:       /* fctiwz */
+            VLDR(1, FPRS, FPR(b));
+            VCMP(1, 1);
+            cold[num_cold++] = jump(cc, VS);
+            VCVT_WS(1);
+            VMOV_FROM_S0(R0);
+            CMPI(R0, 0x80000000u);          /* this, or less */
+            cold[num_cold++] = jump(cc, EQ);
+            movi(cc, R1, 0);
+            STRD(R0, FPRS, FPR(t));
+            goto finish;
          default:
             break;
+      }
+      if ((xo & 31) == 23)                  /* fsel */
+      {
+         VLDR(0, FPRS, FPR(a));
+         LDRD(R0, FPRS, FPR(c));
+         LDRD(R2, FPRS, FPR(b));
+         VCMP0(0);
+         OPC(LT, MOV | R0 << 12 | R2);      /* less, or a NaN */
+         OPC(LT, MOV | R1 << 12 | R3);
+         STRD(R0, FPRS, FPR(t));
+         return true;
       }
    }
 
@@ -1147,6 +1258,12 @@ static bool translate_fp(cc_t *cc)
       case 18: code = VDIV; break;
       case 20: code = VSUB; break;
       case 21: code = VADD; break;
+      case 24:          /* fres: 1 / frB */
+      case 26:          /* frsqrte: 1 / sqrt(frB) */
+         if (xo != (single ? 24 : 26))
+            return false;
+         code = VDIV;
+         break;
       case 25: code = VMUL; break;
 #ifndef __ARM_FEATURE_FMA   /* with it the interpreter's may be fused */
       case 28:
@@ -1156,7 +1273,7 @@ static bool translate_fp(cc_t *cc)
 #endif
       default: return false;
    }
-   if ((xo & 31) < 25 && xo >= 32)
+   if ((xo & 31) < 24 && xo >= 32)
       return false;
 
    /* Only an instruction that is the interpreter's changes how to round. If it is another
@@ -1167,6 +1284,23 @@ static bool translate_fp(cc_t *cc)
       opi(cc, TST, 0, R0, 3);
       rounds = jump(cc, NE);
       cc->rounds_nearest = true;
+   }
+   if (xo == 24 || xo == 26)
+   {
+      VLDR(1, FPRS, FPR(b));
+      VCMP(1, 1);
+      cold[num_cold++] = jump(cc, VS);
+      if (xo == 26)
+         VSQRT(1, 1);
+      VMOV_1(0);
+      VOP(code, 0, 0, 1);
+      if (xo == 26)
+      {
+         /* Of a number below 0 it is a NaN, with a sign that is up to the library */
+         VCMP(0, 0);
+         cold[num_cold++] = jump(cc, VS);
+      }
+      goto result;
    }
    VLDR(0, FPRS, FPR(a));
    if ((xo & 31) >= 25)
@@ -1188,6 +1322,7 @@ static bool translate_fp(cc_t *cc)
       cold[num_cold++] = jump(cc, VS);
       VOP(code, 0, 0, 1);
    }
+result:
    if (single)
    {
       VCVT_SD(0);
@@ -1435,6 +1570,9 @@ void jit_host_translate(cc_t *cc, int flags_crf, bool flags_unsigned)
          break;
       case 46:          /* lmw */
       case 47:          /* stmw */
+         ea_imm(cc, ra, simm, false);
+         multiple(cc, rt, (op >> 26) == 47);
+         break;
       case 3:           /* twi */
          native = false;
          break;
