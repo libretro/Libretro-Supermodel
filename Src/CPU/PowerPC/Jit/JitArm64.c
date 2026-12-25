@@ -34,6 +34,12 @@
  *    x24  the addresses that have blocks (jit_targets)
  *    x25  the start of the buffer, where the addresses of the functions are
  *    w26 to w28  2, 4 and 8, the bits of a CR field
+ *    w4 to w15   registers of the PowerPC that the block has had to do with
+ *    d8 to d15   the same of its floating point registers
+ *
+ * What is written to a register of the PowerPC goes to memory at once, so that only what is
+ * read has to be kept in mind: nothing is lost where a block is left, or the register is
+ * needed for another. Of w4 to w15 nothing is left when a function has been called.
  */
 
 #include "JitBlocks.h"
@@ -139,7 +145,6 @@ static void emit(cc_t *cc, UINT32 op)
 #define ST8(ofs, rt)          MEM(0x39000000u, rt, PPC, ofs)
 #define LD16(rt, ofs)         MEM(0x79400000u, rt, PPC, (ofs) / 2)
 #define LDX(rt, ofs)          MEM(0xF9400000u, rt, PPC, (ofs) / 8)
-#define STX(ofs, rt)          MEM(0xF9000000u, rt, PPC, (ofs) / 8)
 #define LDD(d, ofs)           MEM(0xFD400000u, d, PPC, (ofs) / 8)
 #define STD(ofs, d)           MEM(0xFD000000u, d, PPC, (ofs) / 8)
 
@@ -169,6 +174,10 @@ static void emit(cc_t *cc, UINT32 op)
 #define FCMP(n, m)            DP(0x1E602000u, 0, n, m)
 #define FCVT_SD(d, n)         DP(0x1E624000u, d, n, 0)          /* a float from a double */
 #define FCVT_DS(d, n)         DP(0x1E22C000u, d, n, 0)
+#define FMOV(d, n)             DP(0x1E604000u, d, n, 0)
+#define FABS(d, n)             DP(0x1E60C000u, d, n, 0)
+#define FNEG(d, n)             DP(0x1E614000u, d, n, 0)
+#define FMOV_DX(d, rn)         DP(0x9E670000u, d, rn, 0)
 #define FMOV_XD(rd, n)        DP(0x9E660000u, rd, n, 0)
 #define FMOV_WS(rd, n)        DP(0x1E260000u, rd, n, 0)
 #define FMOV_SW(d, rn)        DP(0x1E270000u, d, rn, 0)
@@ -319,6 +328,109 @@ static void call_fn(cc_t *cc, int fn)
 }
 
 /*
+ * The PowerPC's registers in ours
+ */
+
+#define FIRST_GPR       4
+#define NUM_GPRS        12
+#define FIRST_FPR       8
+#define NUM_FPRS        8
+
+typedef struct
+{
+   UINT8 first;                  /* ours */
+   UINT8 count;
+   UINT8 where[32];              /* the number of ours that has it, from 1, or 0 */
+   UINT8 what[NUM_GPRS];         /* which of the PowerPC's, from 1, or 0 */
+   UINT32 used[NUM_GPRS];        /* when it was last */
+} cache_t;
+
+static cache_t gprs = { FIRST_GPR, NUM_GPRS, { 0 }, { 0 }, { 0 } };
+static cache_t fprs = { FIRST_FPR, NUM_FPRS, { 0 }, { 0 }, { 0 } };
+static UINT32 uses;
+
+static void forget(cache_t *cache)
+{
+   memset(cache->where, 0, sizeof(cache->where));
+   memset(cache->what, 0, sizeof(cache->what));
+   memset(cache->used, 0, sizeof(cache->used));
+}
+
+/* Ours for register @n, the one that has not been used for longest if there is none yet.
+ * What is in it is only what is in the PowerPC's if @is_new is false. */
+static unsigned find_register(cache_t *cache, unsigned n, bool *is_new)
+{
+   unsigned i = cache->where[n];
+
+   *is_new = i == 0;
+   if (!i)
+   {
+      unsigned k;
+      for (k = 1; k < cache->count; k++)
+         if (cache->used[k] < cache->used[i])
+            i = k;
+      if (cache->what[i])
+         cache->where[cache->what[i] - 1] = 0;
+      cache->what[i]  = (UINT8)(n + 1);
+      cache->where[n] = (UINT8)++i;
+   }
+   cache->used[i - 1] = ++uses;
+   return cache->first + i - 1;
+}
+
+/* The register that has rN. An instruction gets what it reads first, then what it sets. */
+static unsigned get(cc_t *cc, unsigned n)
+{
+   bool is_new;
+   const unsigned reg = find_register(&gprs, n, &is_new);
+   if (is_new)
+      LD(reg, GPR(n));
+   return reg;
+}
+
+static unsigned getf(cc_t *cc, unsigned n)
+{
+   bool is_new;
+   const unsigned reg = find_register(&fprs, n, &is_new);
+   if (is_new)
+      LDD(reg, FPR(n));
+   return reg;
+}
+
+/* The register that rN is to be put into, which put() then writes to memory */
+static unsigned set(unsigned n)
+{
+   bool is_new;
+   return find_register(&gprs, n, &is_new);
+}
+
+static unsigned setf(unsigned n)
+{
+   bool is_new;
+   return find_register(&fprs, n, &is_new);
+}
+
+static void put(cc_t *cc, unsigned n)
+{
+   ST(GPR(n), gprs.first + gprs.where[n] - 1);
+}
+
+static void putf(cc_t *cc, unsigned n)
+{
+   STD(FPR(n), fprs.first + fprs.where[n] - 1);
+}
+
+/* In cold code that called a function: what the rest of the block takes to be there */
+static void reload(cc_t *cc)
+{
+   unsigned i;
+
+   for (i = 0; i < gprs.count; i++)
+      if (gprs.what[i])
+         LD(gprs.first + i, GPR(gprs.what[i] - 1));
+}
+
+/*
  * Parts of instructions
  */
 
@@ -419,6 +531,8 @@ static void fallback(cc_t *cc, bool end)
    movi(cc, R0, cc->op);
    call_fn(cc, FN_DISPATCH);
    LD(ICOUNT, OFS(icount));
+   forget(&gprs);
+   forget(&fprs);
    if (end)
    {
       leave(cc);
@@ -455,22 +569,17 @@ static void ea_imm(cc_t *cc, unsigned ra, UINT32 imm, bool update)
    if (ra == 0 && !update)
       movi(cc, R0, imm);
    else
-   {
-      LD(R0, GPR(ra));
-      if (imm)
-         addi(cc, ADD, R0, R0, imm);
-   }
+      addi(cc, ADD, R0, get(cc, ra), imm);
 }
 
 /* w0 = (rA|0) + rB */
 static void ea_reg(cc_t *cc, unsigned ra, unsigned rb, bool update)
 {
-   LD(R0, GPR(rb));
+   const unsigned b = get(cc, rb);
    if (ra != 0 || update)
-   {
-      LD(R1, GPR(ra));
-      DP(ADD, R0, R0, R1);
-   }
+      DP(ADD, R0, get(cc, ra), b);
+   else
+      MOVR(R0, b);
 }
 
 /* Jumps if the address in w0 is not in RAM, or not aligned */
@@ -482,14 +591,13 @@ static UINT8 *check_address(cc_t *cc, int kind)
    return jump(cc, NE);
 }
 
-/* What a load does with its value, which is in x0 or for a float in s0 */
-static void load_tail(cc_t *cc, int kind, unsigned rt, bool keep, bool called)
+/* What a load that called a function does with its value, which is in x0 */
+static void load_tail(cc_t *cc, int kind, unsigned rt, bool keep)
 {
    switch (kind)
    {
       case M_16S:
-         if (called)
-            SXTH(R0, R0);
+         SXTH(R0, R0);
          break;
       case M_16R:
          REV16(R0, R0);
@@ -498,15 +606,13 @@ static void load_tail(cc_t *cc, int kind, unsigned rt, bool keep, bool called)
          REV(R0, R0);
          break;
       case M_F32:
-         if (called)
-            FMOV_SW(0, R0);
-         FCVT_DS(0, 0);
-         STD(FPR(rt), 0);
+         FMOV_SW(0, R0);
+         FCVT_DS(setf(rt), 0);
+         putf(cc, rt);
          return;
       case M_F64:
-         if (!called)
-            SWAPX(R0, R0);
-         STX(FPR(rt), R0);
+         FMOV_DX(setf(rt), R0);
+         putf(cc, rt);
          return;
       default:
          break;
@@ -546,12 +652,36 @@ static void load(cc_t *cc, int kind, unsigned rt, bool keep)
       LDR8R, LDR16R, LDRS16R, LDR16R, LDR32R, LDR32R, LDRSR, LDR64R
    };
    UINT8 *slow, *resume;
+   unsigned to = R0;
 
    slow = check_address(cc, kind);
    if (kind <= M_16R)
       logi(cc, EOR, R0, R0, kind == M_8 ? 3 : 2);
-   MEMR(ops[kind], R0, RAM, R0);
-   load_tail(cc, kind, rt, keep, false);
+   if (kind == M_F32)
+   {
+      MEMR(LDRSR, 0, RAM, R0);
+      FCVT_DS(setf(rt), 0);
+      putf(cc, rt);
+   }
+   else if (kind == M_F64)
+   {
+      MEMR(LDR64R, R0, RAM, R0);
+      SWAPX(R0, R0);
+      FMOV_DX(setf(rt), R0);
+      putf(cc, rt);
+   }
+   else
+   {
+      if (keep)
+         to = set(rt);
+      MEMR(ops[kind], to, RAM, R0);
+      if (kind == M_16R)
+         REV16(to, to);
+      else if (kind == M_32R)
+         REV(to, to);
+      if (keep)
+         put(cc, rt);
+   }
    resume = cc->p;
 
    SWAP_PLACE();
@@ -559,14 +689,15 @@ static void load(cc_t *cc, int kind, unsigned rt, bool keep)
    before_call(cc);
    call_fn(cc, fn[kind]);
    after_call(cc);
-   load_tail(cc, kind, rt, keep, true);
+   load_tail(cc, kind, rt, keep);
+   reload(cc);
    check_exit(cc, resume);
    SWAP_PLACE();
 }
 
-/* Stores x2 at the address in w0. A store to a page that has blocks in it is for the bus,
+/* Stores @from at the address in w0. A store to a page that has blocks in it is for the bus,
  * which has them discarded. */
-static void store(cc_t *cc, int kind)
+static void store(cc_t *cc, int kind, unsigned from)
 {
    static const UINT8 fn[] = {
       FN_WRITE8, FN_WRITE16, FN_WRITE16, FN_WRITE16, FN_WRITE32, FN_WRITE32, FN_WRITE32, FN_WRITE64
@@ -581,18 +712,18 @@ static void store(cc_t *cc, int kind)
    {
       case M_8:
          logi(cc, EOR, R0, R0, 3);
-         MEMR(STR8R, R2, RAM, R0);
+         MEMR(STR8R, from, RAM, R0);
          break;
       case M_16:
          logi(cc, EOR, R0, R0, 2);
-         MEMR(STR16R, R2, RAM, R0);
+         MEMR(STR16R, from, RAM, R0);
          break;
       case M_F64:
-         SWAPX(R1, R2);
+         SWAPX(R1, from);
          MEMR(STR64R, R1, RAM, R0);
          break;
       default:
-         MEMR(STR32R, R2, RAM, R0);
+         MEMR(STR32R, from, RAM, R0);
          break;
    }
    resume = cc->p;
@@ -601,9 +732,10 @@ static void store(cc_t *cc, int kind)
    HERE(slow);
    HERE(slow2);
    before_call(cc);
-   DP(ORR | X, R1, ZR, R2);
+   DP(ORR | X, R1, ZR, from);
    call_fn(cc, fn[kind]);
    after_call(cc);
+   reload(cc);
    check_exit(cc, resume);
    SWAP_PLACE();
 }
@@ -614,44 +746,47 @@ static void access(cc_t *cc, int kind, bool is_store, bool update)
 {
    const unsigned rt = (cc->op >> 21) & 31;
    const unsigned ra = (cc->op >> 16) & 31;
+   unsigned from     = R2;
 
    if (is_store)
    {
       switch (kind)
       {
          case M_F32:
-            LDD(0, FPR(rt));
-            FCVT_SD(0, 0);
+            FCVT_SD(0, getf(cc, rt));
             FMOV_WS(R2, 0);
             kind = M_32;
             break;
          case M_F64:
-            LDX(R2, FPR(rt));
+            FMOV_XD(R2, getf(cc, rt));
             break;
          case M_16R:
-            LD(R2, GPR(rt));
-            REV16(R2, R2);
+            REV16(R2, get(cc, rt));
             kind = M_16;
             break;
          case M_32R:
-            LD(R2, GPR(rt));
-            REV(R2, R2);
+            REV(R2, get(cc, rt));
             kind = M_32;
             break;
          default:
-            LD(R2, GPR(rt));
+            from = get(cc, rt);
+            if (update && rt == ra)
+            {
+               MOVR(R2, from);
+               from = R2;
+            }
             break;
       }
-      if (update)
-         ST(GPR(ra), R0);
-      store(cc, kind);
    }
-   else
+   if (update)
    {
-      if (update)
-         ST(GPR(ra), R0);
-      load(cc, kind, rt, !update || rt != ra || kind >= M_F32);
+      MOVR(set(ra), R0);
+      put(cc, ra);
    }
+   if (is_store)
+      store(cc, kind, from);
+   else
+      load(cc, kind, rt, !update || rt != ra || kind >= M_F32);
 }
 
 /* The carry is XER[CA] */
@@ -669,24 +804,24 @@ static void store_ca(cc_t *cc, unsigned cond)
  * Instructions. False if the interpreter is to do it.
  */
 
-/* w0 = w0 / w1, signed. What is not defined is what the interpreter has. */
-static void divw(cc_t *cc)
+/* to = a / b, signed. What is not defined is what the interpreter has. */
+static void divw(cc_t *cc, unsigned to, unsigned a, unsigned b)
 {
    UINT8 *odd, *by_zero, *resume;
 
-   addi(cc, ADD, R2, R1, 1);
+   addi(cc, ADD, R2, b, 1);
    CMPI(R2, 1);
    odd = jump(cc, LS);                                /* by 0 or -1 */
-   DP(SDIV, R0, R0, R1);
+   DP(SDIV, to, a, b);
    resume = cc->p;
    SWAP_PLACE();
    HERE(odd);
-   by_zero = jump_zero(cc, R1);
-   DP(SUB | S, R0, ZR, R0);                           /* csinv: -1 for the one that is too large */
-   DP(0x5A800000u | VC << 12, R0, R0, ZR);
+   by_zero = jump_zero(cc, b);
+   DP(SUB | S, R0, ZR, a);                            /* csinv: -1 for the one that is too large */
+   DP(0x5A800000u | VC << 12, to, R0, ZR);
    JMP_TO(resume);
    HERE(by_zero);
-   SARI(R0, R0, 31);
+   SARI(to, a, 31);
    JMP_TO(resume);
    SWAP_PLACE();
 }
@@ -699,14 +834,15 @@ static bool translate_31(cc_t *cc)
    const unsigned rb = (op >> 11) & 31;
    const bool rc     = op & 1;
    const unsigned xo = (op >> 1) & 0x3FF;
+   unsigned a, b, to;
 
    switch (xo)
    {
       case 0:           /* cmp */
       case 32:          /* cmpl */
-         LD(R0, GPR(ra));
-         LD(R1, GPR(rb));
-         CMP(R0, R1);
+         a = get(cc, ra);
+         b = get(cc, rb);
+         CMP(a, b);
          set_cr(cc, xo == 32, (op >> 23) & 7);
          return true;
 
@@ -717,63 +853,69 @@ static bool translate_31(cc_t *cc)
       case 8:           /* subfc */
       case 136:         /* subfe */
       case 235:         /* mullw */
-         LD(R0, GPR(ra));
-         LD(R1, GPR(rb));
+         a  = get(cc, ra);
+         b  = get(cc, rb);
+         to = set(rt);
          if (xo == 138 || xo == 136)
             LOAD_CA();
          switch (xo)
          {
-            case 266: DP(ADD, R0, R0, R1);     break;
-            case 10:  DP(ADD | S, R0, R0, R1); break;
-            case 138: DP(ADC | S, R0, R0, R1); break;
-            case 40:  DP(SUB, R0, R1, R0);     break;
-            case 8:   DP(SUB | S, R0, R1, R0); break;
-            case 136: DP(SBC | S, R0, R1, R0); break;
-            default:  DP(MUL, R0, R0, R1);     break;
+            case 266: DP(ADD, to, a, b);     break;
+            case 10:  DP(ADD | S, to, a, b); break;
+            case 138: DP(ADC | S, to, a, b); break;
+            case 40:  DP(SUB, to, b, a);     break;
+            case 8:   DP(SUB | S, to, b, a); break;
+            case 136: DP(SBC | S, to, b, a); break;
+            default:  DP(MUL, to, a, b);     break;
          }
          if (xo != 266 && xo != 40 && xo != 235)
             store_ca(cc, CS);
          break;
       case 202:         /* addze */
       case 234:         /* addme */
-         LD(R0, GPR(ra));
-         LOAD_CA();
-         DP((xo == 202 ? ADC : SBC) | S, R0, R0, ZR);
-         store_ca(cc, CS);
-         break;
       case 200:         /* subfze */
-         LD(R0, GPR(ra));
-         LOAD_CA();
-         DP(SBC | S, R0, ZR, R0);
-         store_ca(cc, CS);
-         break;
       case 232:         /* subfme */
-         LD(R0, GPR(ra));
+         a  = get(cc, ra);
+         to = set(rt);
          LOAD_CA();
-         DP(ORN, R0, ZR, R0);
-         DP(SBC | S, R0, R0, ZR);
+         if (xo == 232)
+         {
+            DP(ORN, R0, ZR, a);
+            DP(SBC | S, to, R0, ZR);
+         }
+         else if (xo == 200)
+            DP(SBC | S, to, ZR, a);
+         else
+            DP((xo == 202 ? ADC : SBC) | S, to, a, ZR);
          store_ca(cc, CS);
          break;
       case 104:         /* neg */
-         LD(R0, GPR(ra));
-         DP(SUB, R0, ZR, R0);
+         a  = get(cc, ra);
+         to = set(rt);
+         DP(SUB, to, ZR, a);
          break;
       case 75:          /* mulhw */
       case 11:          /* mulhwu */
-         LD(R0, GPR(ra));
-         LD(R1, GPR(rb));
-         DP(xo == 75 ? SMULL : UMULL, R0, R0, R1);
-         SHRX(R0, R0, 32);
+         a  = get(cc, ra);
+         b  = get(cc, rb);
+         to = set(rt);
+         DP(xo == 75 ? SMULL : UMULL, to, a, b);
+         SHRX(to, to, 32);
          break;
       case 491:         /* divw */
-         LD(R0, GPR(ra));
-         LD(R1, GPR(rb));
-         divw(cc);
-         break;
       case 459:         /* divwu */
-         LD(R0, GPR(ra));
-         LD(R1, GPR(rb));
-         DP(UDIV, R0, R0, R1);
+         a  = get(cc, ra);
+         b  = get(cc, rb);
+         to = set(rt);
+         if (xo == 459)
+            DP(UDIV, to, a, b);
+         else if (to == a || to == b)
+         {
+            divw(cc, R3, a, b);
+            MOVR(to, R3);
+         }
+         else
+            divw(cc, to, a, b);
          break;
 
       /* These have rS where the others have rT, and put the result in rA */
@@ -788,7 +930,9 @@ static bool translate_31(cc_t *cc)
       {
          UINT32 kind;
 
-         LD(R0, GPR(rt));
+         a  = get(cc, rt);
+         b  = get(cc, rb);
+         to = set(ra);
          switch (xo)
          {
             case 28:  kind = AND; break;
@@ -799,66 +943,68 @@ static bool translate_31(cc_t *cc)
             case 476: kind = AND; break;
             default:  kind = ORR; break;
          }
-         if (rt != rb || kind != ORR)
-         {
-            LD(R1, GPR(rb));
-            DP(kind, R0, R0, R1);
-         }
          if (xo == 124 || xo == 476)
-            DP(ORN, R0, ZR, R0);
+         {
+            DP(kind, R0, a, b);
+            DP(ORN, to, ZR, R0);
+         }
+         else
+            DP(kind, to, a, b);
          goto logical;
       }
       case 24:          /* slw */
       case 536:         /* srw */
          /* Of 64 bits, so that by 32 and more there is nothing left */
-         LD(R0, GPR(rt));
-         LD(R1, GPR(rb));
-         DP((xo == 24 ? LSLV : LSRV) | X, R0, R0, R1);
+         a  = get(cc, rt);
+         b  = get(cc, rb);
+         to = set(ra);
+         DP((xo == 24 ? LSLV : LSRV) | X, R0, a, b);
+         MOVR(to, R0);
          goto logical;
       case 792:         /* sraw */
-         LD(R0, GPR(rt));
-         LD(R1, GPR(rb));
-         SXTW(R2, R0);
-         DP(ASRV | X, R0, R2, R1);
+         a  = get(cc, rt);
+         b  = get(cc, rb);
+         to = set(ra);
+         SXTW(R2, a);
+         DP(ASRV | X, R0, R2, b);
          /* The carry is for numbers below 0 that lose something */
-         DP(LSLV | X, R1, R0, R1);
+         DP(LSLV | X, R1, R0, b);
          DP(EOR | X, R1, R1, R2);
          DP(0xEA000000u, ZR, R1, R1);                 /* tst */
          CSET(R3, NE);
          DPS(AND, R3, R3, R2, LSR, 31);
          ST8(OFS(xer_ca), R3);
          cc->ca_dirty = true;
+         MOVR(to, R0);
          goto logical;
       case 824:         /* srawi */
-      {
-         const unsigned sh = rb;
-
-         LD(R0, GPR(rt));
-         if (sh)
+         a  = get(cc, rt);
+         to = set(ra);
+         if (rb)
          {
-            DPS(AND, R1, R0, R0, ASR, 31);
-            logi(cc, ANDS, ZR, R1, (1u << sh) - 1);
+            DPS(AND, R1, a, a, ASR, 31);
+            logi(cc, ANDS, ZR, R1, (1u << rb) - 1);
             store_ca(cc, NE);
-            SARI(R0, R0, sh);
+            SARI(to, a, rb);
          }
          else
          {
             ST8(OFS(xer_ca), ZR);
             cc->ca_dirty = true;
+            MOVR(to, a);
          }
          goto logical;
-      }
       case 26:          /* cntlzw */
-         LD(R0, GPR(rt));
-         CLZ(R0, R0);
-         goto logical;
       case 954:         /* extsb */
-         LD(R0, GPR(rt));
-         SXTB(R0, R0);
-         goto logical;
       case 922:         /* extsh */
-         LD(R0, GPR(rt));
-         SXTH(R0, R0);
+         a  = get(cc, rt);
+         to = set(ra);
+         if (xo == 26)
+            CLZ(to, a);
+         else if (xo == 954)
+            SXTB(to, a);
+         else
+            SXTH(to, a);
          goto logical;
 
       case 339:         /* mfspr */
@@ -875,19 +1021,21 @@ static bool translate_31(cc_t *cc)
          }
          if (op & 0x100)
          {
-            LD(R0, GPR(rt));
-            ST(spr == 8 ? OFS(lr) : OFS(ctr), R0);
+            a = get(cc, rt);
+            ST(spr == 8 ? OFS(lr) : OFS(ctr), a);
          }
          else
          {
-            LD(R0, spr == 8 ? OFS(lr) : OFS(ctr));
-            ST(GPR(rt), R0);
+            to = set(rt);
+            LD(to, spr == 8 ? OFS(lr) : OFS(ctr));
+            put(cc, rt);
          }
          return true;
       }
       case 83:          /* mfmsr */
-         LD(R0, OFS(msr));
-         ST(GPR(rt), R0);
+         to = set(rt);
+         LD(to, OFS(msr));
+         put(cc, rt);
          return true;
       case 146:         /* mtmsr */
       case 210:         /* mtsr */
@@ -943,13 +1091,13 @@ static bool translate_31(cc_t *cc)
    }
 
    /* The arithmetic ones, without overflow: with it they are the interpreter's */
-   ST(GPR(rt), R0);
-   set_cr0(cc, R0, rc);
+   put(cc, rt);
+   set_cr0(cc, to, rc);
    return true;
 
 logical:
-   ST(GPR(ra), R0);
-   set_cr0(cc, R0, rc);
+   put(cc, ra);
+   set_cr0(cc, to, rc);
    return true;
 }
 
@@ -1104,6 +1252,7 @@ static bool translate_fp(cc_t *cc)
    const bool single  = (op >> 26) == 59;
    UINT8 *cold[5], *resume, *other = NULL;
    unsigned i, num_cold = 0;
+   unsigned fa, fb, fc = 0;
 
    if (op & 1)          /* CR1 too */
       return false;
@@ -1116,16 +1265,25 @@ static bool translate_fp(cc_t *cc)
          case 40:       /* fneg */
          case 136:      /* fnabs */
          case 264:      /* fabs */
-            LDX(R0, FPR(b));
-            if (xo != 72)                             /* bit 63 */
-               DP(xo == 40 ? 0xD2410000u : xo == 136 ? 0xB2410000u : 0x9240F800u, R0, R0, 0);
-            STX(FPR(t), R0);
+         {
+            const unsigned from = getf(cc, b);
+            const unsigned to   = setf(t);
+            if (xo == 72)
+               FMOV(to, from);
+            else if (xo == 40)
+               FNEG(to, from);
+            else
+               FABS(to, from);
+            if (xo == 136)
+               FNEG(to, to);
+            putf(cc, t);
             return true;
+         }
          case 0:        /* fcmpu */
          case 32:       /* fcmpo */
-            LDD(0, FPR(a));
-            LDD(1, FPR(b));
-            FCMP(0, 1);
+            fa = getf(cc, a);
+            fb = getf(cc, b);
+            FCMP(fa, fb);
             cold[num_cold++] = jump(cc, VS);
             CSEL(R0, CR_EQ, CR_GT, EQ);
             CSEL(R0, CR_LT, R0, MI);
@@ -1134,26 +1292,27 @@ static bool translate_fp(cc_t *cc)
             set_fprf(cc);
             goto finish;
          case 15:       /* fctiwz */
-            LDD(0, FPR(b));
-            FCMP(0, 0);
+            fb = getf(cc, b);
+            FCMP(fb, fb);
             cold[num_cold++] = jump(cc, VS);
-            DP(0x9E780000u, R0, 0, 0);                /* fcvtzs x0, d0 */
+            DP(0x9E780000u, R0, fb, 0);               /* fcvtzs x0, dN */
             DP(0xEB20C000u, ZR, R0, R0);              /* cmp x0, w0, sxtw */
             cold[num_cold++] = jump(cc, NE);
             MOVR(R0, R0);
-            STX(FPR(t), R0);
+            FMOV_DX(setf(t), R0);
+            putf(cc, t);
             goto finish;
          default:
             break;
       }
       if ((xo & 31) == 23)                            /* fsel */
       {
-         LDD(0, FPR(a));
-         LDD(1, FPR(b));
-         LDD(2, FPR(c));
-         OP(0x1E602008u);                             /* fcmp d0, #0.0 */
-         DP(0x1E600C00u | LT << 12, 0, 1, 2);         /* less, or a NaN: fcsel */
-         STD(FPR(t), 0);
+         fa = getf(cc, a);
+         fb = getf(cc, b);
+         fc = getf(cc, c);
+         OP(0x1E602008u | fa << 5);                   /* fcmp dN, #0.0 */
+         DP(0x1E600C00u | LT << 12, setf(t), fb, fc); /* less, or a NaN: fcsel */
+         putf(cc, t);
          return true;
       }
    }
@@ -1163,9 +1322,10 @@ static bool translate_fp(cc_t *cc)
       case 12:          /* frsp, which rounds to nearest whatever FPSCR says */
          if (xo != 12)
             return false;
-         LDD(0, FPR(b));
-         FCMP(0, 0);
+         fb = getf(cc, b);
+         FCMP(fb, fb);
          cold[num_cold++] = jump(cc, VS);
+         FMOV(0, fb);
          goto round;
       case 18: case 18 | 0x20:
       case 20: case 20 | 0x20:
@@ -1183,22 +1343,24 @@ static bool translate_fp(cc_t *cc)
          return false;
    }
 
+   fa = getf(cc, a);
+   fb = getf(cc, (xo & 31) >= 25 ? c : b);
+   if ((xo & 31) > 25)
+      fc = getf(cc, b);
+   /* From here on it may be the interpreter's: all that is read is there by now */
    LD(R0, OFS(fpscr));
    logi(cc, ANDS, ZR, R0, 3);
    cold[num_cold++] = jump(cc, NE);
-   LDD(0, FPR(a));
-   LDD(1, FPR((xo & 31) >= 25 ? c : b));
-   FCMP(0, 1);
+   FCMP(fa, fb);
    cold[num_cold++] = jump(cc, VS);
    if ((xo & 31) > 25)
    {
-      LDD(2, FPR(b));
-      FCMP(2, 2);
+      FCMP(fc, fc);
       cold[num_cold++] = jump(cc, VS);
-      DP((xo & 1 ? FMADD : FNMSUB) | 2 << 10, 0, 0, 1);
+      DP((xo & 1 ? FMADD : FNMSUB) | fc << 10, 0, fa, fb);
    }
    else
-      DP((xo & 31) == 18 ? FDIV : (xo & 31) == 20 ? FSUB : (xo & 31) == 21 ? FADD : FMUL, 0, 0, 1);
+      DP((xo & 31) == 18 ? FDIV : (xo & 31) == 20 ? FSUB : (xo & 31) == 21 ? FADD : FMUL, 0, fa, fb);
 
    if (single)
    {
@@ -1206,15 +1368,17 @@ round:
       FCVT_SD(0, 0);
       FCVT_DS(0, 0);
    }
-   FMOV_XD(R2, 0);
    if ((xo & 31) >= 30)
-      DP(0xD2410000u, R2, R2, 0);                     /* the sign */
+      FNEG(setf(t), 0);
+   else
+      FMOV(setf(t), 0);
+   FMOV_XD(R2, setf(t));
    /* FPRF, of a normalized number */
    DP(0xD340F800u | 52 << 16, R0, R2, 0);             /* ubfx x0, x2, #52, #11 */
    addi(cc, SUB, R0, R0, 1);
    CMPI(R0, 0x7FE);
    other = jump(cc, CS);
-   STX(FPR(t), R2);
+   putf(cc, t);
    SHRX(R1, R2, 63);
    movi(cc, R0, 0x4000);
    DP(LSLV, R0, R0, R1);
@@ -1230,7 +1394,7 @@ finish:
       DPS(ADD | X, R0, R2, R2, LSL, 0);
       OP(0xB5000000u | R0);                           /* cbnz x0 */
       cold[num_cold++] = cc->p - 4;
-      STX(FPR(t), R2);
+      putf(cc, t);
       SHRX(R1, R2, 63);
       movi(cc, R0, 0x2000);
       DPS(ORR, R0, R0, R1, LSL, 16);
@@ -1241,6 +1405,9 @@ finish:
       HERE(cold[i]);
    movi(cc, R0, op);
    call_fn(cc, FN_DISPATCH);
+   if (fprs.where[t])
+      LDD(fprs.first + fprs.where[t] - 1, FPR(t));
+   reload(cc);
    JMP_TO(resume);
    SWAP_PLACE();
    return true;
@@ -1268,25 +1435,29 @@ static void translate_bc(cc_t *cc, int flags_crf, bool flags_unsigned)
    SWAP_PLACE();
 }
 
-/* rlwinm, whose usual forms are one instruction here. The result is in w0. */
-static void rotate(cc_t *cc, unsigned rs, unsigned sh, unsigned mb, unsigned me)
+/* rlwinm, whose usual forms are one instruction here. */
+static void rotate(cc_t *cc, unsigned to, unsigned rs, unsigned sh, unsigned mb, unsigned me)
 {
    const unsigned low  = 31 - me;            /* where the bits go to */
    const unsigned from = (low - sh) & 31;    /* and come from */
 
-   LD(R0, GPR(rs));
    if (mb <= me && from == 0)
-      UBFM(R0, R0, (32 - low) & 31, me - mb);
+      UBFM(to, rs, (32 - low) & 31, me - mb);
    else if (mb <= me && low == 0 && from + me - mb < 32)
-      UBFM(R0, R0, from, from + me - mb);
+      UBFM(to, rs, from, from + me - mb);
    else
    {
       const UINT32 mask = jit_rotate_mask(mb, me);
 
       if (sh)
-         ROTR(R0, R0, 32 - sh);
+      {
+         ROTR(to, rs, 32 - sh);
+         rs = to;
+      }
       if (mask != 0xFFFFFFFFu)
-         logi(cc, AND, R0, R0, mask);
+         logi(cc, AND, to, rs, mask);
+      else if (rs != to)
+         MOVR(to, rs);
    }
 }
 
@@ -1298,41 +1469,54 @@ void jit_host_translate(cc_t *cc, int flags_crf, bool flags_unsigned)
    const UINT32 simm = (UINT32)(INT32)(INT16)op;
    const UINT32 uimm = op & 0xFFFF;
    bool native       = true;
+   unsigned a, b, to;
 
    switch (op >> 26)
    {
       case 7:           /* mulli */
-         LD(R0, GPR(ra));
+         a  = get(cc, ra);
+         to = set(rt);
          movi(cc, R1, simm);
-         DP(MUL, R0, R0, R1);
-         ST(GPR(rt), R0);
+         DP(MUL, to, a, R1);
+         put(cc, rt);
          break;
       case 8:           /* subfic */
-         LD(R0, GPR(ra));
+         a  = get(cc, ra);
+         to = set(rt);
          movi(cc, R1, simm);
-         DP(SUB | S, R0, R1, R0);
-         ST(GPR(rt), R0);
+         DP(SUB | S, to, R1, a);
+         put(cc, rt);
          store_ca(cc, CS);
          break;
       case 10:          /* cmpli */
       case 11:          /* cmpi */
-         LD(R0, GPR(ra));
-         CMPI(R0, op & 0x04000000 ? simm : uimm);
+         a = get(cc, ra);
+         CMPI(a, op & 0x04000000 ? simm : uimm);
          set_cr(cc, !(op & 0x04000000), (op >> 23) & 7);
          break;
       case 12:          /* addic */
       case 13:          /* addic. */
-         LD(R0, GPR(ra));
-         addi(cc, ADD | S, R0, R0, simm);
-         ST(GPR(rt), R0);
+         a  = get(cc, ra);
+         to = set(rt);
+         addi(cc, ADD | S, to, a, simm);
+         put(cc, rt);
          store_ca(cc, CS);
-         set_cr0(cc, R0, (op & 0x04000000) != 0);
+         set_cr0(cc, to, (op & 0x04000000) != 0);
          break;
       case 14:          /* addi */
       case 15:          /* addis */
-         ea_imm(cc, ra, op & 0x04000000 ? uimm << 16 : simm, false);
-         ST(GPR(rt), R0);
+      {
+         const UINT32 imm = op & 0x04000000 ? uimm << 16 : simm;
+
+         a  = ra ? get(cc, ra) : ZR;
+         to = set(rt);
+         if (ra)
+            addi(cc, ADD, to, a, imm);
+         else
+            movi(cc, to, imm);
+         put(cc, rt);
          break;
+      }
       case 16:
          translate_bc(cc, flags_crf, flags_unsigned);
          break;
@@ -1350,8 +1534,8 @@ void jit_host_translate(cc_t *cc, int flags_crf, bool flags_unsigned)
          const UINT32 mask = jit_rotate_mask((op >> 6) & 31, (op >> 1) & 31);
          const unsigned sh = (op >> 11) & 31;
 
-         LD(R0, GPR(rt));
-         LD(R1, GPR(ra));
+         b  = get(cc, rt);
+         to = get(cc, ra);
          if (((op >> 6) & 31) <= ((op >> 1) & 31))
          {
             /* The bits are next to each other: from me on, as many as there are */
@@ -1359,42 +1543,51 @@ void jit_host_translate(cc_t *cc, int flags_crf, bool flags_unsigned)
             const unsigned bits = ((op >> 1) & 31) - ((op >> 6) & 31) + 1;
 
             if (low != sh)
-               ROTR(R0, R0, (low - sh) & 31);
-            BFI(R1, R0, low, bits);
-            MOVR(R0, R1);
+            {
+               ROTR(R0, b, (low - sh) & 31);
+               b = R0;
+            }
+            BFI(to, b, low, bits);
          }
          else
          {
             if (sh)
-               ROTR(R0, R0, 32 - sh);
+               ROTR(R0, b, 32 - sh);
+            else
+               MOVR(R0, b);
             if (mask != 0xFFFFFFFFu)
             {
                logi(cc, AND, R0, R0, mask);
-               logi(cc, AND, R1, R1, ~mask);
-               DP(ORR, R0, R0, R1);
+               logi(cc, AND, R1, to, ~mask);
+               DP(ORR, to, R0, R1);
             }
+            else
+               MOVR(to, R0);
          }
-         ST(GPR(ra), R0);
-         set_cr0(cc, R0, op & 1);
+         put(cc, ra);
+         set_cr0(cc, to, op & 1);
          break;
       }
       case 21:          /* rlwinm */
-         rotate(cc, rt, (op >> 11) & 31, (op >> 6) & 31, (op >> 1) & 31);
-         ST(GPR(ra), R0);
-         set_cr0(cc, R0, op & 1);
+         a  = get(cc, rt);
+         to = set(ra);
+         rotate(cc, to, a, (op >> 11) & 31, (op >> 6) & 31, (op >> 1) & 31);
+         put(cc, ra);
+         set_cr0(cc, to, op & 1);
          break;
       case 23:          /* rlwnm */
       {
          const UINT32 mask = jit_rotate_mask((op >> 6) & 31, (op >> 1) & 31);
 
-         LD(R1, GPR((op >> 11) & 31));
-         LD(R0, GPR(rt));
-         DP(SUB, R1, ZR, R1);               /* to the left is to the right by what is left */
-         DP(RORV, R0, R0, R1);
+         b  = get(cc, (op >> 11) & 31);
+         a  = get(cc, rt);
+         to = set(ra);
+         DP(SUB, R1, ZR, b);                /* to the left is to the right by what is left */
+         DP(RORV, to, a, R1);
          if (mask != 0xFFFFFFFFu)
-            logi(cc, AND, R0, R0, mask);
-         ST(GPR(ra), R0);
-         set_cr0(cc, R0, op & 1);
+            logi(cc, AND, to, to, mask);
+         put(cc, ra);
+         set_cr0(cc, to, op & 1);
          break;
       }
       case 24:          /* ori */
@@ -1409,11 +1602,14 @@ void jit_host_translate(cc_t *cc, int flags_crf, bool flags_unsigned)
 
          if (kind != AND && imm == 0 && rt == ra)
             break;                          /* nop */
-         LD(R0, GPR(rt));
+         a  = get(cc, rt);
+         to = set(ra);
          if (kind == AND || imm)
-            logi(cc, kind, R0, R0, imm);
-         ST(GPR(ra), R0);
-         set_cr0(cc, R0, kind == AND);
+            logi(cc, kind, to, a, imm);
+         else
+            MOVR(to, a);
+         put(cc, ra);
+         set_cr0(cc, to, kind == AND);
          break;
       }
       case 31:
@@ -1471,6 +1667,8 @@ void jit_host_begin(cc_t *cc, UINT32 start)
 {
    UINT8 *exit;
 
+   forget(&gprs);
+   forget(&fprs);
    cc->guard = cc->p;
    OP(0x51000000u | ICOUNT << 5 | R0);                /* sub w0, icount, the number of instructions */
    CMP(R0, LIMIT);
@@ -1514,6 +1712,9 @@ bool jit_host_supported(void)
 #define STP(a, b, n)    OP(0xA9000000u | (UINT32)(n) << 15 | (UINT32)(b) << 10 | SP << 5 | (UINT32)(a))
 #define LDP(a, b, n)    OP(0xA9400000u | (UINT32)(n) << 15 | (UINT32)(b) << 10 | SP << 5 | (UINT32)(a))
 
+#define STPD(a, b, n)   OP(0x6D000000u | (UINT32)(n) << 15 | (UINT32)(b) << 10 | SP << 5 | (UINT32)(a))
+#define LDPD(a, b, n)   OP(0x6D400000u | (UINT32)(n) << 15 | (UINT32)(b) << 10 | SP << 5 | (UINT32)(a))
+
 /* The address of a field: they can be past what fits in an instruction */
 static void field(cc_t *cc, unsigned rd, unsigned ofs)
 {
@@ -1553,10 +1754,12 @@ void jit_host_start(UINT8 *code)
    cc->p = code + sizeof(table);
    start = cc->p + jit_run_distance;
    memcpy(&enter, &start, sizeof(enter));
-   OP(0xA9BA0000u | LR << 10 | SP << 5 | FP);         /* stp fp, lr, [sp, #-96]! */
+   OP(0xA9B60000u | LR << 10 | SP << 5 | FP);         /* stp fp, lr, [sp, #-160]! */
    OP(0x910003FDu);                                   /* mov fp, sp */
    for (i = 0; i < 5; i++)
       STP(PPC + 2 * i, PPC + 2 * i + 1, 2 + 2 * i);
+   for (i = 0; i < 4; i++)
+      STPD(FIRST_FPR + 2 * i, FIRST_FPR + 2 * i + 1, 12 + 2 * i);
    DP(ORR | X, PPC, ZR, R0);
    field(cc, PAGES, OFS(jit_code_pages));
    movx(cc, TABLE, (size_t)jit_targets);
@@ -1574,7 +1777,9 @@ void jit_host_start(UINT8 *code)
    ST(OFS(icount), ICOUNT);
    for (i = 0; i < 5; i++)
       LDP(PPC + 2 * i, PPC + 2 * i + 1, 2 + 2 * i);
-   OP(0xA8C60000u | LR << 10 | SP << 5 | FP);         /* ldp fp, lr, [sp], #96 */
+   for (i = 0; i < 4; i++)
+      LDPD(FIRST_FPR + 2 * i, FIRST_FPR + 2 * i + 1, 12 + 2 * i);
+   OP(0xA8CA0000u | LR << 10 | SP << 5 | FP);         /* ldp fp, lr, [sp], #160 */
    OP(0xD65F03C0u);                                   /* ret */
 }
 

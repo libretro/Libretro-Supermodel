@@ -379,6 +379,22 @@ static void make_calls(UINT32 p)
 }
 
 /* kind: 0 a random program, 1 one random instruction, 2 a loop over memory, 3 calls */
+/* The instruction with the first eight registers in place of the others, so that what is in
+ * them gets used again soon */
+static UINT32 few_registers(UINT32 op)
+{
+   const UINT32 code = op >> 26;
+   const UINT32 sub  = (op >> 1) & 0x3FF;
+
+   if (code == 31 && sub != 467 && sub != 339)
+      return op & ~0x03180000u & ~0x0000C000u;
+   if (code == 59 || (code == 63 && sub != 70 && sub != 38 && sub != 711 && sub != 134))
+      return op & ~0x03180000u & ~0x0000C000u & ~((sub & 31) >= 23 ? 0x00000600u : 0);
+   if (code == 7 || code == 8 || (code >= 12 && code <= 15) || (code >= 20 && code <= 55))
+      return op & ~0x03180000u;
+   return op;
+}
+
 static void make_program(UINT32 seed, int kind, int fp)
 {
    static const UINT32 loop[] = {
@@ -454,6 +470,8 @@ static void make_program(UINT32 seed, int kind, int fp)
    ram[p++] = 15u << 26;                           /* lis r0, 0 */
    ram[p++] = 24u << 26 | 0xb000;                  /* ori r0, r0, EE | FP | ME */
    ram[p++] = 31u << 26 | 146 << 1;                /* mtmsr r0 */
+   if (fp && seed % 5 < 2)                         /* another way to round, for now */
+      ram[p++] = 63u << 26 | 7 << 23 | (1 + rnd() % 3) << 12 | 134 << 1;     /* mtfsfi */
    first    = p;
    if (kind == 2)
    {
@@ -466,7 +484,7 @@ static void make_program(UINT32 seed, int kind, int fp)
       return;
    }
    for (i = 0; i < count; i++)
-      ram[p++] = instruction(fp);
+      ram[p++] = seed % 2 ? few_registers(instruction(fp)) : instruction(fp);
    /* Around again, or for the single instruction: stay */
    ram[p] = 18u << 26 | ((kind == 1 ? 0 : (first - p) * 4) & 0x3fffffc);
 }
