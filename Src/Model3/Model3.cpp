@@ -1908,7 +1908,7 @@ void CModel3::LoadState(blockfile_t *SaveState)
   real3d_load_state(&GPU, SaveState);
   tilegen_load_state(&TileGen, SaveState);
   if (Render2D)
-    Render2D->AttachDrawBuffers(TileGen.shown[0], TileGen.shown[1]);
+    render2d_attach_draw_buffers(Render2D, TileGen.shown[0], TileGen.shown[1]);
   eeprom_load_state(&EEPROM, SaveState);
   scsi_load_state(&SCSI, SaveState);
   mpc10x_load_state(&PCIBridge, SaveState);
@@ -2160,7 +2160,7 @@ void CModel3::SyncGPUs(void)
 
   timings.syncSize = real3d_sync_snapshots(&GPU);
   tilegen_sync_snapshots(&TileGen);
-  Render2D->AttachDrawBuffers(TileGen.shown[0], TileGen.shown[1]);
+  render2d_attach_draw_buffers(Render2D, TileGen.shown[0], TileGen.shown[1]);
   gpusReady = true;
 
   timings.syncTicks = TimingTicks() - start;
@@ -2174,15 +2174,14 @@ void CModel3::RenderFrame(void)
   if (BeginFrameVideo() && gpusReady)
   {
     // Render frame
-    Render2D->BeginFrame();
+    render2d_set_wide_background(Render2D, m_config["WideBackground"].ValueAs<bool>());
     real3d_begin_frame(&GPU);
-    Render2D->PreRenderFrame();
-    Render2D->RenderFrameBottom();
+    render2d_pre_render_frame(Render2D);
+    render2d_render_frame_bottom(Render2D);
     real3d_render_frame(&GPU);
-    Render2D->RenderFrameTop();
+    render2d_render_frame_top(Render2D);
     real3d_end_frame(&GPU);
-    Render2D->EndFrame();
-    m_superAA->Draw();
+    super_aa_draw(m_superAA);
   }
 
   EndFrameVideo();
@@ -2591,11 +2590,9 @@ void CModel3::Render3DEndFrame(void *object)
   static_cast<IRender3D *>(object)->EndFrame();
 }
 
-void CModel3::AttachRenderers(CRender2D *Render2DPtr, IRender3D *Render3DPtr, SuperAA *superAA)
+void CModel3::AttachRenderers(render2d_t *Render2DPtr, IRender3D *Render3DPtr, super_aa_t *superAA)
 {
   Render2D = Render2DPtr;
-  Render2D->AttachVRAM(TileGen.vram);
-  Render2D->AttachRegisters(TileGen.regs);
   {
     real3d_renderer_t renderer;
     renderer.object = Render3DPtr;

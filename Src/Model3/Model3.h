@@ -50,7 +50,6 @@
 #include "CPU/PowerPC/ppc.h"
 #include "Network/net_board.h"
 #include "Util/NewConfig.h"
-#include "Graphics/SuperAA.h"
 #include "OSD/libretro/board_thread.h"
 
 /*
@@ -94,7 +93,7 @@ public:
   void RenderFrame(void);
   void Reset(void);
   const Game &GetGame(void) const;
-  void AttachRenderers(CRender2D *Render2DPtr, IRender3D *Render3DPtr, SuperAA *superAA);
+  void AttachRenderers(render2d_t *Render2DPtr, IRender3D *Render3DPtr, super_aa_t *superAA);
   void AttachInputs(CInputs *InputsPtr);
   void AttachOutputs(COutputs *OutputsPtr);
   Result Init(void);
@@ -278,14 +277,14 @@ private:
   rtc_t       RTC;            // Epson RTC-72421 real-time clock
   eeprom_t    EEPROM;         // 93C46 EEPROM
   tilegen_t   TileGen;        // Sega 2D tile generator
-  CRender2D   *Render2D;      // and the renderer its surfaces go to
+  render2d_t  *Render2D;      // and the renderer its surfaces go to
   real3d_t    GPU;            // Real3D graphics hardware
   sound_board_t SoundBoard;     // Sound board
   dsb_t       *DSB;           // Digital Sound Board (type determined dynamically at load time)
   drive_board_t DriveBoard;   // Drive board
   crypto_t    m_cryptoDevice; // Encryption device
   jtag_t      m_jtag;         // JTAG interface
-  SuperAA     *m_superAA;
+  super_aa_t  *m_superAA;
   net_board_t NetBoard;       // Net board
   bool		m_runNetBoard;
 };

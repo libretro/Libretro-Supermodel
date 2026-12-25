@@ -36,7 +36,7 @@
 #include "Model3/Model3.h"
 #include "OSD/Audio.h"
 #include "Graphics/New3D/VBO.h"
-#include "Graphics/SuperAA.h"
+#include "Graphics/Render2D.h"
 #include "Sound/MPEG/MpegAudio.h"
 #include "Util/BMPFile.h"
 #include "libretroCrosshair.h"
@@ -447,9 +447,11 @@ void LibretroWrapper::DestroyGLScreen()
     if (pauseThreads)
         Model3->PauseThreads();
 
-    delete Render2D; Render2D = nullptr;
+    if (Render2D) render2d_free(Render2D);
+    Render2D = nullptr;
     delete Render3D; Render3D = nullptr;
-    delete superAA;  superAA  = nullptr;
+    if (superAA) super_aa_free(superAA);
+    superAA  = nullptr;
     // Nothing renders until context_reset re-creates the renderers (retro_run
     // skips the engine while the context is not ready); the game's textures must
     // be uploaded into the new ones.
@@ -465,9 +467,11 @@ bool LibretroWrapper::InitRenderers()
     // released the previous renderers) vs the first creation.
     const bool recreated = Render3D != nullptr || m_glObjectsReleased;
     m_glObjectsReleased = false;
-    delete Render2D; Render2D = nullptr;
+    if (Render2D) render2d_free(Render2D);
+    Render2D = nullptr;
     delete Render3D; Render3D = nullptr;
-    delete superAA;  superAA  = nullptr;
+    if (superAA) super_aa_free(superAA);
+    superAA  = nullptr;
 
     if (g_rhi)
     {
@@ -489,14 +493,16 @@ bool LibretroWrapper::InitRenderers()
         }
     }
 
-    superAA = new SuperAA(aaValue, CRTcolors, g_rhi);
-    superAA->Init(totalXRes, totalYRes);
+    superAA = &m_superAA;
+    super_aa_init(superAA, aaValue, static_cast<int>(CRTcolors), g_rhi);
+    super_aa_resize(superAA, totalXRes, totalYRes);
 
     // SuperAA's source framebuffer, or 0 when no such pass is needed: the renderers
     // then draw straight into the frontend's framebuffer, see SetFrameTarget().
-    const GLuint renderTarget = superAA->GetTargetID();
+    const GLuint renderTarget = super_aa_target(superAA);
 
-    Render2D = new CRender2D(s_runtime_config, g_rhi);
+    Render2D = &m_render2D;
+    render2d_init(Render2D, g_rhi);
     // Builds that include both renderers (HAVE_LEGACY3D, from the Makefile) select
     // one at runtime through the 3D Renderer option. Where Legacy3D is not built in,
     // New3D is the only choice; RENDERER=legacy builds are fixed to Legacy3D.
@@ -517,12 +523,11 @@ bool LibretroWrapper::InitRenderers()
      unsigned render_xRes = xRes;
     unsigned render_xOffset = xOffset;
 
-    if (Result::OKAY != Render2D->Init(
+    render2d_configure(Render2D,
             render_xOffset*aaValue, yOffset*aaValue,
             render_xRes*aaValue, yRes*aaValue,
             totalXRes*aaValue, totalYRes*aaValue,
-            renderTarget, upscaleMode))
-        return false;
+            renderTarget, static_cast<int>(upscaleMode));
 
     if (Result::OKAY != Render3D->Init(
             render_xOffset*aaValue, yOffset*aaValue,
@@ -767,11 +772,13 @@ void LibretroWrapper::ShutDownSupermodel()
   videoInputs = nullptr;
   currentInputs = 0;
 
-  delete Render2D;
+  if (Render2D)
+    render2d_free(Render2D);
   Render2D = nullptr;
   delete Render3D;
   Render3D = nullptr;
-  delete superAA;
+  if (superAA)
+    super_aa_free(superAA);
   superAA = nullptr;
 
   delete s_crosshair;
@@ -984,11 +991,11 @@ void LibretroWrapper::SetFrameTarget(GLuint fbo)
 
     // With supersampling or CRT colour active the renderers draw into SuperAA's
     // high-resolution source, and its resolve pass writes the finished frame.
-    if (superAA->GetTargetID() != 0)
-        superAA->SetOutputTarget(fbo);
+    if (super_aa_target(superAA) != 0)
+        super_aa_set_output_target(superAA, fbo);
     else
     {
-        Render2D->SetRenderTarget(fbo);
+        render2d_set_render_target(Render2D, fbo);
         Render3D->SetRenderTarget(fbo);
     }
 }

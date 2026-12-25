@@ -39,7 +39,7 @@ public:
     unsigned getTotalXRes() const { return totalXRes; }
     unsigned getTotalYRes() const { return totalYRes; }
     int getAaValue() const { return aaValue; }
-    SuperAA* getSuperAA() const { return superAA; }
+    super_aa_t* getSuperAA() const { return superAA; }
     CRTcolor getCRTColors() const { return CRTcolors; }
     const Game &getGame() const { return game; }
     IEmulator* getEmulator() const { return Model3; }
@@ -69,7 +69,7 @@ public:
     void setTotalXRes(unsigned val) { totalXRes = val; }
     void setTotalYRes(unsigned val) { totalYRes = val; }
     void setAaValue(int val) { aaValue = val; }
-    void setSuperAA(SuperAA* val) { superAA = val; }
+    void setSuperAA(super_aa_t* val) { superAA = val; }
     void setCRTColors(CRTcolor val) { CRTcolors = val; }
     void setHwRender(retro_hw_render_callback val) { hw_render = val; }
     static const std::string& GetAssetsPath() { return s_assetsPath; }
@@ -117,8 +117,10 @@ private:
     ROMSet rom_set;
     IEmulator *Model3 = nullptr;
     COutputs *Outputs = nullptr;
-    SuperAA* superAA = nullptr;
-    CRender2D *Render2D = nullptr;
+    super_aa_t* superAA = nullptr;      // &m_superAA while there are renderers
+    render2d_t *Render2D = nullptr;     // &m_render2D
+    super_aa_t m_superAA;
+    render2d_t m_render2D;
     IRender3D *Render3D = nullptr;
     std::string initialState;
     uint64_t    prevFPSTicks;

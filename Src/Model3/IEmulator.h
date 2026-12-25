@@ -29,13 +29,12 @@
 #define INCLUDED_IEMULATOR_H
 
 #include "BlockFile.h"
+#include "Graphics/Render2D.h"
 struct Game;
 struct ROMSet;
-class CRender2D;
 class IRender3D;
 class CInputs;
 class COutputs;
-class SuperAA;
 
 /*
  * IEmulator:
@@ -152,7 +151,7 @@ public:
    *    Render2DPtr   Pointer to a tile renderer object.
    *    Render3DPtr   Same as above but for a 3D renderer.
    */
-  virtual void AttachRenderers(CRender2D *Render2DPtr, IRender3D *Render3DPtr, SuperAA *superAA) = 0;
+  virtual void AttachRenderers(render2d_t *Render2DPtr, IRender3D *Render3DPtr, super_aa_t *superAA) = 0;
   
   /*
    * AttachInputs(InputsPtr):

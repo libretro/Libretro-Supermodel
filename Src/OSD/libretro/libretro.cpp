@@ -25,7 +25,7 @@
 #include "net_packet.h"
 #include "Network/net_board.h"
 #include "OSD/libretro/gl_api.h"
-#include "../../Graphics/SuperAA.h"
+#include "../../Graphics/Render2D.h"
 #include "libretro_core_options.h"
 #include "CLibretroInputSystem.h"
 #include "CPU/PowerPC/ppc.h"
@@ -1359,7 +1359,7 @@ void context_reset(void)
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
 
-    Libretro_InitOverlay(Graphics::GLSLVersion::GetImGui().c_str());
+    Libretro_InitOverlay(GLSL_VERSION_IMGUI);
 
     // GPU timer queries: EXT variant (GLES3 only), core variant TODO for desktop GL
     s_gpuQueryOK = false;

@@ -128,8 +128,8 @@ void main()
 
 	void R3DScrollFog::AllocResources()
 	{
-		std::string vs = Graphics::GLSLVersion::Get3D() + vertexShaderFog;
-		std::string fs = Graphics::GLSLVersion::Get3D() + fragmentShaderFog;
+		std::string vs = std::string(GLSL_VERSION_3D) + vertexShaderFog;
+		std::string fs = std::string(GLSL_VERSION_3D) + fragmentShaderFog;
 		auto success = LoadShaderProgram(&m_shaderProgram, &m_vertexShader, &m_fragmentShader, "", "", vs.c_str(), fs.c_str());
 
 		m_locFogColour		= glGetUniformLocation(m_shaderProgram, "fogColour");

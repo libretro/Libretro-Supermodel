@@ -117,7 +117,7 @@ Result CCrosshair::Init()
   if (g_rhi)
     return Result::OKAY;
 
-  std::string versionStr = Graphics::GLSLVersion::Get3D();
+  std::string versionStr = GLSL_VERSION_3D;
 
   std::string vShader = versionStr + R"glsl(
     uniform mat4 mvp;

@@ -262,8 +262,8 @@ void R3DFrameBuffers::AllocShaderComposite()
 
 	)glsl";
 
-	std::string vs = Graphics::GLSLVersion::Get3D() + vertexShader;
-	std::string fs = Graphics::GLSLVersion::Get3D() + fragmentShader;
+	std::string vs = std::string(GLSL_VERSION_3D) + vertexShader;
+	std::string fs = std::string(GLSL_VERSION_3D) + fragmentShader;
 	m_shaderComposite.LoadShaders(vs.c_str(), fs.c_str());
 	m_shaderComposite.uniformLoc[0] = m_shaderComposite.GetUniformLocation("tex0");
 	m_shaderComposite.uniformLoc[1] = m_shaderComposite.GetUniformLocation("tex1");

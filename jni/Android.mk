@@ -57,6 +57,7 @@ SOURCES_C := \
     $(CORE_DIR)/Src/Model3/PCI.c \
     $(CORE_DIR)/Src/Model3/RTC72421.c \
     $(CORE_DIR)/Src/Model3/DriveBoard/DriveBoard.c \
+    $(CORE_DIR)/Src/Graphics/Render2D.c \
     $(CORE_DIR)/Src/Model3/Real3D.c \
     $(CORE_DIR)/Src/Model3/TileGen.c \
     $(CORE_DIR)/Src/Model3/DriveBoard/Z80CTC.c \
@@ -97,7 +98,6 @@ SOURCES_CXX := \
     $(CORE_DIR)/Src/Pkgs/imgui/imgui_widgets.cpp \
     $(CORE_DIR)/Src/Pkgs/imgui/imgui_impl_opengl3.cpp \
     $(CORE_DIR)/Src/Graphics/Shader.cpp \
-    $(CORE_DIR)/Src/Graphics/GLSLVersion.cpp \
     $(CORE_DIR)/Src/Graphics/New3D/New3D.cpp \
     $(CORE_DIR)/Src/Graphics/New3D/Mat4.cpp \
     $(CORE_DIR)/Src/Graphics/New3D/Model.cpp \
@@ -110,9 +110,6 @@ SOURCES_CXX := \
     $(CORE_DIR)/Src/Graphics/New3D/R3DScrollFog.cpp \
     $(CORE_DIR)/Src/Graphics/New3D/R3DFrameBuffers.cpp \
     $(CORE_DIR)/Src/Graphics/New3D/GLSLShader.cpp \
-    $(CORE_DIR)/Src/Graphics/FBO.cpp \
-    $(CORE_DIR)/Src/Graphics/SuperAA.cpp \
-    $(CORE_DIR)/Src/Graphics/Render2D.cpp \
     $(CORE_DIR)/Src/Model3/Model3.cpp \
     $(CORE_DIR)/Src/Inputs/Input.cpp \
     $(CORE_DIR)/Src/Inputs/Inputs.cpp \

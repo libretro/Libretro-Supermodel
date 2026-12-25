@@ -1,93 +1,62 @@
-#ifndef _GLSL_VERSION_H_
-#define _GLSL_VERSION_H_
-
-#include <string>
-
-namespace Graphics {
-
 /**
- * @brief Helper class for GLSL version string generation
- * 
- * Centralizes shader version string generation for both desktop OpenGL and
- * OpenGL ES 3.0 (Android/RPi). Provides consistent precision qualifiers and
- * version headers across all shader compilation points.
+ ** Supermodel
+ ** A Sega Model 3 Arcade Emulator.
+ ** Copyright 2011-2012 Bart Trzynadlowski, Nik Henson
+ **
+ ** This file is part of Supermodel.
+ **
+ ** Supermodel is free software: you can redistribute it and/or modify it under
+ ** the terms of the GNU General Public License as published by the Free
+ ** Software Foundation, either version 3 of the License, or (at your option)
+ ** any later version.
+ **
+ ** Supermodel is distributed in the hope that it will be useful, but WITHOUT
+ ** ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ ** FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License for
+ ** more details.
+ **
+ ** You should have received a copy of the GNU General Public License along
+ ** with Supermodel.  If not, see <http://www.gnu.org/licenses/>.
+ **/
+
+/*
+ * GLSLVersion.h
+ *
+ * What a GLSL shader of the core starts with: its #version line and, for
+ * OpenGL ES, the default precisions. Each is a string constant.
  */
-class GLSLVersion
-{
-public:
-    enum class PrecisionFlags
-    {
-        FLOAT = 1 << 0,           // precision highp float;
-        INT = 1 << 1,             // precision highp int;
-        SAMPLER_UINT = 1 << 2,    // precision highp usampler2D;
-        SAMPLER_INT = 1 << 3,     // precision highp isampler2D;
-        ANDROID_DEFINE = 1 << 4   // #define ANDROID 1
-    };
 
-    /**
-     * @brief Get GLSL version string for desktop or GLES
-     * @param flags Combination of PrecisionFlags for additional precision qualifiers
-     * @return GLSL version string (e.g., "#version 300 es\nprecision highp float;\n")
-     */
-    static std::string Get(int flags = (int)PrecisionFlags::FLOAT);
+#ifndef INCLUDED_GLSLVERSION_H
+#define INCLUDED_GLSLVERSION_H
 
-    /**
-     * @brief Get GLSL version string for 2D rendering
-     * Includes float and int precision for general 2D operations
-     */
-    static std::string Get2D();
+#if defined(ANDROID) || defined(CORE_GLES) || defined(HAVE_GLES)
 
-    /**
-     * @brief Get GLSL version string for 3D rendering
-     * Includes float precision for standard 3D operations
-     */
-    static std::string Get3D();
+#define GLSL_ES_VERSION          "#version 300 es\n"
+#define GLSL_ES_FLOAT            "precision highp float;\n"
+#define GLSL_ES_INT              "precision highp int;\n"
+#define GLSL_ES_SAMPLER_UINT     "precision highp usampler2D;\n"
+#define GLSL_ES_SAMPLER_INT      "precision highp isampler2D;\n"
+#define GLSL_ES_ANDROID          "#define ANDROID 1\n"
 
-    /**
-     * @brief Get GLSL version string for post-processing (SuperAA, etc.)
-     * Includes float precision for post-process shaders
-     */
-    static std::string GetPostProcess();
+#define GLSL_VERSION_2D          GLSL_ES_VERSION GLSL_ES_FLOAT GLSL_ES_INT
+#define GLSL_VERSION_3D          GLSL_ES_VERSION GLSL_ES_FLOAT
+#define GLSL_VERSION_POSTPROCESS GLSL_ES_VERSION GLSL_ES_FLOAT
+#define GLSL_VERSION_3D_ADVANCED GLSL_ES_VERSION GLSL_ES_FLOAT GLSL_ES_SAMPLER_UINT GLSL_ES_SAMPLER_INT GLSL_ES_ANDROID
+#define GLSL_VERSION_R3D         GLSL_VERSION_3D_ADVANCED
+#define GLSL_VERSION_R3D_FRAGMENT \
+   GLSL_ES_VERSION GLSL_ES_INT GLSL_ES_SAMPLER_UINT GLSL_ES_SAMPLER_INT GLSL_ES_ANDROID "precision mediump float;\n"
+#define GLSL_VERSION_IMGUI       "#version 300 es"
 
-    /**
-     * @brief Get GLSL version string for advanced 3D with sampler precision
-     * Includes float and sampler precision for complex texture operations
-     */
-    static std::string Get3DAdvanced();
+#else
 
-    /**
-     * @brief Get GLSL version string for R3D shader with quad support
-     * On desktop, both triangle and quad rendering use 410 core
-     * On GLES, always returns 300 es with advanced precision
-     */
-    static std::string GetR3D(bool useQuads = false);
-
-    /**
-     * @brief Get GLSL version string for R3D fragment shaders on GLES.
-     * Uses mediump float (16-bit) instead of highp for all color/texture/lighting
-     * calculations — 2× throughput on mobile GPUs (VideoCore VII, Mali, etc.).
-     * Vertex positions remain highp via GetR3D() on the vertex shader source.
-     */
-    static std::string GetR3DFragment(bool useQuads = false);
-
-    /**
-     * @brief Get GLSL version string for ImGui compatibility
-     * Returns minimal version string for ImGui's OpenGL3 backend
-     */
-    static std::string GetImGui();
-
-private:
-    /**
-     * @brief Check if running on GLES (Android or CORE_GLES defined)
-     */
-    static bool IsGLES();
-
-    /**
-     * @brief Build precision string from flags
-     */
-    static std::string BuildPrecisionString(int flags);
-};
-
-} // namespace Graphics
+#define GLSL_VERSION_2D           "#version 410 core\n"
+#define GLSL_VERSION_3D           "#version 410 core\n"
+#define GLSL_VERSION_POSTPROCESS  "#version 410 core\n"
+#define GLSL_VERSION_3D_ADVANCED  "#version 410 core\n"
+#define GLSL_VERSION_R3D          "#version 410 core\n"
+#define GLSL_VERSION_R3D_FRAGMENT "#version 410 core\n"
+#define GLSL_VERSION_IMGUI        "#version 410"
 
 #endif
+
+#endif  /* INCLUDED_GLSLVERSION_H */
