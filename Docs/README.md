@@ -8,9 +8,9 @@ Raspberry Pi and other ARM64 Linux systems.
 ## Features
 
 - **Native Libretro integration:** RetroArch owns video, audio, input, saves
-  and timing. Video is rendered with OpenGL (a desktop GL 4.1 core profile for
-  New3D, a compatibility context for Legacy3D, or OpenGL ES 3.0 on mobile and
-  ARM boards); GL entry points are resolved through
+  and timing. Video is rendered with OpenGL (a desktop GL 4.1 core profile, or
+  OpenGL ES 3.0 on mobile and ARM boards) or another API that the frontend
+  offers; GL entry points are resolved through
   libretro-common `glsym`, so no system GL extension library is needed.
 - **Timing:** `Model 3 Timing Mode` offers 60 Hz, the default of standalone
   Supermodel, which runs smoothly with correct audio pitch on ordinary 60 Hz and
@@ -23,9 +23,8 @@ Raspberry Pi and other ARM64 Linux systems.
   bits. It does exactly what the interpreter does, which it can be turned off for.
 - **Emulation threading:** sound and drive boards on worker threads, optionally
   overlapping PowerPC emulation with graphics processing.
-- **Two 3D renderers:** New3D (default, accurate) and the older Legacy3D, which
-  can be faster on old or integrated GPUs (desktop builds; see
-  [Legacy3D on GLES](#legacy3d-on-gles)).
+- **One 3D engine for all APIs:** old and integrated GPUs without OpenGL 4.1
+  get the same picture from the ARB2 and Direct3D 9 renderers.
 - **Video options:** internal resolution from half to 4x native, supersampling,
   CRT colour profiles, a widescreen hack (optionally with a wide background
   layer), 2D upscaling filters and crosshairs.
@@ -111,14 +110,14 @@ provided RetroArch's aspect ratio setting is Core Provided.
 `Quad Rendering` (desktop OpenGL only) renders the Model 3's quadrilaterals as
 quads through a geometry shader instead of splitting them into two triangles,
 which removes the texture-warping seams some games show on large polygons. It is
-off by default, takes effect after restarting the content, is ignored by
-Legacy3D and can be noticeably slower, in particular on macOS.
+off by default, takes effect after restarting the content and can be noticeably
+slower, in particular on macOS.
 
 `2D Layer Upscaling Filter` (Nearest, Biquintic, Bilinear or Bicubic) is
 Supermodel's own filter for the 2D tile layers at internal resolutions above
 native; at 496x384 Nearest is always used. `CRT Colour` applies Supermodel's
 colour and gamma adaptation for the original arcade monitors (D93 and D65
-profiles) and is ignored by Legacy3D. `SCSP DSP Engine` selects the
+profiles). `SCSP DSP Engine` selects the
 MAME-derived sound DSP (default) or the legacy ElSemi engine for games with
 audio problems on the new one, such as Fighting Vipers 2. These three take
 effect after restarting the content.
@@ -316,14 +315,6 @@ make platform=aarch64 -j$(nproc)             # generic ARM64, no CPU tuning
 Copy the result to the device's RetroArch `cores` directory as
 `supermodel_libretro.so`.
 
-#### Legacy3D on GLES
-
-On GLES platforms New3D is the only renderer by default. Legacy3D can be built
-in as the fixed renderer with `RENDERER=legacy` (for example
-`make platform=rpi64 board=rpi5 RENDERER=legacy`); on a Raspberry Pi 5 it can
-give steadier frame times than New3D. macOS, Android, iOS and tvOS do not
-support `RENDERER=legacy`.
-
 ### Windows
 
 Natively with [MSYS2](https://www.msys2.org/), in the "MSYS2 MinGW 64-bit"
@@ -357,7 +348,7 @@ make platform=osx -j$(nproc)
 make platform=osx OSXCROSS_ROOT=/custom/path -j$(nproc)
 ```
 
-The minimum macOS version is 10.15. Legacy3D is not included. Copy
+The minimum macOS version is 10.15. Copy
 `supermodel_libretro.dylib` to `~/Library/Application Support/RetroArch/cores/`.
 
 ### Android

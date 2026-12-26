@@ -16,9 +16,8 @@ enum DrivingLayout {
 };
 
 /*
- * Renderer capabilities behind the 3D Renderer, CRT Colour and Supersampling options.
- * HAVE_LEGACY3D comes from the Makefile (Legacy3D sources in the build). The SuperAA
- * pass (CRT colour, supersampling) is only validated on desktop OpenGL.
+ * Renderer capabilities behind the CRT Colour, Supersampling and Quad Rendering options.
+ * The SuperAA pass (CRT colour, supersampling) is only validated on desktop OpenGL.
  * New3D's native quad path is a geometry shader written for desktop OpenGL 4.1.
  */
 #if !defined(ANDROID) && !defined(CORE_GLES) && !defined(HAVE_OPENGLES)
@@ -26,11 +25,6 @@ enum DrivingLayout {
 #define HAVE_SUPERSAMPLING
 #define HAVE_QUAD_RENDERING
 #endif
-
-enum Renderer3D {
-   RENDERER_3D_NEW3D,
-   RENDERER_3D_LEGACY3D
-};
 
 /*
  * Displayed aspect ratio. Auto follows the Widescreen Hack: 16:9 when it is on, 4:3
@@ -108,8 +102,6 @@ struct CoreOptions {
    bool mouse_edge_offscreen_reload;  /* The Lost World: a mouse shot at the screen edge reloads */
    enum StarWarsInput star_wars_input;
    bool star_wars_upright_x_inversion;
-   enum Renderer3D renderer_3d;
-   bool legacy_multi_texture; /* Supermodel MultiTexture (Legacy3D only) */
    bool quad_rendering;      /* Supermodel QuadRendering: New3D's geometry-shader quad path */
    int crt_colors;           /* Supermodel CRTcolors: 0 = none, 1-5 = monitor profiles */
    int supersampling;        /* Supermodel Supersampling: 1 = off, 2-8 = N x N samples */

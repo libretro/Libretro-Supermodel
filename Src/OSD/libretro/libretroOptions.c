@@ -153,8 +153,6 @@ struct CoreOptions g_options =
    false,                        /* mouse_edge_offscreen_reload */
    STAR_WARS_INPUT_HYBRID,
    true,                         /* star_wars_upright_x_inversion */
-   RENDERER_3D_NEW3D,
-   false,                        /* legacy_multi_texture */
    false,                        /* quad_rendering */
    0,                            /* crt_colors */
    1,                            /* supersampling */
@@ -517,21 +515,7 @@ void options_read(void)
    o->widescreen      = strcmp(value, "disabled") && o->aspect_ratio != ASPECT_RATIO_4_3;
    o->wide_background = o->widescreen && !strcmp(value, "wide_background");
 
-#if defined(USE_LEGACY3D)
-   o->renderer_3d = RENDERER_3D_LEGACY3D;
-#elif defined(HAVE_LEGACY3D)
-   o->renderer_3d = option_is("supermodel_renderer_3d", "new3d", "legacy3d")
-      ? RENDERER_3D_LEGACY3D : RENDERER_3D_NEW3D;
-#else
-   o->renderer_3d = RENDERER_3D_NEW3D;
-#endif
-   /* Legacy3D only draws with OpenGL. While a game runs, g_rhi says that something else does. */
-   if (g_rhi)
-      o->renderer_3d = RENDERER_3D_NEW3D;
    strlcpy(o->renderer, option_get("supermodel_renderer", "auto"), sizeof(o->renderer));
-#ifdef HAVE_LEGACY3D
-   o->legacy_multi_texture = option_is("supermodel_legacy_multi_texture", "disabled", "enabled");
-#endif
 #ifdef HAVE_QUAD_RENDERING
    o->quad_rendering = option_is("supermodel_quad_rendering", "disabled", "enabled");
 #endif

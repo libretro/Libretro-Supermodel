@@ -39,7 +39,6 @@
 #include <streams/file_stream.h>
 
 #include "GameLoader.h"
-#include "Graphics/Legacy3D/Legacy3D.h"
 #include "Graphics/New3D/New3D.h"
 #include "Graphics/Render2D.h"
 #include "Graphics/Render3D.h"
@@ -169,7 +168,6 @@ static bool open_game(const char *path)
  * core options */
 static void load_config(void)
 {
-   const bool legacy = g_options.renderer_3d == RENDERER_3D_LEGACY3D;
    float frames;
    void *ini    = NULL;
    int64_t size = 0;
@@ -186,14 +184,12 @@ static void load_config(void)
 
    config_apply_layouts(&config, session.game.inputs);
    config_set_int(&config,  "UpscaleMode",      g_options.upscale_mode);
-   config_set_bool(&config, "New3DEngine",      !legacy);
-   config_set_bool(&config, "MultiTexture",     legacy && g_options.legacy_multi_texture);
-   config_set_bool(&config, "QuadRendering",    !legacy && g_options.quad_rendering);
+   config_set_bool(&config, "QuadRendering",    g_options.quad_rendering);
    config_set_int(&config,  "Supersampling",    g_options.supersampling);
    config_set_bool(&config, "NoWhiteFlash",     g_options.no_white_flash);
    config_set_bool(&config, "EmulateSound",     g_options.sound_enable);
    config_set_bool(&config, "ForceFeedback",    g_options.force_feedback);   /* for the drive board */
-   config_set_int(&config,  "CRTcolors",        legacy ? 0 : g_options.crt_colors);
+   config_set_int(&config,  "CRTcolors",        g_options.crt_colors);
    config_set_bool(&config, "MultiThreaded",    g_options.emulation_threading != EMULATION_SINGLE_THREAD);
    config_set_bool(&config, "GPUMultiThreaded", g_options.emulation_threading == EMULATION_MULTI_THREADED_GPU);
    InfoLog("Libretro emulation threading: MultiThreaded=%d, GPUMultiThreaded=%d",
@@ -346,30 +342,7 @@ static bool configure_rhi(int crt_colors, int upscale_mode)
    return true;
 }
 
-#if defined(HAVE_LEGACY3D) || defined(USE_LEGACY3D)
-static bool create_legacy3d(void)
-{
-   legacy3d_config_t legacy;
-
-   legacy.vertex_shader          = config_get(&config, "VertexShader", "");
-   legacy.fragment_shader        = config_get(&config, "FragmentShader", "");
-   legacy.max_texture_maps       = config_get_int(&config, "MaxTexMaps", LEGACY3D_MAX_TEXTURE_MAPS);
-   legacy.max_texture_map_extent = config_get_int(&config, "MaxTexMapExtent", 4);
-   legacy.multi_texture          = config_get_bool(&config, "MultiTexture", false);
-   legacy.wide_screen            = config_get_bool(&config, "WideScreen", false);
-   legacy.no_white_flash         = config_get_bool(&config, "NoWhiteFlash", false);
-#ifdef DEBUG
-   legacy.highlight_poly_word    = config_get_int(&config, "Debug/HighlightPolyHeaderIdx", -1);
-   legacy.highlight_poly_mask    = config_get_unsigned(&config, "Debug/HighlightPolyHeaderMask", 0);
-   legacy.highlight_node_word    = config_get_int(&config, "Debug/HighlightCullingNodeIdx", -1);
-   legacy.highlight_node_mask    = config_get_unsigned(&config, "Debug/HighlightCullingNodeMask", 0);
-   legacy.flush_models           = config_get_bool(&config, "Debug/ForceFlushModels", false);
-#endif
-   return legacy3d_create(&render3d, &legacy);
-}
-#endif
-
-static bool create_new3d(void)
+static bool create_render3d(void)
 {
    new3d_config_t new3d;
 
@@ -378,19 +351,6 @@ static bool create_new3d(void)
    new3d.wide_screen    = config_get_bool(&config, "WideScreen", false);
    new3d.no_white_flash = config_get_bool(&config, "NoWhiteFlash", false);
    return new3d_create(&render3d, &new3d);
-}
-
-/* Builds with both have an option for it. The other renderers only have New3D. */
-static bool create_render3d(void)
-{
-#if defined(USE_LEGACY3D)
-   if (!g_rhi)
-      return create_legacy3d();
-#elif defined(HAVE_LEGACY3D)
-   if (!g_rhi && !config_get_bool(&config, "New3DEngine", false))
-      return create_legacy3d();
-#endif
-   return create_new3d();
 }
 
 bool session_create_renderers(void)

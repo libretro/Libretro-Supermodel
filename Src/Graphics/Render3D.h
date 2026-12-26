@@ -22,7 +22,7 @@
 /*
  * Render3D.h
  *
- * A renderer of the Real3D's scenes: New3D or Legacy3D.
+ * The renderer of the Real3D's scenes, New3D, for those that set it up.
  */
 
 #ifndef INCLUDED_RENDER3D_H

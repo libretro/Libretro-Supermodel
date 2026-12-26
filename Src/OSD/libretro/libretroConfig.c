@@ -37,10 +37,6 @@ static const config_default_t defaults[] = {
    { "PowerPCFrequency", "0" },
    { "MultiThreaded", "1" },
    { "GPUMultiThreaded", "1" },
-   /* 2D and 3D graphics engines */
-   { "MultiTexture", "0" },
-   { "VertexShader", "" },
-   { "FragmentShader", "" },
 
    /* Sound */
    { "EmulateSound", "1" },
@@ -53,7 +49,6 @@ static const config_default_t defaults[] = {
    { "ForceFeedback", "0" },
 
    /* Video */
-   { "New3DEngine", "1" },
    { "QuadRendering", "0" },
    { "XResolution", "496" },
    { "YResolution", "384" },

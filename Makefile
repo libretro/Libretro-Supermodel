@@ -116,7 +116,6 @@ SOURCES_C := $(CORE_DIR)/Src/CPU/68K/Musashi/m68kcpu.c \
              $(CORE_DIR)/Src/Model3/DriveBoard/DriveBoard.c \
              $(CORE_DIR)/Src/Graphics/Render2D.c \
              $(CORE_DIR)/Src/Graphics/Mat4.c \
-             $(CORE_DIR)/Src/Graphics/Legacy3D/Legacy3D.c \
              $(CORE_DIR)/Src/Graphics/New3D/New3D.c \
              $(CORE_DIR)/Src/Graphics/New3D/New3DGL.c \
              $(CORE_DIR)/Src/Model3/Model3.c \
@@ -157,76 +156,32 @@ else
                  $(LIBRETRO_COMM_DIR)/glsym/rglgen.c
 endif
 
-# Renderer selection: new3d (default) or legacy.
-#   make platform=rpi64 RENDERER=legacy
-# Legacy3D is the old desktop-GL renderer. It is being ported to run inside the
-# GLES3 context (GLES2-style code: client vertex arrays, #version 100 shaders),
-# so on GLES platforms it is only compiled in when explicitly asked for.
-RENDERER ?= new3d
-
-LEGACY3D_SOURCES := %/Legacy3D/Legacy3D.c
-
-# These platforms always omit the Legacy3D sources (see below). Reject an
-# explicit legacy build up front instead of failing at link time on legacy3d_create().
-ifneq ($(filter $(platform),osx android ios-arm64 tvos-arm64 libnx libounce),)
-ifeq ($(RENDERER),legacy)
-    $(error RENDERER=legacy is not supported for platform=$(platform))
-endif
-endif
-
-ifeq ($(RENDERER),legacy)
-    RENDERER_DEFINES := -DUSE_LEGACY3D
-    DROP_LEGACY3D :=
-else
-    RENDERER_DEFINES :=
-    DROP_LEGACY3D := 1
-endif
+RENDERER_DEFINES :=
 
 # Platform-specific source filtering (MUST be before OBJECTS computation!)
-# macOS and Android don't support Legacy3D (old fixed-pipeline OpenGL)
-ifeq ($(platform),osx)
-    SOURCES_C := $(filter-out $(LEGACY3D_SOURCES),$(SOURCES_C))
-endif
-ifeq ($(platform),android)
-    SOURCES_C := $(filter-out $(LEGACY3D_SOURCES),$(SOURCES_C))
-endif
-
 # rpi64 and aarch64 use GLES3 (RetroArch on RPi5 provides only GLES context via EGL)
 ifeq ($(platform),rpi64)
     SOURCES_C := $(filter-out %/glsym/glsym_gl.c,$(SOURCES_C))
     SOURCES_C += $(LIBRETRO_COMM_DIR)/glsym/glsym_es3.c
-ifdef DROP_LEGACY3D
-    SOURCES_C := $(filter-out $(LEGACY3D_SOURCES),$(SOURCES_C))
-endif
 endif
 ifeq ($(platform),aarch64)
     SOURCES_C := $(filter-out %/glsym/glsym_gl.c,$(SOURCES_C))
     SOURCES_C += $(LIBRETRO_COMM_DIR)/glsym/glsym_es3.c
-ifdef DROP_LEGACY3D
-    SOURCES_C := $(filter-out $(LEGACY3D_SOURCES),$(SOURCES_C))
-endif
 endif
 ifeq ($(platform),linux-aarch64)
     SOURCES_C := $(filter-out %/glsym/glsym_gl.c,$(SOURCES_C))
     SOURCES_C += $(LIBRETRO_COMM_DIR)/glsym/glsym_es3.c
-ifdef DROP_LEGACY3D
-    SOURCES_C := $(filter-out $(LEGACY3D_SOURCES),$(SOURCES_C))
-endif
 endif
 # GLES=1: desktop Linux with a GLES 3.0 context, for frontends that offer no desktop GL
 ifeq ($(platform),unix)
 ifeq ($(GLES),1)
     SOURCES_C := $(filter-out %/glsym/glsym_gl.c,$(SOURCES_C))
     SOURCES_C += $(LIBRETRO_COMM_DIR)/glsym/glsym_es3.c
-ifdef DROP_LEGACY3D
-    SOURCES_C := $(filter-out $(LEGACY3D_SOURCES),$(SOURCES_C))
-endif
 endif
 endif
 # The Switch: OpenGL is what the frontend links, desktop's on the Switch and ES
 # on the Switch 2
 ifneq ($(filter $(platform),libnx libounce),)
-    SOURCES_C := $(filter-out $(LEGACY3D_SOURCES),$(SOURCES_C))
     SOURCES_C   += $(CORE_DIR)/Src/CPU/PowerPC/Jit/switch_jit.c
     HAVE_VULKAN := 0
     HAVE_DEKO3D := 1
@@ -236,17 +191,10 @@ ifeq ($(platform),libounce)
     SOURCES_C += $(LIBRETRO_COMM_DIR)/glsym/glsym_es3.c
 endif
 # iOS and tvOS are GLES too, and there is no desktop GL on either to fall back
-# on, so Legacy3D goes whatever RENDERER says, as it does for osx and android.
+# on.
 ifneq ($(filter $(platform),ios-arm64 tvos-arm64),)
     SOURCES_C := $(filter-out %/glsym/glsym_gl.c,$(SOURCES_C))
     SOURCES_C += $(LIBRETRO_COMM_DIR)/glsym/glsym_es3.c
-    SOURCES_C := $(filter-out $(LEGACY3D_SOURCES),$(SOURCES_C))
-endif
-
-# Tell the Libretro option layer whether Legacy3D is in this build, after all the
-# platform filtering above, so the 3D Renderer option only appears where it works.
-ifneq ($(filter $(LEGACY3D_SOURCES),$(SOURCES_C)),)
-    RENDERER_DEFINES += -DHAVE_LEGACY3D
 endif
 
 # Renderers besides OpenGL. Each is offered by the Renderer option where it is built
@@ -778,12 +726,10 @@ endif
 $(CORE_DIR)/Src/CPU/PowerPC/ppc.o: CFLAGS := $(filter-out -ffast-math -funsafe-math-optimizations,$(CFLAGS))
 $(CORE_DIR)/Src/CPU/PowerPC/ppc.o: CFLAGS += -Wno-unused-parameter
 
-# Both 3D renderers explicitly sanitize NaN/Inf fog values used by Star Wars
+# The 3D renderer explicitly sanitizes NaN/Inf fog values used by Star Wars
 # Trilogy. -ffinite-math-only (part of -ffast-math) removes those checks, so
-# keep the rest of fast-math but allow non-finite values in these files.
-IEEE_FP_RENDERER_OBJECTS := $(CORE_DIR)/Src/Graphics/New3D/New3D.o \
-                            $(CORE_DIR)/Src/Graphics/Legacy3D/Legacy3D.o
-$(IEEE_FP_RENDERER_OBJECTS): CFLAGS   += -fno-finite-math-only
+# keep the rest of fast-math but allow non-finite values in this file.
+$(CORE_DIR)/Src/Graphics/New3D/New3D.o: CFLAGS += -fno-finite-math-only
 ifeq ($(platform),android)
   ifeq ($(DEBUG),1)
     $(CORE_DIR)/Src/CPU/PowerPC/ppc.o: CFLAGS += -fPIC

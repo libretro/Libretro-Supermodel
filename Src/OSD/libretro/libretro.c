@@ -332,8 +332,6 @@ static void context_destroy(void)
 /* Asks the frontend for the context that a renderer draws with, OpenGL's for NULL */
 static bool request_context(const rhi_backend_t *rhi)
 {
-   const bool legacy = !rhi && g_options.renderer_3d == RENDERER_3D_LEGACY3D;
-
    hw_render.context_reset      = context_reset;
    hw_render.context_destroy    = context_destroy;
    hw_render.depth              = !rhi;
@@ -350,11 +348,10 @@ static bool request_context(const rhi_backend_t *rhi)
       hw_render.version_major = 3;
       hw_render.version_minor = 0;
 #else
-      /* Legacy3D uses what a core profile no longer has. New3D needs one: without it
-       * macOS only has OpenGL 2.1. */
-      hw_render.context_type  = legacy ? RETRO_HW_CONTEXT_OPENGL : RETRO_HW_CONTEXT_OPENGL_CORE;
-      hw_render.version_major = legacy ? 0 : 4;
-      hw_render.version_minor = legacy ? 0 : 1;
+      /* Without a core profile macOS only has OpenGL 2.1 */
+      hw_render.context_type  = RETRO_HW_CONTEXT_OPENGL_CORE;
+      hw_render.version_major = 4;
+      hw_render.version_minor = 1;
 #endif
    }
    if (!environ_cb(RETRO_ENVIRONMENT_SET_HW_RENDER, &hw_render))
@@ -363,12 +360,9 @@ static bool request_context(const rhi_backend_t *rhi)
       return false;
    }
    g_rhi = rhi;
-   if (rhi)
-      g_options.renderer_3d = RENDERER_3D_NEW3D;
-   log_cb(RETRO_LOG_INFO, "[Supermodel] Renderer: %s, 3D engine: %s, context version %u.%u%s\n",
-         rhi ? rhi->label : "OpenGL", legacy ? "Legacy3D" : "New3D",
-         hw_render.version_major, hw_render.version_minor,
-         !legacy && g_options.quad_rendering ? ", Quad Rendering" : "");
+   log_cb(RETRO_LOG_INFO, "[Supermodel] Renderer: %s, context version %u.%u%s\n",
+         rhi ? rhi->label : "OpenGL", hw_render.version_major, hw_render.version_minor,
+         g_options.quad_rendering ? ", Quad Rendering" : "");
    return true;
 }
 
@@ -376,13 +370,12 @@ static bool request_context(const rhi_backend_t *rhi)
 static bool select_renderer(void)
 {
    const bool automatic = !strcmp(g_options.renderer, "auto");
-   const bool legacy    = g_options.renderer_3d == RENDERER_3D_LEGACY3D;
    const rhi_backend_t *tried[3];
    unsigned count = 0;
    unsigned i, k;
 
-   tried[count++] = automatic && legacy ? NULL : rhi_select(g_options.renderer, environ_cb, log_cb);
-   if (!automatic || legacy)
+   tried[count++] = rhi_select(g_options.renderer, environ_cb, log_cb);
+   if (!automatic)
       tried[count++] = rhi_select("auto", environ_cb, log_cb);
    tried[count++] = NULL;
 
@@ -610,8 +603,6 @@ static void apply_options(void)
 
    /* And these are only looked at when content is loaded */
    if (  o->upscale_mode         != old.upscale_mode
-      || o->renderer_3d          != old.renderer_3d
-      || o->legacy_multi_texture != old.legacy_multi_texture
       || o->quad_rendering       != old.quad_rendering
       || o->crt_colors           != old.crt_colors
       || o->supersampling        != old.supersampling

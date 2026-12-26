@@ -179,44 +179,12 @@ static const struct retro_core_option_v2_definition option_defs[] = {
       "auto"
    },
 #endif
-#if defined(HAVE_LEGACY3D) && !defined(USE_LEGACY3D)
-   {
-      "supermodel_renderer_3d",
-      "3D Renderer",
-      NULL,
-      "Select Supermodel's 3D engine. New3D is the current, accurate renderer. Legacy3D is the older one and draws with OpenGL only: with Renderer on 'Auto' it asks for OpenGL, with any other API it is not used. It uses an OpenGL compatibility context and may be faster on old or integrated GPUs, but it is experimental and may fail to start on some drivers. Takes effect after restarting content.",
-      NULL,
-      "video",
-      {
-         { "new3d",    "New3D (Default)" },
-         { "legacy3d", "Legacy3D (Experimental)" },
-         { NULL, NULL },
-      },
-      "new3d"
-   },
-#endif
-#ifdef HAVE_LEGACY3D
-   {
-      "supermodel_legacy_multi_texture",
-      "Legacy3D Multi-Texture",
-      NULL,
-      "Legacy3D only. Decode textures into eight texture maps instead of one large texture, for GPUs or drivers that cannot handle the single large texture. Takes effect after restarting content.",
-      NULL,
-      "video",
-      {
-         { "disabled", "Single Texture (Default)" },
-         { "enabled",  "Eight Texture Maps" },
-         { NULL, NULL },
-      },
-      "disabled"
-   },
-#endif
 #ifdef HAVE_QUAD_RENDERING
    {
       "supermodel_quad_rendering",
       "Quad Rendering",
       NULL,
-      "New3D only. Render the Model 3's quadrilaterals as quads instead of splitting them into two triangles. The Direct3D 9 and OpenGL (ARB2) renderers cannot and draw triangles. Requires restarting the content.",
+      "Render the Model 3's quadrilaterals as quads instead of splitting them into two triangles. The Direct3D 9 and OpenGL (ARB2) renderers cannot and draw triangles. Requires restarting the content.",
       NULL,
       "video",
       {
@@ -232,7 +200,7 @@ static const struct retro_core_option_v2_definition option_defs[] = {
       "supermodel_crt_colors",
       "CRT Colour",
       NULL,
-      "Apply Supermodel's colour and gamma adaptation for the original arcade monitors. This is separate from a frontend CRT shader. Ignored by Legacy3D. Takes effect after restarting content.",
+      "Apply Supermodel's colour and gamma adaptation for the original arcade monitors. This is separate from a frontend CRT shader. Takes effect after restarting content.",
       NULL,
       "video",
       {

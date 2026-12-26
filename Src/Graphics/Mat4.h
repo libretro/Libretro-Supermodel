@@ -36,18 +36,13 @@ extern "C" {
 
 #define mat4_copy(m, from) memcpy((m), (from), 16 * sizeof(float))
 
-/* These set @m */
-void mat4_identity(float *m);
-void mat4_ortho(float *m, float left, float right, float bottom, float top, float near_val, float far_val);
-void mat4_perspective(float *m, float fov_y_degrees, float aspect, float z_near, float z_far);
-/* A frustum without a far plane, for reverse z: the near plane is at depth 1
- * and infinity at 0 */
+/* Sets @m to a frustum without a far plane, for reverse z: the near plane is at
+ * depth 1 and infinity at 0 */
 void mat4_frustum_rz(float *m, float left, float right, float bottom, float top, float near_val);
 
 /* These multiply @m by another one, which is applied before it */
 void mat4_mult(float *m, const float *b);
 void mat4_translate(float *m, float x, float y, float z);
-void mat4_scale(float *m, float x, float y, float z);
 
 #ifdef __cplusplus
 }
