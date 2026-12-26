@@ -46,6 +46,7 @@
 
 #include <string.h>
 
+#include <features/features_cpu.h>
 #include <retro_inline.h>
 
 #include "SCSP.h"
@@ -66,6 +67,13 @@
 #define IRQ_TIMER       0x040       /* and the next two bits */
 #define IRQ_MIDI_OUT    0x200
 #define IRQ_SAMPLE      0x400
+
+/* Of dsp.plan */
+#define PLAN_UNKNOWN    0
+#define PLAN_NONE       1           /* there is none for this program */
+#define PLAN_READY      2
+/* So many samples make a plan worth it. It takes values of the last one to be the program's. */
+#define STEADY          256
 
 /* DMA */
 #define DMA_EXECUTE     0x1000
@@ -205,6 +213,13 @@ static void skip_lfo(scsp_slot_t *slot, unsigned count)
    }
    if (slot->lfo_reset)
       slot->lfo = 0;
+}
+
+/* The DSP is not as the plan takes it to be */
+static void forget_plan(scsp_t *chip)
+{
+   chip->dsp.plan   = PLAN_UNKNOWN;
+   chip->dsp.steady = 0;
 }
 
 static void wake_slot(scsp_t *chip, int number)
@@ -510,6 +525,7 @@ UINT16 scsp_read(scsp_t *chip, UINT32 addr, UINT16 mask)
       return (UINT16)*stack_entry(chip, (addr >> 1) & 63);
    if (addr < 0x700)
       return 0;
+   scsp_flush(chip);
    if (addr < 0x780)
       return (UINT16)(chip->dsp.coef[(addr >> 1) & 63] << 3);
    if (addr < 0x7C0)
@@ -539,11 +555,19 @@ void scsp_write(scsp_t *chip, UINT32 addr, UINT16 data, UINT16 mask)
    addr &= 0xFFE;
    if (addr < 0x400)
    {
+      /* How loud the effects are */
+      if ((addr & 0x1E) == 0x16 && addr < 18 * 0x20 && ((chip->slots[addr >> 5].regs[11] ^ data) & mask & 0xFF))
+         scsp_flush(chip);
       write_slot(chip, (int)(addr >> 5), (addr >> 1) & 15, data, mask);
       return;
    }
    if (addr < 0x430)
    {
+      /* The volume, the ring buffer and DMA */
+      if (addr < 0x404 || (addr >= 0x412 && addr < 0x418))
+         scsp_flush(chip);
+      if (addr >= 0x402 && addr < 0x404)
+         forget_plan(chip);
       write_common(chip, (addr >> 1) & 31, data, mask);
       return;
    }
@@ -558,6 +582,9 @@ void scsp_write(scsp_t *chip, UINT32 addr, UINT16 data, UINT16 mask)
    }
    if (addr < 0x700)
       return;
+   scsp_flush(chip);
+   if ((addr >= 0x780 && addr < 0x7C0) || (addr >= 0x800 && addr < 0xE80))
+      forget_plan(chip);
    if (addr < 0x780)
    {
       word  = &chip->dsp.coef[(addr >> 1) & 63];
@@ -864,6 +891,7 @@ static void decode_program(scsp_t *chip)
       }
    }
    chip->dsp.translated = translate_program(chip, all);
+   forget_plan(chip);
 }
 
 /* Its floating point numbers have a sign, 4 bits of exponent and 11 of mantissa */
@@ -1147,6 +1175,15 @@ static UINT32 skip_noise(UINT32 noise, unsigned steps)
    return noise;
 }
 
+/* After this many steps it starts over */
+#define NOISE_PERIOD  0x1FFFF
+
+static void catch_up_noise(scsp_t *chip)
+{
+   chip->noise        = skip_noise(chip->noise, chip->noise_behind);
+   chip->noise_behind = 0;
+}
+
 static INLINE void run_lfo(scsp_slot_t *slot)
 {
    if (!--slot->lfo_count)
@@ -1337,56 +1374,33 @@ static INLINE INT32 attenuate(INT32 sample, unsigned by)
    return (sample * (INT32)((by & 0x3F) ^ 0x7F)) >> ((by >> 6) + 7);
 }
 
-/* The sound the slots make in a block */
-typedef struct
-{
-   INT32 left[SCSP_MAX_BLOCK];
-   INT32 right[SCSP_MAX_BLOCK];
-   INT32 inputs[SCSP_MAX_BLOCK][16];      /* of the DSP */
-   UINT16 used_inputs;                    /* of these, the ones a slot is sent to */
-} mix_t;
-
-static void clear_mix(mix_t *mix, int count)
-{
-   memset(mix->left, 0, (size_t)count * sizeof(INT32));
-   memset(mix->right, 0, (size_t)count * sizeof(INT32));
-   memset(mix->inputs, 0, (size_t)count * sizeof(mix->inputs[0]));
-   mix->used_inputs = 0;
-}
-
-static INLINE void mix_slot(scsp_t *chip, int number, const INT16 *samples, int count, mix_t *mix, int first)
+/* What a slot made, which goes to where @first samples of the queue are already */
+static INLINE void mix_slot(scsp_t *chip, int number, const INT16 *samples, int count, int first)
 {
    const scsp_slot_t *slot = &chip->slots[number];
-   const INT32 left        = slot->volume[0];
-   const INT32 right       = slot->volume[1];
-   INT32 *to;
-   int i;
 
-   if (left | right)
-   {
-      to = mix->left + first;
-      for (i = 0; i < count; i++)
-         to[i] += (samples[i] * left) >> 14;
-      to = mix->right + first;
-      for (i = 0; i < count; i++)
-         to[i] += (samples[i] * right) >> 14;
-   }
+   if (slot->volume[0])
+      chip->kernels->mix(chip->queue.left + first, samples, slot->volume[0], count);
+   if (slot->volume[1])
+      chip->kernels->mix(chip->queue.right + first, samples, slot->volume[1], count);
    if (slot->input_level)
    {
-      const int input = slot->input;
-      const int shift = 7 - slot->input_level;
-      for (i = 0; i < count; i++)
-         mix->inputs[first + i][input] += (samples[i] * 16) >> shift;
-      mix->used_inputs |= (UINT16)(1u << input);
+      INT32 *row       = chip->queue.inputs[slot->input];
+      const UINT16 bit = (UINT16)(1u << slot->input);
+
+      if (!(chip->queue.used & bit))
+         memset(row, 0, sizeof(chip->queue.inputs[0]));
+      chip->queue.used |= bit;
+      chip->kernels->send(row + first, samples, 7 - slot->input_level, count);
    }
 }
 
 /* A block of a slot that has nothing to do with the others. Samples go by one after the
  * other where something is about to happen, and else all up to there. */
-static void run_slot(scsp_t *chip, int number, int count, mix_t *mix)
+static void run_slot(scsp_t *chip, int number, int count)
 {
    scsp_slot_t *slot = &chip->slots[number];
-   INT16 samples[SCSP_MAX_BLOCK];
+   INT16 *samples    = chip->made[number] + 4;
    UINT16 shown      = 0;     /* the last address that was played */
    int done          = 0;
    bool heard        = false;
@@ -1549,7 +1563,7 @@ static void run_slot(scsp_t *chip, int number, int count, mix_t *mix)
    }
 
    if (heard)
-      mix_slot(chip, number, samples, count, mix, 0);
+      mix_slot(chip, number, samples, count, chip->queue.count);
    for (done = MAX(0, count - 4); done < count; done++)
       chip->history[(chip->samples + (UINT32)done) & 3][number] = samples[done];
    if (     rests && slot->source != 1
@@ -1562,24 +1576,35 @@ static void run_slot(scsp_t *chip, int number, int count, mix_t *mix)
       chip->monitor = (UINT16)((shown >> 12) << 7 | slot->state << 5 | ENVELOPE(slot) >> 5);
 }
 
-/* What the stack has for slot @number of sample @sample at place @place */
-static INLINE INT32 read_stack(const scsp_t *chip, UINT32 sample, int number, unsigned place)
+/* What the stack has for slot @number of the sample number @done of the block, at @place */
+static INLINE INT32 read_stack(const scsp_t *chip, int done, int number, unsigned place)
 {
-   /* Output number @last is the newest one that is there */
-   const UINT32 last = sample * SCSP_SLOTS + (UINT32)number - 5;
+   /* Output number @last is the newest one that is there. The samples start with those before
+    * the block, and are even when they are. */
+   const UINT32 odd  = chip->samples & 1;
+   const UINT32 last = (4 + odd + (UINT32)done) * SCSP_SLOTS + (UINT32)number - 5;
    const UINT32 from = last - ((last - (last + 5 + place)) & 63);
    const int slot    = from & 31;
 
    if (chip->slots[slot].stack_inhibit)
       return chip->stack[from & 63];
-   return chip->history[(from >> 5) & 3][slot];
+   return chip->made[slot][(from >> 5) - odd];
 }
 
-/* All slots, one sample after the other: for slots that modulate each other, and the noise */
-static void run_slots_together(scsp_t *chip, int count, mix_t *mix)
+/* The slots of @group one after the other for each sample. Those that modulate them have been
+ * run already, if they are not in it. With all of them there is the noise, too, which makes a
+ * step for each. */
+static void run_slots_together(scsp_t *chip, UINT32 group, int count)
 {
-   UINT32 noise = chip->noise;
-   int done, i;
+   const bool with_noise = group == 0xFFFFFFFF;
+   UINT32 noise          = 0;
+   int done, i, k;
+
+   if (with_noise)
+   {
+      catch_up_noise(chip);
+      noise = chip->noise;
+   }
 
    for (done = 0; done < count; done++)
    {
@@ -1590,6 +1615,8 @@ static void run_slots_together(scsp_t *chip, int count, mix_t *mix)
       {
          scsp_slot_t *slot = &chip->slots[i];
 
+         if (!(group >> i & 1))
+            continue;
          slot->playing &= slot->level < NO_ACCESS || slot->bypass;
          if (!IS_SILENT(slot) || (execute && slot->key))
          {
@@ -1603,8 +1630,11 @@ static void run_slots_together(scsp_t *chip, int count, mix_t *mix)
       {
          scsp_slot_t *slot = &chip->slots[i];
          UINT32 shown      = 0;
-         INT32 sample      = (INT16)((slot->source == 1 ? noise << 8 : 0) ^ slot->invert);
-         INT16 output;
+         INT32 sample;
+
+         if (!(group >> i & 1))
+            continue;
+         sample = (INT16)((slot->source == 1 ? noise << 8 : 0) ^ slot->invert);
 
          if (slot->playing)
          {
@@ -1618,7 +1648,7 @@ static void run_slots_together(scsp_t *chip, int count, mix_t *mix)
             shown = at;
             if (slot->mod_level > 4)
             {
-               modulation  = (UINT32)(read_stack(chip, now, i, slot->mod_x) + read_stack(chip, now, i, slot->mod_y));
+               modulation  = (UINT32)(read_stack(chip, done, i, slot->mod_x) + read_stack(chip, done, i, slot->mod_y));
                modulation  = ((modulation << 6) >> (16 - slot->mod_level)) & ~1u;
             }
             /* The second sample goes by where the next slot is */
@@ -1633,28 +1663,54 @@ static void run_slots_together(scsp_t *chip, int count, mix_t *mix)
             advance(slot, FREQUENCY(slot, get_plfo(slot, noise)));
          }
          run_lfo(slot);
-         noise = STEP_NOISE(noise);
+         if (with_noise)
+            noise = STEP_NOISE(noise);
          if (!slot->direct)
             sample = attenuate(sample, ENVELOPE(slot) + slot->total_level + get_alfo(slot, noise));
-         output = (INT16)sample;
-         chip->history[now & 3][i] = output;
-         if (output)
-            mix_slot(chip, i, &output, 1, mix, done);
+         chip->made[i][4 + done] = (INT16)sample;
          if (chip->monitor_slot == i)
             chip->monitor = (UINT16)((shown >> 12) << 7 | slot->state << 5 | ENVELOPE(slot) >> 5);
       }
    }
-   chip->noise = noise;
+   if (with_noise)
+      chip->noise = noise;
+   for (i = 0; i < SCSP_SLOTS; i++)
+   {
+      const INT16 *samples = chip->made[i] + 4;
+
+      if (!(group >> i & 1))
+         continue;
+      mix_slot(chip, i, samples, count, chip->queue.count);
+      for (k = MAX(0, count - 4); k < count; k++)
+         chip->history[(chip->samples + (UINT32)k) & 3][i] = samples[k];
+   }
 }
 
-/* Whether a slot has to do with others during this block */
-static bool is_alone(const scsp_t *chip, const scsp_slot_t *slot)
+/* Slots that have to be run together, for each sample. For noise these are all. One that is
+ * modulated needs the phase of the next one as well. */
+static UINT32 find_group(const scsp_t *chip)
 {
-   if (IS_SILENT(slot) && !(chip->key_execute && slot->key))
-      return slot->source != 1;
-   return slot->mod_level <= 4 && slot->source != 1
-      && !(slot->alfo_level && slot->alfo_wave == 3) && !(slot->plfo_level && slot->plfo_wave == 3);
+   UINT32 group = 0;
+   int i;
+
+   for (i = 0; i < SCSP_SLOTS; i++)
+   {
+      const scsp_slot_t *slot = &chip->slots[i];
+
+      if (chip->asleep >> i & 1)
+         continue;
+      if (slot->source == 1)
+         return 0xFFFFFFFF;
+      if (IS_SILENT(slot) && !(chip->key_execute && slot->key))
+         continue;
+      if ((slot->alfo_level && slot->alfo_wave == 3) || (slot->plfo_level && slot->plfo_wave == 3))
+         return 0xFFFFFFFF;
+      if (slot->mod_level > 4)
+         group |= (UINT32)1 << i | (UINT32)1 << ((i + 1) & 31);
+   }
+   return group & ~chip->asleep;
 }
+
 
 /*
  * The chip
@@ -1686,99 +1742,1208 @@ static void run_timers(scsp_t *chip, int count)
    update_irq(chip);
 }
 
-/* The DSP's outputs go to where slots 0 to 15 say */
+/*
+ * The plan of a program
+ *
+ * Most of what a program does in a sample does not depend on that sample's other results, or
+ * only on earlier ones. So each part of it can be done for many samples at once, one part
+ * after the other, instead of all parts for one sample after the other. A part makes a stream,
+ * the values of something in each of the samples. What it reads of other streams may be some
+ * samples back: of TEMP, which is written at an address that goes down with every sample, it
+ * is known from the addresses which step has written it and how long ago. A filter that has
+ * its last outputs as inputs is a part of its own, which goes from sample to sample. If the
+ * program gets back what it wrote to the RAM a few samples before, the parts in between are
+ * done for as many samples at a time.
+ *
+ * The sums are kept with 32 bits, of which the lower 26 are the same in any order.
+ */
+
+enum
+{
+   PART_SUM,            /* to = other (0 for none) + terms */
+   PART_RECUR,          /* other += terms, to = other held, a sample after the other */
+   PART_HOLD,           /* to = from held */
+   PART_READ,           /* to = RAM at MADRS a + b */
+   PART_WRITE,          /* RAM at MADRS a + b = from */
+   PART_EFFECT,         /* EFREG a, heard */
+   PART_INPUT,          /* to = MIXS a */
+   PART_FIXED,          /* to = MEMS a, which only the 68K writes, or EXTS a - 32 */
+   PART_KEEP_MEMS,      /* the last value goes to MEMS a */
+   PART_KEEP_READ,      /* and to where the program finds it otherwise */
+   PART_KEEP_SUM,
+   PART_KEEP_INPUTS
+};
+
+/* The number of streams, one for each step that makes one and for the others */
+#define STREAM_SUM(step)   (step)
+#define STREAM_HELD(step)  (128 + (step))
+#define STREAM_READ(step)  (256 + (step))
+#define STREAM_INPUT(n)    (384 + (n))
+#define STREAM_FIXED(n)    (400 + (n))
+#define STREAMS            434
+#define NO_STREAM          0xFFFF
+#define LAST_SUM           0xFFFE   /* until it is known which one that is */
+
+#define PLAN_NODES         320
+#define PLAN_TERM_ONE      68       /* the factor 1 */
+
 typedef struct
 {
-   int count;
-   int from[16];
-   INT32 volume[16][2];
-} effects_t;
+   UINT8 code, mode, a, b;
+   UINT8 first, count;              /* terms */
+   UINT8 back;                      /* how many samples @from is back */
+   UINT8 done, in_loop;
+   UINT16 to, from;
+   UINT16 feedback;                 /* of a filter: the stream that it is held in */
+} plan_node_t;
 
-static void find_effects(const scsp_t *chip, effects_t *effects)
+/* To make one. Only the thread of the sound does that. */
+static struct
 {
-   int i, n = 0;
+   scsp_step_t steps[128];
+   bool used[128];
+   UINT16 sum_at[128];              /* the stream that has the sum after a step */
+   plan_node_t nodes[PLAN_NODES];
+   UINT16 order[PLAN_NODES];
+   int num_nodes;
+   struct { UINT16 stream; UINT8 back, y; } terms[SCSP_PLAN_TERMS];
+   int num_terms;
+   UINT16 maker[STREAMS];           /* node, NO_STREAM for none yet */
+   UINT8 back[STREAMS];             /* the farthest that something looks */
+   UINT16 last[STREAMS];            /* the place in the order of the last one to do so */
+   UINT16 at[STREAMS];              /* in the arena */
+   bool stays[STREAMS];
+   bool taken[STREAMS];             /* it is held, nothing can be added to it */
+   struct { UINT16 stream; UINT8 back, from; } fills[128];   /* what is before the first sample */
+   int num_fills;
+   int loop_first, loop_end;        /* of the parts that are done for @loop_step samples in turn */
+   int loop_step;
+} planner;
 
-   for (i = 0; i < 16; i++)
-   {
-      if (!(chip->slots[i].effect_volume[0] | chip->slots[i].effect_volume[1]))
-         continue;
-      effects->from[n]      = i;
-      effects->volume[n][0] = chip->slots[i].effect_volume[0];
-      effects->volume[n][1] = chip->slots[i].effect_volume[1];
-      n++;
-   }
-   effects->count = n;
+#define FILL_READ_VALUE    32
+#define FILL_SUM           33
+
+static plan_node_t *add_node(int code, unsigned to)
+{
+   plan_node_t *node = &planner.nodes[planner.num_nodes];
+
+   if (planner.num_nodes == PLAN_NODES)
+      return NULL;
+   memset(node, 0, sizeof(*node));
+   node->code  = (UINT8)code;
+   node->to    = (UINT16)to;
+   node->from     = NO_STREAM;
+   node->feedback = NO_STREAM;
+   node->first = (UINT8)planner.num_terms;
+   if (to != NO_STREAM)
+      planner.maker[to] = (UINT16)planner.num_nodes;
+   planner.num_nodes++;
+   return node;
 }
 
-static INLINE void run_effects(scsp_t *chip, const effects_t *effects, mix_t *mix, int sample)
+static bool add_fill(unsigned stream, int back, int from)
+{
+   if (planner.num_fills == (int)(sizeof(planner.fills) / sizeof(planner.fills[0])))
+      return false;
+   planner.fills[planner.num_fills].stream = (UINT16)stream;
+   planner.fills[planner.num_fills].back   = (UINT8)back;
+   planner.fills[planner.num_fills].from   = (UINT8)from;
+   planner.num_fills++;
+   return true;
+}
+
+static void look_back(unsigned stream, int back)
+{
+   if (back > planner.back[stream])
+      planner.back[stream] = (UINT8)back;
+}
+
+/* Which stream has what a step reads of TEMP, and how far back */
+static unsigned find_temp(int step, int address, int *back)
+{
+   unsigned found = NO_STREAM;
+   int i;
+
+   *back = 256;
+   for (i = 0; i < 128; i++)
+   {
+      int ago;
+
+      if (!(planner.steps[i].flags & DSP_TWT))
+         continue;
+      ago = (address - planner.steps[i].twa) & 127;
+      if (ago == 0 && i >= step)
+         ago = 128;
+      if (ago <= *back)          /* the later step of two */
+      {
+         *back = ago;
+         found = STREAM_HELD(i);
+      }
+   }
+   if (found != NO_STREAM)
+      look_back(found, *back);
+   return found;
+}
+
+/* The same for MEMS, which get what was read from the RAM before */
+static unsigned find_mems(int step, int number, int *back)
+{
+   int i, writer = -1, reader = -1, ago = 0, read_ago = 0;
+
+   *back = 0;
+   for (i = 0; i < 128; i++)
+      if ((planner.steps[i].flags & DSP_IWT) && planner.steps[i].iwa == number && (writer < 0 || i < step || writer >= step))
+         writer = i;
+   if (writer < 0)
+   {
+      if (planner.maker[STREAM_FIXED(number)] == NO_STREAM)
+      {
+         plan_node_t *node = add_node(PART_FIXED, STREAM_FIXED(number));
+         if (!node)
+            return NO_STREAM;
+         node->a = (UINT8)number;
+      }
+      return STREAM_FIXED(number);
+   }
+   ago = writer >= step;
+   /* A read gives its value in the next step, after that has written to MEMS */
+   for (i = 0; i < 128; i++)
+      if ((planner.steps[i].flags & DSP_MRT) && (reader < 0 || i + 1 < writer || reader + 1 >= writer))
+         reader = i;
+   if (reader < 0)
+      return NO_STREAM;
+   read_ago = reader + 1 >= writer;
+   *back    = ago + read_ago;
+   look_back(STREAM_READ(reader), *back);
+   if (ago && !add_fill(STREAM_READ(reader), *back, number))
+      return NO_STREAM;
+   if (read_ago && !add_fill(STREAM_READ(reader), 1, FILL_READ_VALUE))
+      return NO_STREAM;
+   return STREAM_READ(reader);
+}
+
+static unsigned find_input(int step, int address, int *back)
+{
+   *back = 0;
+   if (address < 0x20)
+      return find_mems(step, address, back);
+   if (address < 0x30)
+   {
+      const unsigned stream = STREAM_INPUT(address & 15);
+      if (planner.maker[stream] == NO_STREAM)
+      {
+         plan_node_t *node = add_node(PART_INPUT, stream);
+         if (!node)
+            return NO_STREAM;
+         node->a = (UINT8)(address & 15);
+      }
+      return stream;
+   }
+   else
+   {
+      const unsigned stream = STREAM_FIXED(32 + (address & 1));
+      if (planner.maker[stream] == NO_STREAM)
+      {
+         plan_node_t *node = add_node(PART_FIXED, stream);
+         if (!node)
+            return NO_STREAM;
+         node->a = (UINT8)(32 + (address & 1));
+      }
+      return stream;
+   }
+}
+
+static bool add_term(plan_node_t *node, unsigned stream, int back, int y)
+{
+   if (stream == NO_STREAM || planner.num_terms == SCSP_PLAN_TERMS)
+      return false;
+   planner.terms[planner.num_terms].stream = (UINT16)stream;
+   planner.terms[planner.num_terms].back   = (UINT8)back;
+   planner.terms[planner.num_terms].y      = (UINT8)y;
+   planner.num_terms++;
+   node->count++;
+   return true;
+}
+
+/* The sums, the streams that they are held in and where those go. The terms of a sum have to
+ * be next to each other, so it is made in one go. */
+static bool add_nodes(scsp_t *chip)
+{
+   int i, k, back;
+
+   for (i = 0; i < 128; i++)
+   {
+      const scsp_step_t *step = &planner.steps[i];
+      const UINT32 flags      = step->flags;
+      plan_node_t *node;
+      unsigned from;
+
+      if (USES_SHIFTED(flags))
+      {
+         from = i ? planner.sum_at[i - 1] : LAST_SUM;
+         if (!(node = add_node(PART_HOLD, STREAM_HELD(i))))
+            return false;
+         node->mode = (UINT8)(flags >> 7 & 3);        /* SCSP_HOLD and so on */
+         node->from = (UINT16)from;
+         node->back = (UINT8)(i == 0);
+         if (i)
+            planner.taken[from] = true;
+         if (flags & DSP_MWT)
+         {
+            if (!(node = add_node(PART_WRITE, NO_STREAM)))
+               return false;
+            node->mode = (flags & DSP_NOFL) != 0;
+            node->a    = step->masa;
+            node->b    = (UINT8)(flags & DSP_NXADR);
+            node->from = STREAM_HELD(i);
+         }
+         if (flags & DSP_EWT)
+         {
+            for (k = i + 1; k < 128; k++)
+               if ((planner.steps[k].flags & DSP_EWT) && planner.steps[k].ewa == step->ewa)
+                  break;
+            if (k == 128)
+            {
+               if (!(node = add_node(PART_EFFECT, NO_STREAM)))
+                  return false;
+               node->a    = step->ewa;
+               node->from = STREAM_HELD(i);
+            }
+         }
+      }
+      if (flags & DSP_MRT)
+      {
+         if (!(node = add_node(PART_READ, STREAM_READ(i))))
+            return false;
+         node->mode = (flags & DSP_NOFL) != 0;
+         node->a    = step->masa;
+         node->b    = (UINT8)(flags & DSP_NXADR);
+      }
+
+      if (!planner.used[i])
+         continue;
+      if (ADDS_SUM(flags) && i > 0)
+      {
+         const int y = step->ysel == 1 ? step->cra : 64 + step->ysel;
+         if (y >= 64 && !chip->dsp.factors[y])
+         {
+            planner.sum_at[i] = planner.sum_at[i - 1];
+            continue;
+         }
+         if (!USES_SHIFTED(flags) && !planner.taken[planner.sum_at[i - 1]])
+         {
+            planner.sum_at[i] = planner.sum_at[i - 1];
+            continue;               /* a term of it, see below */
+         }
+      }
+      planner.sum_at[i] = STREAM_SUM(i);
+   }
+
+   /* The steps from one that starts a sum to the last one that adds to it. What they read may
+    * need nodes, too, so the terms are found first. */
+   for (i = 0; i < 128; i++)
+   {
+      const UINT32 flags = planner.steps[i].flags;
+      const int first    = planner.num_terms;
+      plan_node_t found;
+      plan_node_t *node;
+
+      if (!planner.used[i] || planner.sum_at[i] != STREAM_SUM(i))
+         continue;
+      memset(&found, 0, sizeof(found));
+      found.from = NO_STREAM;
+      if (ADDS_SUM(flags))
+      {
+         found.from = i ? planner.sum_at[i - 1] : planner.sum_at[127];
+         found.back = (UINT8)(i == 0);
+      }
+      else if (ADDS_TEMP(flags))
+      {
+         found.from = (UINT16)find_temp(i, planner.steps[i].tra, &back);
+         found.back = (UINT8)back;
+         if (found.from == NO_STREAM)
+            return false;
+      }
+      for (k = i; k < 128 && planner.used[k] && planner.sum_at[k] == STREAM_SUM(i); k++)
+      {
+         const scsp_step_t *step = &planner.steps[k];
+         const int y             = step->ysel == 1 ? step->cra : 64 + step->ysel;
+         unsigned stream;
+
+         if (y >= 64 && !chip->dsp.factors[y])
+            continue;
+         stream = step->flags & DSP_XSEL ? find_input(k, step->ira, &back) : find_temp(k, step->tra, &back);
+         if (!add_term(&found, stream, back, y))
+            return false;
+      }
+      if (!(node = add_node(PART_SUM, STREAM_SUM(i))))
+         return false;
+      node->from  = found.from;
+      node->back  = found.back;
+      node->first = (UINT8)first;
+      node->count = found.count;
+   }
+
+   /* The first step may have had the last sum of the sample before */
+   for (i = 0; i < planner.num_nodes; i++)
+   {
+      plan_node_t *node = &planner.nodes[i];
+
+      if (node->from == LAST_SUM)
+         node->from = planner.sum_at[127];
+      if (node->from == planner.sum_at[127] && node->back && !planner.back[node->from])
+      {
+         look_back(node->from, 1);
+         if (!add_fill(node->from, 1, FILL_SUM))
+            return false;
+      }
+   }
+   return true;
+}
+
+/* The state that the program leaves */
+static bool add_keepers(void)
+{
+   plan_node_t *node;
+   int i, k, back, reader = -1;
+
+   if (!(node = add_node(PART_KEEP_SUM, NO_STREAM)))
+      return false;
+   node->from = planner.sum_at[127];
+   for (i = 0; i < 128; i++)
+      if (planner.steps[i].flags & DSP_MRT)
+         reader = i;
+   if (reader >= 0)
+   {
+      if (!(node = add_node(PART_KEEP_READ, NO_STREAM)))
+         return false;
+      node->from = STREAM_READ(reader);
+   }
+   for (i = 0; i < 32; i++)
+   {
+      for (k = 0; k < 128; k++)
+         if ((planner.steps[k].flags & DSP_IWT) && planner.steps[k].iwa == i)
+            break;
+      if (k == 128)
+         continue;
+      k = (int)find_mems(128, i, &back);
+      if (k == NO_STREAM || !(node = add_node(PART_KEEP_MEMS, NO_STREAM)))
+         return false;
+      node->a    = (UINT8)i;
+      node->from = (UINT16)k;
+      node->back = (UINT8)back;
+   }
+   for (i = 127; i >= 0 && !(planner.steps[i].flags & DSP_INPUT); i--);
+   if (i >= 0)
+   {
+      k = (int)find_input(i, planner.steps[i].ira, &back);
+      if (k == NO_STREAM || !(node = add_node(PART_KEEP_INPUTS, NO_STREAM)))
+         return false;
+      node->from = (UINT16)k;
+      node->back = (UINT8)back;
+   }
+   return true;
+}
+
+/* How many samples after @first the RAM access of @second gets to the same address. The
+ * addresses go down: the higher one gets there later. */
+static UINT32 later_by(const scsp_t *chip, const plan_node_t *first, const plan_node_t *second)
+{
+   const UINT32 mask = (0x2000u << chip->ring_length) - 1;
+   return ((UINT32)chip->dsp.madrs[second->a] + second->b - chip->dsp.madrs[first->a] - first->b) & mask;
+}
+
+#define IS_ACCESS(node)    ((node)->code == PART_READ || (node)->code == PART_WRITE)
+
+/* Whether @first has to be done before @second, in a block of @samples. Nodes are in the
+ * order of the steps. */
+static bool in_order(const scsp_t *chip, const plan_node_t *first, const plan_node_t *second, UINT32 samples)
+{
+   UINT32 later;
+
+   if (!IS_ACCESS(first) || !IS_ACCESS(second) || (first->code == PART_READ && second->code == PART_READ))
+      return false;
+   later = later_by(chip, first, second);
+   return later ? later < samples : first < second;
+}
+
+static bool is_done(unsigned stream)
+{
+   return planner.maker[stream] != NO_STREAM && planner.nodes[planner.maker[stream]].done;
+}
+
+/* The stream that a sum needs of itself, if it is one that is held of it at once */
+static unsigned find_feedback(const plan_node_t *node)
+{
+   unsigned found = NO_STREAM;
+   int i;
+
+   for (i = -1; i < node->count; i++)
+   {
+      const unsigned stream = i < 0 ? node->from : planner.terms[node->first + i].stream;
+      const plan_node_t *maker;
+
+      if (stream == NO_STREAM || planner.maker[stream] == NO_STREAM)
+         continue;
+      maker = &planner.nodes[planner.maker[stream]];
+      if (maker->code == PART_HOLD && maker->from == node->to && !maker->back)
+      {
+         if (found != NO_STREAM && found != stream)
+            return NO_STREAM;
+         found = stream;
+      }
+   }
+   return found;
+}
+
+static bool can_run(const scsp_t *chip, const plan_node_t *node, unsigned feedback, UINT32 samples)
+{
+   int i;
+
+   if (node->from != NO_STREAM && node->from != feedback && !is_done(node->from))
+      return false;
+   for (i = 0; i < node->count; i++)
+      if (planner.terms[node->first + i].stream != feedback && !is_done(planner.terms[node->first + i].stream))
+         return false;
+   if (IS_ACCESS(node))
+      for (i = 0; i < planner.num_nodes; i++)
+         if (&planner.nodes[i] != node && !planner.nodes[i].done && in_order(chip, &planner.nodes[i], node, samples))
+            return false;
+   return true;
+}
+
+static void place_node(plan_node_t *node, int place)
+{
+   int k;
+
+   node->done           = 1;
+   planner.order[place] = (UINT16)(node - planner.nodes);
+   if (node->from != NO_STREAM)
+      planner.last[node->from] = (UINT16)place;
+   for (k = 0; k < node->count; k++)
+      planner.last[planner.terms[node->first + k].stream] = (UINT16)place;
+}
+
+/* Adds to the order the nodes that have what they need: all, or those of the loop only.
+ * Filters come when there is nothing else, for more of them to be next to each other. */
+static int sort_nodes(const scsp_t *chip, int sorted, bool in_loop, UINT32 samples)
+{
+   plan_node_t *filters[16];
+   int i;
+
+   for (;;)
+   {
+      const int before = sorted;
+      int num_filters  = 0;
+
+      for (i = 0; i < planner.num_nodes; i++)
+      {
+         plan_node_t *node = &planner.nodes[i];
+         unsigned feedback = NO_STREAM;
+
+         if (node->done || (in_loop && !node->in_loop))
+            continue;
+         if (node->code == PART_SUM)
+            feedback = find_feedback(node);
+         if (!can_run(chip, node, feedback, samples))
+            continue;
+         if (feedback == NO_STREAM)
+            place_node(node, sorted++);
+         else if (num_filters < 16)
+         {
+            node->feedback         = (UINT16)feedback;
+            filters[num_filters++] = node;
+         }
+      }
+      if (sorted != before)
+         continue;
+      if (!num_filters)
+         return sorted;
+      /* The sums without what they get back, and then the other halves */
+      for (i = 0; i < num_filters; i++)
+         place_node(filters[i], sorted++);
+      for (i = 0; i < num_filters; i++)
+      {
+         plan_node_t *held = &planner.nodes[planner.maker[filters[i]->feedback]];
+
+         held->code = PART_RECUR;
+         place_node(held, sorted++);
+      }
+   }
+}
+
+static bool needs(const scsp_t *chip, const plan_node_t *node, const plan_node_t *other)
+{
+   int i;
+
+   if (other->to != NO_STREAM && (node->code != PART_SUM || find_feedback(node) != other->to))
+   {
+      if (node->from == other->to)
+         return true;
+      for (i = 0; i < node->count; i++)
+         if (planner.terms[node->first + i].stream == other->to)
+            return true;
+   }
+   return in_order(chip, other, node, SCSP_MAX_BLOCK);
+}
+
+/* Of the nodes that are left, those that none of the others needs come after the loop */
+static void find_loop(const scsp_t *chip)
+{
+   bool found;
+   int i, k;
+
+   for (i = 0; i < planner.num_nodes; i++)
+      planner.nodes[i].in_loop = !planner.nodes[i].done;
+   do
+   {
+      found = false;
+      for (i = 0; i < planner.num_nodes; i++)
+      {
+         if (!planner.nodes[i].in_loop)
+            continue;
+         for (k = 0; k < planner.num_nodes; k++)
+            if (k != i && planner.nodes[k].in_loop && needs(chip, &planner.nodes[k], &planner.nodes[i]))
+               break;
+         if (k == planner.num_nodes)
+         {
+            planner.nodes[i].in_loop = 0;
+            found                    = true;
+         }
+      }
+   } while (found);
+}
+
+/* An order in which each part has what it needs. There may be none, if a program goes round
+ * in another way than through a filter or the RAM. */
+static bool order_nodes(const scsp_t *chip)
+{
+   UINT32 step = SCSP_MAX_BLOCK;
+   int sorted  = sort_nodes(chip, 0, false, SCSP_MAX_BLOCK);
+   int i, k;
+
+   if (sorted == planner.num_nodes)
+      return true;
+   find_loop(chip);
+   for (i = 0; i < planner.num_nodes; i++)
+      for (k = 0; k < planner.num_nodes; k++)
+      {
+         const plan_node_t *a = &planner.nodes[i];
+         const plan_node_t *b = &planner.nodes[k];
+
+         if (a->in_loop && b->in_loop && a != b && in_order(chip, a, b, SCSP_MAX_BLOCK) && later_by(chip, a, b))
+            step = MIN(step, later_by(chip, a, b));
+      }
+   if (step < 2 || step == SCSP_MAX_BLOCK)
+      return false;
+   planner.loop_first = sorted;
+   sorted             = sort_nodes(chip, sorted, true, step);
+   planner.loop_end   = sorted;
+   planner.loop_step  = (int)step;
+   for (i = 0; i < planner.num_nodes; i++)
+      if (planner.nodes[i].in_loop && !planner.nodes[i].done)
+         return false;
+   /* What is there in the loop is there in each turn of it */
+   for (i = 0; i < planner.num_nodes; i++)
+   {
+      const plan_node_t *node = &planner.nodes[i];
+
+      if (!node->in_loop)
+         continue;
+      if (node->to != NO_STREAM)
+         planner.stays[node->to] = true;
+      if (node->from != NO_STREAM)
+         planner.stays[node->from] = true;
+      for (k = 0; k < node->count; k++)
+         planner.stays[planner.terms[node->first + k].stream] = true;
+   }
+   return sort_nodes(chip, sorted, false, SCSP_MAX_BLOCK) == planner.num_nodes;
+}
+
+/* A vector may go beyond the end */
+#define PLAN_ROW  (SCSP_MAX_BLOCK + SCSP_VECTOR)
+
+/* Places for the streams. Those that nothing looks at later have it again for others. */
+static bool place_streams(void)
+{
+   UINT16 rows[64];
+   int num_free = 0, i, k;
+   UINT32 end   = 0;
+
+   for (i = 0; i < planner.num_nodes; i++)
+   {
+      const plan_node_t *node = &planner.nodes[planner.order[i]];
+
+      if (node->to != NO_STREAM)
+      {
+         planner.stays[node->to] |= planner.back[node->to] != 0;
+         if (!planner.stays[node->to] && num_free)
+            planner.at[node->to] = rows[--num_free];
+         else
+         {
+            end                 += (planner.back[node->to] + SCSP_VECTOR - 1u) & ~(SCSP_VECTOR - 1u);
+            planner.at[node->to] = (UINT16)end;
+            end                 += PLAN_ROW;
+            if (end > SCSP_PLAN_ARENA)
+               return false;
+         }
+      }
+      for (k = 0; k < STREAMS && num_free < 64; k++)
+         if (planner.maker[k] != NO_STREAM && !planner.stays[k] && planner.at[k] != NO_STREAM && planner.last[k] == i)
+         {
+            rows[num_free++] = planner.at[k];
+            planner.last[k]  = NO_STREAM;
+         }
+   }
+   return true;
+}
+
+static void emit_terms(scsp_t *chip, scsp_part_t *part, const plan_node_t *node, unsigned feedback, bool of_it, int *num_terms)
+{
+   int i;
+
+   part->first = (UINT8)*num_terms;
+   if (of_it && node->from == feedback)
+   {
+      chip->dsp.terms[*num_terms].x     = (UINT16)(planner.at[feedback] - node->back);
+      chip->dsp.terms[(*num_terms)++].y = PLAN_TERM_ONE;
+   }
+   for (i = 0; i < node->count; i++)
+   {
+      const unsigned stream = planner.terms[node->first + i].stream;
+      if ((stream == feedback) != of_it)
+         continue;
+      chip->dsp.terms[*num_terms].x     = (UINT16)(planner.at[stream] - planner.terms[node->first + i].back);
+      chip->dsp.terms[(*num_terms)++].y = planner.terms[node->first + i].y;
+   }
+   part->count = (UINT8)(*num_terms - part->first);
+}
+
+/* What the plan starts with and what is left of TEMP */
+static void add_edges(scsp_t *chip)
+{
+   int i, k;
+
+   chip->dsp.num_fills = planner.num_fills;
+   for (i = 0; i < planner.num_fills; i++)
+   {
+      chip->dsp.fills[i].to   = (UINT16)(planner.at[planner.fills[i].stream] - planner.fills[i].back);
+      chip->dsp.fills[i].from = planner.fills[i].from;
+   }
+   /* By the address: that is the order in which they get to one of TEMP */
+   chip->dsp.num_temps = 0;
+   for (k = 0; k < 128; k++)
+      for (i = 0; i < 128; i++)
+         if ((planner.steps[i].flags & DSP_TWT) && planner.steps[i].twa == k)
+         {
+            chip->dsp.temps[chip->dsp.num_temps].at      = planner.at[STREAM_HELD(i)];
+            chip->dsp.temps[chip->dsp.num_temps].address = (UINT8)k;
+            chip->dsp.temps[chip->dsp.num_temps++].back  = planner.back[STREAM_HELD(i)];
+         }
+}
+
+static bool make_plan(scsp_t *chip)
+{
+   const UINT32 ring = (0x2000u << chip->ring_length) + ((UINT32)chip->ring_base << 12);
+   scsp_part_t *part = chip->dsp.parts;
+   int num_terms     = 0;
+   int i;
+
+   if (!chip->dsp.translated || ring > RAM_MASK + 1)
+      return false;
+   memset(&planner, 0, sizeof(planner));
+   memset(planner.maker, 0xFF, sizeof(planner.maker));
+   memset(planner.at, 0xFF, sizeof(planner.at));
+   chip->dsp.factors[PLAN_TERM_ONE] = 0x1000;
+   for (i = 0; i < 128; i++)
+   {
+      decode_step(&chip->dsp.program[i * 4], &planner.steps[i]);
+      if ((planner.steps[i].flags & (DSP_MRT | DSP_MWT)) && (planner.steps[i].flags & DSP_TABLE))
+         return false;
+   }
+   planner.used[127] = true;
+   for (i = 126; i >= 0; i--)
+      planner.used[i] = USES_SHIFTED(planner.steps[i + 1].flags)
+            || (ADDS_SUM(planner.steps[i + 1].flags) && planner.used[i + 1]);
+   if (!add_nodes(chip) || !add_keepers() || !order_nodes(chip))
+      return false;
+   for (i = 0; i < 128; i++)
+      if (planner.steps[i].flags & DSP_TWT)
+         planner.stays[STREAM_HELD(i)] = true;
+   if (!place_streams() || planner.num_nodes > SCSP_PLAN_PARTS)
+      return false;
+
+   for (i = 0; i < planner.num_nodes; i++, part++)
+   {
+      const plan_node_t *node = &planner.nodes[planner.order[i]];
+
+      part->code  = node->code;
+      part->mode  = node->mode;
+      part->a     = node->a;
+      part->b     = node->b;
+      part->count = 0;
+      part->to    = node->to == NO_STREAM ? 0 : planner.at[node->to];
+      part->from  = node->from == NO_STREAM ? NO_STREAM : (UINT16)(planner.at[node->from] - node->back);
+      if (node->code == PART_SUM)
+      {
+         part->other = node->feedback != NO_STREAM && node->from == node->feedback ? NO_STREAM : part->from;
+         emit_terms(chip, part, node, node->feedback, false, &num_terms);
+      }
+      else if (node->code == PART_RECUR)
+      {
+         const plan_node_t *sum = &planner.nodes[planner.maker[node->from]];
+         int k;
+
+         part->other = planner.at[sum->to];
+         emit_terms(chip, part, sum, node->to, true, &num_terms);
+         /* Nearly all of them have their last one or two outputs */
+         part->a     = part->count <= 2;
+         for (k = 0; k < part->count; k++)
+         {
+            const int back = part->to - chip->dsp.terms[part->first + k].x;
+            /* Each product is rounded for itself: there can be one of each */
+            if ((back != 1 && back != 2) || (k && chip->dsp.terms[part->first].x == chip->dsp.terms[part->first + 1].x))
+               part->a = 0;
+         }
+         /* Of two that do not wait for each other */
+         if (i > 0 && part[-1].code == PART_RECUR && !part[-1].b && part[-1].a && part->a && i != planner.loop_first
+               && i != planner.loop_end)
+            part[-1].b = 1;
+      }
+   }
+   chip->dsp.num_parts  = planner.num_nodes;
+   chip->dsp.loop_first = planner.loop_first;
+   chip->dsp.loop_end   = planner.loop_end;
+   chip->dsp.loop_step  = planner.loop_step;
+   add_edges(chip);
+   return true;
+}
+
+/* Where the largest vectors do not go from one line of the cache to another */
+#define ARENA(chip)  ((INT32 *)(((size_t)(chip)->dsp.arena + 31) & ~(size_t)31))
+
+/* From 26 bits to 24, see scsp_kernels_t */
+static INLINE INT32 hold_sum(UINT32 sum, int mode)
+{
+   INT32 value;
+
+   if (mode >= SCSP_WRAP_DOUBLE)
+      return mode == SCSP_WRAP ? SIGN(24, sum) : SIGN(24, sum << 1);
+   value = SIGN(26, sum) * (1 + mode);
+   return HOLD(value);
+}
+
+/* A filter: what it has made is what it needs next */
+static void run_recursion(UINT32 *sum, INT32 *held, int mode, const scsp_term_t *terms, int num_terms, int count)
+{
+   int i, k;
+
+   for (i = 0; i < count; i++)
+   {
+      UINT32 total = sum[i];
+
+      for (k = 0; k < num_terms; k++)
+         total += PRODUCT(terms[k].y, terms[k].x[i]);
+      sum[i]  = total;
+      held[i] = hold_sum(total, mode);
+   }
+}
+
+typedef struct
+{
+   UINT32 *sum;
+   INT32 *held;
+   INT32 y1, y2;     /* the factors of the last output and of that before */
+   int mode;
+} filter_t;
+
+/* The same for one that has only these two */
+static INLINE void run_filter(const filter_t *f, int count, int mode)
+{
+   const INT32 y1 = f->y1;
+   const INT32 y2 = f->y2;
+   INT32 last     = f->held[-1];
+   INT32 before   = f->held[-2];
+   int i;
+
+   for (i = 0; i < count; i++)
+   {
+      const UINT32 total = f->sum[i] + PRODUCT(y2, before) + PRODUCT(y1, last);
+
+      before     = last;
+      last       = hold_sum(total, mode);
+      f->sum[i]  = total;
+      f->held[i] = last;
+   }
+}
+
+/* and for two at once, which takes hardly longer: most of the time of one is spent waiting */
+static INLINE void run_two_filters(const filter_t *f, const filter_t *g, int count, int mode)
+{
+   const INT32 fy1 = f->y1, fy2 = f->y2, gy1 = g->y1, gy2 = g->y2;
+   UINT32 *fsum    = f->sum;
+   UINT32 *gsum    = g->sum;
+   INT32 *fheld    = f->held;
+   INT32 *gheld    = g->held;
+   INT32 flast     = fheld[-1], fbefore = fheld[-2];
+   INT32 glast     = gheld[-1], gbefore = gheld[-2];
+   int i;
+
+   for (i = 0; i < count; i++)
+   {
+      const UINT32 ftotal = fsum[i] + PRODUCT(fy2, fbefore) + PRODUCT(fy1, flast);
+      const UINT32 gtotal = gsum[i] + PRODUCT(gy2, gbefore) + PRODUCT(gy1, glast);
+
+      fbefore  = flast;
+      gbefore  = glast;
+      flast    = hold_sum(ftotal, mode);
+      glast    = hold_sum(gtotal, mode);
+      fsum[i]  = ftotal;
+      gsum[i]  = gtotal;
+      fheld[i] = flast;
+      gheld[i] = glast;
+   }
+}
+
+static void get_filter(const scsp_t *chip, const scsp_part_t *part, INT32 *arena, filter_t *f)
+{
+   int i;
+
+   f->sum  = (UINT32 *)arena + part->other;
+   f->held = arena + part->to;
+   f->y1   = 0;
+   f->y2   = 0;
+   f->mode = part->mode;
+   for (i = part->first; i < part->first + part->count; i++)
+      if (part->to - chip->dsp.terms[i].x == 1)
+         f->y1 = chip->dsp.factors[chip->dsp.terms[i].y];
+      else
+         f->y2 = chip->dsp.factors[chip->dsp.terms[i].y];
+}
+
+/* Does the parts @first to @last for @count samples from number @origin on. Inputs, what does
+ * not change and what is kept are only done for the whole block. */
+static void run_parts(scsp_t *chip, int first, int last, int origin, int count)
+{
+   const scsp_kernels_t *kernels = chip->kernels;
+   const scsp_part_t *part       = chip->dsp.parts + first;
+   const scsp_part_t *end        = chip->dsp.parts + last;
+   const UINT32 ring_mask        = (0x2000u << chip->ring_length) - 1;
+   UINT16 *ring                  = chip->ram + ((UINT32)chip->ring_base << 12);
+   const UINT32 dec              = (UINT32)chip->dsp.dec - (UINT32)origin;
+   INT32 *arena                  = ARENA(chip) + origin;
+   scsp_term_t terms[128];
+   UINT16 raw[SCSP_MAX_BLOCK + SCSP_VECTOR];
+   int i;
+
+   for (; part < end; part++)
+   {
+      INT32 *to         = arena + part->to;
+      const INT32 *from = part->from == NO_STREAM ? NULL : arena + part->from;
+
+      switch (part->code)
+      {
+         case PART_RECUR:
+            if (part->a)
+            {
+               filter_t f, g;
+
+               get_filter(chip, part, arena, &f);
+               if (part->b)
+               {
+                  part++;
+                  get_filter(chip, part, arena, &g);
+                  if (f.mode == g.mode)
+                  {
+                     if (f.mode == SCSP_HOLD)
+                        run_two_filters(&f, &g, count, SCSP_HOLD);
+                     else
+                        run_two_filters(&f, &g, count, f.mode);
+                     break;
+                  }
+                  run_filter(&g, count, g.mode);
+               }
+               if (f.mode == SCSP_HOLD)
+                  run_filter(&f, count, SCSP_HOLD);
+               else
+                  run_filter(&f, count, f.mode);
+               break;
+            }
+            /* fall through */
+         case PART_SUM:
+            for (i = 0; i < part->count; i++)
+            {
+               terms[i].x = arena + chip->dsp.terms[part->first + i].x;
+               terms[i].y = chip->dsp.factors[chip->dsp.terms[part->first + i].y];
+            }
+            if (part->code == PART_SUM)
+               kernels->sum((UINT32 *)to, part->other == NO_STREAM ? NULL : arena + part->other, terms, part->count, count);
+            else
+               run_recursion((UINT32 *)arena + part->other, to, part->mode, terms, part->count, count);
+            break;
+         case PART_HOLD:
+            kernels->hold(to, (const UINT32 *)from, part->mode, count);
+            break;
+         case PART_READ:
+         case PART_WRITE:
+         {
+            UINT32 at = (chip->dsp.madrs[part->a] + part->b + dec) & ring_mask;
+
+            if (part->code == PART_READ)
+            {
+               for (i = 0; i < count; at = ring_mask)
+               {
+                  const int until = MIN(count, i + (int)at + 1);
+                  for (; i < until; i++)
+                     raw[i] = ring[at--];
+               }
+               if (!part->mode)
+                  kernels->unpack(to, raw, count);
+               else
+                  for (i = 0; i < count; i++)
+                     to[i] = (INT16)raw[i] * 256;
+            }
+            else
+            {
+               if (!part->mode)
+                  kernels->pack(raw, from, count);
+               else
+                  for (i = 0; i < count; i++)
+                     raw[i] = (UINT16)(from[i] >> 8);
+               for (i = 0; i < count; at = ring_mask)
+               {
+                  const int until = MIN(count, i + (int)at + 1);
+                  for (; i < until; i++)
+                     ring[at--] = raw[i];
+               }
+            }
+            break;
+         }
+         case PART_EFFECT:
+         {
+            INT32 volume[2];
+
+            volume[0]                = chip->slots[part->a].effect_volume[0];
+            volume[1]                = chip->slots[part->a].effect_volume[1];
+            chip->dsp.efreg[part->a] = (INT16)(from[count - 1] >> 8);
+            if (volume[0] | volume[1])
+               kernels->effect(chip->queue.left, chip->queue.right, from, volume, count);
+            break;
+         }
+         case PART_INPUT:
+            to[0] = chip->dsp.mixs[part->a] * 16;
+            if (chip->queue.used >> part->a & 1)
+            {
+               const INT32 *row = chip->queue.inputs[part->a];
+               for (i = 1; i < count; i++)
+                  to[i] = SIGN(20, row[i - 1]) * 16;
+            }
+            else
+               memset(to + 1, 0, (SCSP_MAX_BLOCK - 1) * sizeof(*to));
+            break;
+         case PART_FIXED:
+         {
+            const INT32 value = part->a < 32 ? chip->dsp.mems[part->a] : chip->dsp.exts[part->a - 32] * 256;
+            for (i = 0; i < count; i++)
+               to[i] = value;
+            break;
+         }
+         case PART_KEEP_MEMS:    chip->dsp.mems[part->a] = from[count - 1];           break;
+         case PART_KEEP_READ:    chip->dsp.read_value    = from[count - 1];           break;
+         case PART_KEEP_SUM:     chip->dsp.shifted       = SIGN(26, from[count - 1]); break;
+         default:                chip->dsp.inputs        = from[count - 1];           break;
+      }
+   }
+}
+
+/* TEMP gets the values number @first to @last, at addresses that go down from @origin */
+static void keep_temp(INT32 *temp, const INT32 *from, UINT32 origin, int first, int last)
+{
+   while (first < last)
+   {
+      const int at    = (int)((origin - (UINT32)first) & 127);
+      const int until = MIN(last, first + at + 1);
+      INT32 *to       = temp + at + first;
+      int i;
+
+      for (i = first; i < until; i++)
+         to[-i] = from[i];
+      first = until;
+   }
+}
+
+/* Runs the DSP for the @count samples of the queue. Adds what does not change to @left and @right. */
+static void run_plan(scsp_t *chip, int count, INT32 *left, INT32 *right)
+{
+   const UINT32 dec = chip->dsp.dec;
+   INT32 *arena     = ARENA(chip);
+   INT32 *temp      = chip->dsp.temp;
+   unsigned heard   = 0;
+   int i, k;
+
+   for (i = 0; i < chip->dsp.num_fills; i++)
+   {
+      const int from = chip->dsp.fills[i].from;
+      arena[chip->dsp.fills[i].to] = from == FILL_SUM ? chip->dsp.shifted
+         : (from == FILL_READ_VALUE ? chip->dsp.read_value : chip->dsp.mems[from]);
+   }
+   for (i = 0; i < chip->dsp.num_temps; i++)
+   {
+      INT32 *to = arena + chip->dsp.temps[i].at;
+      for (k = 1; k <= chip->dsp.temps[i].back; k++)
+         to[-k] = temp[(chip->dsp.temps[i].address + (UINT32)k + dec) & 127];
+   }
+
+   run_parts(chip, 0, chip->dsp.loop_first, 0, count);
+   if (chip->dsp.loop_first < chip->dsp.loop_end)
+      for (i = 0; i < count; i += chip->dsp.loop_step)
+         run_parts(chip, chip->dsp.loop_first, chip->dsp.loop_end, i, MIN(chip->dsp.loop_step, count - i));
+   run_parts(chip, chip->dsp.loop_end, chip->dsp.num_parts, 0, count);
+
+   /* An address of TEMP is written by the lower ones of the program later, those that went
+    * around the end last */
+   for (i = 0; i < chip->dsp.num_temps; i++)
+      keep_temp(temp, arena + chip->dsp.temps[i].at, chip->dsp.temps[i].address + dec,
+            0, MIN(count, chip->dsp.temps[i].address + 1));
+   for (i = 0; i < chip->dsp.num_temps; i++)
+      keep_temp(temp, arena + chip->dsp.temps[i].at, chip->dsp.temps[i].address + dec,
+            chip->dsp.temps[i].address + 1, count);
+
+   for (i = 0; i < chip->dsp.num_parts; i++)
+      if (chip->dsp.parts[i].code == PART_EFFECT)
+         heard |= 1u << chip->dsp.parts[i].a;
+   for (i = 0; i < 16; i++)
+      if (!(heard >> i & 1))
+      {
+         *left  += (chip->dsp.efreg[i] * chip->slots[i].effect_volume[0]) >> 14;
+         *right += (chip->dsp.efreg[i] * chip->slots[i].effect_volume[1]) >> 14;
+      }
+   chip->dsp.dec = (UINT16)(dec >= (UINT32)count ? dec - (UINT32)count : dec + (0x2000u << chip->ring_length) - (UINT32)count);
+}
+
+/* The inputs of the DSP for the sample after number @sample of the queue */
+static void set_inputs(scsp_t *chip, int sample)
+{
+   int i;
+
+   for (i = 0; i < 16; i++)
+      chip->dsp.mixs[i] = chip->queue.used >> i & 1 ? SIGN(20, chip->queue.inputs[i][sample]) : 0;
+}
+
+/* Runs the DSP for one sample. Its outputs go to where slots 0 to 15 say. */
+static void run_effects(scsp_t *chip, int sample)
 {
    int i;
 
    run_dsp(chip);
-   for (i = 0; i < effects->count; i++)
+   for (i = 0; i < 16; i++)
    {
-      const INT32 effect  = chip->dsp.efreg[effects->from[i]];
-      mix->left[sample]  += (effect * effects->volume[i][0]) >> 14;
-      mix->right[sample] += (effect * effects->volume[i][1]) >> 14;
+      const INT32 effect          = chip->dsp.efreg[i];
+      chip->queue.left[sample]  += (effect * chip->slots[i].effect_volume[0]) >> 14;
+      chip->queue.right[sample] += (effect * chip->slots[i].effect_volume[1]) >> 14;
    }
 }
 
-static void run_block(scsp_t *chip, INT16 *out, int count)
+/* The output of what is in the queue, with something added to all of it */
+static void finish(scsp_t *chip, INT32 left, INT32 right)
 {
-   effects_t effects;
-   mix_t mix;
-   INT32 external[2];
-   int i, n;
-   bool alone = true;
+   INT32 added[2];
+   int i;
+
+   /* The external inputs go by the two slots after those of the effects */
+   added[0] = left + ((chip->dsp.exts[0] * chip->slots[16].effect_volume[0]) >> 14)
+                   + ((chip->dsp.exts[1] * chip->slots[17].effect_volume[0]) >> 14);
+   added[1] = right + ((chip->dsp.exts[0] * chip->slots[16].effect_volume[1]) >> 14)
+                    + ((chip->dsp.exts[1] * chip->slots[17].effect_volume[1]) >> 14);
+   if (chip->volume != 0x100)
+   {
+      for (i = 0; i < chip->queue.count; i++)
+      {
+         chip->queue.left[i]  = ((chip->queue.left[i] + added[0]) * chip->volume) >> 8;
+         chip->queue.right[i] = ((chip->queue.right[i] + added[1]) * chip->volume) >> 8;
+      }
+      added[0] = added[1] = 0;
+   }
+   chip->kernels->finish(chip->queue.out, chip->queue.left, chip->queue.right, added, chip->queue.count);
+   chip->queue.count = 0;
+}
+
+void scsp_flush(scsp_t *chip)
+{
+   const int count = chip->queue.count;
+   INT32 left      = 0;
+   INT32 right     = 0;
+   int i;
+
+   if (!count)
+      return;
+   if (chip->dsp.steady >= STEADY && chip->dsp.plan == PLAN_UNKNOWN)
+      chip->dsp.plan = make_plan(chip) ? PLAN_READY : PLAN_NONE;
+   if (     chip->dsp.steady >= STEADY && chip->dsp.plan == PLAN_READY
+         && !(chip->dsp.read_pending | chip->dsp.write_pending))
+      run_plan(chip, count, &left, &right);
+   else
+   {
+      for (i = 0; i < count; i++)
+      {
+         if (i)
+            set_inputs(chip, i - 1);
+         run_effects(chip, i);
+      }
+      if (chip->dsp.steady < STEADY)
+         chip->dsp.steady += (UINT32)count;
+   }
+   set_inputs(chip, count - 1);
+   finish(chip, left, right);
+}
+
+/* The slots, whose output is added to the queue */
+static void run_slots(scsp_t *chip, INT16 *out, int count)
+{
+   UINT32 group;
+   int i, k;
 
    run_timers(chip, count);
-
-   /* The DSP has what the slots made of the last sample. It is ahead of them in each. */
-   clear_mix(&mix, count);
-   find_effects(chip, &effects);
-   run_effects(chip, &effects, &mix, 0);
-
    if (chip->key_execute)
       wake_slots(chip);
    else
       wake_slot(chip, chip->monitor_slot);
-   for (i = 0; i < SCSP_SLOTS && alone; i++)
-      alone = (chip->asleep >> i & 1) || is_alone(chip, &chip->slots[i]);
-   if (alone)
+   group = find_group(chip);
+   if (group)
    {
+      /* What modulates may be from before, or of a slot that sleeps */
       for (i = 0; i < SCSP_SLOTS; i++)
-         if (!(chip->asleep >> i & 1))
-            run_slot(chip, i, count, &mix);
-      chip->noise = skip_noise(chip->noise, (unsigned)count * SCSP_SLOTS);
+      {
+         for (k = 0; k < 4; k++)
+            chip->made[i][k] = chip->history[(chip->samples + (UINT32)k) & 3][i];
+         if (chip->asleep >> i & 1)
+            memset(chip->made[i] + 4, 0, (size_t)count * sizeof(chip->made[i][0]));
+      }
    }
+   if (group == 0xFFFFFFFF)
+      wake_slots(chip);
    else
    {
-      wake_slots(chip);
-      run_slots_together(chip, count, &mix);
+      const UINT32 done = group | chip->asleep;
+      for (i = 0; i < SCSP_SLOTS; i++)
+         if (!(done >> i & 1))
+            run_slot(chip, i, count);
+      chip->noise_behind = (chip->noise_behind + (UINT32)count * SCSP_SLOTS) % NOISE_PERIOD;
    }
-   chip->key_execute = 0;
+   if (group)
+      run_slots_together(chip, group, count);
+   chip->key_execute  = 0;
+   chip->samples     += (UINT32)count;
+   if (!chip->queue.count)
+      chip->queue.out = out;
+   chip->queue.count += count;
+}
 
-   for (n = 1; n <= count; n++)
-   {
-      for (i = 0; i < 16; i++)
-         chip->dsp.mixs[i] = SIGN(20, mix.inputs[n - 1][i]);
-      if (n < count)
-         run_effects(chip, &effects, &mix, n);
-   }
-
-   /* The external inputs go by the two slots after that */
-   for (i = 0; i < 2; i++)
-      external[i] = ((chip->dsp.exts[0] * chip->slots[16].effect_volume[i]) >> 14)
-                  + ((chip->dsp.exts[1] * chip->slots[17].effect_volume[i]) >> 14);
-   for (n = 0; n < count; n++)
-   {
-      const INT32 left  = ((mix.left[n] + external[0]) * chip->volume) >> 8;
-      const INT32 right = ((mix.right[n] + external[1]) * chip->volume) >> 8;
-
-      out[2 * n]     = (INT16)MAX(-32768, MIN(32767, left));
-      out[2 * n + 1] = (INT16)MAX(-32768, MIN(32767, right));
-   }
-   chip->samples += (UINT32)count;
+static void clear_queue(scsp_t *chip)
+{
+   memset(chip->queue.left, 0, sizeof(chip->queue.left));
+   memset(chip->queue.right, 0, sizeof(chip->queue.right));
+   chip->queue.used = 0;
 }
 
 /* Whether the DSP writes to where a slot may be playing from. Then they have to take turns. */
@@ -1793,19 +2958,22 @@ static bool shares_ram(const scsp_t *chip)
    for (i = 0; i < SCSP_SLOTS; i++)
    {
       const scsp_slot_t *slot = &chip->slots[i];
-      const UINT32 start      = slot->start >> 1;
-      const UINT32 around     = slot->mod_level > 4 ? 0x401 : 0;
-      /* The most that a sample takes it further. It gets past the end of a loop that is shorter,
-       * or that it plays the other way around, or if the end is behind it already. */
-      const UINT32 step       = ((0x1000u << slot->octave) >> 18) + 1;
-      const bool escapes      = slot->loop_mode >= 2 || slot->backward
-            || slot->loop_end < slot->loop_start + step || slot->address >= slot->loop_end + (slot->in_loop ? step : 0);
-      /* The last sample is between the end and the one before */
-      const UINT32 last       = escapes ? 0x10000 : slot->loop_end;
-      const UINT32 length     = ((slot->start + (slot->is_8bit ? last : last * 2)) >> 1) - start + 1 + 2 * around;
+      UINT32 start, around, step, last, length;
+      bool escapes;
 
       if (slot->source != 0 || !(slot->playing || slot->key))
          continue;
+      start      = slot->start >> 1;
+      around     = slot->mod_level > 4 ? 0x401 : 0;
+      /* The most that a sample takes it further. It gets past the end of a loop that is shorter,
+       * or that it plays the other way around, or if the end is behind it already. */
+      step       = ((0x1000u << slot->octave) >> 18) + 1;
+      escapes      = slot->loop_mode >= 2 || slot->backward
+            || slot->loop_end < slot->loop_start + step || slot->address >= slot->loop_end + (slot->in_loop ? step : 0);
+      /* The last sample is between the end and the one before */
+      last       = escapes ? 0x10000 : slot->loop_end;
+      length     = ((slot->start + (slot->is_8bit ? last : last * 2)) >> 1) - start + 1 + 2 * around;
+
       /* Both can go around the end of the RAM */
       if (     ((start - around - base) & RAM_MASK) < size
             || ((base - (start - around)) & RAM_MASK) < length)
@@ -1820,11 +2988,29 @@ void scsp_run(scsp_t *chip, INT16 *out, int count)
       decode_program(chip);
    while (count > 0)
    {
-      int block = MIN(count, SCSP_MAX_BLOCK);
+      int block;
 
-      if (block > 1 && shares_ram(chip))
+      if (shares_ram(chip))
+      {
+         /* In turns, the DSP first: it has what the slots made of the sample before */
+         scsp_flush(chip);
+         clear_queue(chip);
+         run_effects(chip, 0);
          block = 1;
-      run_block(chip, out, block);
+         run_slots(chip, out, block);
+         set_inputs(chip, 0);
+         finish(chip, 0, 0);
+         chip->dsp.steady += chip->dsp.steady < STEADY;
+      }
+      else
+      {
+         if (chip->queue.count == SCSP_MAX_BLOCK)
+            scsp_flush(chip);
+         if (!chip->queue.count)
+            clear_queue(chip);
+         block = MIN(count, SCSP_MAX_BLOCK - chip->queue.count);
+         run_slots(chip, out, block);
+      }
       out   += 2 * block;
       count -= block;
    }
@@ -1835,7 +3021,8 @@ void scsp_init(scsp_t *chip, UINT16 *ram)
    int i;
 
    memset(chip, 0, sizeof(*chip));
-   chip->ram   = ram;
+   chip->ram     = ram;
+   chip->kernels = scsp_kernels(cpu_features_get());
    chip->noise = 1;
    for (i = 0; i < SCSP_SLOTS; i++)
    {
@@ -1935,7 +3122,9 @@ static void transfer_state(scsp_t *chip, blockfile_t *file, transfer_t transfer)
 
 void scsp_save_state(scsp_t *chip, blockfile_t *file, const char *name)
 {
+   scsp_flush(chip);
    wake_slots(chip);
+   catch_up_noise(chip);
    blockfile_new_block(file, name, "Src/Sound/SCSP.c");
    transfer_state(chip, file, write_state);
 }
@@ -1946,7 +3135,10 @@ bool scsp_load_state(scsp_t *chip, blockfile_t *file, const char *name)
 
    if (!blockfile_find_block(file, name))
       return false;
-   chip->asleep = 0;
+   chip->asleep      = 0;
+   chip->queue.count = 0;
+   chip->noise_behind = 0;
+   forget_plan(chip);
    transfer_state(chip, file, read_state);
 
    /* A state can come from anywhere: nothing that is an index is taken as it is */

@@ -35,8 +35,11 @@ blockfile_test$(EXE): blockfile_test.c $(ROOT)/Src/BlockFile.c $(ROOT)/Src/Block
 net_board_test$(EXE): net_board_test.c $(ROOT)/Src/Network/net_board.c $(ROOT)/Src/Network/net_board.h $(ROOT)/Src/BlockFile.c
 	$(CC) $(CFLAGS) net_board_test.c $(ROOT)/Src/Network/net_board.c $(ROOT)/Src/BlockFile.c $(LDFLAGS) $(LIBS) -o $@
 
-scsp_test$(EXE): scsp_test.c $(ROOT)/Src/Sound/SCSP.c $(ROOT)/Src/Sound/SCSP.h $(ROOT)/Src/BlockFile.c
-	$(CC) $(CFLAGS) scsp_test.c $(ROOT)/Src/Sound/SCSP.c $(ROOT)/Src/BlockFile.c $(LDFLAGS) $(LIBS) -lm -o $@
+SCSP_SOURCES := $(ROOT)/Src/Sound/SCSP.c $(ROOT)/Src/Sound/SCSPKernels.c $(COMMON)/features/features_cpu.c \
+                $(COMMON)/compat/compat_strl.c $(COMMON)/time/rtime.c
+
+scsp_test$(EXE): scsp_test.c $(SCSP_SOURCES) $(ROOT)/Src/Sound/SCSP.h $(ROOT)/Src/Sound/SCSPKernels.h $(ROOT)/Src/Sound/SCSPVector.h $(ROOT)/Src/BlockFile.c
+	$(CC) $(CFLAGS) scsp_test.c $(SCSP_SOURCES) $(ROOT)/Src/BlockFile.c $(LDFLAGS) $(LIBS) -lm -o $@
 
 DSB_SOURCES := dsb_test.c $(ROOT)/Src/Model3/DSB.c $(ROOT)/Src/Sound/MPEG/MpegAudio.c $(ROOT)/Src/CPU/Z80/Z80.c \
                $(ROOT)/Src/CPU/Bus.c $(ROOT)/Src/BlockFile.c $(COMMON)/formats/mp3/rmp3.c
@@ -46,7 +49,7 @@ dsb_test$(EXE): $(DSB_SOURCES) $(ROOT)/Src/Model3/DSB.h $(ROOT)/Src/Sound/MPEG/M
 
 MUSASHI     := $(ROOT)/Src/CPU/68K/Musashi
 MUSASHI_OPS := $(addprefix $(MUSASHI)/generated/,m68kops.c m68kopac.c m68kopdm.c m68kopnz.c)
-SOUND_SOURCES := sound_board_test.c $(ROOT)/Src/Model3/SoundBoard.c $(ROOT)/Src/Sound/SCSP.c $(ROOT)/Src/CPU/68K/68K.c \
+SOUND_SOURCES := sound_board_test.c $(ROOT)/Src/Model3/SoundBoard.c $(SCSP_SOURCES) $(ROOT)/Src/CPU/68K/68K.c \
                  $(MUSASHI)/m68kcpu.c $(MUSASHI_OPS) $(filter-out dsb_test.c,$(DSB_SOURCES))
 
 sound_board_test$(EXE): $(SOUND_SOURCES) $(ROOT)/Src/Model3/SoundBoard.h $(ROOT)/Src/Sound/SCSP.h

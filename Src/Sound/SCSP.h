@@ -34,6 +34,7 @@
 #include <boolean.h>
 
 #include "BlockFile.h"
+#include "Sound/SCSPKernels.h"
 #include "Types.h"
 
 #ifdef __cplusplus
@@ -102,6 +103,20 @@ typedef struct scsp_op
    UINT8 code, a, b, y;
 } scsp_op_t;
 
+/* A part of a program that does the same to many samples, see make_plan(). What it reads and
+ * writes are numbers of the arena. */
+typedef struct scsp_part
+{
+   UINT8 code, mode;
+   UINT8 first, count;           /* of the terms */
+   UINT16 to, from, other;
+   UINT8 a, b;
+} scsp_part_t;
+
+#define SCSP_PLAN_PARTS   256
+#define SCSP_PLAN_TERMS   192
+#define SCSP_PLAN_ARENA   0x4000
+
 typedef struct scsp
 {
    UINT16 *ram;                  /* 1 MB of 68K words in host order */
@@ -113,6 +128,7 @@ typedef struct scsp
    UINT32 asleep;
    UINT32 asleep_since[SCSP_SLOTS];
    UINT32 noise;                 /* 17 bits */
+   UINT32 noise_behind;          /* steps that it has not made, as nothing needed it */
    UINT8  key_execute;
    UINT16 volume;                /* 1.8 */
    UINT8  mvol, dac18, mem4;
@@ -163,11 +179,39 @@ typedef struct scsp
       scsp_step_t steps[128];
       int    num_steps;
       scsp_op_t ops[128 * 8 + 1];
-      INT16  factors[64 + 4];    /* the coefficients, and by YSEL what stays the same */
+      INT16  factors[64 + 5];    /* the coefficients, and by YSEL what stays the same */
       UINT8  translated;
+
+      /* the program for many samples at once, once it has been the same for a while */
+      UINT8  plan;               /* PLAN_* */
+      UINT32 steady;             /* samples since what it depends on was changed */
+      int    num_parts;
+      int    loop_first, loop_end;   /* the parts that are done for @loop_step samples in turn */
+      int    loop_step;
+      scsp_part_t parts[SCSP_PLAN_PARTS];
+      struct { UINT16 x; UINT8 y; } terms[SCSP_PLAN_TERMS];
+      struct { UINT16 to; UINT8 from; } fills[128];
+      int    num_fills;
+      struct { UINT16 at; UINT8 address, back; } temps[128];
+      int    num_temps;
+      INT32  arena[SCSP_PLAN_ARENA + 8];
       UINT8  changed;
       UINT8  writes_ram, writes_table;    /* the latter anywhere in 64K words */
    } dsp;
+
+   /* What the slots have made that the DSP has not run for yet. scsp_flush() makes the
+    * output of it. */
+   struct
+   {
+      INT16 *out;
+      int count;
+      UINT16 used;               /* rows of @inputs, of which the others are 0 */
+      INT32 left[SCSP_MAX_BLOCK], right[SCSP_MAX_BLOCK];
+      INT32 inputs[16][SCSP_MAX_BLOCK];
+   } queue;
+   /* The output of each slot in a block, and the last four samples before */
+   INT16 made[SCSP_SLOTS][4 + SCSP_MAX_BLOCK];
+   const scsp_kernels_t *kernels;
 } scsp_t;
 
 /* @ram: SCSP_RAM_SIZE bytes, which stay the caller's */
@@ -184,8 +228,10 @@ bool   scsp_midi_in(scsp_t *chip, UINT8 data);
 /* How many samples it takes until a timer or the sample clock may change @irq, at most @count */
 int    scsp_until_irq(const scsp_t *chip, int count);
 
-/* Runs the chip for @count samples: stereo, 16 bits, @count frames to @out */
+/* Runs the chip for @count samples: stereo, 16 bits, @count frames to @out. They are all there
+ * after scsp_flush(), until when @out has to stay. */
 void   scsp_run(scsp_t *chip, INT16 *out, int count);
+void   scsp_flush(scsp_t *chip);
 
 void   scsp_save_state(scsp_t *chip, blockfile_t *file, const char *name);
 bool   scsp_load_state(scsp_t *chip, blockfile_t *file, const char *name);

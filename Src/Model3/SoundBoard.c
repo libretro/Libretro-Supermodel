@@ -451,6 +451,8 @@ static void run_board(sound_board_t *board, int frames)
       render(board, board->slice_end);
    }
 
+   scsp_flush(&board->scsp[0]);
+   scsp_flush(&board->scsp[1]);
    for (i = 0; i < 2; i++)
       if (board->monitor[i].at >= 0)
          scsp_write(&board->scsp[i], SCSP_MONITOR, board->monitor[i].data, 0xFFFF);

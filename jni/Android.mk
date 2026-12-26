@@ -50,6 +50,7 @@ SOURCES_C := \
     $(CORE_DIR)/Src/CPU/Bus.c \
     $(CORE_DIR)/Src/Network/net_board.c \
     $(CORE_DIR)/Src/Sound/SCSP.c \
+    $(CORE_DIR)/Src/Sound/SCSPKernels.c \
     $(CORE_DIR)/Src/Sound/MPEG/MpegAudio.c \
     $(CORE_DIR)/Src/Model3/DSB.c \
     $(CORE_DIR)/Src/Model3/SoundBoard.c \

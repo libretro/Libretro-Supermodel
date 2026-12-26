@@ -7,12 +7,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <libretro.h>
+#include <features/features_cpu.h>
+
 #include "BlockFile.h"
 #include "Sound/SCSP.h"
 #include "OSD/Logger.h"
 
 #define STATE_SIZE 0x4000
-#define SCENES     24
+#define SCENES     32
+#define EFFECT_SCENES 8    /* the last of them have an effect as games do */
 #define ROUNDS     12
 #define LONGEST    400
 
@@ -27,6 +31,7 @@ enum Result ErrorLog(const char *fmt, ...) { (void)fmt; failures++; return FAIL;
 
 static UINT32 seed;
 
+/* Not more than one in an expression: the order would be up to the compiler */
 static UINT32 rnd(UINT32 below)
 {
    seed ^= seed << 13;
@@ -77,6 +82,8 @@ static void random_slot(int slot, bool modulated)
    const UINT32 base  = (UINT32)slot * 0x20;
    const UINT32 start = rnd(0x70000);
    const UINT32 from  = rnd(1000);
+   const UINT32 pitch = rnd(0x1000);
+   const UINT32 kind  = rnd(0x1000);
 
    put(base + 0x02, start);
    put(base + 0x04, from);
@@ -85,11 +92,11 @@ static void random_slot(int slot, bool modulated)
    put(base + 0x0A, rnd(0x4000));
    put(base + 0x0C, rnd(4) ? rnd(0x100) : rnd(0x1000));
    put(base + 0x0E, modulated && rnd(2) ? rnd(0x10000) : 0);
-   put(base + 0x10, (rnd(4) + 14) % 16 << 11 | rnd(0x400));
+   put(base + 0x10, ((pitch >> 10) + 14) % 16 << 11 | (pitch & 0x3FF));
    put(base + 0x12, rnd(2) ? 0 : rnd(0x10000));
    put(base + 0x14, rnd(0x80));
    put(base + 0x16, rnd(0x10000));
-   put(base, 0x1000 | (rnd(4) ? 0x800 : 0) | (rnd(8) ? 0 : 0x80) | rnd(4) << 5 | rnd(2) << 4 | start >> 16);
+   put(base, 0x1000 | (kind & 0xC00 ? 0x800 : 0) | (kind & 0x380 ? 0 : 0x80) | (kind & 0x70) | start >> 16);
 }
 
 /* Steps as games have them: products with coefficients, and one access to RAM at a time */
@@ -101,11 +108,116 @@ static void regular_program(void)
    {
       UINT32 access = rnd(3) || i == 127 ? 0 : 0x2000u << rnd(2);
       UINT32 read   = rnd(128);
+      UINT32 a      = rnd(0x10000);
+      UINT32 b      = rnd(0x10000);
+      UINT32 c      = rnd(0x10000);
+      UINT32 input  = rnd(0x32);
 
-      put(0x800 + i * 8, read << 8 | rnd(2) << 7 | (rnd(4) ? rnd(128) : read));
-      put(0x802 + i * 8, rnd(2) << 15 | (rnd(4) ? 0x2000 : 0) | rnd(0x32) << 6 | rnd(64));
-      put(0x804 + i * 8, rnd(2) << 15 | access | rnd(32) << 8 | rnd(4) << 4 | rnd(4));
+      put(0x800 + i * 8, read << 8 | (a & 0x80) | (a & 0x300 ? a & 127 : read));
+      put(0x802 + i * 8, (b & 0x8000) | (b & 0x300 ? 0x2000 : 0) | input << 6 | (b & 63));
+      put(0x804 + i * 8, (c & 0x9F33) | access);
       put(0x806 + i * 8, rnd(0x10000) & 0xFFFD);
+   }
+}
+
+/*
+ * An effect: for each of two channels a filter, a delay line in the RAM that is read in some
+ * places, one of a few samples that gets its own output, and another filter.
+ */
+static UINT32 program_step;
+
+static void step(UINT32 word0, UINT32 word1, UINT32 word2, UINT32 word3)
+{
+   put(0x800 + program_step * 8, word0);
+   put(0x802 + program_step * 8, word1);
+   put(0x804 + program_step * 8, word2);
+   put(0x806 + program_step * 8, word3);
+   program_step++;
+}
+
+#define TRA(n)    ((UINT32)(n) << 8)
+#define TWT(n)    (0x80 | (UINT32)(n))
+#define COEF      0x2000
+#define INPUT(n)  (0x8000 | (UINT32)(n) << 6)
+#define IWT(n)    (0x20 | (UINT32)(n))
+#define MWT       0x4000
+#define MRT       0x2000
+#define EWT(n)    (0x1000 | (UINT32)(n) << 8)
+#define DOUBLE    0x10
+#define ZERO      0x02
+#define ADD_SUM   0x01
+#define CRA(n)    ((UINT32)(n) << 9)
+#define MASA(n)   ((UINT32)(n) << 2)
+#define NOFL      0x100
+
+/* Has what TEMP has at @at now and one and two samples ago filtered to @to */
+static void filter_steps(UINT32 at, UINT32 to, UINT32 coef, UINT32 shift)
+{
+   step(TRA(at),     COEF, ZERO,    CRA(coef));
+   step(TRA(at + 1), COEF, ADD_SUM, CRA(coef + 1));
+   step(TRA(at + 2), COEF, ADD_SUM, CRA(coef + 2));
+   step(TRA(to + 1), COEF, ADD_SUM, CRA(coef + 3));
+   step(TRA(to + 2), COEF, ADD_SUM, CRA(coef + 4));
+   step(TWT(to), 0, shift, 0);
+}
+
+static void effect_scene(unsigned scene)
+{
+   UINT32 channel, i;
+
+   program_step = 0;
+   for (i = 0; i < 512; i++)
+      put(0x800 + i * 2, 0);
+   for (i = 0; i < 64; i++)     /* the filters do not run away */
+      put(0x700 + i * 2, (rnd(0x3800) - 0x1C00) & 0xFFF8);
+   for (channel = 0; channel < 2; channel++)
+   {
+      const UINT32 c = channel * 32, t = channel * 48, m = channel * 16, a = channel * 8;
+      const UINT32 at = channel * 0x3000;
+
+      put(0x780 + a * 2, at);
+      for (i = 1; i < 4; i++)
+         put(0x780 + (a + i) * 2, at + 200 + rnd(0x2000));
+      put(0x780 + (a + 4) * 2, at + 0x2800);
+      put(0x780 + (a + 5) * 2, at + 0x2800 + 3 + rnd(scene & 2 ? 20 : 200));
+
+      step(0, COEF | INPUT(0x20 + channel), ZERO, CRA(c));
+      step(TWT(t + 40), COEF | INPUT(0x22 + channel), ZERO, CRA(c + 1));
+      step(TWT(t + 36), 0, 0, 0);
+      filter_steps(t + 40, t + 32, c + 2, scene & 1 ? DOUBLE : 0);
+      step(TRA(t + 32), COEF, ZERO, CRA(c + 7));
+      step(TRA(t + 36), COEF, ADD_SUM, CRA(c + 8));
+      if (!(program_step & 1))
+         step(0, 0, ADD_SUM, 0);
+      step(0, 0, MWT | ZERO, MASA(a) | (scene & 4 ? NOFL : 0));
+      for (i = 1; i < 4; i++)
+      {
+         step(0, 0, ZERO, 0);
+         step(0, i > 1 ? IWT(m + i - 1) : 0, MRT | ZERO, MASA(a + i) | (scene & 4 ? NOFL : 0));
+      }
+      step(0, 0, ZERO, 0);
+      step(0, IWT(m + 3), MRT | ZERO, MASA(a + 5));
+      step(0, COEF | INPUT(m + 1), ZERO, CRA(c + 9));
+      step(0, COEF | INPUT(m + 2) | IWT(m + 4), ADD_SUM, CRA(c + 10));
+      step(0, COEF | INPUT(m + 3), ADD_SUM, CRA(c + 11));
+      step(0, COEF | INPUT(m + 4), ADD_SUM, CRA(c + 12));
+      if (!(program_step & 1))
+         step(0, 0, ADD_SUM, 0);
+      step(TWT(t + 28), 0, MWT | ZERO, MASA(a + 4));
+      filter_steps(t + 28, t + 20, c + 13, 0);
+      step(TRA(t + 20), COEF, ZERO, CRA(c + 18));
+      step(0, 0, EWT(channel) | ZERO, 0);
+      step(TRA(t + 28), COEF, ZERO, CRA(c + 19));
+      step(0, 0, EWT(2 + channel) | ZERO, 0);
+   }
+   /* not from where the ring buffer is */
+   put(0x402, 1 << 7 | 0x30);
+   for (i = 0; i < SCSP_SLOTS; i++)
+   {
+      put(i * 0x20 + 0x02, rnd(0x10000));
+      put(i * 0x20, 0x1000 | (i % 3 ? 0 : 0x800) | 0x20 | rnd(4));
+      put(i * 0x20 + 0x0E, 0);
+      put(i * 0x20 + 0x14, (i & 3) << 3 | 7);
    }
 }
 
@@ -118,14 +230,18 @@ static void random_scene(unsigned scene)
    init();
    for (i = 0; i < SCSP_RAM_SIZE / 4; i++)
       ram[i] = (UINT16)rnd(0x10000);
-   put(0x402, rnd(4) << 7 | rnd(0x30));
+   i = (int)rnd(4) << 7;
+   put(0x402, (UINT32)i | rnd(0x30));
    for (i = 0; i < 64; i++)
       put(0x700 + (UINT32)i * 2, rnd(0x10000));
    for (i = 0; i < 32; i++)
       put(0x780 + (UINT32)i * 2, rnd(0x10000));
    if (scene % 4)
       for (i = 0; i < 512; i++)
-         put(0x800 + (UINT32)i * 2, rnd(0x10000) & rnd(0x10000));
+      {
+         const UINT32 word = rnd(0x10000);
+         put(0x800 + (UINT32)i * 2, word & rnd(0x10000));
+      }
    if (scene & 1)
       regular_program();
    for (i = 0; i < SCSP_SLOTS; i++)
@@ -134,18 +250,35 @@ static void random_scene(unsigned scene)
    put(0x424, rnd(256));
    put(0x426, rnd(256));
    put(0x428, rnd(256));
+   if (scene >= SCENES - EFFECT_SCENES)
+      effect_scene(scene);
 }
 
 static void random_change(unsigned scene)
 {
+   UINT32 which, value;
+
+   if (scene >= SCENES - EFFECT_SCENES)
+   {
+      const UINT32 slot  = rnd(SCSP_SLOTS) * 0x20;
+      const UINT32 value = (rnd(0x3000) - 0x1800) & 0xFFF8;
+
+      if (rnd(4))
+         put(slot, 0x1000 | (chip.slots[slot >> 5].regs[0] ^ 0x800));
+      else
+         put(0x700 + rnd(64) * 2, value);
+      return;
+   }
+   which = rnd(SCSP_SLOTS) * 0x20;
+   value = rnd(0x10000);
    switch (rnd(6))
    {
       case 0:  random_slot((int)rnd(SCSP_SLOTS), scene % 3 == 0); break;
-      case 1:  put(rnd(SCSP_SLOTS) * 0x20 + 0x10, rnd(0x800));    break;
-      case 2:  put(0x418 + rnd(3) * 2, rnd(0x800));               break;
+      case 1:  put(which + 0x10, value & 0x7FF);                   break;
+      case 2:  put(0x418 + rnd(3) * 2, value & 0x7FF);             break;
       case 3:  put(0x422, rnd(0x400));                            break;
       case 4:  put(0x408, rnd(32) << 11);                         break;
-      default: put(rnd(SCSP_SLOTS) * 0x20 + 0x16, rnd(0x10000));  break;
+      default: put(which + 0x16, value);                           break;
    }
 }
 
@@ -158,6 +291,7 @@ static void run(INT16 *out, int count, int at_once)
       out   += 2 * n;
       count -= n;
    }
+   scsp_flush(&chip);
 }
 
 /* The same comes out however the samples are cut into runs, and also with a state in between */
@@ -165,24 +299,30 @@ static void test_scenes(void)
 {
    static const UINT32 expected[SCENES] =
    {
-      0xd8440f96u, 0x85bb67a2u, 0xef039db8u, 0x3d3f23feu, 0x6b76914cu, 0x6ce53651u,
-      0x5844cf03u, 0x97da2aa9u, 0x1142b456u, 0x299a715du, 0xe477adcdu, 0x42c40278u,
-      0x7657c278u, 0x1538567du, 0x84a5f033u, 0x0db87620u, 0xc61c6b1eu, 0x6589a1f8u,
-      0x8053b9d6u, 0x227f0d0du, 0xfb0a3c24u, 0x33327377u, 0x23211c58u, 0x39389bf6u
+      0x63249a30u, 0xfd45798eu, 0x7e68f769u, 0xc74330b1u, 0xebbd73edu, 0x7772327au,
+      0xeb0dcf39u, 0x6e9339e6u, 0xe8bb6da5u, 0xd4738312u, 0x417b993au, 0x3fe9f2b4u,
+      0xd47ad304u, 0x9dbeac08u, 0x46a9a230u, 0xcbd9dd0cu, 0x9d21f849u, 0xbea766ccu,
+      0x195517acu, 0xfed60540u, 0xeb6e63c6u, 0xdaec48c7u, 0xff2c721eu, 0xe9d34bc0u,
+      0x6261bfe6u, 0xded946e9u, 0xda38fcafu, 0x9ad396acu, 0xadb55307u, 0xd0e18096u,
+      0x938eca29u, 0x7ab7fa65u
    };
+   /* The vectors of the CPU, and those that it has of older ones */
+   static const UINT64 vectors[4] = { ~(UINT64)0, 0, RETRO_SIMD_SSE2, RETRO_SIMD_SSE4 };
    static UINT8 state[STATE_SIZE];
    static INT16 out[2 * LONGEST + 2];
    unsigned scene;
    int way;
 
    for (scene = 0; scene < SCENES; scene++)
-      for (way = 0; way < 4; way++)
+      for (way = 0; way < 7; way++)
       {
-         static const int at_once[4] = { LONGEST, 1, 7, LONGEST };
+         static const int at_once[7] = { LONGEST, 1, 7, LONGEST, LONGEST, LONGEST, LONGEST };
+         const scsp_kernels_t *kernels = scsp_kernels(cpu_features_get() & vectors[way > 3 ? way - 3 : 0]);
          UINT32 hash = 2166136261u;
          int i;
 
          random_scene(scene);
+         chip.kernels = kernels;
          for (i = 0; i < ROUNDS; i++)
          {
             const int count = 1 + (int)rnd(LONGEST);
@@ -203,12 +343,15 @@ static void test_scenes(void)
                CHECK(blockfile_finish(&file));
                memset(&chip, 0x55, sizeof(chip));
                scsp_init(&chip, ram);
+               chip.kernels = kernels;
                blockfile_open_read(&file, state, size);
                CHECK(scsp_load_state(&chip, &file, "SCSP"));
             }
             random_change(scene);
          }
          hash = sum(hash, ram, SCSP_RAM_SIZE / 4);
+         /* These are run by a plan, but for a while after a state */
+         CHECK(scene < SCENES - EFFECT_SCENES || way == 3 || chip.dsp.plan == 2);
          if (hash != expected[scene])
          {
             printf("scene %u, way %d: %08x\n", scene, way, hash);
@@ -227,7 +370,7 @@ static void test_samples(void)
    for (i = 0; i < 16; i++)
       ram[0x3FFF8 + i] = (UINT16)(1000 * i - 7000);
    play(0, 0, 0x7FFF0, 0, 8, 0);
-   scsp_run(&chip, out, 8);
+   run(out, 8, 1);
    for (i = 1; i < 6; i++)
       CHECK(out[2 * i] - out[2 * i - 2] == 1000 && out[2 * i + 1] == 0);
 
@@ -235,7 +378,7 @@ static void test_samples(void)
    for (i = 0; i < 16; i++)
       ram[0x100 + i] = (UINT16)((2 * i) << 8 | (2 * i + 1));
    play(5, 0x0010, 0x201, 0, 20, 0);
-   scsp_run(&chip, out, 8);
+   run(out, 8, 1);
    for (i = 1; i < 6; i++)
       CHECK(out[2 * i] - out[2 * i - 2] == 256);
 }
@@ -250,8 +393,8 @@ static void test_output(void)
    ram[0x100] = ram[0x101] = 0x7000;
    for (i = 0; i < 4; i++)
       play(i, 0x20, 0x200, 0, 1, 0);
-   scsp_run(&chip, out, 1);
-   scsp_run(&chip, out, 1);
+   run(out, 1, 1);
+   run(out, 1, 1);
    CHECK(out[0] == 32767 && out[1] == 0);
 
    init();
@@ -260,10 +403,10 @@ static void test_output(void)
    for (volume = 0; volume < 16; volume++)
    {
       put(0x400, (UINT32)volume);
-      scsp_run(&chip, out, 1);
-      scsp_run(&chip, out, 1);
+      run(out, 1, 1);
+      run(out, 1, 1);
       put(0x400, 0x100 | (UINT32)volume);
-      scsp_run(&chip, again, 1);
+      run(again, 1, 1);
       CHECK(again[0] == out[0]);
       CHECK(volume ? out[0] > last : out[0] == 0);
       last = out[0];
@@ -277,7 +420,7 @@ static void test_bounds(void)
    UINT32 addr;
 
    init();
-   scsp_run(&chip, (INT16 *)before.slots, 1);
+   run((INT16 *)before.slots, 1, 1);
    before = chip;
    for (addr = 0x430; addr < 0x600; addr += 2)
    {
@@ -331,8 +474,11 @@ static void test_until_irq(void)
       put(0x41E, 0x1C0 & rnd(0x400));
       put(0x424, 0x40);
       put(0x426, 0x80);
-      put(0x418 + rnd(3) * 2, rnd(0x800));
-      put(0x418 + rnd(3) * 2, rnd(0x800));
+      for (i = 0; i < 2; i++)
+      {
+         const UINT32 timer = rnd(3) * 2;
+         put(0x418 + timer, rnd(0x800));
+      }
       for (i = 0; i < 40; i++)
       {
          before = chip.irq;
@@ -340,10 +486,10 @@ static void test_until_irq(void)
          CHECK(until >= 1 && until <= 600);
          while (until-- > 1)
          {
-            scsp_run(&chip, out, 1);
+            run(out, 1, 1);
             CHECK(chip.irq == before);
          }
-         scsp_run(&chip, out, 1);
+         run(out, 1, 1);
          came += chip.irq != before;
          put(0x422, 0x7FF);
       }
