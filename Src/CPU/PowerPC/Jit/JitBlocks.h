@@ -44,16 +44,23 @@
 
 #ifdef PPC_JIT
 
-#define CODE_SIZE       (16 * 1024 * 1024)
+/* Virtua Fighter 3 has 22000 blocks, of 12 MB and another 19 MB that rarely run on x86-64. It
+ * is only memory as far as it is used, but on the Switch. Jumps of 32-bit ARM reach 32 MB. */
+#if defined(__SWITCH__) || defined(PPC_JIT_ARM32)
+#define CODE_SIZE       (32 * 1024 * 1024)
+#else
+#define CODE_SIZE       (64 * 1024 * 1024)
+#endif
 #define TARGETS_START   4096                /* a page of its own, apart from any code */
 /* Code that rarely runs is kept apart, but both kinds of a block are in the same part of
  * the buffer. The jumps with a condition of 64-bit ARM reach no further than this. */
 #ifdef PPC_JIT_ARM64
 #define WINDOW_SIZE     (1024 * 1024)
+#define COLD_START      (WINDOW_SIZE / 8 * 5)
 #else
 #define WINDOW_SIZE     CODE_SIZE
+#define COLD_START      (WINDOW_SIZE / 8 * 3)
 #endif
-#define COLD_START      (WINDOW_SIZE / 8 * 5)
 #define MAX_INSTS       64
 
 /* The functions that blocks call */
