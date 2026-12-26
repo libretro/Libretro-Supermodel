@@ -506,7 +506,8 @@ void options_read(void)
    o->resolution_multiplier = !strcmp(value, "half") ? 0.5f
                             : !strcmp(value, "2x")   ? 2.0f
                             : !strcmp(value, "3x")   ? 3.0f
-                            : !strcmp(value, "4x")   ? 4.0f : 1.0f;
+                            : !strcmp(value, "4x")   ? 4.0f
+                            : !strcmp(value, "8x")   ? 8.0f : 1.0f;
 
    value = option_get("supermodel_aspect_ratio", "auto");
    o->aspect_ratio = !strcmp(value, "4_3")  ? ASPECT_RATIO_4_3

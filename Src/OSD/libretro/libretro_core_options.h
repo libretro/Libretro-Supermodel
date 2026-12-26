@@ -88,6 +88,7 @@ static const struct retro_core_option_v2_definition option_defs[] = {
          { "2x",     "2x (992x768)" },
          { "3x",     "3x (1488x1152)" },
          { "4x",     "4x (1984x1536)" },
+         { "8x",     "8x (3968x3072)" },
          { NULL, NULL },
       },
       "native"
@@ -234,7 +235,7 @@ static const struct retro_core_option_v2_definition option_defs[] = {
       "supermodel_supersampling",
       "Supersampling",
       NULL,
-      "Anti-alias the picture with Supermodel's native supersampling: each output pixel is rendered from several internal samples. The scale applies on top of Internal Resolution: 2x uses 4 samples per pixel, 3x uses 9, and 8x uses 64. Higher values need much more GPU time and memory. Takes effect after restarting content.",
+      "Anti-alias the picture with Supermodel's native supersampling: each output pixel is rendered from several internal samples. The scale applies on top of Internal Resolution: 2x uses 4 samples per pixel, 3x uses 9, and 8x uses 64. Higher values need much more GPU time and memory; where the GPU cannot do as many with the Internal Resolution there are fewer. Takes effect after restarting content.",
       NULL,
       "video",
       {

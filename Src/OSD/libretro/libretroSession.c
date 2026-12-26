@@ -349,6 +349,17 @@ static bool configure_rhi(int crt_colors, int upscale_mode)
    return true;
 }
 
+/* The width and height that a render target can have */
+static unsigned max_picture_size(void)
+{
+   GLint size = 0;
+
+   if (g_rhi)
+      return 16384;           /* configure() says no if it is less */
+   glGetIntegerv(GL_MAX_TEXTURE_SIZE, &size);
+   return size > 0 ? (unsigned)size : 4096;
+}
+
 static bool create_render3d(void)
 {
    new3d_config_t new3d;
@@ -365,14 +376,23 @@ bool session_create_renderers(void)
 {
    const int crt_colors   = config_get_int(&config, "CRTcolors", 0);
    const int upscale_mode = config_get_int(&config, "UpscaleMode", 0);
-   const unsigned aa      = (unsigned)session.aa;
-   const unsigned x       = (session.width - session.view_width) / 2 * aa;
-   const unsigned y       = (session.height - session.view_height) / 2 * aa;
+   const int wanted       = config_get_int(&config, "Supersampling", 1);
+   unsigned aa, x, y;
    GLuint target;
 
    session_free_renderers();
-   if (g_rhi && !configure_rhi(crt_colors, upscale_mode))
-      return false;
+   session.aa = wanted;
+   while (session.aa > 1 && MAX(session.width, session.height) * (unsigned)session.aa > max_picture_size())
+      session.aa--;
+   /* or there is not the memory */
+   while (g_rhi && !configure_rhi(crt_colors, upscale_mode))
+      if (--session.aa < 1)
+         return false;
+   if (session.aa < wanted)
+      InfoLog("Supersampling is %dx: the GPU cannot do %dx at %ux%u.", session.aa, wanted, session.width, session.height);
+   aa = (unsigned)session.aa;
+   x  = (session.width - session.view_width) / 2 * aa;
+   y  = (session.height - session.view_height) / 2 * aa;
 
    super_aa_init(&super_aa, session.aa, crt_colors, g_rhi);
    super_aa_resize(&super_aa, (int)session.width, (int)session.height);

@@ -25,7 +25,7 @@ Raspberry Pi and other ARM64 Linux systems.
   overlapping PowerPC emulation with graphics processing.
 - **One 3D engine for all APIs:** old and integrated GPUs without OpenGL 4.1
   get the same picture from the ARB2 and Direct3D 9 renderers.
-- **Video options:** internal resolution from half to 4x native, supersampling,
+- **Video options:** internal resolution from half to 8x native, supersampling,
   edge anti-aliasing, CRT colour profiles, a widescreen hack (optionally with a wide background
   layer), 2D upscaling filters and crosshairs.
 - **Input:** RetroPad, keyboard, mouse and lightgun mappings for every Model 3
