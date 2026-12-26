@@ -1,6 +1,8 @@
 /* New3D's walk of a scene and its decoding of models, by what it has a
  * backend draw: vertices, materials, culling, nodes that go round, colours
- * past the end of the polygon RAM and models that are in ROM. */
+ * past the end of the polygon RAM and models that are in ROM. Models in RAM
+ * that stay the same are decoded once: scenes that change now and then have to
+ * be drawn as by a renderer that sees them for the first time. */
 
 #include <math.h>
 #include <stdio.h>
@@ -45,11 +47,12 @@ static struct
    unsigned first, count;
    enum rhi_pass pass;
 } draws[MAX_DRAWS];
-static unsigned num_draws, num_uploaded;
+static unsigned num_draws, num_uploaded, num_drawn;
 static enum rhi_pass current_pass;
 static rhi_vertex_t *rom_vertices, *ram_vertices;
 
-static unsigned caps(void) { return 0; }
+static unsigned capabilities;
+static unsigned caps(void) { return capabilities; }
 static void rom_upload(unsigned first, unsigned count, const void *vertices)
 {
    memcpy(rom_vertices + first, vertices, count * sizeof(*rom_vertices));
@@ -154,11 +157,261 @@ static void frame(void)
    renderer.real3d.render_frame(renderer.real3d.object);
 }
 
+static rhi_backend_t backend;
+static UINT16 textures[2048];
+static UINT32 random_state;
+
+static UINT32 rnd(void)
+{
+   random_state ^= random_state << 13;
+   random_state ^= random_state >> 17;
+   random_state ^= random_state << 5;
+   return random_state;
+}
+
+static bool create(render3d_t *render, bool quads)
+{
+   new3d_config_t config;
+
+   memset(&config, 0, sizeof(config));
+   config.rhi   = &backend;
+   config.quads = quads;
+   if (!new3d_create(render, &config))
+      return false;
+   render->configure(render->real3d.object, 0, 0, 496, 384, 496, 384, 0);
+   render->real3d.attach_memory(render->real3d.object, lo, hi, poly, vrom, textures);
+   render->real3d.set_stepping(render->real3d.object, 0x20);
+   return true;
+}
+
+/* A polygon that may share vertices, and be of another material and seen or not. Returns its size. */
+static unsigned put_random_polygon(UINT32 *to, bool first, bool last)
+{
+   const bool quad       = first || rnd() % 2;
+   const UINT32 shared   = first || rnd() % 3 == 0 ? 0 : rnd() & rnd() & (quad ? 0xF : 0x7);
+   const UINT32 material = rnd() % 4;
+   int count             = quad ? 4 : 3;
+   int i;
+
+   to[0] = shared | (quad ? 0x40 : 0) | (rnd() % 10 == 0 ? 0x300 : 0);
+   for (i = 1; i < 6; i++)
+      to[i] = rnd() & 0xFFFFFF00u;
+   to[1] |= (last ? 4 : 0) | (rnd() % 2 ? 2 : 0) | (material & 1 ? 8 : 0) | (rnd() % 8 == 0 ? 0x10 : 0);
+   to[5] |= material;
+   to[6]  = 0x810400;
+   for (i = 0; i < 4; i++)
+      count -= (int)((shared >> i) & 1);
+   for (i = 0; i < count * 4; i++)
+      to[7 + i] = rnd();
+   return 7 + (unsigned)count * 4;
+}
+
+static unsigned put_random_model(UINT32 *to, unsigned polygons, bool complete)
+{
+   unsigned size = 0;
+   unsigned i;
+
+   for (i = 0; i < polygons; i++)
+      size += put_random_polygon(to + size, complete && i == 0, i == polygons - 1);
+   if (rnd() % 4 == 0)        /* one that ends with an empty header */
+   {
+      to[1] &= ~4u;
+      memset(to + size, 0, 7 * sizeof(*to));
+      if (polygons == 1)
+         return size + 7;
+   }
+   return size;
+}
+
+/* Draws the scene with the renderer and with a new one. @sent: vertices that the renderer had to
+ * decode, if not NULL */
+static bool is_drawn_right(bool quads, unsigned *sent)
+{
+   static rhi_vertex_t *vertices;
+   static rhi_draw_t drawn[MAX_DRAWS];
+   static unsigned counts[MAX_DRAWS];
+   static enum rhi_pass passes[MAX_DRAWS];
+   rhi_vertex_t *rom, *new_rom;
+   render3d_t other;
+   unsigned i, total = 0, count, dynamic = 0;
+   bool right = true;
+
+   if (!vertices)
+      vertices = (rhi_vertex_t *)malloc(2 * RHI_RAM_VERTS * sizeof(*vertices));
+   frame();
+   count = num_draws;
+   for (i = 0; i < count; i++)
+   {
+      drawn[i]  = draws[i].draw;
+      counts[i] = draws[i].count;
+      passes[i] = draws[i].pass;
+      if (total + counts[i] > 2 * RHI_RAM_VERTS)
+         return false;
+      memcpy(vertices + total, vertices_of(i), counts[i] * sizeof(*vertices));
+      total += counts[i];
+      if (draws[i].first >= RHI_ROM_VERTS && draws[i].first - RHI_ROM_VERTS + counts[i] > dynamic)
+         dynamic = draws[i].first - RHI_ROM_VERTS + counts[i];
+   }
+   num_drawn = total;
+   if (sent)
+      *sent = dynamic + num_uploaded;
+
+   rom          = rom_vertices;
+   new_rom      = (rhi_vertex_t *)malloc(RHI_ROM_VERTS * sizeof(*new_rom));
+   rom_vertices = new_rom;
+   if (!create(&other, quads))
+      return false;
+   num_draws = 0;
+   other.real3d.render_frame(other.real3d.object);
+   if (num_draws != count)
+      right = false;
+   for (i = 0, total = 0; i < count && right; i++)
+   {
+      if (     counts[i] != draws[i].count || passes[i] != draws[i].pass || memcmp(&drawn[i], &draws[i].draw, sizeof(drawn[i]))
+            || memcmp(vertices + total, vertices_of(i), counts[i] * sizeof(*vertices)))
+         right = false;
+      total += counts[i];
+   }
+   other.free(other.real3d.object);
+   free(new_rom);
+   rom_vertices = rom;
+   return right;
+}
+
+#define MODELS 24
+
+static void put_random_node(int i, const UINT32 *models)
+{
+   const UINT32 table = rnd() % 4 ? 0x100 : 0x1100;
+   UINT32 *node       = lo + 0x1000 + i * 10;
+
+   /* What is drawn first, and is the last one here, shares nothing with the frame before */
+   put_node(0x1000 + (UINT32)i * 10, (float)(rnd() % 3), -10.0f,
+         0x01000000 | models[i == MODELS - 1 ? 0 : rnd() % MODELS], i == MODELS - 1 ? 0 : 0x1000 + ((UINT32)i + 1) * 10);
+   node[0] |= 0x10000004;       /* a colour table, and siblings even so */
+   node[3] |= table << 19;
+}
+
+/* Small models that change now and then, with colours that do */
+static void test_changing_scenes(bool quads)
+{
+   unsigned long sent_all = 0, drawn_all = 0;
+   unsigned program;
+
+   for (program = 0; program < 30; program++)
+   {
+      UINT32 models[MODELS];
+      UINT32 at = 0x3000;
+      int i, n;
+
+      random_state = 12345 + program * 7919;
+      for (i = 0; i < 0x2100; i++)
+         poly[i] = rnd();
+      for (i = 0; i < MODELS; i++)
+      {
+         const bool complete = i == 0 || rnd() % 4;
+
+         if (i % 6 == 5)       /* in ROM, with colours from the table */
+         {
+            models[i] = 0x400000 + (UINT32)i * 0x1000;
+            put_random_polygon(vrom + models[i], true, true);
+            vrom[models[i] + 1] &= ~2u;
+            continue;
+         }
+         models[i] = at;
+         at       += put_random_model(poly + at, 1 + rnd() % 12, complete);
+      }
+      start(0x1000);
+      for (i = 0; i < MODELS; i++)
+         put_random_node(i, models);
+      CHECK(create(&renderer, quads));
+      for (n = 0; n < 60; n++)
+      {
+         unsigned sent = 0;
+
+         if (rnd() % 6 == 0)
+            put_random_node((int)(rnd() % MODELS), models);
+         if (rnd() % 6 == 0)
+            poly[0x100 + rnd() % 0x2000] = rnd();
+         if (rnd() % 4 == 0)   /* a vertex or a colour, not what the first model shares */
+         {
+            const UINT32 word = models[1] + rnd() % (at - models[1]);
+            poly[word]       ^= rnd() % 2 ? 0x100u << rnd() % 24 : 1u << rnd() % 32;
+         }
+         if (rnd() % 20 == 0)
+         {
+            const UINT32 word = models[1] + rnd() % (at - models[1]);
+            poly[word]        = 0;
+         }
+         if (!is_drawn_right(quads, &sent))
+         {
+            printf("changing scene %u, frame %d differs\n", program, n);
+            failures++;
+            break;
+         }
+         sent_all  += sent;
+         drawn_all += num_drawn;
+      }
+      renderer.free(renderer.real3d.object);
+   }
+   CHECK(sent_all * 2 < drawn_all);
+}
+
+/* Models of 1000 quads: nothing is sent after some frames of the same, and all of it fits when
+ * others take their place again and again, or models in ROM do */
+static void put_big_model(UINT32 *to, UINT32 seed)
+{
+   int i;
+
+   for (i = 0; i < 1000; i++, to += 23)
+   {
+      memset(to, 0, 23 * sizeof(*to));
+      to[0]  = 0x40;
+      to[1]  = i == 999 ? 6 : 2;
+      to[4]  = (seed + (UINT32)i) << 8;
+      to[6]  = 0x810000;
+      to[7]  = (seed ^ (UINT32)i) << 8;
+      to[12] = (UINT32)i << 12;
+      to[17] = seed << 10;
+   }
+}
+
+static void test_big_scenes(void)
+{
+   unsigned i, n, sent = 0;
+
+   CHECK(create(&renderer, false));
+   start(0x1000);
+   for (i = 0; i < 40; i++)
+      put_node(0x1000 + i * 10, 0.0f, -10.0f, 0x01000000 | (0x3000 + i * 23000), i == 39 ? 0 : 0x1000 + (i + 1) * 10);
+   for (n = 0; n < 6; n++)
+   {
+      unsigned k;
+
+      for (i = 0; i < 40; i++)
+         if (n % 2 == 0 || i < 30)
+            put_big_model(poly + 0x3000 + i * 23000, n * 100 + i);
+      for (k = 0; k < 24; k++)
+         CHECK(is_drawn_right(false, &sent));
+      if (n == 0)
+         CHECK(sent == 0);
+   }
+   /* Those in ROM, two more of them in each frame, up to nearly all there is room for */
+   for (n = 0; n < 120; n++)
+   {
+      for (i = 0; i < 2; i++)
+      {
+         put_big_model(vrom + 0x400000 + (n * 2 + i) * 23000, n * 2 + i);
+         lo[0x1007 + i * 10] = 0x01000000 | (0x400000 + (n * 2 + i) * 23000);
+      }
+      CHECK(is_drawn_right(false, &sent));
+   }
+   renderer.free(renderer.real3d.object);
+}
+
 int main(void)
 {
-   static UINT16 textures[2048];
-   rhi_backend_t backend;
-   new3d_config_t config;
+   unsigned vertices, size;
    unsigned i;
 
    lo           = (UINT32 *)calloc(0x100000, sizeof(*lo));
@@ -183,12 +436,7 @@ int main(void)
    backend.los_request = los_request;
    backend.los_result  = los_result;
 
-   memset(&config, 0, sizeof(config));
-   config.rhi = &backend;
-   CHECK(new3d_create(&renderer, &config));
-   renderer.configure(renderer.real3d.object, 0, 0, 496, 384, 496, 384, 0);
-   renderer.real3d.attach_memory(renderer.real3d.object, lo, hi, poly, vrom, textures);
-   renderer.real3d.set_stepping(renderer.real3d.object, 0x20);
+   CHECK(create(&renderer, false));
 
    /* A triangle in polygon RAM */
    put_triangle(poly + 0x2000, 0.0f, 0x102030, true);
@@ -287,19 +535,28 @@ int main(void)
    frame();
    CHECK(num_draws == 0);
 
-   /* More models than there is room for */
-   for (i = 0; i < 1000; i++)
+   /* More models than there is room for. Each is one polygon shorter than the one before. */
+   for (i = 0; i < 3200; i++)
    {
       put_triangle(poly + 0x3000 + i * 19, 0.0f, i, true);
-      if (i != 999)
+      if (i != 3199)
          poly[0x3000 + i * 19 + 1] &= ~4u;
    }
    for (i = 0; i < 200; i++)
-      put_node(0x1000 + i * 10, 0.0f, -10.0f, 0x01003000, i == 199 ? 0 : 0x1000 + (i + 1) * 10);
+      put_node(0x1000 + i * 10, 0.0f, -10.0f, 0x01003000 + (199 - i) * 19, i == 199 ? 0 : 0x1000 + (i + 1) * 10);
    frame();
-   CHECK(num_draws == RHI_RAM_VERTS / 3000);
+   for (i = 0, vertices = 0, size = 9600; vertices + size <= RHI_RAM_VERTS; i++, size -= 3)
+      vertices += size;
+   CHECK(num_draws == i);
 
    renderer.free(renderer.real3d.object);
+
+   test_changing_scenes(false);
+   capabilities = RHI_CAP_QUADS;
+   test_changing_scenes(true);
+   capabilities = 0;
+   test_big_scenes();
+
    free(lo);
    free(hi);
    free(poly);

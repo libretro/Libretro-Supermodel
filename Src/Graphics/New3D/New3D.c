@@ -239,6 +239,56 @@ typedef struct rom_model
    UINT32 address;               /* 0 is an empty slot */
 } rom_model_t;
 
+/*
+ * A model that is in RAM, or takes colours from the table there. Most stay the same for long:
+ * after some frames its vertices go to where those of models in ROM are, and it is not decoded
+ * again before something of it changes.
+ */
+typedef struct ram_model
+{
+   UINT32 key;                   /* its address and 1, 0 is an empty slot */
+   UINT32 *source;               /* a copy of it, the index of each colour it has from the table, and those colours */
+   unsigned capacity;
+   unsigned num_words, num_colours;
+   const new3d_mesh_t *meshes;
+   unsigned num_meshes;
+   int num_vertices;
+   UINT32 checked;               /* the frame that it was compared with its copy in last */
+   UINT32 decoded;               /* the frame that its meshes are for, if they are not kept */
+   unsigned same;                /* for how many frames it has been the same, */
+   unsigned needed;              /* and for how many it has to be to be kept */
+   bool kept;
+   bool complete;                /* has no vertices shared from the model before it */
+   bool has_quad;
+   polygon_t before;             /* if it does, the one that it was decoded after */
+   polygon_t last;               /* its last polygon, for the model after it */
+} ram_model_t;
+
+#define RAM_MODELS         4096     /* slots, */
+#define MAX_RAM_MODELS     3000     /* and how many are used */
+#define MAX_RAM_WORDS      0x400000 /* of copies */
+
+/* The vertices of models that are kept have the end of those of models in ROM, until these
+ * come close */
+#define KEPT_VERTS         250000
+#define FIRST_KEPT         (RHI_ROM_VERTS - KEPT_VERTS)
+#define KEPT_MARGIN        100000
+
+/* Where decoded vertices go */
+enum place
+{
+   PLACE_ROM,
+   PLACE_RAM,                    /* for this frame */
+   PLACE_KEPT
+};
+
+/* Static vertices that the GPU does not have yet */
+typedef struct staging
+{
+   rhi_vertex_t *vertices;
+   unsigned count, max;
+} staging_t;
+
 /* A viewport and its models */
 typedef struct node
 {
@@ -334,9 +384,17 @@ typedef struct new3d
    rom_model_t *rom_models;      /* a hash table */
    unsigned num_rom_models, rom_models_size;
 
-   rhi_vertex_t *rom_staging;    /* ROM vertices the GPU does not have yet */
-   unsigned num_rom_staged, max_rom_staged;
-   int num_rom_vertices;         /* that it has */
+   ram_model_t *ram_models;      /* another one, RAM_MODELS long */
+   unsigned num_ram_models;
+   unsigned num_ram_words;       /* that there is room for in their copies */
+   mesh_pool_t kept_meshes;
+   UINT32 frame;
+
+   staging_t rom_staging;
+   int num_rom_vertices;         /* that the GPU has */
+   staging_t kept_staging;
+   int num_kept_vertices;
+   int num_kept_drawn;           /* of this frame */
    rhi_vertex_t *ram_map;        /* the dynamic vertices, as the GPU has them */
    int ram_map_size;
    int num_ram_vertices;
@@ -354,6 +412,8 @@ typedef struct new3d
    bool wide_screen;
    bool no_white_flash;
    bool rom_overflow;            /* no room for more ROM vertices, start again next frame */
+   bool kept_overflow;           /* nor for more that are kept */
+   bool no_keeping;              /* the ROM vertices need the room */
 } new3d_t;
 
 /******************************************************************************
@@ -890,7 +950,7 @@ static void decode_polygon(new3d_t *r, const UINT32 *h, material_t *material, bo
 }
 
 /* Gives the meshes of a model their place among the vertices */
-static bool place_vertices(new3d_t *r, bool dynamic)
+static bool place_vertices(new3d_t *r, enum place place)
 {
    unsigned total = 0;
    int i;
@@ -898,17 +958,20 @@ static bool place_vertices(new3d_t *r, bool dynamic)
    for (i = 0; i < (int)r->num_materials; i++)
       total += (unsigned)r->materials[i].mesh.num_vertices;
 
-   if (!dynamic)
+   if (place != PLACE_RAM)
    {
-      if (!reserve((void **)&r->rom_staging, &r->max_rom_staged, r->num_rom_staged + total, sizeof(*r->rom_staging)))
+      staging_t *staging = place == PLACE_ROM ? &r->rom_staging : &r->kept_staging;
+      const int first    = place == PLACE_ROM ? r->num_rom_vertices : FIRST_KEPT + r->num_kept_vertices;
+
+      if (!reserve((void **)&staging->vertices, &staging->max, staging->count + total, sizeof(*staging->vertices)))
          return false;
       for (i = r->first_material; i >= 0; i = r->materials[i].next)
       {
          material_t *material         = &r->materials[i];
 
-         material->mesh.first_vertex  = r->num_rom_vertices + (int)r->num_rom_staged;
-         material->out                = r->rom_staging + r->num_rom_staged;
-         r->num_rom_staged           += (unsigned)material->mesh.num_vertices;
+         material->mesh.first_vertex  = first + (int)staging->count;
+         material->out                = staging->vertices + staging->count;
+         staging->count              += (unsigned)material->mesh.num_vertices;
       }
       return true;
    }
@@ -948,7 +1011,7 @@ static bool place_vertices(new3d_t *r, bool dynamic)
 }
 
 /* Decodes a model into meshes */
-static void decode_model(new3d_t *r, new3d_model_t *model, const UINT32 *data, const UINT32 *end, bool dynamic)
+static void decode_model(new3d_t *r, new3d_model_t *model, const UINT32 *data, const UINT32 *end, enum place place)
 {
    UINT64 last_key    = ~(UINT64)0;    /* no polygon has it */
    unsigned num_polys = 0;
@@ -984,8 +1047,9 @@ static void decode_model(new3d_t *r, new3d_model_t *model, const UINT32 *data, c
       return;
 
    /* That tells where each goes */
-   meshes = mesh_pool_alloc(dynamic ? &r->ram_meshes : &r->rom_meshes, r->num_materials);
-   if (!meshes || !place_vertices(r, dynamic))
+   meshes = mesh_pool_alloc(place == PLACE_RAM ? &r->ram_meshes : place == PLACE_ROM ? &r->rom_meshes : &r->kept_meshes,
+         r->num_materials);
+   if (!meshes || !place_vertices(r, place))
    {
       /* Decode the polygons even so, for the vertices the next model may share */
       for (i = 0; i < r->num_materials; i++)
@@ -1069,6 +1133,181 @@ static void add_rom_model(new3d_t *r, UINT32 address, const new3d_model_t *model
    r->num_rom_models++;
 }
 
+/* The slot of a model in RAM, which is an empty one if @key is not in it. NULL if there is none left. */
+static ram_model_t *ram_model_slot(new3d_t *r, UINT32 address)
+{
+   const UINT32 key = address + 1;
+   unsigned slot    = (key * 2654435761u) >> 7;
+
+   if (!r->ram_models && !(r->ram_models = (ram_model_t *)calloc(RAM_MODELS, sizeof(*r->ram_models))))
+      return NULL;
+   for (;; slot++)
+   {
+      ram_model_t *known = &r->ram_models[slot & (RAM_MODELS - 1)];
+
+      if (known->key == key)
+         return known;
+      if (!known->key)
+         return r->num_ram_models < MAX_RAM_MODELS && r->num_ram_words < MAX_RAM_WORDS ? known : NULL;
+   }
+}
+
+/* Forgets all models in RAM, and that any are kept */
+static void drop_ram_models(new3d_t *r)
+{
+   unsigned i;
+
+   for (i = 0; r->ram_models && i < RAM_MODELS; i++)
+      free(r->ram_models[i].source);
+   free(r->ram_models);
+   mesh_pool_rewind(&r->kept_meshes);
+   r->ram_models        = NULL;
+   r->num_ram_models    = 0;
+   r->num_ram_words     = 0;
+   r->num_kept_vertices = 0;
+   r->kept_overflow     = false;
+}
+
+/* What the decoding of a model depends on. False if there is nothing to it, or no memory. */
+static bool study_model(new3d_t *r, ram_model_t *known, const UINT32 *data, const UINT32 *end)
+{
+   const unsigned capacity = known->capacity;
+   const UINT32 *h, *stop  = NULL;
+   UINT32 *index;
+
+   known->num_colours  = 0;
+   known->num_vertices = 0;
+   known->num_words    = 0;
+   known->has_quad     = false;
+   known->complete     = !POLY_SHARED(data);
+   for (h = data; h && h[6]; h = next_poly(h, end))
+   {
+      /* The fourth vertex is that of the last quad */
+      if ((POLY_SHARED(h) & 8) && !known->has_quad)
+         known->complete = false;
+      if (POLY_NUM_VERTICES(h) == 4)
+         known->has_quad = true;
+      if (!POLY_RGB(h))
+         known->num_colours++;
+      known->num_vertices += poly_out_vertices(r, h);
+      stop                 = h + POLY_HEADER_WORDS + poly_new_vertices(h) * POLY_VERTEX_WORDS;
+      if (!POLY_LAST(h))      /* the header after it says whether it goes on */
+         stop = end - stop > POLY_HEADER_WORDS ? stop + POLY_HEADER_WORDS : end;
+   }
+   if (!stop)
+      return false;
+
+   if (!reserve((void **)&known->source, &known->capacity, (unsigned)(stop - data) + 2 * known->num_colours, sizeof(UINT32)))
+      return false;
+   r->num_ram_words += known->capacity - capacity;
+   known->num_words  = (unsigned)(stop - data);
+   memcpy(known->source, data, known->num_words * sizeof(UINT32));
+   index = known->source + known->num_words;
+   for (h = data; known->num_colours && h && h[6]; h = next_poly(h, end))
+   {
+      if (POLY_RGB(h))
+         continue;
+      index[known->num_colours] = r->poly_ram[(r->colour_table + POLY_COLOUR_INDEX(h)) & (POLY_RAM_WORDS - 1)];
+      *index++                  = POLY_COLOUR_INDEX(h);
+   }
+   return true;
+}
+
+/* Whether a model is as it was when it was studied */
+static bool is_same_model(const new3d_t *r, const ram_model_t *known, const UINT32 *data, bool in_rom)
+{
+   const UINT32 *index   = known->source + known->num_words;
+   const UINT32 *colours = index + known->num_colours;
+   unsigned i;
+
+   if (!known->num_words)
+      return false;
+   if (!in_rom && known->checked != r->frame && memcmp(known->source, data, known->num_words * sizeof(UINT32)))
+      return false;
+   for (i = 0; i < known->num_colours; i++)
+   {
+      if (r->poly_ram[(r->colour_table + index[i]) & (POLY_RAM_WORDS - 1)] != colours[i])
+         return false;
+   }
+   return true;
+}
+
+static void draw_ram_model(new3d_t *r, new3d_model_t *model, UINT32 address, const UINT32 *data, const UINT32 *end)
+{
+   ram_model_t *known = poly_in_bounds(data, end) ? ram_model_slot(r, address) : NULL;
+   polygon_t *last    = &r->polygons[r->last_polygon];
+   enum place place   = PLACE_RAM;
+   bool same;
+
+   if (!known)
+   {
+      decode_model(r, model, data, end, PLACE_RAM);
+      return;
+   }
+   if (!known->key)
+   {
+      known->key    = address + 1;
+      known->needed = 4;
+      r->num_ram_models++;
+   }
+
+   same = is_same_model(r, known, data, address >= POLY_RAM_WORDS);
+   if (!same || (!known->complete && memcmp(&known->before, last, sizeof(*last))))
+   {
+      /* One that does not stay the same for long is not worth it */
+      if (known->kept && known->needed < 64)
+         known->needed *= 2;
+      known->kept    = false;
+      known->decoded = 0;
+      known->same    = 0;
+      if (!same && !study_model(r, known, data, end))
+      {
+         known->num_words = 0;
+         decode_model(r, model, data, end, PLACE_RAM);
+         return;
+      }
+   }
+   else if (known->kept || known->decoded == r->frame)
+   {
+      if (known->kept && known->checked != r->frame)
+         r->num_kept_drawn += known->num_vertices;
+      known->checked    = r->frame;
+      model->meshes     = known->meshes;
+      model->num_meshes = known->num_meshes;
+      /* As if it had been decoded. Without a quad the fourth vertex is still that from before. */
+      if (known->has_quad)
+         *last = known->last;
+      else
+      {
+         memcpy(last->vertices, known->last.vertices, 3 * sizeof(last->vertices[0]));
+         memcpy(last->tex_coords, known->last.tex_coords, 3 * sizeof(last->tex_coords[0]));
+      }
+      return;
+   }
+   else if (known->checked != r->frame && ++known->same >= known->needed && !r->no_keeping)
+   {
+      if (r->num_kept_vertices + (int)r->kept_staging.count + known->num_vertices <= KEPT_VERTS)
+         place = PLACE_KEPT;
+      else
+         r->kept_overflow = true;
+   }
+
+   known->checked    = r->frame;
+   known->before     = *last;
+   decode_model(r, model, data, end, place);
+   known->meshes     = model->meshes;
+   known->num_meshes = model->num_meshes;
+   known->last       = r->polygons[r->last_polygon];
+   if (known->num_vertices && !model->num_meshes)     /* there was no memory or room for it */
+      return;
+   known->decoded    = r->frame;
+   if (place == PLACE_KEPT)
+   {
+      known->kept        = true;
+      r->num_kept_drawn += known->num_vertices;
+   }
+}
+
 /* Adds a model to the viewport */
 static void draw_model(new3d_t *r, UINT32 address)
 {
@@ -1105,12 +1344,12 @@ static void draw_model(new3d_t *r, UINT32 address)
       }
       if (!uses_colour_table(data, end))
       {
-         decode_model(r, model, data, end, false);
+         decode_model(r, model, data, end, PLACE_ROM);
          add_rom_model(r, address, model);
          return;
       }
    }
-   decode_model(r, model, data, end, true);
+   draw_ram_model(r, model, address, data, end);
 }
 
 /******************************************************************************
@@ -2024,6 +2263,16 @@ static void map_ram_vertices(new3d_t *r)
    r->num_ram_staged   = 0;
 }
 
+static void upload_static(new3d_t *r, const staging_t *staging, int first)
+{
+   if (!staging->count)
+      return;
+   if (r->rhi)
+      r->rhi->rom_upload((unsigned)first, staging->count, staging->vertices);
+   else
+      new3d_gl_upload_vertices(&r->gl, first, (int)staging->count, staging->vertices, false);
+}
+
 static void flush_vertices(new3d_t *r)
 {
    const int mapped = r->num_ram_vertices - (int)r->num_ram_staged;
@@ -2043,21 +2292,20 @@ static void flush_vertices(new3d_t *r)
    }
    r->ram_map = NULL;
 
-   if (!r->num_rom_staged)
-      return;
+   upload_static(r, &r->kept_staging, FIRST_KEPT + r->num_kept_vertices);
+   r->num_kept_vertices += (int)r->kept_staging.count;
+   r->kept_staging.count = 0;
+
    /* If they do not fit the new ROM models are missing for one frame. The
     * others are still in it, so all are dropped at the start of the next. */
-   if (r->num_rom_vertices + (int)r->num_rom_staged >= RHI_ROM_VERTS)
+   if (r->num_rom_vertices + (int)r->rom_staging.count >= (r->no_keeping ? RHI_ROM_VERTS : FIRST_KEPT))
    {
       r->rom_overflow = true;
       return;
    }
-   if (r->rhi)
-      r->rhi->rom_upload((unsigned)r->num_rom_vertices, r->num_rom_staged, r->rom_staging);
-   else
-      new3d_gl_upload_vertices(&r->gl, r->num_rom_vertices, (int)r->num_rom_staged, r->rom_staging, false);
-   r->num_rom_vertices += (int)r->num_rom_staged;
-   r->num_rom_staged    = 0;
+   upload_static(r, &r->rom_staging, r->num_rom_vertices);
+   r->num_rom_vertices += (int)r->rom_staging.count;
+   r->rom_staging.count = 0;
 }
 
 static void new3d_render_frame(void *object)
@@ -2078,10 +2326,27 @@ static void new3d_render_frame(void *object)
       mesh_pool_rewind(&r->rom_meshes);
       if (r->rom_models)
          memset(r->rom_models, 0, r->rom_models_size * sizeof(*r->rom_models));
-      r->num_rom_models   = 0;
-      r->num_rom_staged   = 0;
-      r->num_rom_vertices = 0;
-      r->rom_overflow     = false;
+      r->num_rom_models    = 0;
+      r->rom_staging.count = 0;
+      r->num_rom_vertices  = 0;
+      r->rom_overflow      = false;
+      r->no_keeping        = false;
+   }
+
+   /* The room for models that are kept: the ROM needs it, or many in it are not drawn any more */
+   if (!r->no_keeping && r->num_rom_vertices > FIRST_KEPT - KEPT_MARGIN)
+   {
+      drop_ram_models(r);
+      r->no_keeping = true;
+   }
+   if (     (r->kept_overflow && r->num_kept_drawn < r->num_kept_vertices / 2)
+         || r->num_ram_models >= MAX_RAM_MODELS || r->num_ram_words >= MAX_RAM_WORDS)
+      drop_ram_models(r);
+   r->num_kept_drawn = 0;
+   if (!++r->frame)
+   {
+      drop_ram_models(r);
+      r->frame = 1;
    }
 
    /* Block culling turns the 3D off */
@@ -2274,6 +2539,8 @@ static void new3d_free(void *object)
       new3d_gl_free(&r->gl);
    mesh_pool_free(&r->rom_meshes);
    mesh_pool_free(&r->ram_meshes);
+   drop_ram_models(r);
+   mesh_pool_free(&r->kept_meshes);
    free(r->siblings);
    free(r->nodes);
    free(r->models);
@@ -2281,7 +2548,8 @@ static void new3d_free(void *object)
    free(r->materials);
    free(r->buckets);
    free(r->rom_models);
-   free(r->rom_staging);
+   free(r->rom_staging.vertices);
+   free(r->kept_staging.vertices);
    free(r->ram_staging);
    free(r);
 }
