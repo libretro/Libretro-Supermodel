@@ -108,9 +108,10 @@ static void make_colours(tilegen_t *tilegen, int pair, unsigned first)
    tilegen->pal16_version[pair][first / 16] = tilegen->pal_version[pair];
 }
 
-/* The 16 colours from @first on, or the 256 */
+/* The 16 colours from @first on, or the 256, for the line that is drawn */
 static INLINE const UINT32 *colours_16(tilegen_t *tilegen, int pair, unsigned first)
 {
+   tilegen->uses[first / 8192] |= (UINT32)1 << (first / 256 % 32);
    if (tilegen->pal16_version[pair][first / 16] != tilegen->pal_version[pair])
       make_colours(tilegen, pair, first);
    return tilegen->pal[pair] + first;
@@ -118,6 +119,7 @@ static INLINE const UINT32 *colours_16(tilegen_t *tilegen, int pair, unsigned fi
 
 static INLINE const UINT32 *colours_256(tilegen_t *tilegen, int pair, unsigned first)
 {
+   tilegen->uses[first / 8192] |= (UINT32)1 << (first / 256 % 32);
    if (tilegen->pal256_version[pair][first / 256] != tilegen->pal_version[pair])
    {
       unsigned i;
@@ -136,6 +138,7 @@ static INLINE const UINT32 *colours_256(tilegen_t *tilegen, int pair, unsigned f
 static void forget_lines(tilegen_t *tilegen)
 {
    tilegen->patterns_version++;
+   memset(tilegen->names_written, true, sizeof(tilegen->names_written));
 }
 
 void tilegen_write_ram32(tilegen_t *tilegen, unsigned addr, UINT32 data)
@@ -151,7 +154,7 @@ void tilegen_write_ram32(tilegen_t *tilegen, unsigned addr, UINT32 data)
       const unsigned colour   = (addr - 0x100000) / 4;
       tilegen->pal[0][colour] = colour32(&tilegen->colour_offset[0], data);
       tilegen->pal[1][colour] = colour32(&tilegen->colour_offset[1], data);
-      tilegen->colours_version++;
+      tilegen->colours_changed[colour / 256] = ++tilegen->colours_version;
    }
    else if (addr < TABLES)
       tilegen->patterns_version++;
@@ -159,7 +162,7 @@ void tilegen_write_ram32(tilegen_t *tilegen, unsigned addr, UINT32 data)
    {
       /* Lines have the values of the other tables */
       if (addr >= NAMES)
-         tilegen->names_version[(addr - NAMES) / 0x2000][(addr / 128) & 63]++;
+         tilegen->names_written[(addr - NAMES) / 0x2000][(addr / 128) & 63] = true;
       tilegen->tables_version++;
    }
 }
@@ -322,6 +325,33 @@ static UINT32 draw_8bit_pair(tilegen_t *tilegen, int pair, UINT32 tile_data, int
    return drawn;
 }
 
+/* Whether there is nothing to see of a line of a pair of tiles, wherever it is drawn */
+static bool is_blank_4bit(tilegen_t *tilegen, int pair, UINT32 tile_data, int v_fine)
+{
+   const UINT32 *vram = (const UINT32 *)tilegen->vram;
+   const UINT32 left  = tile_data >> 16;
+   const UINT32 right = tile_data & 0xFFFF;
+   const UINT32 at[2] = { (((left & 0x3FFF) << 1) | (left >> 15)) * 8 + v_fine,
+                          (((right & 0x3FFF) << 1) | (right >> 15)) * 8 + v_fine };
+
+   tilegen->reads_tables |= at[0] >= TABLES / 4 || at[1] >= TABLES / 4;
+   return (vram[at[0]] | vram[at[1]]) == 0 && colours_16(tilegen, pair, left & 0x7FF0)[0] < OPAQUE
+      && colours_16(tilegen, pair, right & 0x7FF0)[0] < OPAQUE;
+}
+
+static bool is_blank_8bit(tilegen_t *tilegen, int pair, UINT32 tile_data, int v_fine)
+{
+   const UINT32 *vram = (const UINT32 *)tilegen->vram;
+   const UINT32 left  = tile_data >> 16;
+   const UINT32 right = tile_data & 0xFFFF;
+   const UINT32 at[2] = { (left & 0x3FFF) * 16 + v_fine * 2, (right & 0x3FFF) * 16 + v_fine * 2 };
+
+   tilegen->reads_tables |= at[0] >= TABLES / 4 || at[1] >= TABLES / 4;
+   return (vram[at[0]] | vram[at[0] + 1] | vram[at[1]] | vram[at[1] + 1]) == 0
+      && colours_256(tilegen, pair, left & 0x7F00)[0] < OPAQUE
+      && colours_256(tilegen, pair, right & 0x7F00)[0] < OPAQUE;
+}
+
 /* Whether the mask of a line has the primary layer at @x */
 #define PIXEL_MASK(line_mask, x)  ((((line_mask) >> (15 - ((x) / 32))) & 1) != 0)
 
@@ -337,7 +367,8 @@ static void draw_layers(tilegen_t *tilegen, int line, bool *used)
    {
       UINT32 *dest[2];
       UINT32 drawn[2];
-      bool has_layer[2], is_4bit[2];
+      UINT32 blank[2];           /* the last pair of tiles with nothing to see */
+      bool has_layer[2], is_4bit[2], has_blank[2];
       int above_3d[2], scroll_x[2], scroll_y[2];
       int line_mask, i, x;
 
@@ -356,6 +387,8 @@ static void draw_layers(tilegen_t *tilegen, int line, bool *used)
             scroll_x[i]     = (int)(reg & 0x3FF);
          dest[i]            = tilegen->draw[above_3d[i]]->data + TILEGEN_WIDTH * line;
          drawn[i]           = 0;
+         blank[i]           = 0;
+         has_blank[i]       = false;
       }
       if (!has_layer[0] && !has_layer[1])
          continue;      /* both off: the next pair */
@@ -376,14 +409,25 @@ static void draw_layers(tilegen_t *tilegen, int line, bool *used)
             const int tile_y       = line + scroll_y[layer];
             const int h_start      = (x + scroll_x[layer]) & 15;
             const int h_end        = mask_switch ? 16 - (x & 15) : 16;
+            UINT32 *to             = dest[layer] + x;
             const UINT32 data      = vram[(0xF8000 + (pair * 2 + layer) * 0x2000) / 4
                   + ((tile_y / 8) & 0x3F) * 32 + ((tile_x / 16) & 0x1F)];
 
-            if (is_4bit[layer])
-               drawn[layer] |= draw_4bit_pair(tilegen, pair, data, h_start, h_end, tile_y & 7, dest[layer] + x);
-            else
-               drawn[layer] |= draw_8bit_pair(tilegen, pair, data, h_start, h_end, tile_y & 7, dest[layer] + x);
             x += h_end - h_start;
+            /* Most of a layer is blank, and that mostly the same tiles again and again */
+            if (has_blank[layer] && data == blank[layer])
+               continue;
+            if (is_4bit[layer] ? is_blank_4bit(tilegen, pair, data, tile_y & 7) : is_blank_8bit(tilegen, pair, data, tile_y & 7))
+            {
+               blank[layer]     = data;
+               has_blank[layer] = true;
+               continue;
+            }
+
+            if (is_4bit[layer])
+               drawn[layer] |= draw_4bit_pair(tilegen, pair, data, h_start, h_end, tile_y & 7, to);
+            else
+               drawn[layer] |= draw_8bit_pair(tilegen, pair, data, h_start, h_end, tile_y & 7, to);
          }
          else
             x += 32 - (x & 15);
@@ -396,13 +440,47 @@ static void draw_layers(tilegen_t *tilegen, int line, bool *used)
    }
 }
 
-static void find_source(const tilegen_t *tilegen, int line, tilegen_source_t *source)
+/* Games clear names and write the same again, every frame. That is not another version. */
+static UINT32 find_names_version(tilegen_t *tilegen, int layer, int row)
+{
+   if (tilegen->names_written[layer][row])
+   {
+      const UINT8 *names = tilegen->vram + NAMES + layer * 0x2000 + row * 128;
+
+      tilegen->names_written[layer][row] = false;
+      if (memcmp(tilegen->names_seen[layer][row], names, 128))
+      {
+         memcpy(tilegen->names_seen[layer][row], names, 128);
+         tilegen->names_version[layer][row]++;
+      }
+   }
+   return tilegen->names_version[layer][row];
+}
+
+/* Whether the colours of a line are still those it was drawn with */
+static bool has_same_colours(const tilegen_t *tilegen, tilegen_line_t *line)
+{
+   int i, k;
+
+   if (line->colours == tilegen->colours_version)
+      return true;
+   for (i = 0; i < 4; i++)
+   {
+      UINT32 uses = line->uses[i];
+      for (k = i * 32; uses; k++, uses >>= 1)
+         if ((uses & 1) && (INT32)(tilegen->colours_changed[k] - line->colours) > 0)
+            return false;
+   }
+   line->colours = tilegen->colours_version;
+   return true;
+}
+
+static void find_source(tilegen_t *tilegen, int line, tilegen_source_t *source)
 {
    const UINT32 *vram = (const UINT32 *)tilegen->vram;
    int i;
 
    source->patterns = tilegen->patterns_version;
-   source->colours  = tilegen->colours_version;
    source->mask     = vram[0xF7000 / 4 + line];
    source->regs[0]  = tilegen->regs[0x20 / 4];
    source->regs[1]  = tilegen->regs[0x40 / 4];
@@ -416,7 +494,7 @@ static void find_source(const tilegen_t *tilegen, int line, tilegen_source_t *so
       source->scroll[i]   = 0;
       if (!(reg & 0x80000000))
          continue;
-      source->names[i] = tilegen->names_version[i][((line + ((reg >> 16) & 0x1FF)) / 8) & 63];
+      source->names[i] = find_names_version(tilegen, i, ((line + (int)((reg >> 16) & 0x1FF)) / 8) & 63);
       if (reg & 0x8000)
          source->scroll[i] = (vram[(0xF6000 + i * 0x400) / 4 + line / 2] >> ((1 - (line % 2)) * 16)) & 0xFFFF;
    }
@@ -452,8 +530,8 @@ static void begin_drawing(tilegen_t *tilegen)
 
 void tilegen_draw_line(tilegen_t *tilegen, int line)
 {
-   tilegen_line_t *drawn       = &tilegen->lines[line];
-   const tilegen_line_t *shown = &tilegen->shown_lines[line];
+   tilegen_line_t *drawn = &tilegen->lines[line];
+   tilegen_line_t *shown = &tilegen->shown_lines[line];
    tilegen_source_t source;
    int i;
 
@@ -475,7 +553,8 @@ void tilegen_draw_line(tilegen_t *tilegen, int line)
 
    find_source(tilegen, line, &source);
    if (     shown->known && !memcmp(&source, &shown->source, sizeof(source))
-         && (!shown->reads_tables || shown->tables == tilegen->tables_version))
+         && (!shown->reads_tables || shown->tables == tilegen->tables_version)
+         && has_same_colours(tilegen, shown))
    {
       if (!tilegen->unchanged)
          copy_line(tilegen, line);
@@ -485,10 +564,13 @@ void tilegen_draw_line(tilegen_t *tilegen, int line)
 
    begin_drawing(tilegen);
    tilegen->reads_tables = false;
+   memset(tilegen->uses, 0, sizeof(tilegen->uses));
    drawn->used[0]        = false;
    drawn->used[1]        = false;
    draw_layers(tilegen, line, drawn->used);
    drawn->source         = source;
+   memcpy(drawn->uses, tilegen->uses, sizeof(drawn->uses));
+   drawn->colours        = tilegen->colours_version;
    drawn->tables         = tilegen->tables_version;
    drawn->reads_tables   = tilegen->reads_tables;
    drawn->known          = true;

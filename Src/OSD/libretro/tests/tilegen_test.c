@@ -3,7 +3,8 @@
  *
  * The tile generator only draws the lines that have changed, and says which surfaces are
  * others than before. Here one does that and another, with the same in its memory and
- * registers, is made to draw everything: both have to show the same.
+ * registers, is made to draw everything: both have to show the same. So does a drawing here
+ * that goes pixel by pixel.
  *
  *    tilegen_test [programs [first]]
  */
@@ -49,9 +50,90 @@ static void write_register(unsigned reg, UINT32 data)
    tilegen_write_register(&reference, reg, data);
 }
 
+/* The two surfaces drawn pixel by pixel */
+static UINT32 plain[2][TILEGEN_WIDTH * TILEGEN_HEIGHT];
+
+static UINT32 plain_component(int five_bits, UINT32 offset)
+{
+   const int value = five_bits * 255 / 31 + 2 * (INT32)(INT8)(offset & 0xFF);
+   return (UINT32)(value < 0 ? 0 : value > 255 ? 255 : value);
+}
+
+static UINT32 plain_colour(int pair, unsigned index)
+{
+   const UINT32 colour = tilegen_read_ram32(&reference, COLOURS + index * 4);
+   const UINT32 offset = tilegen_read_register(&reference, 0x40 + pair * 4);
+
+   if (colour & 0x8000)
+      return 0;
+   return 0xFF000000 | plain_component((colour >> 10) & 31, offset >> 16) << 16
+      | plain_component((colour >> 5) & 31, offset >> 8) << 8 | plain_component(colour & 31, offset);
+}
+
+/* Pixel @x of the 16 of a pair of tiles, or 0 */
+static UINT32 plain_pixel(int pair, bool is_4bit, UINT32 names, int x, int y)
+{
+   const UINT32 name = (x < 8 ? names >> 16 : names) & 0xFFFF;
+   UINT32 word;
+
+   x &= 7;
+   if (is_4bit)
+   {
+      word = tilegen_read_ram32(&reference, ((((name & 0x3FFF) << 1) | (name >> 15)) * 8 + y) * 4);
+      return plain_colour(pair, (name & 0x7FF0) + ((word >> (28 - x * 4)) & 15));
+   }
+   word = tilegen_read_ram32(&reference, ((name & 0x3FFF) * 16 + y * 2 + x / 4) * 4);
+   return plain_colour(pair, (name & 0x7F00) + ((word >> (24 - x % 4 * 8)) & 0xFF));
+}
+
+static void plain_draw(int line)
+{
+   const UINT32 modes = tilegen_read_register(&reference, 0x20);
+   int pair;
+
+   for (pair = 1; pair >= 0; pair--)
+   {
+      const UINT32 mask = tilegen_read_ram32(&reference, 0xF7000 + line * 4) >> (pair ? 0 : 16);
+      int x             = 0;
+
+      while (x < 496)
+      {
+         const bool primary = ((mask >> (15 - x / 32)) & 1) != 0;
+         const bool changes = primary != (((mask >> (15 - (x + 15) / 32)) & 1) != 0);
+         const int layer    = pair * 2 + (primary ? 0 : 1);
+         const UINT32 reg   = tilegen_read_register(&reference, 0x60 + layer * 4);
+         UINT32 *dest       = plain[(modes >> (8 + layer)) & 1] + line * TILEGEN_WIDTH;
+         const int y        = line + (int)((reg >> 16) & 0x1FF);
+         int scroll         = (int)(reg & 0x3FF);
+         int end            = changes ? 16 - (x & 15) : 16;
+         int i, tile;
+         UINT32 names;
+
+         if (!(reg & 0x80000000u))
+         {
+            x += 32 - (x & 15);
+            continue;
+         }
+         if (reg & 0x8000)
+            scroll = (int)((tilegen_read_ram32(&reference, 0xF6000 + layer * 0x400 + line / 2 * 4) >> (line & 1 ? 0 : 16)) & 0xFFFF);
+         /* Of a pair that the mask changes in, the one before it is seen */
+         tile  = ((x + scroll - (changes ? 16 : 0)) / 16) & 31;
+         names = tilegen_read_ram32(&reference, NAMES + layer * 0x2000 + ((y / 8) & 63) * 128 + tile * 4);
+         for (i = (x + scroll) & 15; i < end; i++, x++)
+         {
+            const UINT32 colour = plain_pixel(pair, ((modes >> (12 + layer)) & 1) != 0, names, i, y & 7);
+            if (colour)
+               dest[x] = colour;
+         }
+      }
+   }
+}
+
 static void begin(void)
 {
    int i;
+
+   memset(plain, 0, sizeof(plain));
 
    tilegen_begin_vblank(&tested);
    tilegen_begin_vblank(&reference);
@@ -63,6 +145,7 @@ static void draw(int line)
 {
    tilegen_draw_line(&tested, line);
    tilegen_draw_line(&reference, line);
+   plain_draw(line);
 }
 
 static UINT32 layer(void)
@@ -73,6 +156,8 @@ static UINT32 layer(void)
 /* What a game does between two frames: mostly little. @names: the bits that names have */
 static void change(UINT32 names, UINT32 *offset)
 {
+   static UINT32 old_names[0x800];
+   static bool has_old_names;
    unsigned n = rnd() % 4 ? rnd() % 3 : rnd() % 40;
 
    while (n--)
@@ -104,6 +189,22 @@ static void change(UINT32 names, UINT32 *offset)
             break;
       }
    }
+   if (rnd() % 3 == 0)  /* some rows of names are cleared and written again, most of them with the same */
+   {
+      const unsigned first = NAMES + rnd() % 0x100 * 128;
+      const unsigned count = 32 * (1 + rnd() % 4);
+      UINT32 row[128];
+
+      for (n = 0; n < count && first + n * 4 < COLOURS; n++)
+      {
+         row[n] = tilegen_read_ram32(&tested, first + n * 4);
+         write32(first + n * 4, 0);
+      }
+      if (rnd() % 8 == 0)
+         row[rnd() % 128] = rnd() & names;
+      for (n = 0; n < count && first + n * 4 < COLOURS; n++)
+         write32(first + n * 4, row[n]);
+   }
    if (rnd() % 4 == 0)  /* where some lines are scrolled to, and their mask */
    {
       const unsigned first = rnd() % 0x600;
@@ -123,11 +224,29 @@ static void change(UINT32 names, UINT32 *offset)
       write_register(reg, *offset);
       *offset = now;
    }
+   if (has_old_names)
+   {
+      for (n = 0; n < 0x800; n++)
+         write32(NAMES + n * 4, old_names[n]);
+      has_old_names = false;
+   }
    if (rnd() % 30 == 0)
    {
+      for (n = 0; n < 0x800; n++)
+         old_names[n] = tilegen_read_ram32(&tested, NAMES + n * 4);
       tilegen_reset(&tested);
       tilegen_reset(&reference);
       write_register(0x60, 0x80000000u);
+      if (rnd() % 2)    /* something to see, and the names there were before a frame later */
+      {
+         for (n = 0; n < 0x40000 - 0xA000 / 4; n += 1 + rnd() % 8)
+            write32(n * 4, rnd());
+         for (n = 0; n < 0x8000; n += 1 + rnd() % 8)
+            write32(COLOURS + n * 4, rnd());
+         for (n = 0; n < TILEGEN_HEIGHT; n++)
+            write32(0xF7000 + n * 4, 0xFFFF0000u);
+         has_old_names = true;
+      }
    }
 }
 
@@ -194,6 +313,14 @@ int main(int argc, char **argv)
       }
       for (i = 0; i < 0x120000; i += 4)
          write32(i, i >= NAMES && i < COLOURS ? rnd() & names : rnd() % 4 ? rnd() : 0);
+      if (seed % 5 == 0)   /* mostly blank tiles, with others among them */
+      {
+         for (i = 0; i < 0x20000; i += 4)
+            write32(i, i / 0x40 % 4 == 3 ? rnd() : 0);
+         for (i = NAMES; i < COLOURS; i += 4)
+            write32(i, rnd() & 0x000F000F);
+         write32(COLOURS, 0x8000);
+      }
       write_register(0x20, rnd());
       for (i = 0; i < 4; i++)
          write_register(0x60 + i * 4, layer());
@@ -216,6 +343,9 @@ int main(int argc, char **argv)
             tilegen_load_state(&tested, &file);
             blockfile_open_read(&file, state, STATE_SIZE);
             tilegen_load_state(&reference, &file);
+            memset(plain, 0, sizeof(plain));
+            for (i = 0; i < TILEGEN_HEIGHT; i++)
+               plain_draw((int)i);
          }
          else
          {
@@ -227,7 +357,8 @@ int main(int argc, char **argv)
             const tilegen_buffer_t *shown = tested.shown[i];
             const tilegen_buffer_t *right = reference.shown[i];
 
-            if (shown->used != right->used || memcmp(shown->data, right->data, SURFACE))
+            if (shown->used != right->used || memcmp(shown->data, right->data, SURFACE)
+                  || memcmp(plain[i], right->data, SURFACE))
                ok = false;
             if (!shown->used)
                continue;

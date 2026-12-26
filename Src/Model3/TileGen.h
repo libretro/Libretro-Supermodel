@@ -54,12 +54,12 @@ typedef struct tilegen_buffer
 /*
  * What the pixels of a line come from. If all of it is as it was for the last frame, so are
  * the pixels, and the line does not have to be drawn. Memory that is written to with what it
- * has already does not count as changed.
+ * has already does not count as changed, nor do names that are cleared and written again
+ * before a line is drawn with them. The colours are looked after apart from this.
  */
 typedef struct tilegen_source
 {
    UINT32 patterns;                 /* the version of all patterns, */
-   UINT32 colours;                  /* of all colours, */
    UINT32 names[4];                 /* and of each layer's row of names */
    UINT32 scroll[4];                /* line scrolling */
    UINT32 mask;
@@ -69,6 +69,8 @@ typedef struct tilegen_source
 typedef struct tilegen_line
 {
    tilegen_source_t source;
+   UINT32 uses[4];                  /* a bit for each 256 colours that it may have any of, */
+   UINT32 colours;                  /* and the version of all colours when those were current */
    UINT32 tables;                   /* the version of what is not for patterns, if some of it was taken for one */
    bool reads_tables;
    bool known;                      /* this is there, and all there is to it */
@@ -101,8 +103,11 @@ typedef struct tilegen
    UINT32 pal256_version[2][0x8000 / 256];
 
    UINT32 patterns_version;
-   UINT32 colours_version;
-   UINT32 names_version[4][64];
+   UINT32 colours_version;          /* of all colours, */
+   UINT32 colours_changed[0x8000 / 256];  /* and what it was when one of these 256 changed last */
+   UINT32 names_version[4][64];     /* of each row as it was when it was looked at last, */
+   UINT32 names_seen[4][64][32];    /* what it was then, */
+   bool   names_written[4][64];     /* and whether it has been written to since */
    UINT32 tables_version;           /* all that is not for patterns */
    tilegen_line_t *lines;           /* of the frame that is drawn, and of the one shown */
    tilegen_line_t *shown_lines;
@@ -111,6 +116,7 @@ typedef struct tilegen
    bool   unchanged;                /* and are all as shown: nothing has been drawn */
    bool   differs[2];               /* a surface has other pixels than the one shown */
    bool   reads_tables;             /* a pattern of the line was in the tables */
+   UINT32 uses[4];                  /* the colours of the line */
 } tilegen_t;
 
 /* False if there is no memory */
