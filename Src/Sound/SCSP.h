@@ -108,6 +108,10 @@ typedef struct scsp
    scsp_slot_t slots[SCSP_SLOTS];
 
    UINT32 samples;               /* since the reset */
+   /* Slots with nothing to play, a bit each, of which only the LFO goes on. It is behind
+    * since then. */
+   UINT32 asleep;
+   UINT32 asleep_since[SCSP_SLOTS];
    UINT32 noise;                 /* 17 bits */
    UINT8  key_execute;
    UINT16 volume;                /* 1.8 */
@@ -183,7 +187,7 @@ int    scsp_until_irq(const scsp_t *chip, int count);
 /* Runs the chip for @count samples: stereo, 16 bits, @count frames to @out */
 void   scsp_run(scsp_t *chip, INT16 *out, int count);
 
-void   scsp_save_state(const scsp_t *chip, blockfile_t *file, const char *name);
+void   scsp_save_state(scsp_t *chip, blockfile_t *file, const char *name);
 bool   scsp_load_state(scsp_t *chip, blockfile_t *file, const char *name);
 
 #ifdef __cplusplus

@@ -189,12 +189,46 @@ static void set_wave_mask(scsp_slot_t *slot)
       slot->wave_mask = (length & (0u - length)) - 1;
 }
 
+#define LFO_PERIOD(slot)   ((((8 - ((slot)->lfo_rate & 3)) << 7) >> ((slot)->lfo_rate >> 2)) - 4)
+
+static void skip_lfo(scsp_slot_t *slot, unsigned count)
+{
+   const unsigned period = LFO_PERIOD(slot);
+
+   if (count < slot->lfo_count)
+      slot->lfo_count = (UINT16)(slot->lfo_count - count);
+   else
+   {
+      count          -= slot->lfo_count;
+      slot->lfo       = (UINT8)(slot->lfo + 1 + count / period);
+      slot->lfo_count = (UINT16)(period - count % period);
+   }
+   if (slot->lfo_reset)
+      slot->lfo = 0;
+}
+
+static void wake_slot(scsp_t *chip, int number)
+{
+   if (!(chip->asleep >> number & 1))
+      return;
+   chip->asleep &= ~((UINT32)1 << number);
+   skip_lfo(&chip->slots[number], chip->samples - chip->asleep_since[number]);
+}
+
+static void wake_slots(scsp_t *chip)
+{
+   int i;
+   for (i = 0; i < SCSP_SLOTS && chip->asleep; i++)
+      wake_slot(chip, i);
+}
+
 static void write_slot(scsp_t *chip, int number, unsigned reg, UINT16 data, UINT16 mask)
 {
    static const UINT16 inverts[4] = { 0x0000, 0x7FFF, 0x8000, 0xFFFF };
    scsp_slot_t *slot = &chip->slots[number];
    UINT16 value      = (UINT16)((slot->regs[reg] & ~mask) | (data & mask));
 
+   wake_slot(chip, number);
    switch (reg)
    {
       case 0:
@@ -518,6 +552,7 @@ void scsp_write(scsp_t *chip, UINT32 addr, UINT16 data, UINT16 mask)
    if (addr < 0x680)
    {
       INT16 *entry = stack_entry(chip, (addr >> 1) & 63);
+      wake_slot(chip, (addr >> 1) & 31);
       *entry       = (INT16)MERGE((UINT16)*entry, 0xFFFF);
       return;
    }
@@ -1112,30 +1147,12 @@ static UINT32 skip_noise(UINT32 noise, unsigned steps)
    return noise;
 }
 
-#define LFO_PERIOD(slot)   ((((8 - ((slot)->lfo_rate & 3)) << 7) >> ((slot)->lfo_rate >> 2)) - 4)
-
 static INLINE void run_lfo(scsp_slot_t *slot)
 {
    if (!--slot->lfo_count)
    {
       slot->lfo++;
       slot->lfo_count = (UINT16)LFO_PERIOD(slot);
-   }
-   if (slot->lfo_reset)
-      slot->lfo = 0;
-}
-
-static void skip_lfo(scsp_slot_t *slot, unsigned count)
-{
-   const unsigned period = LFO_PERIOD(slot);
-
-   if (count < slot->lfo_count)
-      slot->lfo_count = (UINT16)(slot->lfo_count - count);
-   else
-   {
-      count          -= slot->lfo_count;
-      slot->lfo       = (UINT8)(slot->lfo + 1 + count / period);
-      slot->lfo_count = (UINT16)(period - count % period);
    }
    if (slot->lfo_reset)
       slot->lfo = 0;
@@ -1373,6 +1390,7 @@ static void run_slot(scsp_t *chip, int number, int count, mix_t *mix)
    UINT16 shown      = 0;     /* the last address that was played */
    int done          = 0;
    bool heard        = false;
+   bool rests        = false;
 
    while (done < count)
    {
@@ -1402,7 +1420,10 @@ static void run_slot(scsp_t *chip, int number, int count, mix_t *mix)
             run_loop(slot);
             done++;
             if (before == slot->address && was_in == slot->in_loop)
-               done = count;
+            {
+               done  = count;
+               rests = true;
+            }
          } while (done < count);
          memset(samples + start, 0, (size_t)(count - start) * sizeof(INT16));
          skip_lfo(slot, (unsigned)(count - start));
@@ -1531,6 +1552,12 @@ static void run_slot(scsp_t *chip, int number, int count, mix_t *mix)
       mix_slot(chip, number, samples, count, mix, 0);
    for (done = MAX(0, count - 4); done < count; done++)
       chip->history[(chip->samples + (UINT32)done) & 3][number] = samples[done];
+   if (     rests && slot->source != 1
+         && !(chip->history[0][number] | chip->history[1][number] | chip->history[2][number] | chip->history[3][number]))
+   {
+      chip->asleep              |= (UINT32)1 << number;
+      chip->asleep_since[number] = chip->samples + (UINT32)count;
+   }
    if (chip->monitor_slot == number)
       chip->monitor = (UINT16)((shown >> 12) << 7 | slot->state << 5 | ENVELOPE(slot) >> 5);
 }
@@ -1711,16 +1738,24 @@ static void run_block(scsp_t *chip, INT16 *out, int count)
    find_effects(chip, &effects);
    run_effects(chip, &effects, &mix, 0);
 
+   if (chip->key_execute)
+      wake_slots(chip);
+   else
+      wake_slot(chip, chip->monitor_slot);
    for (i = 0; i < SCSP_SLOTS && alone; i++)
-      alone = is_alone(chip, &chip->slots[i]);
+      alone = (chip->asleep >> i & 1) || is_alone(chip, &chip->slots[i]);
    if (alone)
    {
       for (i = 0; i < SCSP_SLOTS; i++)
-         run_slot(chip, i, count, &mix);
+         if (!(chip->asleep >> i & 1))
+            run_slot(chip, i, count, &mix);
       chip->noise = skip_noise(chip->noise, (unsigned)count * SCSP_SLOTS);
    }
    else
+   {
+      wake_slots(chip);
       run_slots_together(chip, count, &mix);
+   }
    chip->key_execute = 0;
 
    for (n = 1; n <= count; n++)
@@ -1898,10 +1933,11 @@ static void transfer_state(scsp_t *chip, blockfile_t *file, transfer_t transfer)
    TRANSFER(chip->dsp.write_pending);
 }
 
-void scsp_save_state(const scsp_t *chip, blockfile_t *file, const char *name)
+void scsp_save_state(scsp_t *chip, blockfile_t *file, const char *name)
 {
+   wake_slots(chip);
    blockfile_new_block(file, name, "Src/Sound/SCSP.c");
-   transfer_state((scsp_t *)chip, file, write_state);
+   transfer_state(chip, file, write_state);
 }
 
 bool scsp_load_state(scsp_t *chip, blockfile_t *file, const char *name)
@@ -1910,6 +1946,7 @@ bool scsp_load_state(scsp_t *chip, blockfile_t *file, const char *name)
 
    if (!blockfile_find_block(file, name))
       return false;
+   chip->asleep = 0;
    transfer_state(chip, file, read_state);
 
    /* A state can come from anywhere: nothing that is an index is taken as it is */
