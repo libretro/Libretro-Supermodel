@@ -31,8 +31,9 @@
  *  - DEVICE_2 for shader model 2 with the 64 that all of them have. What there is
  *    no room for comes in a second pass (d3d9_more), see d3d9_lite.hlsl. A texture
  *    that goes past the last row of its page should go on at the first one. It
- *    does not here: what is below a page is empty, and that part is black or, with
- *    an alpha test, not drawn.
+ *    does in the left half of a page, which is there a second time below itself.
+ *    Below the right half are the smaller levels: that part is wrong or, with an
+ *    alpha test, may not be drawn.
  *
  * Shader model 2 devices may have no more than one target, no texture level of
  * the shader's choosing and no floats to draw to:
@@ -706,6 +707,15 @@ static void d3d9_bank_upload(unsigned page, unsigned level, unsigned x, unsigned
    RECT rect;
    unsigned row, format;
 
+   if (dx.level == DEVICE_2)
+   {
+      /* once more below the page, for what goes on there from its last row */
+      const unsigned below = (unsigned)RHI_BANK_HEIGHT >> level;
+      const unsigned half  = (unsigned)(RHI_BANK_WIDTH / 2) >> level;
+
+      if (y < below && x < half)
+         d3d9_bank_upload(page, level, x, y + below, x + width > half ? half - x : width, height, texels);
+   }
    if (dx.level != DEVICE_3)
    {
       /* where the level is, see d3d9.hlsl */

@@ -14,8 +14,9 @@
 #
 # d3d9 is run three times: as the device is, and as devices of shader model 2 with
 # 512 and with 64 instructions to a pixel (host_d3d9.c). The last one filters by
-# the sampler and may differ in LITE_LIMIT percent of the noise. It also leaves the
-# textures black that go past the end of a page. After a reset, which uploads all of
+# the sampler and may differ in LITE_LIMIT percent of the noise. It also has the
+# textures wrong that go past the end of a page in its right half, and those in the
+# left half may differ as the others do, LITE_BELOW_LIMIT. After a reset, which uploads all of
 # the texture memory, the others have noise there: LITE_RESET_LIMIT.
 #
 # WINE names a command that runs Windows programs: <core> is a DLL then, and gl
@@ -30,6 +31,7 @@ FRAMES=${FRAMES:-26}
 LIMIT=${LIMIT:-0.08}
 LITE_LIMIT=${LITE_LIMIT:-10}
 LITE_RESET_LIMIT=${LITE_RESET_LIMIT:-35}
+LITE_BELOW_LIMIT=${LITE_BELOW_LIMIT:-14}
 [ -z "${WINE:-}" ] || CORE=Z:$CORE
 case "${WINE:+MINGW}$(uname -s)" in
    MINGW*|MSYS*) HOST=$HERE/rhitest.exe; ALL="gl vulkan d3d9 d3d11 d3d12" ;;
@@ -169,6 +171,13 @@ case " $APIS " in
          RHITEST_RESETS=2
          export RHITEST_RESETS
          lane "$LIMIT" crosshairs=3
+         if [ $model = 2 ]; then
+            echo "textures that go past the end of a page, in its left half:"
+            python3 "$HERE/make_rom.py" "$WORK" below || exit 2
+            LITE_RESET_LIMIT=$LITE_BELOW_LIMIT
+            lane "$LIMIT"
+            python3 "$HERE/make_rom.py" "$WORK" || exit 2
+         fi
          unset RHITEST_RESETS
       done
       unset RHITEST_D3D9_SM2

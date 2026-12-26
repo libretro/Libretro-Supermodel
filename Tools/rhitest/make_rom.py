@@ -8,9 +8,10 @@ polygon memory, viewports and culling nodes, with every material bit, fog,
 spotlight, priority and transparency setting taken from a seeded generator, so
 that a run gives the same picture every time.
 
-    make_rom.py <directory>
+    make_rom.py <directory> [below]
 
 leaves <directory>/synth.zip and <directory>/system/supermodel/Games.xml.
+With below, all textures go past the last row of their page, in its left half.
 """
 import math
 import os
@@ -31,6 +32,9 @@ FLUSH = 0x88000000
 CONFIGURATION = 0x9C000000
 VROM_MODELS = 0x140000     # words; below 0x100000 is polygon memory
 VROM_TEXTURES = 0x180000
+
+BELOW = sys.argv[2:] == ['below']
+BELOW_TILE = 16
 
 rng = random.Random(20261224)
 
@@ -117,6 +121,12 @@ def model(polygons, own_palette, materials, layer=None):
                 | (0x400 if pick(4) else 0) | pick(8) << 7 | pick(4) << 5
                 | (1 << 4 if pick(12) == 0 else 0) | (1 << 3 if pick(8) == 0 else 0)
                 | (pick(8) if pick(4) == 0 else 0)) or 0x400
+        if BELOW:
+            # from the 896th row on, 256 high and up to 64 wide
+            tile = BELOW_TILE + pick(8)
+            h[3] = h[3] & 0xC8 | 3
+            h[4] = h[4] & 0x40 | tile >> 1
+            h[5] = (tile & 1) << 7 | 28
         if layer is not None:
             h[6] = h[6] & ~0x20000 | layer << 17
         heads.append(h)
@@ -354,6 +364,6 @@ def build(directory):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 2:
+    if len(sys.argv) != 2 and not BELOW:
         sys.exit(__doc__)
     build(sys.argv[1])
