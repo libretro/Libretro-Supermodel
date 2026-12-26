@@ -623,7 +623,8 @@ static UINT64 material_key(const UINT32 *h)
       | ((h[0] >> 26) << 3)                              /* 35-40: specular coefficient */
       | ((h[6] & 0x3FFFF) << 9)                          /* 41-58: the rest of the last word */
       | ((h[1] & 1) << 27)                               /* 59: no line of sight return */
-      | (((h[1] >> 7) & 1) << 28);                       /* 60: edge on translucency */
+      | (((h[1] >> 7) & 1) << 28)                        /* 60: edge on translucency */
+      | ((UINT32)(POLY_TRANSLATOR_OFFSET(h) == 2) << 29); /* 61: inverted texture */
 
    return ((UINT64)high << 32) | low;
 }

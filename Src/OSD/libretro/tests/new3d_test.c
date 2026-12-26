@@ -625,6 +625,15 @@ int main(void)
    frame();
    CHECK(num_draws == 0);
 
+   /* An inverted texture is not drawn along with one that is not (Ski Champ's helicopter) */
+   put_triangle(poly + 0x2000, 0.0f, 0, true);
+   put_triangle(poly + 0x2000 + 19, 0.0f, 0, true);
+   poly[0x2001]     &= ~4u;
+   poly[0x2006]     |= 0x400;                /* textured */
+   poly[0x2006 + 19] = poly[0x2006] | 0x02000000;
+   frame();
+   CHECK(num_draws == 2 && ((draws[0].draw.bits[0] ^ draws[1].draw.bits[0]) & RHI_BIT_INVERTED));
+
    /* More models than there is room for. Each is one polygon shorter than the one before. */
    for (i = 0; i < 3200; i++)
    {
