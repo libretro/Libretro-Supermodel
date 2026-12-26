@@ -56,6 +56,8 @@ typedef struct
    UINT32 pc;
    UINT32 next;         /* in its hash slot; 1 is the first block, 0 ends it */
    UINT16 len;          /* instructions */
+   UINT8 waits;         /* begins with a loop that waits, of kind WAITS_FOR_* */
+   UINT8 turn;          /* its length */
 } block_t;
 
 UINT8    *jit_code;
@@ -210,6 +212,232 @@ static block_t *find(UINT32 pc)
    return NULL;
 }
 
+/*
+ * Loops that wait
+ *
+ * Games wait for an interrupt to write to the RAM, for the decrementer or for some time to
+ * pass, a fifth of the time and more. Such a loop is left after each turn. When a turn has
+ * changed nothing the next ones do not either, up to where jit_run() has to stop: until then
+ * nothing else writes to the RAM. They are counted as if they had run.
+ */
+enum
+{
+   WAITS_FOR_NOTHING = 0,
+   WAITS_FOR_RAM,
+   WAITS_FOR_DECREMENTER,     /* mfspr rD,DEC; cmpwi/cmpw rD,...; blt/bgt */
+   WAITS_FOR_REGISTER,        /* addic. rD,rD,-1; bne */
+   WAITS_FOR_CTR              /* bdnz */
+};
+
+#define MAX_TURN  8
+
+typedef struct
+{
+   UINT32 r[32];
+   UINT32 lr, ctr;
+   UINT8 cr[8];
+   UINT8 xer_ca;
+   int icount;
+} registers_t;
+
+#define OP_RD(op)    (((op) >> 21) & 31)
+#define OP_RA(op)    (((op) >> 16) & 31)
+#define OP_RB(op)    (((op) >> 11) & 31)
+#define OP_SIMM(op)  ((UINT32)(INT32)(INT16)(op))
+#define OP_SUB(op)   (((op) >> 1) & 0x3FF)
+
+static int find_wait(UINT32 start, int len, UINT8 *turn)
+{
+   UINT32 ops[MAX_TURN], loaded = 0;
+   int i, loads = 0;
+
+   for (i = 0; i < len && i < MAX_TURN; i++)
+   {
+      const UINT32 op = ops[i] = ppc_read_opcode_at(start + 4 * (UINT32)i);
+      const int rd    = (int)OP_RD(op);
+      const int ra    = (int)OP_RA(op);
+
+      switch (op >> 26)
+      {
+         case 32:    /* lwz, lbz, lhz, lha */
+         case 34:
+         case 40:
+         case 42:
+            /* The address has to be known without having loaded it */
+            if (ra && (loaded >> ra & 1))
+               return WAITS_FOR_NOTHING;
+            loaded |= (UINT32)1 << rd;
+            loads++;
+            break;
+         case 14:    /* addi, addis */
+         case 15:
+            loaded &= ~((UINT32)1 << rd);
+            if (ra && (loaded >> ra & 1))
+               loaded |= (UINT32)1 << rd;
+            break;
+         case 21:    /* rlwinm, ori, andi.: not for an address */
+         case 24:
+         case 28:
+            loaded |= (UINT32)1 << ra;
+            break;
+         case 10:    /* cmplwi, cmpwi */
+         case 11:
+            break;
+         case 13:    /* addic. */
+            if (i || rd != ra || OP_SIMM(op) != 0xFFFFFFFF)
+               return WAITS_FOR_NOTHING;
+            break;
+         case 31:
+            if (OP_SUB(op) == 339)     /* mfspr */
+            {
+               if (i || (op & 0x001FF800) != 0x00160000)
+                  return WAITS_FOR_NOTHING;
+            }
+            else if (OP_SUB(op) != 0 && OP_SUB(op) != 32)      /* cmpw, cmplw */
+               return WAITS_FOR_NOTHING;
+            break;
+         case 16:    /* bc back to the start */
+         {
+            const unsigned bo = OP_RD(op);
+
+            if ((op & 3) || start + 4 * (UINT32)i + OP_SIMM(op & 0xFFFC) != start)
+               return WAITS_FOR_NOTHING;
+            *turn = (UINT8)(i + 1);
+            if (i == 0)
+               return (bo & 0x1E) == 0x10 ? WAITS_FOR_CTR : WAITS_FOR_NOTHING;
+            if ((bo & 0x14) != 0x04)      /* a condition and nothing else */
+               return WAITS_FOR_NOTHING;
+            if ((ops[0] >> 26) == 13)
+               return i == 1 && (bo & 0x1E) == 0x04 && OP_RA(op) == 2 ? WAITS_FOR_REGISTER : WAITS_FOR_NOTHING;
+            if ((ops[0] >> 26) == 31 && OP_SUB(ops[0]) == 339)
+            {
+               const unsigned bit = OP_RA(op);
+
+               if (     i != 2 || (bo & 0x1E) != 0x0C || (bit >> 2) != (ops[1] >> 23 & 7)
+                     || OP_RA(ops[1]) != OP_RD(ops[0]))
+                  return WAITS_FOR_NOTHING;
+               if ((ops[1] >> 26) == 11 && (bit & 3) == 0 && !(ops[1] & 0xFFFF))
+                  return WAITS_FOR_DECREMENTER;       /* while it is negative */
+               if ((bit & 3) == 1 && ((ops[1] >> 26) == 11
+                        || ((ops[1] >> 26) == 31 && OP_SUB(ops[1]) == 0 && OP_RB(ops[1]) != OP_RD(ops[0]))))
+                  return WAITS_FOR_DECREMENTER;       /* while it is greater */
+               return WAITS_FOR_NOTHING;
+            }
+            return loads ? WAITS_FOR_RAM : WAITS_FOR_NOTHING;
+         }
+         default:
+            return WAITS_FOR_NOTHING;
+      }
+   }
+   return WAITS_FOR_NOTHING;
+}
+
+static void get_registers(const PPC_REGS *ppc, registers_t *to)
+{
+   memcpy(to->r, ppc->r, sizeof(to->r));
+   memcpy(to->cr, ppc->cr, sizeof(to->cr));
+   to->lr     = ppc->lr;
+   to->ctr    = ppc->ctr;
+   to->xer_ca = ppc->xer_ca;
+   to->icount = ppc->icount;
+}
+
+/* Whether all that the loop looks at is in the RAM: registers can change with the time */
+static bool waits_for_ram(const registers_t *now, UINT32 start, int turn)
+{
+   UINT32 r[32];
+   int i;
+
+   memcpy(r, now->r, sizeof(r));
+   for (i = 0; i < turn - 1; i++)
+   {
+      const UINT32 op   = ppc_read_opcode_at(start + 4 * (UINT32)i);
+      const UINT32 base = OP_RA(op) ? r[OP_RA(op)] : 0;
+
+      switch (op >> 26)
+      {
+         case 14:
+            r[OP_RD(op)] = base + OP_SIMM(op);
+            break;
+         case 15:
+            r[OP_RD(op)] = base + (op << 16);
+            break;
+         case 32:
+         case 34:
+         case 40:
+         case 42:
+            if (base + OP_SIMM(op) >= 0x800000)
+               return false;
+            break;
+         default:
+            break;
+      }
+   }
+   return true;
+}
+
+/* It has come back to the start of a loop after a turn from @before */
+static void skip_turns(PPC_REGS *ppc, const block_t *block, registers_t *before)
+{
+   const int turn  = block->turn;
+   /* What is left can run as a whole block once more */
+   int turns       = (ppc->icount - ppc->jit_limit - (int)block->len) / turn;
+   UINT32 *counter = NULL;
+   registers_t now;
+
+   if (turns <= 0)
+      return;
+   memset(&now, 0, sizeof(now));
+   get_registers(ppc, &now);
+   now.icount = before->icount;
+
+   if (block->waits == WAITS_FOR_CTR)
+      counter = &ppc->ctr;
+   else if (block->waits != WAITS_FOR_RAM)
+   {
+      const UINT32 op = ppc_read_opcode_at(block->pc);
+      const int rd    = (int)OP_RD(op);
+
+      if (block->waits == WAITS_FOR_REGISTER)
+         counter = &ppc->r[rd];
+      else
+      {
+         /* It goes down by one every so many cycles */
+         const UINT32 compare = ppc_read_opcode_at(block->pc + 4);
+         const INT32 value    = (INT32)now.r[rd];
+         INT64 room;
+
+         if ((ppc_read_opcode_at(block->pc + 8) >> 16 & 3) == 0)
+            room = (INT64)value + 0x7FFFFFFF + 1;     /* negative, until it wraps */
+         else
+            room = (INT64)value - ((compare >> 26) == 11 ? (INT32)OP_SIMM(compare) : (INT32)now.r[OP_RB(compare)]);
+         room = (room - 2) * ppc->timer_ratio / turn - 2;
+         if (room <= 0)
+            return;
+         if (room < turns)
+            turns = (int)room;
+         before->r[rd] = now.r[rd];
+      }
+   }
+   if (counter)
+   {
+      /* The last ones are run */
+      if ((INT32)*counter <= 1)
+         return;
+      if (turns > (INT32)*counter - 1)
+         turns = (INT32)*counter - 1;
+      if (counter == &ppc->ctr)
+         before->ctr--;
+      else
+         before->r[counter - ppc->r]--;
+   }
+   if (memcmp(&now, before, sizeof(now)) || (block->waits == WAITS_FOR_RAM && !waits_for_ram(&now, block->pc, turn)))
+      return;
+   ppc->icount -= turns * turn;
+   if (counter)
+      *counter -= (UINT32)turns;
+}
+
 static block_t *compile(PPC_REGS *ppc, UINT32 start)
 {
    cc_t compiling;
@@ -282,6 +510,8 @@ static block_t *compile(PPC_REGS *ppc, UINT32 start)
    block->code = jit.hot;
    block->pc   = start;
    block->len  = (UINT16)cc->index;
+   block->turn  = 0;
+   block->waits = (UINT8)find_wait(start, cc->index, &block->turn);
    block->next = jit.block_head[slot];
    jit.block_head[slot] = ++jit.num_blocks;
    jit.hot  = cc->p;
@@ -299,6 +529,8 @@ static block_t *compile(PPC_REGS *ppc, UINT32 start)
    {
       const block_t *target = find(cc->pending[i].target);
 
+      if (target == block && block->waits)
+         continue;            /* stays a way out, to skip_turns() */
       if (target)
       {
          jit_host_patch(cc->pending[i].site, target->code);
@@ -331,7 +563,11 @@ static block_t *compile(PPC_REGS *ppc, UINT32 start)
 
 bool jit_run(PPC_REGS *ppc)
 {
-   bool ran = false;
+   registers_t before;                 /* a turn of the loop at @waits_at */
+   UINT32 waits_at = 1;
+   bool ran        = false;
+
+   memset(&before, 0, sizeof(before)); /* the padding is compared as well */
    for (;;)
    {
       const int trigger = ppc->dec_trigger_cycle;
@@ -348,6 +584,15 @@ bool jit_run(PPC_REGS *ppc)
       ppc->jit_limit = trigger < ppc->icount && trigger >= 0 ? trigger + 1 : 0;
       if (!block || ppc->icount - (int)block->len < ppc->jit_limit)
          return ran;
+      if (block->waits)
+      {
+         if (waits_at == block->pc && before.icount - ppc->icount == block->turn)
+            skip_turns(ppc, block, &before);
+         get_registers(ppc, &before);
+         waits_at = block->pc;
+      }
+      else
+         waits_at = 1;
 
       /* Next time a block goes there by itself */
       target       = &jit_targets[TARGET(block->pc)];

@@ -634,6 +634,110 @@ static void make_loads(UINT32 p)
    ram[p] = 18u << 26 | (((first - p) * 4) & 0x3fffffc);
 }
 
+/* A loop of loops that wait: for a word that interrupts count up, for the decrementer or for a
+ * register to run out. Some only look like it, as they count something or read what is not RAM. */
+static void make_waits(UINT32 p)
+{
+   static const UINT32 count_up[] = {
+      0x83e02f00, 0x3bff0001, 0x93e02f00, 0x4c000064            /* lwz r31; addi r31, 1; stw r31; rfi */
+   };
+   const UINT32 first = p;
+   UINT32 i, n, start;
+
+   memcpy(&ram[0x500 / 4], count_up, sizeof(count_up));
+   memcpy(&ram[0x900 / 4], count_up, sizeof(count_up));
+   ram[0x90C / 4] = 0x3bc00000 | (100 + rnd() % 2000);          /* li r30; mtdec r30; rfi */
+   ram[0x910 / 4] = 0x7fd603a6;
+   ram[0x914 / 4] = 0x4c000064;
+   ram[0x2f00 / 4] = 0;
+   ram[p++] = 0x3bc00100;                                       /* li r30, 256 */
+   ram[p++] = 0x7fd603a6;                                       /* mtdec r30 */
+
+   for (i = 0; i < 64; i++)
+   {
+      const UINT32 kind = rnd() % 11;
+
+      if (rnd() % 4 == 0)
+         ram[p++] = 14u << 26 | 7u << 21 | 7u << 16 | 1;        /* addi r7, r7, 1 */
+      if (kind < 6)
+      {
+         ram[p++] = 0x80802f00;                                 /* lwz r4, 0x2f00(0) */
+         ram[p++] = 0x39402f00 | (rnd() % 2 ? 0 : 0x80);        /* li r10 */
+         ram[p++] = 0x3d60f000;                                 /* lis r11, 0xf000 */
+         start    = p;
+         switch (kind)
+         {
+            case 0:
+               ram[p++] = 0x80602f00;                           /* lwz r3, 0x2f00(0) */
+               break;
+            case 1:
+               ram[p++] = 0x3d200000;                           /* lis r9, 0 */
+               ram[p++] = 0x81292f00;                           /* lwz r9, 0x2f00(r9) */
+               ram[p++] = 0x55230000 | 0x3E;                    /* rlwinm r3, r9, 0, 0, 31 */
+               break;
+            case 2:                                             /* counts the turns */
+               ram[p++] = 0x38e70001;
+               ram[p++] = 0x80602f00;
+               break;
+            case 3:                                             /* what is not RAM */
+               ram[p++] = 0x808b0000 | 5u << 21;                /* lwz r5, 0(r11) */
+               ram[p++] = 0x80602f00;
+               break;
+            case 4:                                             /* looks before it reads */
+               ram[p++] = 0x7c032000;                           /* cmpw r3, r4 */
+               ram[p++] = 0x80602f00;
+               ram[p++] = 0x41820000 | ((start - p) * 4 & 0xFFFC);
+               continue;
+            default:                                            /* an address that it has read */
+               ram[p++] = 0x818a0000;                           /* lwz r12, 0(r10) */
+               ram[p++] = 0x558c04be;                           /* rlwinm r12, r12, 0, 18, 31 */
+               ram[p++] = 0x80ac0000;                           /* lwz r5, 0(r12) */
+               ram[p++] = 0x80602f00;
+               break;
+         }
+         ram[p++] = rnd() % 2 ? 0x7c032000 : 0x7c032040;        /* cmpw, cmplw r3, r4 */
+         ram[p++] = 0x41820000 | ((start - p) * 4 & 0xFFFC);    /* beq */
+      }
+      else if (kind < 8)
+      {
+         n = rnd() % 4;
+         if (n == 0)
+         {
+            ram[p++] = 0x3bc0ff00 | (rnd() & 0xFF);             /* li r30, below 0 */
+            ram[p++] = 0x7fd603a6;                              /* mtdec r30 */
+         }
+         ram[p++] = 0x38c00000 | (rnd() % 600);                 /* li r6 */
+         start    = p;
+         ram[p++] = 0x7c7602a6;                                 /* mfdec r3 */
+         ram[p++] = n < 2 ? 0x2c030000 : (n == 2 ? 0x7c033000 : 0x2c030000 | (rnd() % 500));
+         ram[p++] = (n < 2 ? 0x41800000 : 0x41810000) | ((start - p) * 4 & 0xFFFC);     /* blt, bgt */
+      }
+      else
+      {
+         ram[p++] = 0x38600000 | (rnd() % 3 ? rnd() % 700 : rnd() % 4);                 /* li r3 */
+         if (kind == 8)
+         {
+            ram[p++] = 0x7c6903a6;                              /* mtctr r3 */
+            start    = p;
+            ram[p++] = 0x42000000;                              /* bdnz */
+            if (!(ram[p - 3] & 0xFFFF))                         /* 0 is 2^32 turns */
+               ram[p - 3] |= 1;
+         }
+         else
+         {
+            if (!(ram[p - 1] & 0xFFFF))
+               ram[p - 1] |= 1;
+            start    = p;
+            ram[p++] = 0x3463ffff;                              /* addic. r3, r3, -1 */
+            if (kind == 10)
+               ram[p++] = 0x38e70001;
+            ram[p++] = 0x40820000 | ((start - p) * 4 & 0xFFFC); /* bne */
+         }
+      }
+   }
+   ram[p] = 18u << 26 | (((first - p) * 4) & 0x3fffffc);
+}
+
 /* The instruction with the first eight registers in place of the others, so that what is in
  * them gets used again soon */
 static UINT32 few_registers(UINT32 op)
@@ -652,7 +756,7 @@ static UINT32 few_registers(UINT32 op)
 
 /* kind: 0 a random program, 1 one random instruction, 2 a loop over memory, 3 calls,
  * 4 one that changes itself, 5 one that looks at FPSCR, 6 one that saves registers,
- * 7 one that loads itself */
+ * 7 one that loads itself, 8 one that waits */
 static void make_program(UINT32 seed, int kind, int fp)
 {
    static const UINT32 loop[] = {
@@ -761,6 +865,11 @@ static void make_program(UINT32 seed, int kind, int fp)
       make_loads(p);
       return;
    }
+   if (kind == 8)
+   {
+      make_waits(p);
+      return;
+   }
    for (i = 0; i < count; i++)
       ram[p++] = seed % 2 ? few_registers(instruction(fp)) : instruction(fp);
    /* Around again, or for the single instruction: stay */
@@ -820,7 +929,8 @@ int main(int argc, char **argv)
       { 4, 0, 64, 10, "programs that change themselves" },
       { 5, 1, 32,  4, "programs that look at FPSCR" },
       { 6, 0, 32,  4, "programs that save registers" },
-      { 7, 0, 64,  4, "programs that load themselves" }
+      { 7, 0, 64,  4, "programs that load themselves" },
+      { 8, 0, 64,  8, "programs that wait" }
    };
    PPC_FETCH_REGION fetch[3];
    PPC_CONFIG config;
