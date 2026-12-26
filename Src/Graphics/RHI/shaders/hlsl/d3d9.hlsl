@@ -1,15 +1,28 @@
 /*
- * The Direct3D 9 renderer's shaders, vs_3_0 and ps_3_0.
+ * The Direct3D 9 renderer's shaders, for shader model 3 and, with SM2, for
+ * shader model 2. Tools/shaders/d3d9.py makes the bytecode of all that
+ * rhi_d3d9.c asks for.
  *
  * They draw what shaders/glsl draws with what shader model 3 has: no
  * integers, so a texel of the Real3D's memory comes as two bytes (A8L8) and is
  * taken apart with floor and frac, and what the draw's bits choose is chosen
  * by constants that rhi_d3d9.c makes from them. There are no branches.
  *
+ * Shader model 2 has no level of its own choosing for a texture and no position
+ * of the pixel. All levels of a page are in one texture there: level n is
+ * 1 / 2^n as large, and begins at 1 - 1 / 2^n on both axes. The memory is there
+ * twice, as A1R5G5B5 and as A4R4G4B4, which the sampler takes apart. What
+ * depends on the pixel's position comes from the vertices. scene_ps has some 250
+ * instructions: it is for the devices that take 512 (ps_2_a, ps_2_b). Those that
+ * take 64 have d3d9_lite.hlsl.
+ *
  * scene_ps:   FORMAT 0 no texture, 1 T1RGB5, 2 the formats made of nibbles
  *             MICRO  1 with a microtexture
+ *             SMEAR  0 without an alpha test (shader model 2 only)
  * tile_ps:    FILTER 0 as sampled, 1 biquintic, 3 bicubic
  * resolve_ps: SAMPLES per axis
+ *             GAMMA 0 no colour conversion, 1 from sRGB, 2 from a gamma
+ *             (shader model 2 only: shader model 3 has it in constants)
  */
 
 /* --- vertex shaders --- */
@@ -20,6 +33,11 @@ float4 vs_params        : register(c7);   /* 1 / model scale, node alpha, colour
 float4 vs_viewport      : register(c8);   /* clip space to the viewport's part of the target: scale, offset */
 float4 vs_rect          : register(c9);   /* a quad in clip space, or the overlay's scale and offset */
 float4 vs_uv            : register(c10);
+#if SM2
+float4 vs_columns       : register(c11);
+float4 vs_spot          : register(c12);  /* clip space to the spotlight's ellipse: scale, offset */
+float4 vs_depth         : register(c15);  /* 1 / the depth's factor */
+#endif
 
 float4 to_viewport(float4 position)
 {
@@ -38,7 +56,11 @@ void scene_vs(
       out float4 o_view     : TEXCOORD0,  /* w: > 0 is a back face */
       out float4 o_normal   : TEXCOORD1,  /* w: fixed shade */
       out float4 o_colour   : TEXCOORD2,
-      out float4 o_tex      : TEXCOORD3)  /* z: LOD base, w: clip space w */
+      out float4 o_tex      : TEXCOORD3   /* z: LOD base, w: clip space w */
+#if SM2
+      , out float4 o_spot   : TEXCOORD4   /* where in the ellipse, times clip space w. w: what the depth is made of */
+#endif
+      )
 {
    float4 view;
    float4 clip_position;
@@ -65,6 +87,9 @@ void scene_vs(
    clip_position.w = dot(vs_projection[3], view);
    o_tex      = float4(tex_coord, back * vs_params.w * texture_np, clip_position.w);
    o_position = to_viewport(clip_position);
+#if SM2
+   o_spot     = float4(o_position.xy * vs_spot.xy + clip_position.w * vs_spot.zw, 0.0, clip_position.w * vs_depth.x);
+#endif
 }
 
 /* @corner: 0 or 1 on each axis */
@@ -73,6 +98,20 @@ void post_vs(float2 corner : POSITION, out float4 o_position : POSITION, out flo
    o_uv       = lerp(vs_uv.xy, vs_uv.zw, corner);
    o_position = to_viewport(float4(lerp(vs_rect.xy, vs_rect.zw, corner), 0.0, 1.0));
 }
+
+#if SM2
+/* resolve_ps's samples lie in up to four columns: each has its coordinate */
+void resolve_vs(float2 corner : POSITION, out float4 o_position : POSITION, out float2 o_uv0 : TEXCOORD0,
+      out float2 o_uv1 : TEXCOORD1, out float2 o_uv2 : TEXCOORD2, out float2 o_uv3 : TEXCOORD3)
+{
+   float2 uv  = lerp(vs_uv.xy, vs_uv.zw, corner);
+   o_uv0      = float2(uv.x + vs_columns.x, uv.y);
+   o_uv1      = float2(uv.x + vs_columns.y, uv.y);
+   o_uv2      = float2(uv.x + vs_columns.z, uv.y);
+   o_uv3      = float2(uv.x + vs_columns.w, uv.y);
+   o_position = to_viewport(float4(lerp(vs_rect.xy, vs_rect.zw, corner), 0.0, 1.0));
+}
+#endif
 
 void ui_vs(float2 position : POSITION, float2 uv : TEXCOORD0, float4 colour : COLOR0,
       out float4 o_position : POSITION, out float2 o_uv : TEXCOORD0, out float4 o_colour : TEXCOORD1)
@@ -127,8 +166,13 @@ float4 locations(float2 uv, float2 size, float4 wrap, out float2 weight)
 }
 
 /* Decodes four texels and mixes them. A component is a row of all four, in the
- * order top left, top right, bottom left, bottom right. */
+ * order top left, top right, bottom left, bottom right. With shader model 2 the
+ * texels come as they are: @t0 to @t3 are their colours, or their nibbles. */
+#if SM2
+float4 mix_texels(float4 t0, float4 t1, float4 t2, float4 t3, float2 weight)
+#else
 float4 mix_texels(float4 low, float4 high, float2 weight)
+#endif
 {
    float4 share = float4(1.0 - weight.x, weight.x, 1.0 - weight.x, weight.x)
       * float4(1.0 - weight.y, 1.0 - weight.y, weight.y, weight.y);
@@ -139,7 +183,15 @@ float4 mix_texels(float4 low, float4 high, float2 weight)
    float4 from3 = float4(0.0, 0.0, 0.0, 1.0);
    float4 taken;
    float4 c;
+#if SM2
+   float4 mixed;
 #if FORMAT == 1
+   alpha = float4(t0.a, t1.a, t2.a, t3.a);
+#else
+   alpha = float4(dot(t0, decode[3]), dot(t1, decode[3]), dot(t2, decode[3]), dot(t3, decode[3]));
+   alpha = lerp(alpha, 1.0 - step(0.9995, alpha), decode_misc.x);
+#endif
+#elif FORMAT == 1
    float4 red, green;
 
    low   = floor(low * 255.0 + 0.5) * (1.0 / 32.0);
@@ -163,6 +215,9 @@ float4 mix_texels(float4 low, float4 high, float2 weight)
    alpha   = nibble3 * decode[3].x + high * decode[3].y + nibble1 * decode[3].z + low * decode[3].w;
    alpha   = lerp(alpha, 1.0 - step(0.9999, alpha), decode_misc.x);
 #endif
+#if SM2 && !SMEAR
+   taken  = share;
+#else
    /* Transparent texels take their neighbours' colour, one after the other.
     * A row says whose colour a texel has. */
    across = (alpha.xzyw - alpha.ywxz) * tex_flags.x;   /* 0 to 1, 2 to 3, 1 to 0, 3 to 2 */
@@ -176,7 +231,17 @@ float4 mix_texels(float4 low, float4 high, float2 weight)
    from2  = across.w > 0.0 ? from3 : from2;
    from1  = down.w > 0.0 ? from3 : from1;
    taken  = from0 * share.x + from1 * share.y + from2 * share.z + from3 * share.w;
+#endif
+#if SM2
+   mixed  = t0 * taken.x + t1 * taken.y + t2 * taken.z + t3 * taken.w;
 #if FORMAT == 1
+   c.rgb  = mixed.rgb;
+#else
+   c.r = dot(mixed, decode[0]);
+   c.g = dot(mixed, decode[1]);
+   c.b = dot(mixed, decode[2]);
+#endif
+#elif FORMAT == 1
    c.r = dot(high, taken) * (1.0 / 31.0);
    c.g = dot(green, taken) * (1.0 / 31.0);
    c.b = dot(low, taken) * (1.0 / 31.0);
@@ -197,8 +262,23 @@ float4 mix_texels(float4 low, float4 high, float2 weight)
    return c;
 }
 
+#if SM2
+#define NEARLY_ONE 0.9995                 /* some have no more than 16 bits of a fraction */
+#else
+#define NEARLY_ONE 0.99999
+#endif
+
 #define BANK_SCALE float2(1.0 / 2048.0, 1.0 / 1024.0)
 
+#if SM2
+/* @shrink: 1 / 2^level */
+#define FETCH(bank, at, shrink) \
+   at   = frac(at) * float4(1.0, 0.5, 1.0, 0.5) * (shrink) + (1.0 - (shrink)); \
+   t0   = tex2D(bank, at.xy); \
+   t1   = tex2D(bank, at.zy); \
+   t2   = tex2D(bank, at.xw); \
+   t3   = tex2D(bank, at.zw)
+#else
 /* x: the low byte, w: the high one */
 #define FETCH(bank, at, level) \
    t0   = tex2Dlod(bank, float4(at.xy, 0.0, level)); \
@@ -207,6 +287,7 @@ float4 mix_texels(float4 low, float4 high, float2 weight)
    t3   = tex2Dlod(bank, float4(at.zw, 0.0, level)); \
    low  = float4(t0.x, t1.x, t2.x, t3.x); \
    high = float4(t0.w, t1.w, t2.w, t3.w)
+#endif
 
 /* The texture's level, or the microtexture where @small is 1. That one is
  * always 128x128, and in the other page. */
@@ -219,9 +300,12 @@ float4 sample_level(float2 uv, float level, float small)
    float4 wrap   = tex_wrap;
    float2 weight;
    float4 t0, t1, t2, t3, low, high, at;
-#if MICRO
+#if SM2 && MICRO
+   float4 m0, m1, m2, m3, at_micro;
+#elif MICRO
    float4 micro_low, micro_high;
-
+#endif
+#if MICRO
    uv   = small > 0.0 ? uv * micro_rect.zw : uv;
    grow = small > 0.0 ? BANK_SCALE : grow;
    size = small > 0.0 ? float2(128.0, 128.0) : size;
@@ -230,6 +314,24 @@ float4 sample_level(float2 uv, float level, float small)
 #endif
    at = locations(uv, size, wrap, weight);
    at = (floor(at * size.xyxy + (1.0 / 256.0)) + base.xyxy + 0.5) * grow.xyxy;
+#if SM2
+#if MICRO
+   at_micro = at;
+#endif
+   FETCH(bank, at, shrink);
+#if MICRO
+   m0 = t0;
+   m1 = t1;
+   m2 = t2;
+   m3 = t3;
+   FETCH(micro, at_micro, 1.0);
+   t0 = small > 0.0 ? t0 : m0;
+   t1 = small > 0.0 ? t1 : m1;
+   t2 = small > 0.0 ? t2 : m2;
+   t3 = small > 0.0 ? t3 : m3;
+#endif
+   return mix_texels(t0, t1, t2, t3, weight);
+#else
    FETCH(bank, at, level);
 #if MICRO
    micro_low  = low;
@@ -239,18 +341,26 @@ float4 sample_level(float2 uv, float level, float small)
    high = small > 0.0 ? high : micro_high;
 #endif
    return mix_texels(low, high, weight);
+#endif
 }
 
+/* Shader model 2 draws to the pass's own layer alone: see rhi_d3d9.c */
 void scene_ps(
+#if SM2
+      float4 spot    : TEXCOORD4,
+#else
       float2 pixel   : VPOS,
+#endif
       float4 view    : TEXCOORD0,
       float4 normal  : TEXCOORD1,
       float4 colour  : TEXCOORD2,
       float4 tex     : TEXCOORD3,
       out float4 o_layer  : COLOR0,       /* the pass's own layer */
+#if !SM2
       out float4 o_trans1 : COLOR1,       /* the opaque pass clears the others */
       out float4 o_trans2 : COLOR2,
       out float4 o_los    : COLOR3,       /* reverse z, for the line of sight */
+#endif
       out float  o_depth  : DEPTH)
 {
    float  w = 1.0 / tex.w;
@@ -282,7 +392,7 @@ void scene_ps(
       t.rgb = lerp(t.rgb, 1.0 - t.rgb, tex_flags.z);
       /* the alpha test, and what belongs to the other pass */
       keep.y = min(t.a - tex_flags.x * (32.0 / 255.0),
-            tex_flags.y * (view_misc.w > 0.0 ? t.a - 0.99999 : 0.99999 - t.a * colour.a));
+            tex_flags.y * (view_misc.w > 0.0 ? t.a - NEARLY_ONE : NEARLY_ONE - t.a * colour.a));
       t.a = max(t.a, 1.0 - max(tex_flags.x, tex_flags.y));
       c  *= t;
    }
@@ -291,7 +401,11 @@ void scene_ps(
    clip(keep);                            /* one texkill, with all of its register in use */
 
    fog     = draw_params.x * saturate(fog_colour.w - view.z * fog_params.x);
+#if SM2
+   e       = spot.xy * w;
+#else
    e       = (pixel + 0.5 - spot_ellipse.xy) * spot_ellipse.zw;
+#endif
    ellipse = max(0.0, 1.0 - dot(e, e));
    enable  = step(spot_range.x, -view.z);
    range   = min(spot_range.x + spot_range.y + view.z, 0.0) * spot_range.z - 1.0;
@@ -317,12 +431,31 @@ void scene_ps(
    c.rgb = lerp(c.rgb, fog_colour.rgb * fog_params.z
          + spot_fog_colour.rgb * fog_colour.rgb * (fog_params.y * enable * ellipse), fog);
    o_layer  = float4(c.rgb, c.a + draw_params.z);
+#if SM2
+   /* los_scene_ps makes the same of it, to the bit */
+   o_depth  = saturate(1.0 - log2(spot.w) * (1.0 / 40.0));
+#else
    o_trans1 = 0.0;
    o_trans2 = 0.0;
    /* reverse z, as a logarithm: the depth buffer is a fixed point one */
    o_los    = saturate(z);
    o_depth  = saturate(z > 0.0 ? log2(z) * (1.0 / 40.0) + 1.0 : 0.0);
+#endif
 }
+
+#if SM2
+/* The stored depth as a colour, 24 bits of it. Drawn again over the pixel of
+ * the line of sight, where the depth is that of the scene. */
+void los_scene_ps(float4 spot : TEXCOORD4, out float4 o_layer : COLOR0, out float o_depth : DEPTH)
+{
+   float  stored = saturate(1.0 - log2(spot.w) * (1.0 / 40.0));
+   float3 part   = frac(min(stored, 0.99999) * float3(1.0, 255.0, 65025.0));
+
+   part.xy -= part.yz * (1.0 / 255.0);
+   o_layer  = float4(part, 1.0);
+   o_depth  = stored;
+}
+#endif
 
 /* --- passes over the finished layers: rhi_post_t --- */
 
@@ -336,6 +469,21 @@ sampler tex0 : register(s0);
 sampler tex1 : register(s1);
 sampler tex2 : register(s2);
 
+#if SM2
+#define SAMPLE(texture, at)   tex2D(texture, at)
+#define SAMPLE_2(texture, at) tex2D(texture, at)
+#else
+#define SAMPLE(texture, at)   tex2Dlod(texture, at)
+#define SAMPLE_2(texture, at) tex2Dlod(texture, float4(at, 0.0, 0.0))
+#endif
+
+#if SM2
+/* @e: where in the spotlight's ellipse */
+float4 fog_ps(float2 e : TEXCOORD0) : COLOR0
+{
+   return float4(post_a.rgb + post_c.rgb * post_uv.rgb * (max(0.0, 1.0 - dot(e, e)) * post_c.w), post_a.w);
+}
+#else
 /* post_b.zw: 1 / size of the ellipse */
 void fog_ps(float2 pixel : VPOS, out float4 o_layer : COLOR0, out float4 o_trans1 : COLOR1, out float4 o_trans2 : COLOR2)
 {
@@ -345,14 +493,20 @@ void fog_ps(float2 pixel : VPOS, out float4 o_layer : COLOR0, out float4 o_trans
    o_trans1 = 0.0;
    o_trans2 = 0.0;
 }
+#endif
 
 /* The scene is stored bottom row first; a.x is the last row */
+#if SM2
+float4 composite_ps(float2 at : TEXCOORD0) : COLOR0
+{
+#else
 float4 composite_ps(float2 pixel : VPOS) : COLOR0
 {
    float4 at     = float4((float2(pixel.x, post_a.x - pixel.y) + 0.5) * post_size.xy, 0.0, 0.0);
-   float4 base   = tex2Dlod(tex0, at);
-   float4 trans1 = tex2Dlod(tex1, at);
-   float4 trans2 = tex2Dlod(tex2, at);
+#endif
+   float4 base   = SAMPLE(tex0, at);
+   float4 trans1 = SAMPLE(tex1, at);
+   float4 trans2 = SAMPLE(tex2, at);
    float4 both   = float4(lerp(trans1.rgb, trans2.rgb, (trans2.a + (1.0 - trans1.a)) * 0.5), 1.0);
    float4 trans  = trans1.a > 0.0 ? trans1 : trans2;
    trans = trans1.a * trans2.a > 0.0 ? both : trans;
@@ -366,9 +520,18 @@ float4 los_ps() : COLOR0
    return -1.0;
 }
 
+#if SM2
+/* Clears the layers of the translucent polygons where there are opaque ones, and
+ * the alpha of los_scene_ps where the stencil test let the pixel through */
+float4 none_ps() : COLOR0
+{
+   return 0.0;
+}
+#endif
+
 float4 ui_ps(float2 uv : TEXCOORD0, float4 colour : TEXCOORD1) : COLOR0
 {
-   return colour * tex2Dlod(tex0, float4(uv, 0.0, 0.0)).bgra;
+   return colour * SAMPLE_2(tex0, uv).bgra;
 }
 
 #if FILTER == 3
@@ -391,11 +554,25 @@ float4 tile_ps(float2 v_uv : TEXCOORD0) : COLOR0
    float2 i  = floor(uv);
    float2 f  = uv - i;
    f = f * f * f * (f * (f * 6.0 - 15.0) + 10.0) - 0.5;
-   return float4(tex2Dlod(tex0, float4((i + f) * post_a.zw, 0.0, 0.0)).bgr, tex2Dlod(tex0, float4(v_uv, 0.0, 0.0)).a);
+   return float4(SAMPLE_2(tex0, (i + f) * post_a.zw).bgr, SAMPLE_2(tex0, v_uv).a);
 #elif FILTER == 3
    float2 uv  = v_uv * post_a.xy - 0.5;
    float2 uvi = floor(uv);
    float2 fxy = uv - uvi;
+#if SM2
+   /* the same, in less instructions */
+   float2 back = 1.0 - fxy;
+   float2 s0   = back * back * back * (1.0 / 6.0);
+   float2 w1   = (2.0 / 3.0) - fxy * fxy * (1.0 - 0.5 * fxy);
+   float2 w3   = fxy * fxy * fxy * (1.0 / 6.0);
+   float2 o0, o1;
+
+   s0 += w1;
+   o0  = (uvi - 0.5 + w1 / s0) * post_a.zw;
+   o1  = (uvi + 1.5 + w3 / (1.0 - s0)) * post_a.zw;
+   return lerp(lerp(tex2D(tex0, o1), tex2D(tex0, float2(o0.x, o1.y)), s0.x),
+         lerp(tex2D(tex0, float2(o1.x, o0.y)), tex2D(tex0, o0), s0.x), s0.y).bgra;
+#else
    float4 xc  = cubic(fxy.x);
    float4 yc  = cubic(fxy.y);
    float4 s   = float4(xc.x + xc.y, xc.z + xc.w, yc.x + yc.y, yc.z + yc.w);
@@ -403,16 +580,54 @@ float4 tile_ps(float2 v_uv : TEXCOORD0) : COLOR0
    float sx   = s.x / (s.x + s.y);
    float sy   = s.z / (s.z + s.w);
    o *= post_a.zzww;
-   return lerp(lerp(tex2Dlod(tex0, float4(o.yw, 0.0, 0.0)), tex2Dlod(tex0, float4(o.xw, 0.0, 0.0)), sx),
-         lerp(tex2Dlod(tex0, float4(o.yz, 0.0, 0.0)), tex2Dlod(tex0, float4(o.xz, 0.0, 0.0)), sx), sy).bgra;
+   return lerp(lerp(SAMPLE_2(tex0, o.yw), SAMPLE_2(tex0, o.xw), sx),
+         lerp(SAMPLE_2(tex0, o.yz), SAMPLE_2(tex0, o.xz), sx), sy).bgra;
+#endif
 #else
-   return tex2Dlod(tex0, float4(v_uv, 0.0, 0.0)).bgra;
+   return SAMPLE_2(tex0, v_uv).bgra;
 #endif
 }
 
 /* Averages the supersampled picture and turns CRT colours into sRGB.
  * uv.x: gamma of the source (<= 0: sRGB), uv.y: 1 converts
  * a, b, c: rows of the colour matrix */
+#if SM2
+/* The sampler averages here: two samples, or one, to a fetch on each axis.
+ * @uv: a column each, at the first fetch */
+#define TAPS ((SAMPLES + 1) / 2)
+float4 resolve_ps(float2 uv[4] : TEXCOORD0) : COLOR0
+{
+   float3 sum = 0.0;
+   float3 c, linear_c;
+   int i, j;
+
+   for (j = 0; j < TAPS; j++)
+   {
+      float3 row   = 0.0;
+      float height = j * 2 + 1 < SAMPLES ? 2.0 : 1.0;
+      float2 at    = float2(0.0, j * 2.0 + height * 0.5 - (SAMPLES > 1 ? 1.0 : 0.5)) * post_size.xy;
+
+      for (i = 0; i < TAPS; i++)
+         row += tex2D(tex0, uv[i] + at).rgb * (i * 2 + 1 < SAMPLES ? 2.0 : 1.0);
+      sum += row * (height / (SAMPLES * SAMPLES));
+   }
+#if GAMMA == 0
+   return float4(sum, 1.0);
+#else
+#if GAMMA == 2
+   linear_c = pow(max(sum, 0.000001), post_uv.x);
+#else
+   linear_c = pow(sum * (1.0 / 1.055) + (0.055 / 1.055), 2.4);
+   linear_c = sum <= 0.04045 ? sum * (1.0 / 12.92) : linear_c;
+#endif
+   c.r = dot(linear_c, post_a.xyz);
+   c.g = dot(linear_c, post_b.xyz);
+   c.b = dot(linear_c, post_c.xyz);
+   c   = c <= 0.0031308 ? 12.92 * c : 1.055 * pow(max(c, 0.000001), 1.0 / 2.4) - 0.055;
+   return float4(c, 1.0);
+#endif
+}
+#else
 float4 resolve_ps(float2 pixel : VPOS) : COLOR0
 {
    float2 first = pixel * SAMPLES + 0.5;
@@ -422,7 +637,7 @@ float4 resolve_ps(float2 pixel : VPOS) : COLOR0
 
    for (i = 0; i < SAMPLES; i++)
       for (j = 0; j < SAMPLES; j++)
-         sum += tex2Dlod(tex0, float4((first + float2(i, j)) * post_size.xy, 0.0, 0.0)).rgb;
+         sum += SAMPLE_2(tex0, (first + float2(i, j)) * post_size.xy).rgb;
    sum *= 1.0 / (SAMPLES * SAMPLES);
    linear_c = pow(max(sum * (1.0 / 1.055) + (0.055 / 1.055), 0.0001), 2.4);
    linear_c = sum <= 0.04045 ? sum * (1.0 / 12.92) : linear_c;
@@ -433,3 +648,4 @@ float4 resolve_ps(float2 pixel : VPOS) : COLOR0
    c   = c <= 0.0031308 ? 12.92 * c : 1.055 * pow(max(c, 0.000001), 1.0 / 2.4) - 0.055;
    return float4(lerp(sum, c, post_uv.y), 1.0);
 }
+#endif

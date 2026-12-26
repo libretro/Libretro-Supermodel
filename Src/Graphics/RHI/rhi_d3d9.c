@@ -22,10 +22,23 @@
 /*
  * rhi_d3d9.c
  *
- * The renderer on Direct3D 9 with shader model 3. The shaders are HLSL, kept in
- * shaders/hlsl.h and compiled with the frontend's compiler when the context
- * comes; nothing is compiled while a frame is drawn, but for a change of the
- * picture's settings.
+ * The renderer on Direct3D 9. The shaders are HLSL (shaders/hlsl) that
+ * Tools/shaders/d3d9.py has made bytecode of; all of them are created when the
+ * context comes. There are three sets, and a device gets one of them whole:
+ *  - DEVICE_3 for shader model 3: shaders/d3dbc3.h. Everything below d3dbc2.h.
+ *  - DEVICE_2X for shader model 2 with 512 instructions to a pixel (ps_2_a and
+ *    ps_2_b: GeForce FX, Radeon X700 and later). It draws what shader model 3 draws.
+ *  - DEVICE_2 for shader model 2 with the 64 that all of them have. What there is
+ *    no room for comes in a second pass (d3d9_more), see d3d9_lite.hlsl.
+ *
+ * Shader model 2 devices may have no more than one target, no texture level of
+ * the shader's choosing and no floats to draw to:
+ *  - all levels of a page of the texture memory are in one texture, in formats
+ *    that the sampler takes apart
+ *  - what the opaque pass clears in the translucent layers is cleared after it
+ *    by two rectangles, where the depth buffer has been drawn to
+ *  - the line of sight has what was drawn drawn once more, one pixel of it, where
+ *    the depth is the same. The colour is the depth then.
  *
  * What Direct3D 9 does its own way:
  *  - pixel centres are whole numbers: to_viewport() in the vertex shaders moves
@@ -39,6 +52,7 @@
  *  - there are no buffers for a vertex shader to read, so no true quads.
  */
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -47,42 +61,32 @@
 #include "rhi_float.h"
 #include <libretro_d3d9.h>
 
-#include "shaders/hlsl.h"
+#include "shaders/d3dbc3.h"
+#include "shaders/d3dbc2.h"
 
 #define MAX_OUTPUTS  8
 #define DYNAMIC_SIZE (1u << 20)        /* overlay vertices, and as many bytes of indices */
 #define LOS_FRAMES   60                /* depth is kept this long after the last request */
 
-#define COMPILE_OPTIMIZE_MOST (1u << 15)        /* D3DCOMPILE_OPTIMIZATION_LEVEL3 */
+#define ATLAS_SIZE   2048               /* a page with its levels, for shader model 2 */
+#define SEEN_DRAWS   8192               /* what the line of sight is drawn of, at most */
+#define SEEN_VIEWS   256
 
 /* constant registers of the pixel shaders */
 #define PS_VIEW       0                /* rhi_view_t's */
 #define PS_DRAW       8                /* rhi_draw_t's */
 
+/* and of the vertex shaders, shader model 2 only */
+#define VS_COLUMNS    11
+#define VS_SPOT       12
+#define VS_DEPTH      15
+#define VS_LITE       9                /* d3d9_lite.hlsl's own, up to and with VS_LITE + LITE_VS - 1 */
+#define LITE_VS       8
+#define LITE_PS       19
+#define LITE_PS_ROW   16
+
 #define RELEASE(type, object) \
    do { if (object) { type##_Release(object); (object) = NULL; } } while (0)
-
-/* ID3DBlob as far as it is used: <d3dcompiler.h> is not everywhere */
-typedef struct d3d9_blob d3d9_blob_t;
-typedef struct d3d9_blob_vtbl
-{
-   HRESULT (WINAPI *QueryInterface)(d3d9_blob_t *blob, REFIID iid, void **out);
-   ULONG (WINAPI *AddRef)(d3d9_blob_t *blob);
-   ULONG (WINAPI *Release)(d3d9_blob_t *blob);
-   void *(WINAPI *GetBufferPointer)(d3d9_blob_t *blob);
-   SIZE_T (WINAPI *GetBufferSize)(d3d9_blob_t *blob);
-} d3d9_blob_vtbl_t;
-struct d3d9_blob
-{
-   const d3d9_blob_vtbl_t *lpVtbl;
-};
-
-/* D3D_SHADER_MACRO */
-typedef struct d3d9_macro
-{
-   const char *name;
-   const char *value;
-} d3d9_macro_t;
 
 typedef struct d3d9_target
 {
@@ -93,14 +97,18 @@ typedef struct d3d9_target
 
 enum
 {
-   PS_SCENE = 0,                /* by format: none, RGB5, RGB5 and micro, nibbles, nibbles and micro */
-   PS_FOG   = 5,
+   PS_SCENE = 0,                /* d3dbc3_scene or d3dbc2_scene */
+   PS_FOG   = 9,                /* the order of d3dbc3_post and d3dbc2_post */
    PS_COMPOSITE,
-   PS_TILE,
-   PS_RESOLVE,
-   PS_LOS,
+   PS_LOS,                      /* shader model 2: writes nothing but zero */
    PS_UI,
-   PS_COUNT
+   PS_LOS_SCENE,                /* shader model 2 */
+   PS_LOS_LITE,
+   PS_TILE,                     /* by rhi_config_t.tile_filter */
+   PS_RESOLVE  = PS_TILE + 4,   /* by samples; shader model 2: for each of three conversions */
+   PS_LITE     = PS_RESOLVE + 24,       /* by kind, microtexture, light */
+   PS_MORE     = PS_LITE + 56,
+   PS_COUNT    = PS_MORE + 7
 };
 
 enum
@@ -108,14 +116,69 @@ enum
    VS_SCENE = 0,
    VS_POST,
    VS_UI,
+   VS_RESOLVE,                  /* shader model 2 */
    VS_COUNT
 };
+
+enum d3d9_class
+{
+   DEVICE_3 = 0,
+   DEVICE_2X,
+   DEVICE_2
+};
+
+/* What a page of the texture memory is stored as */
+enum
+{
+   BANK_COLOURS = 0,            /* A1R5G5B5. A8L8 for shader model 3, and nothing else there */
+   BANK_NIBBLES,                /* A4R4G4B4, the lowest nibble in A */
+   BANK_CUT_OUT,                /* A1R5G5B5 and black where transparent, DEVICE_2 only */
+   BANK_COUNT
+};
+
+/* d3d9_lite.hlsl's KIND */
+enum
+{
+   LITE_PLAIN = 0,
+   LITE_COLOURS,
+   LITE_CUT_OUT,
+   LITE_LUMINANCE,
+   LITE_WHITE,
+   LITE_COLOURS_ALPHA,
+   LITE_LUMINANCE_ALPHA
+};
+
+/* PS_MORE */
+enum
+{
+   MORE_FLAT = 0,
+   MORE_SMOOTH,
+   MORE_SPOT_FOG,
+   MORE_SPOT                    /* by kind, up to LITE_LUMINANCE */
+};
+
+/* A draw as the line of sight needs it */
+typedef struct d3d9_seen
+{
+   float model[12];
+   float depth;                 /* VS_DEPTH's x */
+   uint32_t first, count;
+   uint16_t view;
+   uint16_t ram;
+} d3d9_seen_t;
+
+typedef struct d3d9_seen_view
+{
+   float projection[4][4];
+   float viewport[4];
+} d3d9_seen_view_t;
 
 enum
 {
    BLEND_NONE = 0,
    BLEND_ALPHA,
-   BLEND_PREMULTIPLIED
+   BLEND_PREMULTIPLIED,
+   BLEND_ADD
 };
 
 static struct
@@ -131,8 +194,8 @@ static struct
    IDirect3DVertexBuffer9 *corners;
    IDirect3DVertexBuffer9 *ui_vertices;
    IDirect3DIndexBuffer9 *ui_indices;
-   IDirect3DTexture9 *bank[2];                  /* a page each */
-   IDirect3DTexture9 *bank_staging[2];
+   IDirect3DTexture9 *bank[2][BANK_COUNT];      /* by page */
+   IDirect3DTexture9 *bank_staging[2][BANK_COUNT];
    IDirect3DTexture9 *tiles[2];
    IDirect3DTexture9 *ui[RHI_UI_TEXTURES];
 
@@ -141,6 +204,9 @@ static struct
    d3d9_target_t outputs[MAX_OUTPUTS];
    d3d9_target_t distance[2];                   /* depth as floats, the second one is trans2's */
    d3d9_target_t los;                           /* depth, stencil bit */
+   d3d9_target_t los_layer;                     /* shader model 2: the depth as a colour */
+   d3d9_seen_t *seen;                           /* shader model 2: SEEN_DRAWS of them */
+   d3d9_seen_view_t *seen_views;
    IDirect3DSurface9 *los_staging[4];
    IDirect3DSurface9 *depth[2];                 /* the second one is trans2's */
 
@@ -154,11 +220,18 @@ static struct
    uint32_t bound_ds;
    uint32_t target_size;
    float vs_view[9][4];                         /* projection, viewport, params' cota */
+   float vs_spot[4];                            /* VS_SPOT */
    float ps_view[RHI_FLOAT_VIEW][4];
    float ps_draw[RHI_FLOAT_DRAW][4];
    rhi_rect_t view_rect;
    rhi_view_t view;
+   float lite_vs[LITE_VS][4];
+   float lite_ps[LITE_PS][4];
 
+   enum d3d9_class level;
+   unsigned max_targets;                        /* up to 4 */
+   uint32_t max_vertex;                         /* the last index a draw may reach */
+   uint32_t seen_draws, seen_view_count;
    unsigned output;                             /* index of this frame's */
    unsigned pass;                               /* rhi_pass */
    unsigned scene_depth;                        /* the depth buffer of the last pass */
@@ -174,6 +247,8 @@ static struct
    bool view_set;                               /* the view's constants are in their registers */
    bool draw_set;                               /* and so are the draw's */
    bool los_target;                             /* the device draws to four targets */
+   bool separate_alpha;                         /* it blends alpha its own way */
+   bool layers_stale;                           /* shader model 2: d3d9_layers_clear is due */
    bool los_drawn;                              /* the scene has written its depth */
    bool made;
 } dx;
@@ -270,88 +345,43 @@ static void d3d9_done(void)
 
 /* --- objects --- */
 
-static void *d3d9_compile(const char *entry, const char *target, const d3d9_macro_t *macros, d3d9_blob_t **code)
+static bool d3d9_vs_make(unsigned slot, const uint32_t *code)
 {
-   d3d9_blob_t *errors = NULL;
-   HRESULT hr;
+   if (SUCCEEDED(IDirect3DDevice9_CreateVertexShader(dx.device, (const DWORD *)code, &dx.vs[slot])))
+      return true;
+   dx.log(RETRO_LOG_ERROR, "[Supermodel] Direct3D 9: the driver does not take vertex shader %u.\n", slot);
+   return false;
+}
 
-   *code = NULL;
-   hr    = dx.iface->D3DCompile(hlsl_d3d9, sizeof(hlsl_d3d9) - 1, "d3d9.hlsl", macros, NULL, entry, target,
-         COMPILE_OPTIMIZE_MOST, 0, (void **)code, (void **)&errors);
-   if (FAILED(hr) || !*code)
-      dx.log(RETRO_LOG_ERROR, "[Supermodel] Direct3D 9: %s does not compile: %s\n", entry,
-            errors ? (const char *)errors->lpVtbl->GetBufferPointer(errors) : "no message");
-   if (errors)
-      errors->lpVtbl->Release(errors);
-   if (FAILED(hr) || !*code)
+/* @from: a table of d3dbc3.h or d3dbc2.h. NULL is a shader there is none of. */
+static bool d3d9_ps_make(unsigned slot, const uint32_t *const *from, unsigned count)
+{
+   unsigned i;
+
+   for (i = 0; i < count; i++)
    {
-      if (*code)
-         (*code)->lpVtbl->Release(*code);
-      return NULL;
+      if (from[i] && FAILED(IDirect3DDevice9_CreatePixelShader(dx.device, (const DWORD *)from[i], &dx.ps[slot + i])))
+      {
+         dx.log(RETRO_LOG_ERROR, "[Supermodel] Direct3D 9: the driver does not take pixel shader %u.\n", slot + i);
+         return false;
+      }
    }
-   return (*code)->lpVtbl->GetBufferPointer(*code);
+   return true;
 }
 
-/* The number is one digit: that is all the macros take */
-static void d3d9_macros(d3d9_macro_t *macros, char (*digits)[2], unsigned format, unsigned micro, unsigned filter,
-      unsigned samples)
+#define PS_TABLE(slot, table) d3d9_ps_make(slot, table, sizeof(table) / sizeof((table)[0]))
+
+static bool d3d9_shaders_make(void)
 {
-   unsigned value[4], i;
-
-   value[0]       = format;
-   value[1]       = micro;
-   value[2]       = filter;
-   value[3]       = samples;
-   macros[0].name = "FORMAT";
-   macros[1].name = "MICRO";
-   macros[2].name = "FILTER";
-   macros[3].name = "SAMPLES";
-   macros[4].name = NULL;
-   for (i = 0; i < 4; i++)
-   {
-      digits[i][0]    = (char)('0' + value[i]);
-      digits[i][1]    = '\0';
-      macros[i].value = digits[i];
-   }
-   macros[4].value = NULL;
-}
-
-static bool d3d9_vs_make(unsigned slot, const char *entry)
-{
-   d3d9_macro_t macros[5];
-   char digits[4][2];
-   d3d9_blob_t *blob;
-   void *code;
-   bool ok;
-
-   d3d9_macros(macros, digits, 0, 0, 0, 1);
-   code = d3d9_compile(entry, "vs_3_0", macros, &blob);
-   if (!code)
-      return false;
-   ok = SUCCEEDED(IDirect3DDevice9_CreateVertexShader(dx.device, (const DWORD *)code, &dx.vs[slot]));
-   blob->lpVtbl->Release(blob);
-   return ok;
-}
-
-static bool d3d9_ps_make(unsigned slot, const char *entry, unsigned format, unsigned micro, unsigned filter,
-      unsigned samples)
-{
-   d3d9_macro_t macros[5];
-   char digits[4][2];
-   d3d9_blob_t *blob;
-   void *code;
-   bool ok;
-
-   RELEASE(IDirect3DPixelShader9, dx.ps[slot]);
-   d3d9_macros(macros, digits, format, micro, filter, samples);
-   code = d3d9_compile(entry, "ps_3_0", macros, &blob);
-   if (!code)
-      return false;
-   ok = SUCCEEDED(IDirect3DDevice9_CreatePixelShader(dx.device, (const DWORD *)code, &dx.ps[slot]));
-   blob->lpVtbl->Release(blob);
-   if (!ok)
-      dx.log(RETRO_LOG_ERROR, "[Supermodel] Direct3D 9: the driver does not take %s.\n", entry);
-   return ok;
+   if (dx.level == DEVICE_3)
+      return d3d9_vs_make(VS_SCENE, d3dbc3_vs[0]) && d3d9_vs_make(VS_POST, d3dbc3_vs[1])
+         && d3d9_vs_make(VS_UI, d3dbc3_vs[2]) && PS_TABLE(PS_SCENE, d3dbc3_scene) && PS_TABLE(PS_FOG, d3dbc3_post)
+         && PS_TABLE(PS_TILE, d3dbc3_tile) && PS_TABLE(PS_RESOLVE, d3dbc3_resolve);
+   return d3d9_vs_make(VS_SCENE, d3dbc2_vs[dx.level == DEVICE_2X ? 0 : 4]) && d3d9_vs_make(VS_POST, d3dbc2_vs[1])
+      && d3d9_vs_make(VS_UI, d3dbc2_vs[2]) && d3d9_vs_make(VS_RESOLVE, d3dbc2_vs[3]) && PS_TABLE(PS_FOG, d3dbc2_post)
+      && PS_TABLE(PS_TILE, d3dbc2_tile) && PS_TABLE(PS_RESOLVE, d3dbc2_resolve)
+      && (dx.level == DEVICE_2X ? PS_TABLE(PS_SCENE, d3dbc2_scene)
+            : PS_TABLE(PS_LITE, d3dbc2_lite) && PS_TABLE(PS_MORE, d3dbc2_more));
 }
 
 static void d3d9_target_free(d3d9_target_t *t)
@@ -402,6 +432,8 @@ static bool d3d9_layouts_make(void)
    e[1] = end;
    if (FAILED(IDirect3DDevice9_CreateVertexDeclaration(dx.device, e, &dx.layout[VS_POST])))
       return false;
+   dx.layout[VS_RESOLVE] = dx.layout[VS_POST];
+   IDirect3DVertexDeclaration9_AddRef(dx.layout[VS_RESOLVE]);
    d3d9_element(&e[0], offsetof(rhi_ui_vertex_t, x), D3DDECLTYPE_FLOAT2, D3DDECLUSAGE_POSITION, 0);
    d3d9_element(&e[1], offsetof(rhi_ui_vertex_t, u), D3DDECLTYPE_FLOAT2, D3DDECLUSAGE_TEXCOORD, 0);
    d3d9_element(&e[2], offsetof(rhi_ui_vertex_t, colour), D3DDECLTYPE_D3DCOLOR, D3DDECLUSAGE_COLOR, 0);
@@ -483,7 +515,7 @@ static void d3d9_blend(unsigned mode)
    if (mode == BLEND_NONE)
       return;
    d3d9_state(D3DRS_SRCBLEND, mode == BLEND_ALPHA ? D3DBLEND_SRCALPHA : D3DBLEND_ONE);
-   d3d9_state(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+   d3d9_state(D3DRS_DESTBLEND, mode == BLEND_ADD ? D3DBLEND_ONE : D3DBLEND_INVSRCALPHA);
 }
 
 static void d3d9_scissor(int x, int y, int width, int height)
@@ -548,11 +580,8 @@ static void d3d9_targets(d3d9_target_t **targets, unsigned count, IDirect3DSurfa
    unsigned i;
 
    d3d9_textures_none();
-   for (i = count; i < 4; i++)
-   {
-      if (i < 3 || dx.los_target)
-         IDirect3DDevice9_SetRenderTarget(dx.device, i, NULL);
-   }
+   for (i = count; i < dx.max_targets; i++)
+      IDirect3DDevice9_SetRenderTarget(dx.device, i, NULL);
    IDirect3DDevice9_SetDepthStencilSurface(dx.device, NULL);
    for (i = 0; i < count; i++)
       IDirect3DDevice9_SetRenderTarget(dx.device, i, targets[i]->surface);
@@ -595,18 +624,33 @@ static void d3d9_post_init(rhi_post_t *post)
    post->uv[3]   = 1.0f;
 }
 
-/* @source: the size of what the shader reads by the pixel */
-static void d3d9_post(unsigned ps, unsigned blend, const rhi_post_t *post, const rhi_rect_t *viewport, uint32_t source)
+/* The pixels of a rectangle over all of @viewport. @uv: what the corners have as
+ * coordinates. @columns: the resolve's, or NULL. */
+static void d3d9_quad(unsigned ps, const float *rect, const float *uv, const float *columns, const rhi_rect_t *viewport)
 {
-   float vs[3][4], c[5][4];
+   float vs[4][4];
 
-   d3d9_shaders(VS_POST, ps);
+   d3d9_shaders(columns ? VS_RESOLVE : VS_POST, ps);
+   d3d9_viewport(vs[0], viewport, false);
+   memcpy(vs[1], rect, sizeof(vs[1]));
+   memcpy(vs[2], uv, sizeof(vs[2]));
+   if (columns)
+      memcpy(vs[3], columns, sizeof(vs[3]));
+   IDirect3DDevice9_SetVertexShaderConstantF(dx.device, 8, vs[0], columns ? 4 : 3);
+   dx.view_set = false;
+   d3d9_vertices(dx.corners, 2 * sizeof(float));
+   IDirect3DDevice9_DrawPrimitive(dx.device, D3DPT_TRIANGLESTRIP, 0, 2);
+}
+
+/* @source: the size of what the shader reads by the pixel. @uv and @columns: see
+ * d3d9_quad; without @uv it is post's. */
+static void d3d9_post(unsigned ps, unsigned blend, const rhi_post_t *post, const float *uv, const float *columns,
+      const rhi_rect_t *viewport, uint32_t source)
+{
+   float c[5][4];
+
    d3d9_depth_state(false, false, false, false);
    d3d9_blend(blend);
-   d3d9_viewport(vs[0], viewport, false);
-   memcpy(vs[1], post->rect, sizeof(vs[1]));
-   memcpy(vs[2], post->uv, sizeof(vs[2]));
-   IDirect3DDevice9_SetVertexShaderConstantF(dx.device, 8, vs[0], 3);
    memcpy(c[0], post->uv, sizeof(c[0]));
    memcpy(c[1], post->a, sizeof(c[1]));
    memcpy(c[2], post->b, sizeof(c[2]));
@@ -616,9 +660,7 @@ static void d3d9_post(unsigned ps, unsigned blend, const rhi_post_t *post, const
    c[4][2] = 0.0f;
    c[4][3] = 0.0f;
    IDirect3DDevice9_SetPixelShaderConstantF(dx.device, 1, c[0], 5);
-   dx.view_set = false;
-   d3d9_vertices(dx.corners, 2 * sizeof(float));
-   IDirect3DDevice9_DrawPrimitive(dx.device, D3DPT_TRIANGLESTRIP, 0, 2);
+   d3d9_quad(ps, post->rect, uv ? uv : post->uv, columns, viewport);
 }
 
 static void d3d9_whole(rhi_rect_t *rect, uint32_t size)
@@ -631,15 +673,43 @@ static void d3d9_whole(rhi_rect_t *rect, uint32_t size)
 
 /* --- uploads --- */
 
+/* Shader model 2's formats of the same sixteen bits */
+static void d3d9_texels_convert(uint16_t *to, const uint16_t *from, unsigned count, unsigned format)
+{
+   unsigned i;
+
+   if (format == BANK_NIBBLES)
+   {
+      for (i = 0; i < count; i++)
+         to[i] = (uint16_t)((from[i] >> 4) | (from[i] << 12));
+   }
+   else if (format == BANK_COLOURS)
+   {
+      for (i = 0; i < count; i++)
+         to[i] = from[i] ^ 0x8000;
+   }
+   else
+   {
+      for (i = 0; i < count; i++)
+         to[i] = (from[i] & 0x8000) ? 0 : (from[i] | 0x8000);
+   }
+}
+
 static void d3d9_bank_upload(unsigned page, unsigned level, unsigned x, unsigned y,
       unsigned width, unsigned height, const uint16_t *texels)
 {
-   IDirect3DSurface9 *from = NULL, *to = NULL;
    D3DLOCKED_RECT map;
    POINT point;
    RECT rect;
-   unsigned row;
+   unsigned row, format;
 
+   if (dx.level != DEVICE_3)
+   {
+      /* where the level is, see d3d9.hlsl */
+      x    += ATLAS_SIZE - (ATLAS_SIZE >> level);
+      y    += ATLAS_SIZE - (ATLAS_SIZE >> level);
+      level = 0;
+   }
    rect.left   = (LONG)x;
    rect.top    = (LONG)y;
    rect.right  = (LONG)(x + width);
@@ -647,17 +717,30 @@ static void d3d9_bank_upload(unsigned page, unsigned level, unsigned x, unsigned
    point.x     = (LONG)x;
    point.y     = (LONG)y;
    d3d9_enter();
-   if (SUCCEEDED(IDirect3DTexture9_GetSurfaceLevel(dx.bank_staging[page], level, &from))
-         && SUCCEEDED(IDirect3DTexture9_GetSurfaceLevel(dx.bank[page], level, &to))
-         && SUCCEEDED(IDirect3DSurface9_LockRect(from, &map, &rect, 0)))
+   for (format = 0; format < BANK_COUNT && dx.bank[page][format]; format++)
    {
-      for (row = 0; row < height; row++)
-         memcpy((uint8_t *)map.pBits + (size_t)row * map.Pitch, texels + (size_t)row * RHI_BANK_WIDTH, width * 2);
-      IDirect3DSurface9_UnlockRect(from);
-      IDirect3DDevice9_UpdateSurface(dx.device, from, &rect, to, &point);
+      IDirect3DSurface9 *from = NULL, *to = NULL;
+
+      if (SUCCEEDED(IDirect3DTexture9_GetSurfaceLevel(dx.bank_staging[page][format], level, &from))
+            && SUCCEEDED(IDirect3DTexture9_GetSurfaceLevel(dx.bank[page][format], level, &to))
+            && SUCCEEDED(IDirect3DSurface9_LockRect(from, &map, &rect, 0)))
+      {
+         for (row = 0; row < height; row++)
+         {
+            uint8_t *line        = (uint8_t *)map.pBits + (size_t)row * map.Pitch;
+            const uint16_t *read = texels + (size_t)row * RHI_BANK_WIDTH;
+
+            if (dx.level == DEVICE_3)
+               memcpy(line, read, width * 2);
+            else
+               d3d9_texels_convert((uint16_t *)line, read, width, format);
+         }
+         IDirect3DSurface9_UnlockRect(from);
+         IDirect3DDevice9_UpdateSurface(dx.device, from, &rect, to, &point);
+      }
+      RELEASE(IDirect3DSurface9, from);
+      RELEASE(IDirect3DSurface9, to);
    }
-   RELEASE(IDirect3DSurface9, from);
-   RELEASE(IDirect3DSurface9, to);
    d3d9_done();
 }
 
@@ -805,7 +888,7 @@ static void d3d9_tile_draw(unsigned layer, const rhi_rect_t *viewport)
    post.a[2] = 1.0f / RHI_TILE_WIDTH;
    post.a[3] = 1.0f / RHI_TILE_HEIGHT;
    d3d9_texture(0, dx.tiles[layer], dx.config.tile_filter != 0, false);
-   d3d9_post(PS_TILE, BLEND_ALPHA, &post, viewport, 0);
+   d3d9_post(PS_TILE + (unsigned)dx.config.tile_filter, BLEND_ALPHA, &post, NULL, NULL, viewport, 0);
 }
 
 static void d3d9_scene_begin(void)
@@ -817,13 +900,24 @@ static void d3d9_scene_begin(void)
    d3d9_enter();
    for (i = 0; i < 3; i++)
       targets[i] = &dx.colour[i];
-   d3d9_targets(targets, 3, NULL);
-   d3d9_clear(none);
+   if (dx.level == DEVICE_3)
+   {
+      d3d9_targets(targets, 3, NULL);
+      d3d9_clear(none);
+      return;
+   }
+   /* the first one last: scene_fog draws there */
+   for (i = 3; i--;)
+   {
+      d3d9_targets(&targets[i], 1, NULL);
+      d3d9_clear(none);
+   }
 }
 
 static void d3d9_scene_fog(const rhi_post_t *fog, const rhi_rect_t *viewport)
 {
    rhi_post_t p = *fog;
+   unsigned i;
 
    if (viewport->width <= 0 || viewport->height <= 0)
       return;
@@ -831,7 +925,24 @@ static void d3d9_scene_fog(const rhi_post_t *fog, const rhi_rect_t *viewport)
    p.b[3] = p.b[3] != 0.0f ? 1.0f / p.b[3] : 1e9f;
    /* the rows of the scene are in the order the viewport counts them */
    d3d9_scissor(viewport->x, viewport->y, viewport->width, viewport->height);
-   d3d9_post(PS_FOG, BLEND_NONE, &p, viewport, 0);
+   if (dx.level != DEVICE_3)
+   {
+      /* where the corners are in the spotlight's ellipse. The other two layers
+       * are clear yet. */
+      float uv[4];
+
+      for (i = 0; i < 2; i++)
+      {
+         float x = (float)viewport->x + (p.rect[i * 2] + 1.0f) * 0.5f * (float)viewport->width;
+         float y = (float)viewport->y + (1.0f - p.rect[i * 2 + 1]) * 0.5f * (float)viewport->height;
+
+         uv[i * 2]     = (x - p.b[0]) * p.b[2];
+         uv[i * 2 + 1] = (y - p.b[1]) * p.b[3];
+      }
+      d3d9_post(PS_FOG, BLEND_NONE, &p, uv, NULL, viewport, 0);
+      return;
+   }
+   d3d9_post(PS_FOG, BLEND_NONE, &p, NULL, NULL, viewport, 0);
 }
 
 /* Between two targets of the same size. Depth cannot be copied in a scene. */
@@ -843,15 +954,55 @@ static void d3d9_copy(IDirect3DSurface9 *from, IDirect3DSurface9 *to)
    IDirect3DDevice9_StretchRect(dx.device, from, NULL, to, NULL, D3DTEXF_NONE);
 }
 
+/* Shader model 2: the opaque polygons hide the translucent ones drawn before
+ * them. They are where the depth is not what it was cleared to. */
+static void d3d9_layers_clear(void)
+{
+   static const float whole[4] = { -1.0f, 1.0f, 1.0f, -1.0f };
+   d3d9_target_t *t;
+   rhi_rect_t rect;
+   unsigned i;
+
+   if (!dx.layers_stale)
+      return;
+   dx.layers_stale = false;
+   d3d9_whole(&rect, dx.config.main_size);
+   d3d9_blend(BLEND_NONE);
+   for (i = 1; i < 3; i++)
+   {
+      t = &dx.colour[i];
+      d3d9_targets(&t, 1, dx.depth[0]);
+      if (i == 1)
+      {
+         d3d9_state(D3DRS_ZENABLE, D3DZB_TRUE);
+         d3d9_state(D3DRS_ZWRITEENABLE, FALSE);
+         d3d9_state(D3DRS_STENCILENABLE, FALSE);
+         d3d9_state(D3DRS_ZFUNC, D3DCMP_LESS);
+         dx.bound_ds = ~0u;
+      }
+      d3d9_quad(PS_LOS, whole, whole, NULL, &rect);
+   }
+}
+
 static void d3d9_scene_pass(enum rhi_pass pass)
 {
    d3d9_target_t *targets[4];
    unsigned count = 0;
    bool los;
 
-   if (pass == RHI_PASS_COLOUR)
+   if (dx.level != DEVICE_3)
+   {
+      d3d9_layers_clear();
+      if (pass == RHI_PASS_COLOUR)
+      {
+         dx.los_drawn       = dx.los_frames != 0;
+         dx.seen_draws      = 0;
+         dx.seen_view_count = 0;
+      }
+   }
+   else if (pass == RHI_PASS_COLOUR)
       dx.los_drawn = dx.los_frames && dx.distance[1].surface;
-   los = dx.los_drawn;
+   los = dx.los_drawn && dx.level == DEVICE_3;
    /* the last pass starts from what the opaque polygons left */
    if (pass == RHI_PASS_TRANS1)
    {
@@ -874,8 +1025,12 @@ static void d3d9_scene_pass(enum rhi_pass pass)
          d3d9_clear(none);
       }
       targets[count++] = &dx.colour[0];
-      targets[count++] = &dx.colour[1];
-      targets[count++] = &dx.colour[2];
+      if (dx.level == DEVICE_3)
+      {
+         targets[count++] = &dx.colour[1];
+         targets[count++] = &dx.colour[2];
+      }
+      dx.layers_stale = dx.level != DEVICE_3;
    }
    else
       targets[count++] = &dx.colour[pass];
@@ -885,6 +1040,27 @@ static void d3d9_scene_pass(enum rhi_pass pass)
    if (pass == RHI_PASS_COLOUR)
       IDirect3DDevice9_Clear(dx.device, 0, NULL, D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL, 0, 0.0f, 0);
    d3d9_blend(BLEND_NONE);
+}
+
+/* Where a vertex is in the spotlight's ellipse, from its place in the target's
+ * clip space. That times clip space w is linear. */
+static void d3d9_view_sm2(void)
+{
+   const float *ellipse = dx.ps_view[2];
+   float width          = (float)RHI_X(dx.target_size);
+   float height         = (float)RHI_Y(dx.target_size);
+
+   dx.vs_spot[0] = width * 0.5f * ellipse[2];
+   dx.vs_spot[1] = height * -0.5f * ellipse[3];
+   dx.vs_spot[2] = (width * 0.5f + 0.5f - ellipse[0]) * ellipse[2];
+   dx.vs_spot[3] = (height * 0.5f + 0.5f - ellipse[1]) * ellipse[3];
+   if (dx.los_drawn && dx.seen_view_count < SEEN_VIEWS)
+   {
+      d3d9_seen_view_t *seen = &dx.seen_views[dx.seen_view_count++];
+
+      memcpy(seen->projection, dx.vs_view, sizeof(seen->projection));
+      memcpy(seen->viewport, dx.vs_view[8], sizeof(seen->viewport));
+   }
 }
 
 static void d3d9_scene_view(const rhi_view_t *view, const rhi_rect_t *viewport)
@@ -908,6 +1084,8 @@ static void d3d9_scene_view(const rhi_view_t *view, const rhi_rect_t *viewport)
    dx.view = *view;
    rhi_float_view(dx.ps_view, view, dx.pass);
    dx.view_set = false;
+   if (dx.level != DEVICE_3)
+      d3d9_view_sm2();
 }
 
 static void d3d9_draw_constants(const rhi_draw_t *draw)
@@ -915,6 +1093,15 @@ static void d3d9_draw_constants(const rhi_draw_t *draw)
    float c[RHI_FLOAT_DRAW][4];
 
    rhi_float_draw(c, draw, &dx.view, dx.pass);
+   if (dx.level != DEVICE_3)
+   {
+      /* nibbles come as 0 to 1 */
+      float *row = c[8];
+      unsigned i;
+
+      for (i = 0; i < 16; i++)
+         row[i] *= 15.0f;
+   }
    if (dx.draw_set && !memcmp(c, dx.ps_draw, sizeof(c)))
       return;
    memcpy(dx.ps_draw, c, sizeof(c));
@@ -922,35 +1109,250 @@ static void d3d9_draw_constants(const rhi_draw_t *draw)
    dx.draw_set = true;
 }
 
+/* The vertices a draw needs, bound. Returns where it starts. */
+static unsigned d3d9_scene_vertices(unsigned ram, unsigned first, unsigned count)
+{
+   if (first + count - 1 > dx.max_vertex)
+   {
+      /* more than the device counts to: the buffer starts later instead */
+      IDirect3DDevice9_SetStreamSource(dx.device, 0, dx.vertices[ram], first * (UINT)sizeof(rhi_vertex_t),
+            sizeof(rhi_vertex_t));
+      dx.bound_vertices = NULL;
+      return 0;
+   }
+   d3d9_vertices(dx.vertices[ram], sizeof(rhi_vertex_t));
+   return first;
+}
+
+static void d3d9_scene_banks(unsigned page, unsigned format)
+{
+   if (dx.bound_textures[0] == (IDirect3DBaseTexture9 *)dx.bank[page][format])
+      return;
+   d3d9_texture(0, dx.bank[page][format], dx.level == DEVICE_2, true);
+   d3d9_texture(1, dx.bank[1 - page][format], dx.level == DEVICE_2, true);
+}
+
+/* d3d9_lite.hlsl's constants. @c is rhi_float_draw's. Returns the KIND. */
+static unsigned d3d9_lite_constants(const rhi_draw_t *draw, float (*c)[4], float depth)
+{
+   float (*view)[4] = dx.ps_view;
+   float (*vs)[4]   = dx.lite_vs;
+   float (*ps)[4]   = dx.lite_ps;
+   uint32_t bits    = draw->bits[0];
+   unsigned format  = (bits >> RHI_FORMAT_SHIFT) & 15u;
+   bool opaque      = dx.pass == RHI_PASS_COLOUR;
+   bool test        = c[3][0] > 0.0f;
+   bool alpha       = c[3][1] > 0.0f;
+   float specular   = c[0][1] * view[6][3];
+   float invert     = c[3][2] > 0.0f ? -1.0f : 1.0f;
+   unsigned kind    = LITE_PLAIN;
+   unsigned i;
+
+   memset(vs, 0, sizeof(dx.lite_vs));
+   memset(ps, 0, sizeof(dx.lite_ps));
+   memcpy(vs[1], view[6], 3 * sizeof(float));
+   vs[1][3] = c[1][0];
+   vs[2][0] = view[0][3];
+   vs[2][1] = view[1][0];
+   vs[2][2] = c[2][0];
+   vs[2][3] = c[2][1];
+   memcpy(vs[3], dx.vs_spot, sizeof(vs[3]));
+   vs[4][0] = view[3][0] < 1e9f ? view[3][0] : 1e9f;
+   vs[4][1] = view[3][2];
+   vs[4][2] = (vs[4][0] + view[3][1]) * view[3][2] - 1.0f;
+   vs[4][3] = 2.0f * specular;
+   /* o_kill, and what px_kill0 and px_kill1 take of it */
+   vs[5][1] = test ? -32.0f / 255.0f : 1.0f;
+   ps[5][1] = test ? 1.0f : 0.0f;
+   vs[5][2] = 1.0f;
+   if (alpha)
+   {
+      vs[5][2] = opaque ? -0.9995f : 0.9995f;
+      ps[5][2] = opaque ? 1.0f : 0.0f;
+      ps[6][2] = opaque ? 0.0f : -1.0f;
+   }
+   vs[5][3] = -1.0f / 32.0f;
+   ps[6][3] = 1.0f;
+   vs[6][0] = depth;
+   vs[6][1] = depth * depth;
+
+   for (i = 0; i < 3; i++)
+   {
+      ps[0][i] = view[0][i] * view[1][2];
+      ps[1][i] = view[5][i] * view[0][i] * view[1][1];
+      ps[3][i] = view[4][i] * view[3][3];
+   }
+   ps[0][3] = c[0][0];
+   ps[2][0] = view[6][3];
+   ps[2][1] = view[7][0];
+   ps[2][2] = view[7][2];
+   ps[2][3] = opaque && view[4][3] <= 0.0f ? -1.0f : 0.0f;
+   ps[4][0] = -view[6][2] * specular;
+   ps[4][1] = c[1][3];
+   ps[4][2] = specular * c[2][2] > 0.0f ? (float)(log(specular * c[2][2]) / log(2.0)) : -1000.0f;
+   ps[4][3] = c[0][2];
+   ps[18][0] = invert;
+   ps[18][1] = invert < 0.0f ? 1.0f : 0.0f;
+   if (!(bits & RHI_BIT_TEXTURED))
+      return kind;
+
+   for (i = 0; i < 2; i++)
+   {
+      /* a mirrored coordinate is a triangle wave */
+      bool mirrored = c[5][2 + i] > 0.0f;
+      float size    = c[4][2 + i] / ATLAS_SIZE;
+      /* a node's texture offset may take the position round the page */
+      float first   = (float)(i ? (draw->bits[1] >> 16) & (RHI_BANK_HEIGHT - 1) : draw->bits[1] & (RHI_BANK_WIDTH - 1));
+      float centre  = (first + 0.5f * c[4][2 + i]) / ATLAS_SIZE - 1.0f;
+
+      vs[0][i]     = mirrored ? 0.5f : 1.0f;
+      vs[0][2 + i] = mirrored ? 0.5f : 0.0f;
+      ps[7][i]     = mirrored ? 2.0f : 1.0f;
+      ps[8][i]     = mirrored ? -1.0f : 0.0f;
+      ps[9][i]     = 0.5f / c[4][2 + i];
+      ps[10][i]    = size;
+      ps[11][i]    = centre;
+      ps[12][i]    = 0.5f * size;
+      ps[13][i]    = 0.5f * centre;
+      vs[7][i]     = c[6][2 + i];
+      ps[15][i]    = (c[6][i] + 0.5f) / ATLAS_SIZE;
+   }
+   ps[14][0] = c[3][3];
+   ps[14][1] = -c[7][0];
+   if (format == 0 || format == 7)
+      kind = !test && !alpha ? LITE_COLOURS : test && format == 0 ? LITE_CUT_OUT : LITE_COLOURS_ALPHA;
+   else
+   {
+      kind = !test && !alpha ? LITE_LUMINANCE : c[12][0] > 0.0f ? LITE_WHITE : LITE_LUMINANCE_ALPHA;
+      for (i = 0; i < 4; i++)
+      {
+         ps[LITE_PS_ROW][i]     = c[8][i] * 15.0f * (kind == LITE_WHITE ? 1.0f : invert);
+         ps[LITE_PS_ROW + 1][i] = c[11][i] * 15.0f;
+      }
+   }
+   return kind;
+}
+
+/* Adds to what the last draw has left visible: DEVICE_2 */
+static void d3d9_more(unsigned more, bool alpha, unsigned first, unsigned count)
+{
+   d3d9_shaders(VS_SCENE, PS_MORE + more);
+   d3d9_state(D3DRS_ZFUNC, D3DCMP_EQUAL);
+   d3d9_state(D3DRS_ZWRITEENABLE, FALSE);
+   d3d9_state(D3DRS_STENCILENABLE, FALSE);
+   dx.bound_ds = ~0u;
+   d3d9_blend(BLEND_ADD);
+   if (alpha)
+   {
+      d3d9_state(D3DRS_SEPARATEALPHABLENDENABLE, TRUE);
+      d3d9_state(D3DRS_BLENDOPALPHA, D3DBLENDOP_MAX);
+      d3d9_state(D3DRS_SRCBLENDALPHA, D3DBLEND_ONE);
+      d3d9_state(D3DRS_DESTBLENDALPHA, D3DBLEND_ONE);
+   }
+   else
+      d3d9_state(D3DRS_COLORWRITEENABLE, 0x7);
+   IDirect3DDevice9_DrawPrimitive(dx.device, D3DPT_TRIANGLELIST, first, count / 3);
+   if (alpha)
+      d3d9_state(D3DRS_SEPARATEALPHABLENDENABLE, FALSE);
+   else
+      d3d9_state(D3DRS_COLORWRITEENABLE, 0xF);
+   d3d9_blend(BLEND_NONE);
+}
+
+static bool d3d9_any(const float *c)
+{
+   return c[0] != 0.0f || c[1] != 0.0f || c[2] != 0.0f;
+}
+
+static void d3d9_draw_lite(const rhi_draw_t *draw, unsigned ram, unsigned first, unsigned count, float depth)
+{
+   static const uint8_t spot_kind[7] =
+   {
+      LITE_PLAIN, LITE_COLOURS, LITE_CUT_OUT, LITE_LUMINANCE, LITE_LUMINANCE, LITE_COLOURS, LITE_LUMINANCE
+   };
+   float c[RHI_FLOAT_DRAW][4], old[LITE_PS][4];
+   float (*ps)[4] = dx.lite_ps;
+   uint32_t bits  = draw->bits[0];
+   unsigned light = 0, more = 0, kind, shader;
+
+   memcpy(old, dx.lite_ps, sizeof(old));
+   rhi_float_draw(c, draw, &dx.view, dx.pass);
+   kind = d3d9_lite_constants(draw, c, depth);
+   if (kind)
+      d3d9_scene_banks((bits & RHI_BIT_PAGE) ? 1 : 0, kind == LITE_CUT_OUT ? BANK_CUT_OUT
+            : kind == LITE_COLOURS || kind == LITE_COLOURS_ALPHA
+            ? (((bits >> RHI_FORMAT_SHIFT) & 15u) ? BANK_NIBBLES : BANK_COLOURS) : BANK_NIBBLES);
+   if (bits & RHI_BIT_LIGHTING)
+      light = !(bits & RHI_BIT_SPECULAR) ? 1 : (bits & RHI_BIT_SMOOTH_SHADING) ? 3 : 2;
+   shader = PS_LITE + kind * 8 + ((bits & RHI_BIT_MICROTEXTURE) && kind && kind != LITE_WHITE ? 4 : 0);
+   if (!dx.ps[shader + light])
+   {
+      more  = light;
+      light = 1;
+   }
+   d3d9_shaders(VS_SCENE, shader + light);
+   IDirect3DDevice9_SetVertexShaderConstantF(dx.device, VS_LITE, dx.lite_vs[0], LITE_VS);
+   if (!dx.draw_set || memcmp(old, dx.lite_ps, sizeof(old)))
+      IDirect3DDevice9_SetPixelShaderConstantF(dx.device, 0, ps[0], LITE_PS);
+   dx.draw_set = true;
+   first       = d3d9_scene_vertices(ram, first, count);
+   IDirect3DDevice9_DrawPrimitive(dx.device, D3DPT_TRIANGLELIST, first, count / 3);
+   if (more)
+      d3d9_more(more == 2 ? MORE_FLAT : MORE_SMOOTH, dx.pass != RHI_PASS_COLOUR && dx.separate_alpha, first, count);
+   if ((bits & RHI_BIT_LIGHTING) && d3d9_any(ps[3]))
+   {
+      if (kind == LITE_WHITE && ps[18][0] < 0.0f)
+      {
+         float row[4];
+         unsigned i;
+
+         for (i = 0; i < 4; i++)
+            row[i] = -ps[LITE_PS_ROW][i];
+         IDirect3DDevice9_SetPixelShaderConstantF(dx.device, LITE_PS_ROW, row, 1);
+         dx.draw_set = false;
+      }
+      d3d9_more(MORE_SPOT + spot_kind[kind], false, first, count);
+   }
+   else if (d3d9_any(ps[1]) && ps[0][3] > 0.0f)
+      d3d9_more(MORE_SPOT_FOG, false, first, count);
+}
+
 static void d3d9_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned count)
 {
    unsigned ram    = first >= RHI_ROM_VERTS;
    uint32_t bits   = draw->bits[0];
    unsigned shader = PS_SCENE;
+   float depth[4]  = { 0.0f, 0.0f, 0.0f, 0.0f };
    float params[4];
 
    if (count < 3)
       return;
    if (ram)
       first -= RHI_ROM_VERTS;
-   if (bits & RHI_BIT_TEXTURED)
+   if (dx.level != DEVICE_2)
    {
-      unsigned page = (bits & RHI_BIT_PAGE) ? 1 : 0;
-
-      shader = PS_SCENE + (((bits >> RHI_FORMAT_SHIFT) & 15u) ? 3 : 1) + ((bits & RHI_BIT_MICROTEXTURE) ? 1 : 0);
-      if (dx.bound_textures[0] != (IDirect3DBaseTexture9 *)dx.bank[page])
+      if (bits & RHI_BIT_TEXTURED)
       {
-         d3d9_texture(0, dx.bank[page], false, true);
-         d3d9_texture(1, dx.bank[1 - page], false, true);
+         bool nibbles = ((bits >> RHI_FORMAT_SHIFT) & 15u) != 0;
+         bool micro   = (bits & RHI_BIT_MICROTEXTURE) != 0;
+
+         if (dx.level == DEVICE_3)
+            shader = PS_SCENE + (nibbles ? 3 : 1) + (micro ? 1 : 0);
+         else
+            shader = PS_SCENE + (nibbles ? 5 : 1) + (micro ? 2 : 0) + ((bits & RHI_BIT_ALPHA_TEST) ? 1 : 0);
+         d3d9_scene_banks((bits & RHI_BIT_PAGE) ? 1 : 0, dx.level != DEVICE_3 && nibbles ? BANK_NIBBLES : BANK_COLOURS);
       }
+      d3d9_shaders(VS_SCENE, shader);
    }
-   d3d9_shaders(VS_SCENE, shader);
    d3d9_depth_state(true, dx.pass != RHI_PASS_COLOUR, (bits & RHI_BIT_LAYERED) != 0, (bits & RHI_BIT_NO_LOS) != 0);
    if (!dx.view_set)
    {
       IDirect3DDevice9_SetVertexShaderConstantF(dx.device, 0, dx.vs_view[0], 4);
       IDirect3DDevice9_SetVertexShaderConstantF(dx.device, 8, dx.vs_view[8], 1);
-      IDirect3DDevice9_SetPixelShaderConstantF(dx.device, PS_VIEW, dx.ps_view[0], RHI_FLOAT_VIEW);
+      if (dx.level != DEVICE_2)
+         IDirect3DDevice9_SetPixelShaderConstantF(dx.device, PS_VIEW, dx.ps_view[0], RHI_FLOAT_VIEW);
+      if (dx.level == DEVICE_2X)
+         IDirect3DDevice9_SetVertexShaderConstantF(dx.device, VS_SPOT, dx.vs_spot, 1);
       d3d9_scissor(dx.view_rect.x, dx.view_rect.y, dx.view_rect.width, dx.view_rect.height);
       dx.view_set = true;
       dx.draw_set = false;
@@ -961,9 +1363,99 @@ static void d3d9_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned cou
    params[2] = (bits & RHI_BIT_TRANSLATOR_MAP) ? 16.0f : 1.0f;
    IDirect3DDevice9_SetVertexShaderConstantF(dx.device, 4, draw->model, 3);
    IDirect3DDevice9_SetVertexShaderConstantF(dx.device, 7, params, 1);
+   if (dx.level != DEVICE_3)
+   {
+      /* the depth is depth[0] times clip space w, upside down */
+      float factor = dx.view.projection[14] * ((bits & RHI_BIT_LAYERED) ? 1.0f + 1.0f / 512.0f : 1.0f);
+
+      depth[0] = factor > 0.0f ? 1.0f / factor : 1e18f;
+      if (dx.los_drawn && dx.seen_draws < SEEN_DRAWS && dx.seen_view_count)
+      {
+         d3d9_seen_t *seen = &dx.seen[dx.seen_draws++];
+
+         memcpy(seen->model, draw->model, sizeof(seen->model));
+         seen->depth = depth[0];
+         seen->first = first;
+         seen->count = count;
+         seen->view  = (uint16_t)(dx.seen_view_count - 1);
+         seen->ram   = (uint16_t)ram;
+      }
+      if (dx.level == DEVICE_2)
+      {
+         d3d9_draw_lite(draw, ram, first, count, depth[0]);
+         return;
+      }
+      IDirect3DDevice9_SetVertexShaderConstantF(dx.device, VS_DEPTH, depth, 1);
+   }
    d3d9_draw_constants(draw);
-   d3d9_vertices(dx.vertices[ram], sizeof(rhi_vertex_t));
+   first = d3d9_scene_vertices(ram, first, count);
    IDirect3DDevice9_DrawPrimitive(dx.device, D3DPT_TRIANGLELIST, first, count / 3);
+}
+
+/* Shader model 2. What was drawn is drawn again, over one pixel and into a
+ * layer of its own: where the depth is the same it leaves it as a colour. */
+static void d3d9_los_request_sm2(unsigned slot, uint32_t position)
+{
+   static const float whole[4] = { -1.0f, 1.0f, 1.0f, -1.0f };
+   d3d9_target_t *to           = &dx.los_layer;
+   unsigned view               = ~0u;
+   rhi_rect_t rect;
+   D3DRECT pixel;
+   RECT at, here;
+   unsigned i;
+
+   dx.los_frames = LOS_FRAMES;
+   if (!to->surface && !d3d9_target_make(to, D3DFMT_A8R8G8B8, dx.config.main_size))
+      return;
+   if (!dx.los_drawn)
+      return;                   /* this scene's draws were not kept: the next one's are */
+   pixel.x1    = at.left   = (LONG)RHI_X(position);
+   pixel.y1    = at.top    = (LONG)RHI_Y(position);
+   pixel.x2    = at.right  = at.left + 1;
+   pixel.y2    = at.bottom = at.top + 1;
+   here.left   = 0;
+   here.top    = 0;
+   here.right  = 1;
+   here.bottom = 1;
+   d3d9_targets(&to, 1, dx.depth[dx.scene_depth]);
+   IDirect3DDevice9_Clear(dx.device, 1, &pixel, D3DCLEAR_TARGET, 0xFF000000u, 1.0f, 0);
+   d3d9_scissor((int)at.left, (int)at.top, 1, 1);
+   d3d9_blend(BLEND_NONE);
+   d3d9_state(D3DRS_ZENABLE, D3DZB_TRUE);
+   d3d9_state(D3DRS_ZWRITEENABLE, FALSE);
+   d3d9_state(D3DRS_STENCILENABLE, FALSE);
+   d3d9_state(D3DRS_ZFUNC, D3DCMP_EQUAL);
+   for (i = 0; i < dx.seen_draws; i++)
+   {
+      const d3d9_seen_t *seen = &dx.seen[i];
+      float depth[4]          = { 0.0f, 0.0f, 0.0f, 0.0f };
+
+      d3d9_shaders(VS_SCENE, dx.level == DEVICE_2 ? PS_LOS_LITE : PS_LOS_SCENE);
+      if (view != seen->view)
+      {
+         view = seen->view;
+         IDirect3DDevice9_SetVertexShaderConstantF(dx.device, 0, dx.seen_views[view].projection[0], 4);
+         IDirect3DDevice9_SetVertexShaderConstantF(dx.device, 8, dx.seen_views[view].viewport, 1);
+      }
+      depth[0] = seen->depth;
+      IDirect3DDevice9_SetVertexShaderConstantF(dx.device, 4, seen->model, 3);
+      IDirect3DDevice9_SetVertexShaderConstantF(dx.device, VS_DEPTH, depth, 1);
+      IDirect3DDevice9_DrawPrimitive(dx.device, D3DPT_TRIANGLELIST,
+            d3d9_scene_vertices(seen->ram, seen->first, seen->count), seen->count / 3);
+   }
+   /* the alpha goes where the stencil bit is set */
+   d3d9_depth_state(true, true, false, true);
+   d3d9_state(D3DRS_ZENABLE, D3DZB_FALSE);
+   d3d9_state(D3DRS_STENCILENABLE, TRUE);
+   d3d9_state(D3DRS_STENCILFUNC, D3DCMP_EQUAL);
+   d3d9_state(D3DRS_STENCILPASS, D3DSTENCILOP_KEEP);
+   d3d9_state(D3DRS_COLORWRITEENABLE, 0x8);
+   d3d9_whole(&rect, dx.config.main_size);
+   d3d9_quad(PS_LOS, whole, whole, NULL, &rect);
+   d3d9_state(D3DRS_COLORWRITEENABLE, 0xF);
+   dx.bound_ds = ~0u;
+   IDirect3DDevice9_StretchRect(dx.device, to->surface, &at, dx.los.surface, &here, D3DTEXF_NONE);
+   dx.los_pending[slot] = SUCCEEDED(IDirect3DDevice9_GetRenderTargetData(dx.device, dx.los.surface, dx.los_staging[slot]));
 }
 
 static void d3d9_los_request(unsigned slot, uint32_t position)
@@ -973,6 +1465,11 @@ static void d3d9_los_request(unsigned slot, uint32_t position)
    rhi_rect_t rect;
    RECT at, here;
 
+   if (dx.level != DEVICE_3)
+   {
+      d3d9_los_request_sm2(slot, position);
+      return;
+   }
    if (!dx.los_target)
       return;
    dx.los_frames = LOS_FRAMES;
@@ -1000,19 +1497,8 @@ static void d3d9_los_request(unsigned slot, uint32_t position)
    d3d9_state(D3DRS_ZENABLE, D3DZB_FALSE);
    d3d9_state(D3DRS_STENCILFUNC, D3DCMP_EQUAL);
    d3d9_state(D3DRS_STENCILPASS, D3DSTENCILOP_KEEP);
-   {
-      float vs[3][4];
-
-      d3d9_shaders(VS_POST, PS_LOS);
-      d3d9_viewport(vs[0], &rect, false);
-      memcpy(vs[1], post.rect, sizeof(vs[1]));
-      memcpy(vs[2], post.uv, sizeof(vs[2]));
-      IDirect3DDevice9_SetVertexShaderConstantF(dx.device, 8, vs[0], 3);
-      d3d9_vertices(dx.corners, 2 * sizeof(float));
-      IDirect3DDevice9_DrawPrimitive(dx.device, D3DPT_TRIANGLESTRIP, 0, 2);
-   }
+   d3d9_quad(PS_LOS, post.rect, post.uv, NULL, &rect);
    dx.bound_ds = ~0u;
-   dx.view_set = false;
    here.left   = 1;
    here.right  = 2;
    IDirect3DDevice9_StretchRect(dx.device, from->surface, &at, dx.los.surface, &here, D3DTEXF_NONE);
@@ -1033,7 +1519,17 @@ static bool d3d9_los_result(unsigned slot, float *depth, unsigned *stencil)
    d3d9_enter();
    if (FAILED(IDirect3DSurface9_LockRect(dx.los_staging[slot], &map, NULL, D3DLOCK_READONLY)))
       return false;
-   memcpy(value, map.pBits, sizeof(value));
+   if (dx.level != DEVICE_3)
+   {
+      /* los_scene_ps: red has the most of it */
+      const uint8_t *colour = (const uint8_t *)map.pBits;
+
+      value[0] = (float)((colour[2] + (colour[1] + colour[0] / 255.0) / 255.0) / 255.0);
+      value[0] = value[0] > 0.0f ? rhi_depth_from_log(value[0]) : 0.0f;
+      value[1] = colour[3] < 0x80 ? -1.0f : 0.0f;
+   }
+   else
+      memcpy(value, map.pBits, sizeof(value));
    IDirect3DSurface9_UnlockRect(dx.los_staging[slot]);
    *depth   = value[0];
    *stencil = value[1] < 0.0f ? 0x80 : 0;
@@ -1042,23 +1538,27 @@ static bool d3d9_los_result(unsigned slot, float *depth, unsigned *stencil)
 
 static void d3d9_scene_end(void)
 {
+   /* the scene's first row is the last one */
+   static const float uv[4] = { 0.0f, 1.0f, 1.0f, 0.0f };
    rhi_post_t post;
    rhi_rect_t rect;
    unsigned i;
 
+   d3d9_layers_clear();
    d3d9_main_open();
    d3d9_whole(&rect, dx.config.main_size);
    d3d9_post_init(&post);
    post.a[0] = (float)(rect.height - 1);
    for (i = 0; i < 3; i++)
       d3d9_texture(i, dx.colour[i].texture, false, false);
-   d3d9_post(PS_COMPOSITE, BLEND_PREMULTIPLIED, &post, &rect, dx.config.main_size);
+   d3d9_post(PS_COMPOSITE, BLEND_PREMULTIPLIED, &post, uv, NULL, &rect, dx.config.main_size);
 }
 
 static void d3d9_resolve(const rhi_post_t *post)
 {
    d3d9_target_t *t = &dx.outputs[dx.output];
    rhi_post_t p     = *post;
+   unsigned samples = dx.config.supersampling > 1 ? (unsigned)dx.config.supersampling : 1;
    rhi_rect_t rect;
 
    if (!dx.config.resolve)
@@ -1073,8 +1573,27 @@ static void d3d9_resolve(const rhi_post_t *post)
    p.rect[3]       = -1.0f;
    p.uv[1]         = p.uv[1] > 0.0f ? 1.0f : 0.0f;
    d3d9_whole(&rect, dx.config.output_size);
-   d3d9_texture(0, dx.main.texture, false, false);
-   d3d9_post(PS_RESOLVE, BLEND_NONE, &p, &rect, dx.config.main_size);
+   d3d9_texture(0, dx.main.texture, dx.level != DEVICE_3, false);
+   if (dx.level != DEVICE_3)
+   {
+      /* see resolve_ps: where it fetches, from the middle of a pixel */
+      float width  = (float)RHI_X(dx.config.main_size);
+      float height = (float)RHI_Y(dx.config.main_size);
+      float edge   = 0.5f * (float)samples;
+      float uv[4], columns[4];
+      unsigned i;
+
+      for (i = 0; i < 4; i++)
+         columns[i] = ((float)(i * 2) + (i * 2 + 1 < samples ? 1.0f : 0.5f) - edge) / width;
+      uv[0] = 0.0f;
+      uv[1] = ((samples > 1 ? 1.0f : 0.5f) - edge) / height;
+      uv[2] = (float)(samples * RHI_X(dx.config.output_size)) / width;
+      uv[3] = (float)(samples * RHI_Y(dx.config.output_size)) / height + uv[1];
+      d3d9_post(PS_RESOLVE + (p.uv[1] <= 0.0f ? 0 : p.uv[0] > 0.0f ? 16 : 8) + samples - 1, BLEND_NONE, &p, uv, columns,
+            &rect, dx.config.main_size);
+      return;
+   }
+   d3d9_post(PS_RESOLVE + samples - 1, BLEND_NONE, &p, NULL, NULL, &rect, dx.config.main_size);
 }
 
 static void d3d9_ui_draw(const rhi_ui_t *ui)
@@ -1147,11 +1666,8 @@ static void d3d9_unbind(void)
    unsigned i;
 
    d3d9_textures_none();
-   for (i = 1; i < 4; i++)
-   {
-      if (i < 3 || dx.los_target)
-         IDirect3DDevice9_SetRenderTarget(dx.device, i, NULL);
-   }
+   for (i = 1; i < dx.max_targets; i++)
+      IDirect3DDevice9_SetRenderTarget(dx.device, i, NULL);
    IDirect3DDevice9_SetDepthStencilSurface(dx.device, NULL);
    /* there is always a first target: the frontend's own */
    if (SUCCEEDED(IDirect3DDevice9_GetBackBuffer(dx.device, 0, 0, D3DBACKBUFFER_TYPE_MONO, &back)) && back)
@@ -1173,12 +1689,12 @@ static void d3d9_targets_free(void)
       RELEASE(IDirect3DSurface9, dx.depth[i]);
    }
    d3d9_target_free(&dx.main);
+   d3d9_target_free(&dx.los_layer);
 }
 
 static bool d3d9_sized_make(void)
 {
-   unsigned samples = (unsigned)dx.config.supersampling;
-   uint32_t size    = dx.config.main_size;
+   uint32_t size = dx.config.main_size;
    unsigned i;
 
    for (i = 0; i < 3; i++)
@@ -1192,15 +1708,9 @@ static bool d3d9_sized_make(void)
                   D3DMULTISAMPLE_NONE, 0, FALSE, &dx.depth[i], NULL)))
          return false;
    }
-   if (dx.config.resolve)
-   {
-      if (samples < 1)
-         samples = 1;
-      if (samples > 8 || !d3d9_target_make(&dx.main, D3DFMT_X8R8G8B8, size)
-            || !d3d9_ps_make(PS_RESOLVE, "resolve_ps", 0, 0, 0, samples))
-         return false;
-   }
-   return d3d9_ps_make(PS_TILE, "tile_ps", 0, 0, dx.config.tile_filter == 2 ? 0 : (unsigned)dx.config.tile_filter, 1);
+   if (dx.config.tile_filter < 0 || dx.config.tile_filter > 3)
+      dx.config.tile_filter = 0;
+   return !dx.config.resolve || (dx.config.supersampling <= 8 && d3d9_target_make(&dx.main, D3DFMT_X8R8G8B8, size));
 }
 
 static bool d3d9_configure(const rhi_config_t *config)
@@ -1211,13 +1721,15 @@ static bool d3d9_configure(const rhi_config_t *config)
    d3d9_enter();
    d3d9_unbind();
    d3d9_targets_free();
-   dx.config   = *config;
-   dx.bound_ps = NULL;
+   dx.config = *config;
    for (i = 0; i < 4; i++)
       dx.los_pending[i] = false;
    dx.los_frames = 0;
    dx.los_drawn  = false;
    ok            = d3d9_sized_make();
+   if (!ok)
+      dx.log(RETRO_LOG_ERROR, "[Supermodel] Direct3D 9: the device does not make targets of %ux%u.\n",
+            RHI_X(config->main_size), RHI_Y(config->main_size));
    d3d9_done();
    return ok;
 }
@@ -1251,9 +1763,14 @@ static void d3d9_destroy(void)
       RELEASE(IDirect3DTexture9, dx.ui[i]);
    for (i = 0; i < 2; i++)
    {
+      unsigned format;
+
       RELEASE(IDirect3DTexture9, dx.tiles[i]);
-      RELEASE(IDirect3DTexture9, dx.bank[i]);
-      RELEASE(IDirect3DTexture9, dx.bank_staging[i]);
+      for (format = 0; format < BANK_COUNT; format++)
+      {
+         RELEASE(IDirect3DTexture9, dx.bank[i][format]);
+         RELEASE(IDirect3DTexture9, dx.bank_staging[i][format]);
+      }
       RELEASE(IDirect3DVertexBuffer9, dx.vertices[i]);
    }
    RELEASE(IDirect3DVertexBuffer9, dx.corners);
@@ -1267,7 +1784,32 @@ static void d3d9_destroy(void)
    for (i = 0; i < PS_COUNT; i++)
       RELEASE(IDirect3DPixelShader9, dx.ps[i]);
    d3d9_leave();
+   free(dx.seen);
+   free(dx.seen_views);
    memset(&dx, 0, sizeof(dx));
+}
+
+static bool d3d9_banks_make(void)
+{
+   static const D3DFORMAT formats[BANK_COUNT] = { D3DFMT_A1R5G5B5, D3DFMT_A4R4G4B4, D3DFMT_A1R5G5B5 };
+   static const D3DPOOL pools[2]              = { D3DPOOL_DEFAULT, D3DPOOL_SYSTEMMEM };
+   bool atlas     = dx.level != DEVICE_3;
+   unsigned count = dx.level == DEVICE_3 ? 1 : dx.level == DEVICE_2X ? BANK_CUT_OUT : BANK_COUNT;
+   unsigned i;
+
+   for (i = 0; i < 2 * 2 * count; i++)
+   {
+      IDirect3DTexture9 **out = (i & 2) ? &dx.bank_staging[i & 1][i >> 2] : &dx.bank[i & 1][i >> 2];
+
+      if (FAILED(IDirect3DDevice9_CreateTexture(dx.device, atlas ? ATLAS_SIZE : RHI_BANK_WIDTH,
+                  atlas ? ATLAS_SIZE : RHI_BANK_HEIGHT, atlas ? 1 : RHI_BANK_LEVELS, 0,
+                  atlas ? formats[i >> 2] : D3DFMT_A8L8, pools[(i >> 1) & 1], out, NULL)))
+      {
+         dx.log(RETRO_LOG_ERROR, "[Supermodel] Direct3D 9: no room for the texture memory.\n");
+         return false;
+      }
+   }
+   return true;
 }
 
 /* What does not depend on the size of the picture */
@@ -1278,22 +1820,25 @@ static bool d3d9_make(void)
    void *to                         = NULL;
    unsigned i;
 
-   if (!d3d9_vs_make(VS_SCENE, "scene_vs") || !d3d9_vs_make(VS_POST, "post_vs") || !d3d9_vs_make(VS_UI, "ui_vs")
-         || !d3d9_ps_make(PS_SCENE, "scene_ps", 0, 0, 0, 1) || !d3d9_ps_make(PS_SCENE + 1, "scene_ps", 1, 0, 0, 1)
-         || !d3d9_ps_make(PS_SCENE + 2, "scene_ps", 1, 1, 0, 1) || !d3d9_ps_make(PS_SCENE + 3, "scene_ps", 2, 0, 0, 1)
-         || !d3d9_ps_make(PS_SCENE + 4, "scene_ps", 2, 1, 0, 1) || !d3d9_ps_make(PS_FOG, "fog_ps", 0, 0, 0, 1)
-         || !d3d9_ps_make(PS_COMPOSITE, "composite_ps", 0, 0, 0, 1) || !d3d9_ps_make(PS_LOS, "los_ps", 0, 0, 0, 1)
-         || !d3d9_ps_make(PS_UI, "ui_ps", 0, 0, 0, 1) || !d3d9_layouts_make())
+   if (!d3d9_shaders_make() || !d3d9_layouts_make() || !d3d9_banks_make())
       return false;
+   if (dx.level != DEVICE_3)
+   {
+      dx.seen       = (d3d9_seen_t *)malloc(SEEN_DRAWS * sizeof(*dx.seen));
+      dx.seen_views = (d3d9_seen_view_t *)malloc(SEEN_VIEWS * sizeof(*dx.seen_views));
+      if (!dx.seen || !dx.seen_views)
+         return false;
+   }
    for (i = 0; i < 2; i++)
    {
-      if (!d3d9_vertices_make(&dx.vertices[i], (i ? RHI_RAM_VERTS : RHI_ROM_VERTS) * (unsigned)sizeof(rhi_vertex_t), i != 0)
-            || !d3d9_texture_make(&dx.tiles[i], RHI_TILE_WIDTH, RHI_TILE_HEIGHT)
-            || FAILED(IDirect3DDevice9_CreateTexture(dx.device, RHI_BANK_WIDTH, RHI_BANK_HEIGHT, RHI_BANK_LEVELS, 0,
-                  D3DFMT_A8L8, D3DPOOL_DEFAULT, &dx.bank[i], NULL))
-            || FAILED(IDirect3DDevice9_CreateTexture(dx.device, RHI_BANK_WIDTH, RHI_BANK_HEIGHT, RHI_BANK_LEVELS, 0,
-                  D3DFMT_A8L8, D3DPOOL_SYSTEMMEM, &dx.bank_staging[i], NULL)))
+      if (!d3d9_texture_make(&dx.tiles[i], RHI_TILE_WIDTH, RHI_TILE_HEIGHT))
          return false;
+      if (!d3d9_vertices_make(&dx.vertices[i], (i ? RHI_RAM_VERTS : RHI_ROM_VERTS) * (unsigned)sizeof(rhi_vertex_t), i != 0))
+      {
+         dx.log(RETRO_LOG_ERROR, "[Supermodel] Direct3D 9: no room for the models' %u MB.\n",
+               (unsigned)((RHI_RAM_VERTS + RHI_ROM_VERTS) * sizeof(rhi_vertex_t) >> 20));
+         return false;
+      }
    }
    if (!d3d9_vertices_make(&dx.corners, sizeof(corners), false)
          || !d3d9_vertices_make(&dx.ui_vertices, DYNAMIC_SIZE, true)
@@ -1305,11 +1850,13 @@ static bool d3d9_make(void)
    IDirect3DVertexBuffer9_Unlock(dx.corners);
    if (dx.los_target)
    {
-      if (!d3d9_target_make(&dx.los, D3DFMT_R32F, RHI_PACK(2, 1)))
+      D3DFORMAT format = dx.level == DEVICE_3 ? D3DFMT_R32F : D3DFMT_A8R8G8B8;
+
+      if (!d3d9_target_make(&dx.los, format, RHI_PACK(2, 1)))
          return false;
       for (i = 0; i < 4; i++)
       {
-         if (FAILED(IDirect3DDevice9_CreateOffscreenPlainSurface(dx.device, 2, 1, D3DFMT_R32F, D3DPOOL_SYSTEMMEM,
+         if (FAILED(IDirect3DDevice9_CreateOffscreenPlainSurface(dx.device, 2, 1, format, D3DPOOL_SYSTEMMEM,
                      &dx.los_staging[i], NULL)))
             return false;
       }
@@ -1324,6 +1871,44 @@ static void d3d9_setup(struct retro_hw_render_callback *cb, retro_environment_t 
    cb->context_type  = RETRO_HW_CONTEXT_D3D9;
    cb->version_major = 9;
    cb->version_minor = 0;
+}
+
+/* Which set of shaders the device draws with, and what else goes by it. False if
+ * it cannot draw. */
+static bool d3d9_choose(const D3DCAPS9 *caps)
+{
+   DWORD widths = caps->TextureCaps & (D3DPTEXTURECAPS_POW2 | D3DPTEXTURECAPS_NONPOW2CONDITIONAL);
+
+   dx.max_targets    = caps->NumSimultaneousRTs > 4 ? 4 : caps->NumSimultaneousRTs < 1 ? 1 : caps->NumSimultaneousRTs;
+   dx.max_vertex     = ~0u;
+   dx.separate_alpha = (caps->PrimitiveMiscCaps & D3DPMISCCAPS_SEPARATEALPHABLEND) != 0;
+   if (caps->PixelShaderVersion >= D3DPS_VERSION(3, 0) && caps->VertexShaderVersion >= D3DVS_VERSION(3, 0)
+         && caps->NumSimultaneousRTs >= 3 && caps->MaxTextureWidth >= RHI_BANK_WIDTH)
+   {
+      dx.level      = DEVICE_3;
+      dx.los_target = caps->NumSimultaneousRTs >= 4;
+      if (!dx.los_target)
+         dx.log(RETRO_LOG_WARN, "[Supermodel] Direct3D 9: fewer than four targets, the line of sight is not read back.\n");
+      return true;
+   }
+   if (caps->PixelShaderVersion < D3DPS_VERSION(2, 0) || caps->VertexShaderVersion < D3DVS_VERSION(2, 0))
+   {
+      dx.log(RETRO_LOG_ERROR, "[Supermodel] Direct3D 9: the device has no shader model 2.0.\n");
+      return false;
+   }
+   if (caps->MaxTextureWidth < ATLAS_SIZE || caps->MaxTextureHeight < ATLAS_SIZE || widths == D3DPTEXTURECAPS_POW2)
+   {
+      dx.log(RETRO_LOG_ERROR, "[Supermodel] Direct3D 9: the device has no textures of %ux%u, or none of just any size.\n",
+            ATLAS_SIZE, ATLAS_SIZE);
+      return false;
+   }
+   dx.level      = caps->PS20Caps.NumInstructionSlots >= 512 && caps->PS20Caps.NumTemps >= 22 ? DEVICE_2X : DEVICE_2;
+   dx.los_target = true;
+   if (caps->DevCaps2 & D3DDEVCAPS2_STREAMOFFSET)
+      dx.max_vertex = caps->MaxVertexIndex;
+   dx.log(RETRO_LOG_INFO, "[Supermodel] Direct3D 9: shader model 2 with %u instructions to a pixel.\n",
+         dx.level == DEVICE_2X ? 512 : 64);
+   return true;
 }
 
 static bool d3d9_reset(const struct retro_hw_render_callback *cb, retro_environment_t env, retro_log_printf_t log)
@@ -1341,26 +1926,13 @@ static bool d3d9_reset(const struct retro_hw_render_callback *cb, retro_environm
       log(RETRO_LOG_ERROR, "[Supermodel] Direct3D 9: no usable render interface from the frontend.\n");
       return false;
    }
-   if (!iface->D3DCompile)
-   {
-      log(RETRO_LOG_ERROR, "[Supermodel] Direct3D 9: the frontend has found no shader compiler (d3dcompiler_47.dll).\n");
-      return false;
-   }
    dx.iface  = iface;
    dx.log    = log;
    dx.device = iface->device;
    dx.made   = true;
    d3d9_enter();
    memset(&caps, 0, sizeof(caps));
-   ok = SUCCEEDED(IDirect3DDevice9_GetDeviceCaps(dx.device, &caps))
-      && caps.PixelShaderVersion >= D3DPS_VERSION(3, 0) && caps.VertexShaderVersion >= D3DVS_VERSION(3, 0)
-      && caps.NumSimultaneousRTs >= 3 && caps.MaxTextureWidth >= RHI_BANK_WIDTH;
-   if (!ok)
-      log(RETRO_LOG_ERROR, "[Supermodel] Direct3D 9: the device has no shader model 3.0 with three targets.\n");
-   dx.los_target = caps.NumSimultaneousRTs >= 4;
-   if (ok && !dx.los_target)
-      log(RETRO_LOG_WARN, "[Supermodel] Direct3D 9: fewer than four targets, the line of sight is not read back.\n");
-   ok = ok && d3d9_make();
+   ok = SUCCEEDED(IDirect3DDevice9_GetDeviceCaps(dx.device, &caps)) && d3d9_choose(&caps) && d3d9_make();
    d3d9_leave();
    if (!ok)
    {
