@@ -108,9 +108,10 @@ hack off stretches the 4:3 image to fill a wide screen. It applies immediately,
 provided RetroArch's aspect ratio setting is Core Provided.
 
 `Edge Anti-Aliasing` smooths the edges of polygons by how much of a pixel they
-cover, as the arcade hardware's own filter did, at a fraction of the cost of
-`Supersampling`. Only ARB2 and Direct3D 9 below shader model 3 cannot. It is off
-by default and takes effect after restarting the content.
+cover, at a fraction of the cost of `Supersampling`. The arcade hardware always
+did, so it is on by default; disabling it gives sharper edges and a little more
+speed. Only ARB2 and Direct3D 9 below shader model 3 cannot. It takes effect
+after restarting the content.
 
 `Quad Rendering` (desktop OpenGL, Vulkan, Direct3D 11 and 12, deko3d) renders
 the Model 3's quadrilaterals as quads instead of splitting them into two
