@@ -2070,7 +2070,7 @@ static void run_main_board_frame(model3_t *m, bool skip_render)
    const unsigned ppc_cycles   = ppc_frequency(m);
    const unsigned line_cycles  = (unsigned)((float)ppc_cycles / FRAME_RATE) / FRAME_LINES;
    UINT32 flip_line;
-   unsigned line;
+   unsigned line, below;
 
    m->frame_start  = ppc_get_total_cycles();
    m->frame_cycles = line_cycles * FRAME_LINES;
@@ -2106,7 +2106,12 @@ static void run_main_board_frame(model3_t *m, bool skip_render)
       if (line == DISPLAY_LINES - 1)
          irq_assert(&m->irq, 0x02);
       if (!skip_render)
+      {
          tilegen_draw_line(&m->tilegen, line);
+         if (line == DISPLAY_LINES - 1)
+            for (below = DISPLAY_LINES; below < TILEGEN_HEIGHT; below++)
+               tilegen_draw_line(&m->tilegen, (int)below);
+      }
       update_midi_irq(m);
       ppc_execute((int)line_cycles);
    }

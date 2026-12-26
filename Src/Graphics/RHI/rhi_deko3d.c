@@ -611,15 +611,15 @@ static void deko3d_bank_upload(unsigned page, unsigned level, unsigned x, unsign
    deko3d_upload(&dk.bank, page, level, &rect, texels, RHI_BANK_WIDTH * 2, 2);
 }
 
-static bool deko3d_tile_upload(unsigned layer, const uint32_t *texels)
+static bool deko3d_tile_upload(unsigned layer, const uint32_t *texels, unsigned first, unsigned count)
 {
    rhi_rect_t rect;
 
    rect.x      = 0;
-   rect.y      = 0;
+   rect.y      = (int)first;
    rect.width  = RHI_TILE_WIDTH;
-   rect.height = RHI_TILE_HEIGHT;
-   return deko3d_upload(&dk.tiles[layer], 0, 0, &rect, texels, RHI_TILE_PITCH * 4, 4);
+   rect.height = (int)count;
+   return deko3d_upload(&dk.tiles[layer], 0, 0, &rect, texels + first * RHI_TILE_PITCH, RHI_TILE_PITCH * 4, 4);
 }
 
 static void deko3d_ui_texture(unsigned slot, unsigned width, unsigned height, const uint32_t *texels)

@@ -641,9 +641,10 @@ static void metal_bank_upload(unsigned page, unsigned level, unsigned x, unsigne
          RHI_BANK_WIDTH * sizeof(uint16_t), sizeof(uint16_t));
 }
 
-static bool metal_tile_upload(unsigned layer, const uint32_t *texels)
+static bool metal_tile_upload(unsigned layer, const uint32_t *texels, unsigned first, unsigned count)
 {
-   return mt.tiles[layer] && mtl_texture_upload(mt.tiles[layer], 0, 0, 0, RHI_TILE_WIDTH, RHI_TILE_HEIGHT, texels,
+   return mt.tiles[layer] && mtl_texture_upload(mt.tiles[layer], 0, 0, first, RHI_TILE_WIDTH, count,
+         texels + first * RHI_TILE_PITCH,
          RHI_TILE_PITCH * sizeof(uint32_t), sizeof(uint32_t));
 }
 

@@ -59,6 +59,7 @@ typedef struct render2d
    unsigned x_pixels, y_pixels;     /* display surface resolution */
    unsigned x_offset, y_offset;
    unsigned total_x_pixels;         /* total display surface resolution */
+   unsigned wide_x_pixels;       /* of the lower layer over all of a wide display */
    unsigned total_y_pixels;
    unsigned correction;
    int upscale_mode;                /* 0 nearest, 1 biquintic, 2 bilinear, 3 bicubic */

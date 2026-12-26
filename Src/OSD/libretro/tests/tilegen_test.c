@@ -96,10 +96,10 @@ static void plain_draw(int line)
       const UINT32 mask = tilegen_read_ram32(&reference, 0xF7000 + line * 4) >> (pair ? 0 : 16);
       int x             = 0;
 
-      while (x < 496)
+      while (x < TILEGEN_SHOWN)
       {
          const bool primary = ((mask >> (15 - x / 32)) & 1) != 0;
-         const bool changes = primary != (((mask >> (15 - (x + 15) / 32)) & 1) != 0);
+         const bool changes = primary != (((mask >> (15 - (x + 15 < 512 ? x + 15 : 511) / 32)) & 1) != 0);
          const int layer    = pair * 2 + (primary ? 0 : 1);
          const UINT32 reg   = tilegen_read_register(&reference, 0x60 + layer * 4);
          UINT32 *dest       = plain[(modes >> (8 + layer)) & 1] + line * TILEGEN_WIDTH;
@@ -119,7 +119,7 @@ static void plain_draw(int line)
          /* Of a pair that the mask changes in, the one before it is seen */
          tile  = ((x + scroll - (changes ? 16 : 0)) / 16) & 31;
          names = tilegen_read_ram32(&reference, NAMES + layer * 0x2000 + ((y / 8) & 63) * 128 + tile * 4);
-         for (i = (x + scroll) & 15; i < end; i++, x++)
+         for (i = (x + scroll) & 15; i < end && x < TILEGEN_WIDTH; i++, x++)
          {
             const UINT32 colour = plain_pixel(pair, ((modes >> (12 + layer)) & 1) != 0, names, i, y & 7);
             if (colour)
@@ -342,7 +342,7 @@ int main(int argc, char **argv)
    UINT8 *state         = (UINT8 *)malloc(STATE_SIZE);
    UINT32 *texture[2];
    UINT32 has[2]        = { 0, 0 };
-   unsigned seed, differ = 0, kept = 0, sent = 0;
+   unsigned seed, differ = 0, kept = 0, sent = 0, parts = 0;
 
    texture[0] = (UINT32 *)malloc(SURFACE);
    texture[1] = (UINT32 *)malloc(SURFACE);
@@ -423,7 +423,12 @@ int main(int argc, char **argv)
             /* As the renderer does */
             if (shown->version != has[i])
             {
-               memcpy(texture[i], shown->data, SURFACE);
+               const bool part = shown->base && shown->base == has[i];
+               const int from  = part ? shown->first_row * TILEGEN_WIDTH : 0;
+
+               parts += part;
+               memcpy(texture[i] + from, shown->data + from,
+                     (part ? (size_t)shown->num_rows * TILEGEN_WIDTH : TILEGEN_WIDTH * TILEGEN_HEIGHT) * sizeof(UINT32));
                has[i] = shown->version;
                sent++;
             }
@@ -447,7 +452,8 @@ int main(int argc, char **argv)
       printf("the frame of a state differs\n");
       differ++;
    }
-   printf("tile generator: %u of %u differ, %u surfaces of %u were the same as before\n", differ, seeds, kept, kept + sent);
-   printf("tile generator: %s\n", differ || !kept ? "FAILED" : "ok");
-   return differ || !kept;
+   printf("tile generator: %u of %u differ, %u surfaces of %u were the same as before, and %u in part\n", differ, seeds, kept,
+         kept + sent, parts);
+   printf("tile generator: %s\n", differ || !kept || !parts ? "FAILED" : "ok");
+   return differ || !kept || !parts;
 }

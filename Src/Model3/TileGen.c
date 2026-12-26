@@ -395,7 +395,7 @@ static void draw_layers(tilegen_t *tilegen, int line, bool *used)
 
       line_mask = (int)((vram[0xF7000 / 4 + line] >> (pair < 1 ? 16 : 0)) & 0xFFFF);
 
-      for (x = 0; x < 496; )
+      for (x = 0; x < TILEGEN_SHOWN; )
       {
          /* Zero in the mask means the alternate layer */
          const int layer = PIXEL_MASK(line_mask, x) ? 0 : 1;
@@ -404,15 +404,17 @@ static void draw_layers(tilegen_t *tilegen, int line, bool *used)
          {
             /* The mask changes every 32 pixels and a pair of tiles is 16 wide:
              * scrolled, one can lie across the change and is then drawn up to it */
-            const bool mask_switch = PIXEL_MASK(line_mask, x) != PIXEL_MASK(line_mask, x + 15);
+            const bool mask_switch = PIXEL_MASK(line_mask, x) != PIXEL_MASK(line_mask, x + 15 < 512 ? x + 15 : 511);
             const int tile_x       = (mask_switch ? x - 16 : x) + scroll_x[layer];
             const int tile_y       = line + scroll_y[layer];
             const int h_start      = (x + scroll_x[layer]) & 15;
-            const int h_end        = mask_switch ? 16 - (x & 15) : 16;
+            int h_end              = mask_switch ? 16 - (x & 15) : 16;
             UINT32 *to             = dest[layer] + x;
             const UINT32 data      = vram[(0xF8000 + (pair * 2 + layer) * 0x2000) / 4
                   + ((tile_y / 8) & 0x3F) * 32 + ((tile_x / 16) & 0x1F)];
 
+            if (x + h_end - h_start > TILEGEN_WIDTH)
+               h_end = h_start + TILEGEN_WIDTH - x;
             x += h_end - h_start;
             /* Most of a layer is blank, and that mostly the same tiles again and again */
             if (has_blank[layer] && data == blank[layer])
@@ -500,20 +502,40 @@ static void find_source(tilegen_t *tilegen, int line, tilegen_source_t *source)
    }
 }
 
-/* A line as it is shown. The surfaces drawn to are still empty there. */
-static void copy_line(tilegen_t *tilegen, int line)
+static UINT32 *row_of(tilegen_buffer_t *surface, int line)
+{
+   return surface->data + TILEGEN_WIDTH * line;
+}
+
+static UINT32 next_pixels(tilegen_t *tilegen)
+{
+   if (!++tilegen->last_pixels)
+      tilegen->last_pixels = 1;
+   return tilegen->last_pixels;
+}
+
+static void clear_line(tilegen_t *tilegen, int line)
 {
    int i;
 
-   tilegen->lines[line] = tilegen->shown_lines[line];
    for (i = 0; i < 2; i++)
    {
-      if (!tilegen->lines[line].used[i])
-         continue;
-      memcpy(tilegen->draw[i]->data + TILEGEN_WIDTH * line, tilegen->shown[i]->data + TILEGEN_WIDTH * line,
-            TILEGEN_WIDTH * sizeof(UINT32));
-      tilegen->draw[i]->used = true;
+      if (tilegen->lines[line].pixels[i])
+         memset(row_of(tilegen->draw[i], line), 0, TILEGEN_WIDTH * sizeof(UINT32));
+      tilegen->lines[line].pixels[i] = 0;
    }
+}
+
+/* A line as it is shown, which it may still be */
+static void copy_line(tilegen_t *tilegen, int line)
+{
+   const tilegen_line_t *shown = &tilegen->shown_lines[line];
+   int i;
+
+   for (i = 0; i < 2; i++)
+      if (tilegen->lines[line].pixels[i] != shown->pixels[i])
+         memcpy(row_of(tilegen->draw[i], line), row_of(tilegen->shown[i], line), TILEGEN_WIDTH * sizeof(UINT32));
+   tilegen->lines[line] = *shown;
 }
 
 /* This frame gets surfaces of its own: with the lines that did not need any so far */
@@ -528,26 +550,34 @@ static void begin_drawing(tilegen_t *tilegen)
    tilegen->unchanged = false;
 }
 
+/* Lines that come in another order are drawn over what the frame has there */
+static void leave_order(tilegen_t *tilegen)
+{
+   int line;
+
+   begin_drawing(tilegen);
+   for (line = tilegen->next_line; line < TILEGEN_HEIGHT; line++)
+      clear_line(tilegen, line);
+   tilegen->in_order = false;
+}
+
 void tilegen_draw_line(tilegen_t *tilegen, int line)
 {
    tilegen_line_t *drawn = &tilegen->lines[line];
    tilegen_line_t *shown = &tilegen->shown_lines[line];
    tilegen_source_t source;
+   bool used[2];
    int i;
 
+   used[0] = used[1] = false;
    if (line != tilegen->next_line && tilegen->in_order)
-   {
-      begin_drawing(tilegen);
-      tilegen->in_order = false;
-   }
+      leave_order(tilegen);
    if (!tilegen->in_order)
    {
-      bool used[2];
-
-      used[0] = used[1] = false;
       draw_layers(tilegen, line, used);
-      tilegen->draw[0]->used |= used[0];
-      tilegen->draw[1]->used |= used[1];
+      for (i = 0; i < 2; i++)
+         if (used[i])
+            drawn->pixels[i] = next_pixels(tilegen);
       return;
    }
 
@@ -563,11 +593,10 @@ void tilegen_draw_line(tilegen_t *tilegen, int line)
    }
 
    begin_drawing(tilegen);
+   clear_line(tilegen, line);
    tilegen->reads_tables = false;
    memset(tilegen->uses, 0, sizeof(tilegen->uses));
-   drawn->used[0]        = false;
-   drawn->used[1]        = false;
-   draw_layers(tilegen, line, drawn->used);
+   draw_layers(tilegen, line, used);
    drawn->source         = source;
    memcpy(drawn->uses, tilegen->uses, sizeof(drawn->uses));
    drawn->colours        = tilegen->colours_version;
@@ -575,32 +604,17 @@ void tilegen_draw_line(tilegen_t *tilegen, int line)
    drawn->reads_tables   = tilegen->reads_tables;
    drawn->known          = true;
    for (i = 0; i < 2; i++)
-   {
-      tilegen->draw[i]->used |= drawn->used[i];
-      if (tilegen->differs[i] || (!drawn->used[i] && !shown->used[i]))
-         continue;
-      tilegen->differs[i] = memcmp(tilegen->draw[i]->data + TILEGEN_WIDTH * line,
-            tilegen->shown[i]->data + TILEGEN_WIDTH * line, TILEGEN_WIDTH * sizeof(UINT32)) != 0;
-   }
+      if (used[i])
+         drawn->pixels[i] = shown->pixels[i] && !memcmp(row_of(tilegen->draw[i], line), row_of(tilegen->shown[i], line),
+               TILEGEN_WIDTH * sizeof(UINT32)) ? shown->pixels[i] : next_pixels(tilegen);
    tilegen->next_line = line + 1;
-}
-
-static void clear_surface(tilegen_buffer_t *surface)
-{
-   if (surface->used)
-      memset(surface->data, 0, sizeof(surface->data));
-   surface->used = false;
 }
 
 void tilegen_begin_vblank(tilegen_t *tilegen)
 {
-   clear_surface(tilegen->draw[0]);
-   clear_surface(tilegen->draw[1]);
-   tilegen->next_line  = 0;
-   tilegen->in_order   = true;
-   tilegen->unchanged  = true;
-   tilegen->differs[0] = false;
-   tilegen->differs[1] = false;
+   tilegen->next_line = 0;
+   tilegen->in_order  = true;
+   tilegen->unchanged = true;
 }
 
 /* Of all there have been: a renderer can outlive a tile generator */
@@ -624,22 +638,36 @@ void tilegen_sync_snapshots(tilegen_t *tilegen)
       tilegen->in_order = false;    /* until there is a new frame */
       return;
    }
-   if (tilegen->in_order)
-      begin_drawing(tilegen);
    if (!whole)
    {
+      if (tilegen->in_order)
+         leave_order(tilegen);
       for (i = 0; i < TILEGEN_HEIGHT; i++)
-      {
-         tilegen->lines[i].known   = false;
-         tilegen->lines[i].used[0] = true;
-         tilegen->lines[i].used[1] = true;
-      }
+         tilegen->lines[i].known = false;
    }
    for (i = 0; i < 2; i++)
    {
       tilegen_buffer_t *drawn = tilegen->draw[i];
+      int first               = TILEGEN_HEIGHT;
+      int last                = -1;
+      int line;
 
-      drawn->version    = whole && !tilegen->differs[i] ? tilegen->shown[i]->version : next_version();
+      drawn->used = false;
+      for (line = 0; line < TILEGEN_HEIGHT; line++)
+      {
+         const UINT32 pixels = tilegen->lines[line].pixels[i];
+
+         drawn->used |= pixels != 0;
+         if (pixels == tilegen->shown_lines[line].pixels[i])
+            continue;
+         if (last < 0)
+            first = line;
+         last = line;
+      }
+      drawn->base       = tilegen->shown[i]->version;
+      drawn->first_row  = first;
+      drawn->num_rows   = last < 0 ? 0 : last - first + 1;
+      drawn->version    = last < 0 ? drawn->base : next_version();
       tilegen->draw[i]  = tilegen->shown[i];
       tilegen->shown[i] = drawn;
    }
@@ -737,27 +765,25 @@ void tilegen_load_frame(tilegen_t *tilegen, blockfile_t *file)
       tilegen_buffer_t *shown = tilegen->shown[i];
       bool used               = false;
       const UINT8 *data;
+      int line;
 
       blockfile_read_bool(file, &used);
       data = blockfile_borrow(file, sizeof(shown->data));
       if (!data || (!used && !shown->used) || (used && shown->used && !memcmp(shown->data, data, sizeof(shown->data))))
          continue;
       if (used)
-      {
          memcpy(shown->data, data, sizeof(shown->data));
-         shown->used = true;
-      }
       else
-         clear_surface(shown);
+         memset(shown->data, 0, sizeof(shown->data));
+      for (line = 0; line < TILEGEN_HEIGHT; line++)
+         tilegen->shown_lines[line].pixels[i] = used ? next_pixels(tilegen) : 0;
+      shown->used    = used;
       shown->version = next_version();
+      shown->base    = 0;
       same           = false;
    }
    for (i = 0; !same && i < TILEGEN_HEIGHT; i++)
-   {
-      tilegen->shown_lines[i].known   = false;
-      tilegen->shown_lines[i].used[0] = true;
-      tilegen->shown_lines[i].used[1] = true;
-   }
+      tilegen->shown_lines[i].known = false;
 }
 
 /*

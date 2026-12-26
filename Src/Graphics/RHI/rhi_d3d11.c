@@ -565,10 +565,18 @@ static void d3d11_bank_upload(unsigned page, unsigned level, unsigned x, unsigne
    d3d11_done();
 }
 
-static bool d3d11_tile_upload(unsigned layer, const uint32_t *texels)
+static bool d3d11_tile_upload(unsigned layer, const uint32_t *texels, unsigned first, unsigned count)
 {
+   D3D11_BOX box;
+
+   box.left   = 0;
+   box.top    = first;
+   box.front  = 0;
+   box.right  = RHI_TILE_WIDTH;
+   box.bottom = first + count;
+   box.back   = 1;
    d3d11_enter();
-   ID3D11DeviceContext_UpdateSubresource(dx.context, (ID3D11Resource *)dx.tiles[layer], 0, NULL, texels,
+   ID3D11DeviceContext_UpdateSubresource(dx.context, (ID3D11Resource *)dx.tiles[layer], 0, &box, texels + first * RHI_TILE_PITCH,
          RHI_TILE_PITCH * 4, 0);
    d3d11_done();
    return true;

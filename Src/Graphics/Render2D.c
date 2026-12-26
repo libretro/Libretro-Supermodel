@@ -637,8 +637,12 @@ static void setup_2d(render2d_t *render, bool is_bottom)
 
    /* If scaling the background (bottom layer) to wide screen, don't preserve
     * the aspect; otherwise constrain and centre the viewport */
-   if (!(render->wide_background && is_bottom))
-      glViewport((GLint)(render->x_offset - render->correction), (GLint)(render->y_offset + render->correction),
+   if (render->wide_background && is_bottom)
+      glViewport(0, (GLint)render->total_y_pixels - (GLint)render->y_pixels,
+            (GLsizei)render->wide_x_pixels, (GLsizei)render->y_pixels);
+   else
+      glViewport((GLint)(render->x_offset - render->correction),
+            (GLint)(render->total_y_pixels - render->y_offset + render->correction) - (GLint)render->y_pixels,
             (GLsizei)render->x_pixels, (GLsizei)render->y_pixels);
 }
 
@@ -655,13 +659,13 @@ static void draw_surface(render2d_t *render, int layer)
       {
          rect.x      = 0;
          rect.y      = 0;
-         rect.width  = render->total_x_pixels;
-         rect.height = render->total_y_pixels;
+         rect.width  = (int)render->wide_x_pixels;
+         rect.height = (int)render->y_pixels;
       }
       else
       {
          rect.x      = (int)(render->x_offset - render->correction);
-         rect.y      = (int)(render->total_y_pixels - (render->y_offset + render->correction) - render->y_pixels);
+         rect.y      = (int)(render->y_offset - render->correction);
          rect.width  = render->x_pixels;
          rect.height = render->y_pixels;
       }
@@ -693,17 +697,26 @@ void render2d_pre_render_frame(render2d_t *render)
    for (i = 0; i < 2; i++)
    {
       const tilegen_buffer_t *surface = render->draw[i];
+      int first                       = 0;
+      int count                       = TILEGEN_HEIGHT;
 
       if (!surface || !surface->used || (surface->version && surface->version == render->uploaded[i]))
          continue;
+      if (surface->base && surface->base == render->uploaded[i])
+      {
+         /* most often a few numbers of a game's display */
+         first = surface->first_row;
+         count = surface->num_rows;
+      }
       if (render->rhi)
       {
-         render->uploaded[i] = render->rhi->tile_upload(i, surface->data) ? surface->version : 0;
+         render->uploaded[i] = render->rhi->tile_upload((unsigned)i, surface->data, (unsigned)first, (unsigned)count) ? surface->version : 0;
          continue;
       }
       glPixelStorei(GL_UNPACK_ROW_LENGTH, TILEGEN_WIDTH);   /* skip the non viewable data */
       glBindTexture(GL_TEXTURE_2D, render->textures[i]);
-      glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 496, 384, GL_RGBA, GL_UNSIGNED_BYTE, surface->data);
+      glTexSubImage2D(GL_TEXTURE_2D, 0, 0, first, TILEGEN_SHOWN, count, GL_RGBA, GL_UNSIGNED_BYTE,
+            surface->data + first * TILEGEN_WIDTH);
       glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
       render->uploaded[i] = surface->version;
    }
@@ -729,12 +742,14 @@ void render2d_configure(render2d_t *render, unsigned x_offset, unsigned y_offset
    GLint filter;
    int i;
 
-   render->x_pixels       = x_res;
-   render->y_pixels       = y_res;
+   /* The layers have more columns and lines than the display, in the same scale */
+   render->x_pixels       = (x_res * TILEGEN_SHOWN + 248) / 496;
+   render->y_pixels       = (y_res * TILEGEN_HEIGHT + 192) / 384;
    render->x_offset       = x_offset;
    render->y_offset       = y_offset;
    render->total_x_pixels = total_x_res;
    render->total_y_pixels = total_y_res;
+   render->wide_x_pixels  = (total_x_res * TILEGEN_SHOWN + 248) / 496;
    render->correction     = (unsigned)(((y_res / 384.) * 2.) + 0.5);  /* for some reason the 2d layer is 2 pixels off the 3D */
    render->aa_target      = aa_target;
    /* At its own size there is nothing to filter */
@@ -766,7 +781,7 @@ void render2d_configure(render2d_t *render, unsigned x_offset, unsigned y_offset
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
-      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 496, 384, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, TILEGEN_SHOWN, TILEGEN_HEIGHT, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
    }
 }
 

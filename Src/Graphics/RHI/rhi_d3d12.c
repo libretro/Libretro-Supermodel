@@ -572,7 +572,7 @@ static void d3d12_bank_upload(unsigned page, unsigned level, unsigned x, unsigne
    d3d12_copy(dx.bank, page * RHI_BANK_LEVELS + level, &rect, DXGI_FORMAT_R16_UINT, texels, RHI_BANK_WIDTH * 2, 2);
 }
 
-static bool d3d12_tile_upload(unsigned layer, const uint32_t *texels)
+static bool d3d12_tile_upload(unsigned layer, const uint32_t *texels, unsigned first, unsigned count)
 {
    rhi_rect_t rect;
    bool done;
@@ -580,11 +580,11 @@ static bool d3d12_tile_upload(unsigned layer, const uint32_t *texels)
    if (!d3d12_record())
       return false;
    rect.x      = 0;
-   rect.y      = 0;
+   rect.y      = (int)first;
    rect.width  = RHI_TILE_WIDTH;
-   rect.height = RHI_TILE_HEIGHT;
+   rect.height = (int)count;
    d3d12_barrier(dx.tiles[layer], D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
-   done = d3d12_copy(dx.tiles[layer], 0, &rect, COLOUR_FORMAT, texels, RHI_TILE_PITCH * 4, 4);
+   done = d3d12_copy(dx.tiles[layer], 0, &rect, COLOUR_FORMAT, texels + first * RHI_TILE_PITCH, RHI_TILE_PITCH * 4, 4);
    d3d12_barrier(dx.tiles[layer], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
    return done;
 }

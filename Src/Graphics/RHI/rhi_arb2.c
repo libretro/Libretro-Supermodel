@@ -1416,9 +1416,10 @@ static void arb2_bank_upload(unsigned page, unsigned level, unsigned x, unsigned
    arb2_upload(gl.bank[page], (GLint)x, (GLint)y, width, height, GL_LUMINANCE_ALPHA, RHI_BANK_WIDTH, texels);
 }
 
-static bool arb2_tile_upload(unsigned layer, const uint32_t *texels)
+static bool arb2_tile_upload(unsigned layer, const uint32_t *texels, unsigned first, unsigned count)
 {
-   arb2_upload(gl.tiles[layer], 0, 0, RHI_TILE_WIDTH, RHI_TILE_HEIGHT, GL_RGBA, RHI_TILE_PITCH, texels);
+   arb2_upload(gl.tiles[layer], 0, (GLint)first, RHI_TILE_WIDTH, count, GL_RGBA, RHI_TILE_PITCH,
+         texels + first * RHI_TILE_PITCH);
    return true;
 }
 

@@ -40,15 +40,20 @@
 extern "C" {
 #endif
 
-#define TILEGEN_WIDTH   512   /* of which 496 are shown */
-#define TILEGEN_HEIGHT  384
+/* The 2D is two pixels to the left of the 3D and above it: that many more columns and lines
+ * than the 496 by 384 of the display are seen on the other side. Games have them. */
+#define TILEGEN_WIDTH   512   /* the pitch, */
+#define TILEGEN_SHOWN   498   /* and what is shown of it */
+#define TILEGEN_HEIGHT  386
 
 /* A surface the layers are drawn to, ABGR with the alpha 0 or 255 */
 typedef struct tilegen_buffer
 {
    UINT32 data[TILEGEN_WIDTH * TILEGEN_HEIGHT];
-   bool used;        /* has visible pixels. If not, it is all zero and does not have to be cleared, uploaded or drawn. */
+   bool used;        /* has visible pixels. If not, it is all zero and does not have to be uploaded or drawn. */
    UINT32 version;   /* another one if there is something else in it than before, and never 0 */
+   UINT32 base;      /* the version it only differs from in these rows, or 0 */
+   int first_row, num_rows;
 } tilegen_buffer_t;
 
 /*
@@ -73,8 +78,9 @@ typedef struct tilegen_line
    UINT32 colours;                  /* and the version of all colours when those were current */
    UINT32 tables;                   /* the version of what is not for patterns, if some of it was taken for one */
    bool reads_tables;
-   bool known;                      /* this is there, and all there is to it */
-   bool used[2];                    /* has visible pixels, on each surface */
+   bool known;                      /* the above is all there is to it */
+   UINT32 pixels[2];                /* a number for what each surface has in this row, whatever it is
+                                     * made from: 0 if there is nothing to see, which is all zero */
 } tilegen_line_t;
 
 /* A colour offset register, and what it makes of each 5-bit component: the
@@ -109,12 +115,14 @@ typedef struct tilegen
    UINT32 names_seen[4][64][32];    /* what it was then, */
    bool   names_written[4][64];     /* and whether it has been written to since */
    UINT32 tables_version;           /* all that is not for patterns */
-   tilegen_line_t *lines;           /* of the frame that is drawn, and of the one shown */
+   /* Of the surfaces drawn to and of those shown. The former still have the frame before the one
+    * shown, and rows that are the same stay as they are. */
+   tilegen_line_t *lines;
    tilegen_line_t *shown_lines;
+   UINT32 last_pixels;              /* the last number given to a row */
    int    next_line;                /* the lines before this one are done */
-   bool   in_order;                 /* they have been, one after the other from an empty surface */
+   bool   in_order;                 /* they have been, one after the other */
    bool   unchanged;                /* and are all as shown: nothing has been drawn */
-   bool   differs[2];               /* a surface has other pixels than the one shown */
    bool   reads_tables;             /* a pattern of the line was in the tables */
    UINT32 uses[4];                  /* the colours of the line */
 } tilegen_t;
@@ -128,7 +136,7 @@ void   tilegen_save_state(tilegen_t *tilegen, blockfile_t *file);
 void   tilegen_load_state(tilegen_t *tilegen, blockfile_t *file);
 /* The frame that is shown, in a block of its own: for when it is still to be rendered.
  * Without that block it is made of what the memory has. */
-#define TILEGEN_FRAME_BLOCK "Tile Generator Frame"
+#define TILEGEN_FRAME_BLOCK "Tile Generator Picture"
 void   tilegen_save_frame(const tilegen_t *tilegen, blockfile_t *file);
 void   tilegen_load_frame(tilegen_t *tilegen, blockfile_t *file);
 /* Draws all lines from the memory as it is and shows them */
@@ -136,7 +144,7 @@ void   tilegen_redraw_frame(tilegen_t *tilegen);
 
 /* Start of the vertical blank: a new frame is drawn from here on */
 void   tilegen_begin_vblank(tilegen_t *tilegen);
-/* A line, 0 to 383, of every layer that is on */
+/* A line, 0 to 385, of every layer that is on */
 void   tilegen_draw_line(tilegen_t *tilegen, int line);
 /* The frame is drawn: its surfaces become the ones shown, if they are any different */
 void   tilegen_sync_snapshots(tilegen_t *tilegen);

@@ -65,8 +65,8 @@ extern "C" {
 #define RHI_QUAD_INDICES   (RHI_QUADS_PER_DRAW * 6)
 
 /* The tile generator's layers */
-#define RHI_TILE_WIDTH  496
-#define RHI_TILE_HEIGHT 384
+#define RHI_TILE_WIDTH  498
+#define RHI_TILE_HEIGHT 386
 #define RHI_TILE_PITCH  512     /* texels */
 
 /* ui_texture slots */
@@ -224,9 +224,10 @@ typedef struct rhi_backend
    /* @texels: the first of the rectangle, in rows of RHI_BANK_WIDTH texels */
    void (*bank_upload)(unsigned page, unsigned level, unsigned x, unsigned y,
          unsigned width, unsigned height, const uint16_t *texels);
-   /* @texels: RGBA8, RHI_TILE_PITCH apart. They stay until the next ones or configure(). False
-    * if they did not get there. */
-   bool (*tile_upload)(unsigned layer, const uint32_t *texels);
+   /* @texels: a whole layer, RGBA8 in rows RHI_TILE_PITCH apart. Only @count of them, from @first on,
+    * are others than those of the last call for it, which stay until the next or configure(). False if
+    * they did not get there. */
+   bool (*tile_upload)(unsigned layer, const uint32_t *texels, unsigned first, unsigned count);
    void (*ui_texture)(unsigned slot, unsigned width, unsigned height, const uint32_t *texels);
    /* Copies static vertices in */
    void (*rom_upload)(unsigned first, unsigned count, const void *vertices);

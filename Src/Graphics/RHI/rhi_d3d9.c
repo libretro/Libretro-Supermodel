@@ -771,10 +771,13 @@ static bool d3d9_texels(IDirect3DTexture9 *texture, unsigned width, unsigned hei
    return true;
 }
 
-static bool d3d9_tile_upload(unsigned layer, const uint32_t *texels)
+static bool d3d9_tile_upload(unsigned layer, const uint32_t *texels, unsigned first, unsigned count)
 {
    bool done;
 
+   /* All of them: a lock that keeps the others waits for the GPU */
+   (void)first;
+   (void)count;
    d3d9_enter();
    done = d3d9_texels(dx.tiles[layer], RHI_TILE_WIDTH, RHI_TILE_HEIGHT, texels, RHI_TILE_PITCH);
    d3d9_done();

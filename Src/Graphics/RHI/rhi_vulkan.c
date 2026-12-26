@@ -1348,7 +1348,7 @@ static void vulkan_bank_upload(unsigned page, unsigned level, unsigned x, unsign
    vk_copy_to_image(vk.bank.image, page, level, &rect, texels, RHI_BANK_WIDTH * 2, 2);
 }
 
-static bool vulkan_tile_upload(unsigned layer, const uint32_t *texels)
+static bool vulkan_tile_upload(unsigned layer, const uint32_t *texels, unsigned first, unsigned count)
 {
    rhi_rect_t rect;
    bool done;
@@ -1357,11 +1357,13 @@ static bool vulkan_tile_upload(unsigned layer, const uint32_t *texels)
       return false;
    vk_pass_end();
    rect.x      = 0;
-   rect.y      = 0;
+   rect.y      = (int)first;
    rect.width  = RHI_TILE_WIDTH;
-   rect.height = RHI_TILE_HEIGHT;
-   vk_texture_barrier(vk.tiles[layer].image, VK_IMAGE_LAYOUT_UNDEFINED, true);
-   done = vk_copy_to_image(vk.tiles[layer].image, 0, 0, &rect, texels, RHI_TILE_PITCH * 4, 4);
+   rect.height = (int)count;
+   /* the rest is kept, if there is any */
+   vk_texture_barrier(vk.tiles[layer].image,
+         count == RHI_TILE_HEIGHT ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, true);
+   done = vk_copy_to_image(vk.tiles[layer].image, 0, 0, &rect, texels + first * RHI_TILE_PITCH, RHI_TILE_PITCH * 4, 4);
    vk_texture_barrier(vk.tiles[layer].image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
    return done;
 }
