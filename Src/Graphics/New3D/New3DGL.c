@@ -170,6 +170,7 @@ static const char *const mesh_vertex_shader[] = {
    "uniform float	cota;\n",
    "uniform mat4	modelMat;\n",
    "uniform mat4	projMat;\n",
+   "uniform highp float	layerDepthBias;\n",
    "uniform bool	translatorMap;\n",
    "\n",
    "// attributes\n",
@@ -226,6 +227,9 @@ static const char *const mesh_vertex_shader[] = {
    "	fsFixedShade	= inFixedShade;\n",
    "	fsLODBase		= fsDiscardPoly * -cota * inTextureNP;\n",
    "	gl_Position		= (projMat * modelMat) * position;\n",
+   "#ifdef EARLY_DEPTH\n",
+   "	gl_Position.z	*= layerDepthBias;		// the rasterizer's depth is the one that is stored\n",
+   "#endif\n",
    "\n",
    "	// 1 at one of the corners each, 0 on the side opposite. Linear on the screen when divided by w again\n",
    "	fsEdge			= vec3((corner & 3) == 0 ? 1.0 : 0.0, (corner & 3) == 1 ? 1.0 : 0.0, (corner & 3) == 2 ? 1.0 : 0.0);\n",
@@ -281,7 +285,7 @@ static const char *const mesh_fragment_shader[] = {
    "uniform float	fogAmbient;\n",
    "uniform bool	fixedShading;\n",
    "uniform bool	smoothShading;\n",
-   "uniform float	layerDepthBias;		// PRO-1000: >1.0 pulls layered polys towards the viewer (reverse z)\n",
+   "uniform highp float	layerDepthBias;		// PRO-1000: >1.0 pulls layered polys towards the viewer (reverse z)\n",
    "uniform bool	step15Luminous;\n",
    "uniform bool	edgeAA;\n",
    "\n",
@@ -307,6 +311,7 @@ static const char *const mesh_fragment_shader[] = {
    "void Step15Luminous(inout vec4 colour);\n",
    "vec4 GetTextureValue();\n",
    "void WriteOutputs(vec4 colour);\n",
+   "bool IsLeftOut(float alpha);\n",
    "void NearEdge(float at, vec2 slope);\n",
    "float Sqr(float a);\n",
    "float SqrLength(vec2 a);\n",
@@ -332,11 +337,13 @@ static const char *const mesh_fragment_shader[] = {
    "		FindEdges(at, dFdx(at), dFdy(at));\n",
    "	}\n",
    "\n",
-   "	if(fsDiscardPoly > 0.0) {\n",
+   "	if(fsDiscardPoly > 0.0 || IsLeftOut(fsColor.a)) {\n",
    "		discard;		//emulate back face culling here\n",
    "	}\n",
    "\n",
+   "#ifndef EARLY_DEPTH\n",
    "	gl_FragDepth = projMat[3][2] * gl_FragCoord.w * layerDepthBias;\n",
+   "#endif\n",
    "\n",
    "	fogData = vec4(fogColour.rgb * fogAmbient, CalcFog());\n",
    "	tex1Data = vec4(1.0, 1.0, 1.0, 1.0);\n",
@@ -349,7 +356,7 @@ static const char *const mesh_fragment_shader[] = {
    "	Step15Luminous(colData);			// no-op for step 2.0+\n",
    "	finalData = tex1Data * colData;\n",
    "\n",
-   "	if (finalData.a < (1.0/32.0)) {		// basically chuck out any totally transparent pixels value = 1/16 the smallest transparency level h/w supports\n",
+   "	if (finalData.a < (1.0/32.0) || IsLeftOut(finalData.a)) {		// basically chuck out any totally transparent pixels value = 1/16 the smallest transparency level h/w supports\n",
    "		discard;\n",
    "	}\n",
    "\n",
@@ -449,81 +456,65 @@ static const char *const mesh_fragment_shader[] = {
 static const char *const mesh_fragment_common[] = {
    "\n",
    "\n",
-   "vec4 ExtractColour(int type, uint value)\n",
+   "// Where the four channels of the texture's format are in the sixteen bits, and how many bits\n",
+   "// each has. The same for all texels of a draw, which has them decoded without a branch, and\n",
+   "// scaled to 1 after they are filtered.\n",
+   "ivec4	texelShift;\n",
+   "int		texelBits		= 4;\n",
+   "uint	texelClear		= 0u;		// the last channel of a transparent texel. Others are opaque then.\n",
+   "bool	texelIsClear	= true;		// there is such a value, or else the last channel is the alpha\n",
+   "\n",
+   "void SetTexelFormat(int type)\n",
    "{\n",
-   "	vec4 c = vec4(0.0);\n",
+   "	if(type==0) {				// T1RGB5. The alpha is its highest bit alone.\n",
+   "		texelShift		= ivec4(10, 5, 0, 15);\n",
+   "		texelBits		= 5;\n",
+   "		texelClear		= 1u;\n",
+   "	}\n",
+   "	else if(type==7) {			// RGBA4\n",
+   "		texelShift		= ivec4(12, 8, 4, 0);\n",
+   "		texelIsClear	= false;\n",
+   "	}\n",
+   "	else if(type<=4) {			// L4A4 and A4L4, low or high byte\n",
+   "		int low			= type >= 3 ? 8 : 0;\n",
+   "		texelShift		= (type & 1) != 0 ? ivec4(low, low, low, low + 4) : ivec4(low + 4, low + 4, low + 4, low);\n",
+   "		texelIsClear	= false;\n",
+   "	}\n",
+   "	else if(type<=6) {			// L8, low or high byte: white is transparent\n",
+   "		texelShift		= ivec4(type == 6 ? 8 : 0);\n",
+   "		texelBits		= 8;\n",
+   "		texelClear		= 255u;\n",
+   "	}\n",
+   "	else {						// L4, one of four nibbles: white is transparent\n",
+   "		texelShift		= ivec4((type - 8) * 4);\n",
+   "		texelClear		= 15u;\n",
+   "	}\n",
+   "}\n",
    "\n",
-   "	if(type==0) {			// T1RGB5\n",
-   "		c.r     = float((value >> 10) & 0x1Fu);\n",
-   "		c.g     = float((value >> 5 ) & 0x1Fu);\n",
-   "		c.b     = float((value      ) & 0x1Fu);\n",
-   "		c.rgb  *= (1.0/31.0);\n",
-   "		c.a     = 1.0 - float((value >> 15) & 0x1u);\n",
-   "	}\n",
-   "	else if(type==1) {		// Interleaved A4L4 (low byte)\n",
-   "		c.rgb   = vec3(float(value&0xFu));\n",
-   "		c.a     = float((value >> 4) & 0xFu);\n",
-   "		c      *= (1.0/15.0);\n",
-   "	}\n",
-   "	else if(type==2) {\n",
-   "		c.a     = float(value&0xFu);\n",
-   "		c.rgb   = vec3(float((value >> 4) & 0xFu));\n",
-   "		c      *= (1.0/15.0);\n",
-   "	}\n",
-   "	else if(type==3) {\n",
-   "		c.rgb   = vec3(float((value>>8)&0xFu));\n",
-   "		c.a     = float((value >> 12) & 0xFu);\n",
-   "		c      *= (1.0/15.0);\n",
-   "	}\n",
-   "	else if(type==4) {\n",
-   "		c.a     = float((value>>8)&0xFu);\n",
-   "		c.rgb   = vec3(float((value >> 12) & 0xFu));\n",
-   "		c      *= (1.0/15.0);\n",
-   "	}\n",
-   "	else if(type==5) {\n",
-   "		c = vec4(float(value&0xFFu) / 255.0);\n",
-   "		if(c.a==1.0)	{ c.a = 0.0; }\n",
-   "		else			{ c.a = 1.0; }\n",
-   "	}\n",
-   "	else if(type==6) {\n",
-   "		c = vec4(float((value>>8)&0xFFu) / 255.0);\n",
-   "		if(c.a==1.0)	{ c.a = 0.0; }\n",
-   "		else			{ c.a = 1.0; }\n",
-   "	}\n",
-   "	else if(type==7) {	// RGBA4\n",
-   "		c.r = float((value>>12)&0xFu);\n",
-   "		c.g = float((value>> 8)&0xFu);\n",
-   "		c.b = float((value>> 4)&0xFu);\n",
-   "		c.a = float((value>> 0)&0xFu);\n",
-   "		c *= (1.0/15.0);\n",
-   "	}\n",
-   "	else if(type==8) {	// low byte, low nibble\n",
-   "		c = vec4(float(value&0xFu) / 15.0);\n",
-   "		if(c.a==1.0)	{ c.a = 0.0; }\n",
-   "		else			{ c.a = 1.0; }\n",
-   "	}\n",
-   "	else if(type==9) {	// low byte, high nibble\n",
-   "		c = vec4(float((value>>4)&0xFu) / 15.0);\n",
-   "		if(c.a==1.0)	{ c.a = 0.0; }\n",
-   "		else			{ c.a = 1.0; }\n",
-   "	}\n",
-   "	else if(type==10) {	// high byte, low nibble\n",
-   "		c = vec4(float((value>>8)&0xFu) / 15.0);\n",
-   "		if(c.a==1.0)	{ c.a = 0.0; }\n",
-   "		else			{ c.a = 1.0; }\n",
-   "	}\n",
-   "	else if(type==11) {	// high byte, high nibble\n",
-   "		c = vec4(float((value>>12)&0xFu) / 15.0);\n",
-   "		if(c.a==1.0)	{ c.a = 0.0; }\n",
-   "		else			{ c.a = 1.0; }\n",
-   "	}\n",
+   "#ifdef GL_ES\n",
+   "uint TexelBits(uint value, int shift)\n",
+   "{\n",
+   "	return (value >> shift) & ((1u << texelBits) - 1u);\n",
+   "}\n",
+   "#else\n",
+   "#define TexelBits(value, shift) bitfieldExtract(value, shift, texelBits)\n",
+   "#endif\n",
    "\n",
+   "vec4 DecodeTexel(uint value)\n",
+   "{\n",
+   "	uint a	= TexelBits(value, texelShift.a);\n",
+   "	vec4 c	= vec4(float(TexelBits(value, texelShift.r)), float(TexelBits(value, texelShift.g)),\n",
+   "				float(TexelBits(value, texelShift.b)), float(a));\n",
+   "\n",
+   "	if(texelIsClear) {\n",
+   "		c.a = a == texelClear ? 0.0 : 255.0;\n",
+   "	}\n",
    "	return c;\n",
    "}\n",
    "\n",
    "// hardware testing would be useful because i don't know exactly what happens if you try to read outside the texture sheet\n",
    "// wrap around is a good guess\n",
-   "ivec2 WrapTexCoords(ivec2 pos, ivec2 coordinate, int level)\n",
+   "ivec2 WrapTexCoords(ivec2 coordinate, int level)\n",
    "{\n",
    "	ivec2 newCoord;\n",
    "	newCoord.x = coordinate.x & (2047 >> level);\n",
@@ -558,62 +549,40 @@ static const char *const mesh_fragment_common[] = {
    "	return ivec2(xCoords[id],yCoords[id]);\n",
    "}\n",
    "\n",
-   "float LinearTexLocations(int wrapMode, float size, float u, out float u0, out float u1)\n",
+   "// What the wrap modes other than repeat do to a coordinate\n",
+   "float WrapCoord(int wrapMode, float u)\n",
    "{\n",
-   "	float texelSize		= 1.0 / size;\n",
-   "	float halfTexelSize	= 0.5 / size;\n",
-   "\n",
    "	if(wrapMode==0) {							// repeat\n",
-   "		u	= u * size - 0.5;\n",
-   "		u0	= (floor(u) + 0.5) / size;			// + 0.5 offset added to push us into the centre of a pixel, without we'll get rounding errors\n",
-   "		u0	= fract(u0);\n",
-   "		u1	= u0 + texelSize;\n",
-   "		u1	= fract(u1);\n",
-   "\n",
-   "		return fract(u);						// return weight\n",
+   "		return u;\n",
    "	}\n",
-   "	else if(wrapMode==1) {						// repeat + clamp\n",
-   "		u	= fract(u);							// must force into 0-1 to start\n",
-   "		u	= u * size - 0.5;\n",
-   "		u0	= (floor(u) + 0.5) / size;			// + 0.5 offset added to push us into the centre of a pixel, without we'll get rounding errors\n",
-   "		u1	= u0 + texelSize;\n",
-   "\n",
-   "		if(u0 <  0.0)	u0 = 0.0;\n",
-   "		if(u1 >= 1.0)	u1 = 1.0 - halfTexelSize;\n",
-   "		\n",
-   "		return fract(u);						// return weight\n",
+   "	if(wrapMode==1) {							// repeat + clamp\n",
+   "		return fract(u);\n",
    "	}\n",
-   "	else {										// mirror + mirror clamp - both are the same since the edge pixels are repeated anyway\n",
-   "		float odd = floor(mod(u, 2.0));			// odd values are mirrored\n",
-   "\n",
-   "		if(odd > 0.0) {\n",
-   "			u = 1.0 - fract(u);\n",
-   "		}\n",
-   "		else {\n",
-   "			u = fract(u);\n",
-   "		}\n",
-   "\n",
-   "		u	= u * size - 0.5;\n",
-   "		u0	= (floor(u) + 0.5) / size;			// + 0.5 offset added to push us into the centre of a pixel, without we'll get rounding errors\n",
-   "		u1	= u0 + texelSize;\n",
-   "\n",
-   "		if(u0 <  0.0)	u0 = 0.0;\n",
-   "		if(u1 >= 1.0)	u1 = 1.0 - halfTexelSize;\n",
-   "\n",
-   "		return fract(u);						// return weight\n",
-   "	}\n",
+   "	return floor(mod(u, 2.0)) > 0.0 ? 1.0 - fract(u) : fract(u);	// mirror + mirror clamp: the edge pixels are repeated anyway\n",
    "}\n",
    "\n",
-   "vec4 texBiLinear(usampler2D texSampler, ivec2 wrapMode, vec2 texSize, ivec2 texPos, vec2 texCoord, int level)\n",
+   "// The two texels a coordinate, in texels, falls between. The sizes are powers of two.\n",
+   "ivec2 WrapTexels(int wrapMode, int size, int first)\n",
    "{\n",
-   "	float tx[2], ty[2];\n",
-   "	float a = LinearTexLocations(wrapMode.s, texSize.x, texCoord.x, tx[0], tx[1]);\n",
-   "	float b = LinearTexLocations(wrapMode.t, texSize.y, texCoord.y, ty[0], ty[1]);\n",
+   "	if(wrapMode==0) {\n",
+   "		return ivec2(first, first + 1) & (size - 1);\n",
+   "	}\n",
+   "	return ivec2(max(first, 0), min(first + 1, size - 1));\n",
+   "}\n",
    "\n",
-   "	vec4 p0q0 = ExtractColour(baseTexType,texelFetch(texSampler, WrapTexCoords(texPos,ivec2(vec2(tx[0],ty[0]) * texSize + vec2(texPos)),level), level).r);\n",
-   "	vec4 p1q0 = ExtractColour(baseTexType,texelFetch(texSampler, WrapTexCoords(texPos,ivec2(vec2(tx[1],ty[0]) * texSize + vec2(texPos)),level), level).r);\n",
-   "	vec4 p0q1 = ExtractColour(baseTexType,texelFetch(texSampler, WrapTexCoords(texPos,ivec2(vec2(tx[0],ty[1]) * texSize + vec2(texPos)),level), level).r);\n",
-   "	vec4 p1q1 = ExtractColour(baseTexType,texelFetch(texSampler, WrapTexCoords(texPos,ivec2(vec2(tx[1],ty[1]) * texSize + vec2(texPos)),level), level).r);\n",
+   "vec4 texBiLinear(usampler2D texSampler, ivec2 wrapMode, ivec2 texSize, ivec2 texPos, vec2 texCoord, int level)\n",
+   "{\n",
+   "	vec2 at		= texCoord * vec2(texSize) - 0.5;\n",
+   "	vec2 whole	= floor(at);\n",
+   "	float a		= at.x - whole.x;\n",
+   "	float b		= at.y - whole.y;\n",
+   "	ivec2 x		= WrapTexels(wrapMode.x, texSize.x, int(whole.x));\n",
+   "	ivec2 y		= WrapTexels(wrapMode.y, texSize.y, int(whole.y));\n",
+   "\n",
+   "	vec4 p0q0 = DecodeTexel(texelFetch(texSampler, WrapTexCoords(texPos + ivec2(x.x, y.x), level), level).r);\n",
+   "	vec4 p1q0 = DecodeTexel(texelFetch(texSampler, WrapTexCoords(texPos + ivec2(x.y, y.x), level), level).r);\n",
+   "	vec4 p0q1 = DecodeTexel(texelFetch(texSampler, WrapTexCoords(texPos + ivec2(x.x, y.y), level), level).r);\n",
+   "	vec4 p1q1 = DecodeTexel(texelFetch(texSampler, WrapTexCoords(texPos + ivec2(x.y, y.y), level), level).r);\n",
    "\n",
    "	if(alphaTest) {\n",
    "		if(p0q0.a > p1q0.a)		{ p1q0.rgb = p0q0.rgb; }\n",
@@ -643,6 +612,9 @@ static const char *const mesh_fragment_common[] = {
    "	float fLevel = clamp(lod, 0.0, numLevels);\n",
    "\n",
    "	int iLevel = int(fLevel);\n",
+   "	vec2 coord = vec2(WrapCoord(textureWrapMode.x, fsTexCoord.x), WrapCoord(textureWrapMode.y, fsTexCoord.y));\n",
+   "\n",
+   "	SetTexelFormat(baseTexType);\n",
    "\n",
    "	ivec2 tex1Pos = GetTexturePosition(iLevel, baseTexInfo.xy);\n",
    "	ivec2 tex1Size = GetTextureSize(iLevel, baseTexInfo.zw);\n",
@@ -650,10 +622,10 @@ static const char *const mesh_fragment_common[] = {
    "	// GLES3: sampler arrays must use constant-integral-expression indices.\n",
    "	// A uniform int is not a constant expression, so we branch explicitly.\n",
    "	vec4 tex1Data = (texturePage == 0)\n",
-   "		? texBiLinear(textureBank[0], textureWrapMode, vec2(tex1Size), tex1Pos, fsTexCoord, iLevel)\n",
-   "		: texBiLinear(textureBank[1], textureWrapMode, vec2(tex1Size), tex1Pos, fsTexCoord, iLevel);\n",
+   "		? texBiLinear(textureBank[0], textureWrapMode, tex1Size, tex1Pos, coord, iLevel)\n",
+   "		: texBiLinear(textureBank[1], textureWrapMode, tex1Size, tex1Pos, coord, iLevel);\n",
    "#else\n",
-   "	vec4 tex1Data = texBiLinear(textureBank[texturePage], textureWrapMode, vec2(tex1Size), tex1Pos, fsTexCoord, iLevel);\n",
+   "	vec4 tex1Data = texBiLinear(textureBank[texturePage], textureWrapMode, tex1Size, tex1Pos, coord, iLevel);\n",
    "#endif\n",
    "\n",
    "	// init second texel with blank data to avoid any potentially undefined behavior\n",
@@ -670,10 +642,10 @@ static const char *const mesh_fragment_common[] = {
    "		ivec2 tex2Size = GetTextureSize(iLevel+1, baseTexInfo.zw);\n",
    "#ifdef ANDROID\n",
    "		tex2Data = (texturePage == 0)\n",
-   "			? texBiLinear(textureBank[0], textureWrapMode, vec2(tex2Size), tex2Pos, fsTexCoord, iLevel+1)\n",
-   "			: texBiLinear(textureBank[1], textureWrapMode, vec2(tex2Size), tex2Pos, fsTexCoord, iLevel+1);\n",
+   "			? texBiLinear(textureBank[0], textureWrapMode, tex2Size, tex2Pos, coord, iLevel+1)\n",
+   "			: texBiLinear(textureBank[1], textureWrapMode, tex2Size, tex2Pos, coord, iLevel+1);\n",
    "#else\n",
-   "		tex2Data = texBiLinear(textureBank[texturePage], textureWrapMode, vec2(tex2Size), tex2Pos, fsTexCoord, iLevel+1);\n",
+   "		tex2Data = texBiLinear(textureBank[texturePage], textureWrapMode, tex2Size, tex2Pos, coord, iLevel+1);\n",
    "#endif\n",
    "\n",
    "		blendFactor = ffL;\n",
@@ -687,8 +659,8 @@ static const char *const mesh_fragment_common[] = {
    "		ivec2 tex2Pos = GetMicroTexturePos(microTextureID);\n",
    "#ifdef ANDROID\n",
    "		tex2Data = (texturePage == 0)\n",
-   "			? texBiLinear(textureBank[1], ivec2(0), vec2(128.0), tex2Pos, fsTexCoord * scale, 0)\n",
-   "			: texBiLinear(textureBank[0], ivec2(0), vec2(128.0), tex2Pos, fsTexCoord * scale, 0);\n",
+   "			? texBiLinear(textureBank[1], ivec2(0), ivec2(128), tex2Pos, fsTexCoord * scale, 0)\n",
+   "			: texBiLinear(textureBank[0], ivec2(0), ivec2(128), tex2Pos, fsTexCoord * scale, 0);\n",
    "#else\n",
    "		tex2Data = texBiLinear(textureBank[(texturePage+1)&1], ivec2(0), ivec2(128), tex2Pos, fsTexCoord * scale, 0);\n",
    "#endif\n",
@@ -698,6 +670,8 @@ static const char *const mesh_fragment_common[] = {
    "	}\n",
    "\n",
    "	tex1Data = mix(tex1Data, tex2Data, blendFactor);\n",
+   "	tex1Data.rgb *= texelBits == 4 ? 1.0 / 15.0 : (texelBits == 5 ? 1.0 / 31.0 : 1.0 / 255.0);\n",
+   "	tex1Data.a   *= texelIsClear ? 1.0 / 255.0 : 1.0 / 15.0;\n",
    "\n",
    "	if(textureInverted) {\n",
    "		tex1Data.rgb = vec3(1.0) - tex1Data.rgb;\n",
@@ -818,11 +792,23 @@ static const char *const mesh_fragment_common[] = {
    "	}\n",
    "}\n",
    "\n",
+   "bool IsOtherHalf()\n",
+   "{\n",
+   "	return ((int(gl_FragCoord.x) + int(gl_FragCoord.y)) & 1) != (transLayer ? 1 : 0);\n",
+   "}\n",
+   "\n",
+   "// Whether a translucent pixel is on the half its polygon does not have, before the texture and\n",
+   "// the light are known. Highlights can make one opaque.\n",
+   "bool IsLeftOut(float alpha)\n",
+   "{\n",
+   "	return alpha < 0.999 && !specularEnabled && IsOtherHalf();\n",
+   "}\n",
+   "\n",
    "void WriteOutputs(vec4 colour)\n",
    "{\n",
    "	float code = min(colour.a, 1.0) * 127.0;\n",
    "	if(colour.a < 0.999) {\n",
-   "		if(((int(gl_FragCoord.x) + int(gl_FragCoord.y)) & 1) != (transLayer ? 1 : 0)) {\n",
+   "		if(specularEnabled && IsOtherHalf()) {\n",
    "			discard;\n",
    "		}\n",
    "	}\n",
@@ -941,6 +927,30 @@ static const char *const quad_geometry_shader[] = {
    "	vec4 barycentricCoords;			// w = 1: triangle (see main)\n",
    "} gs_out;\n",
    "\n",
+   "#ifdef EARLY_DEPTH\n",
+   "uniform mat4	projMat;\n",
+   "uniform float	layerDepthBias;\n",
+   "\n",
+   "// What the rasterizer gets as the reverse z of a corner: such that it has more than the fragment\n",
+   "// shader's everywhere, and by as little as possible. Between the surface through four corners and\n",
+   "// the two triangles there is at most the distance of a triangle to the fourth corner, and never more\n",
+   "// than between the corners. @z: theirs. @areas: twice those of the triangles 012, 023, 013, 123.\n",
+   "float DepthBound(vec4 z, vec4 areas, int corner)\n",
+   "{\n",
+   "	float most	= max(max(z.x, z.y), max(z.z, z.w));\n",
+   "	float least	= min(min(z.x, z.y), min(z.z, z.w));\n",
+   "	float apart	= abs(areas.w * z.x - areas.y * z.y + areas.z * z.z - areas.x * z.w) / max(min(abs(areas.x), abs(areas.y)), 1e-30);\n",
+   "	float more	= min(apart, most - least) + most * (1.0 / 16384.0);\n",
+   "\n",
+   "	// a corner behind the near plane, or a surface that reaches out of its corners as the\n",
+   "	// outline is not convex: the nearest there is, for all of it\n",
+   "	if (!(least > 0.0 && (most + more) * (1.0 + 1.0 / 512.0) < 1.0) || areas.x * areas.y < 0.0 || areas.z * areas.w < 0.0) {\n",
+   "		return 1.0;\n",
+   "	}\n",
+   "	return (z[corner] + more) * layerDepthBias;\n",
+   "}\n",
+   "#endif\n",
+   "\n",
    "//a*b - c*d, computed in a stable fashion (Kahan)\n",
    "float DifferenceOfProducts(float a, float b, float c, float d)\n",
    "{\n",
@@ -981,6 +991,10 @@ static const char *const quad_geometry_shader[] = {
    "	gs_out.color = gs_in[0].color;\n",
    "	gs_out.LODBase = gs_in[0].LODBase;\n",
    "\n",
+   "#ifdef EARLY_DEPTH\n",
+   "	vec4 z = projMat[3][2] / vec4(gl_in[0].gl_Position.w, gl_in[1].gl_Position.w, gl_in[2].gl_Position.w, gl_in[3].gl_Position.w);\n",
+   "#endif\n",
+   "\n",
    "	if (triangle) {\n",
    "		vec2 at[4];\n",
    "		for (int i=0; i<4; i++) {\n",
@@ -992,6 +1006,9 @@ static const char *const quad_geometry_shader[] = {
    "			}\n",
    "			gs_out.barycentricCoords = vec4(i==0, i==1, i==2, 1.0);\n",
    "			gl_Position = gl_in[i].gl_Position;\n",
+   "#ifdef EARLY_DEPTH\n",
+   "			gl_Position.z = DepthBound(z, vec4(0.0), i) * gl_Position.w;\n",
+   "#endif\n",
    "			EmitVertex();\n",
    "		}\n",
    "		return;\n",
@@ -1015,6 +1032,10 @@ static const char *const quad_geometry_shader[] = {
    "	for (int i=1; i<4; i++)\n",
    "		for (int j=0; j<i; j++)\n",
    "			cross[i*4+j] = -cross[j*4+i];\n",
+   "#ifdef EARLY_DEPTH\n",
+   "	vec4 areas = vec4(cross[1] + cross[6] + cross[8], cross[2] + cross[11] + cross[12],\n",
+   "		cross[1] + cross[7] + cross[12], cross[6] + cross[11] + cross[13]);\n",
+   "#endif\n",
    "\n",
    "	for (int i=0; i<4; i++) {\n",
    "		// Mapping of polygon vertex order to triangle strip vertex order.\n",
@@ -1048,6 +1069,9 @@ static const char *const quad_geometry_shader[] = {
    "		gs_out.barycentricCoords = vec4(bary[ii], 0.0);\n",
    "\n",
    "		gl_Position = gl_in[ii].gl_Position;\n",
+   "#ifdef EARLY_DEPTH\n",
+   "		gl_Position.z = DepthBound(z, areas, ii) * gl_Position.w;\n",
+   "#endif\n",
    "\n",
    "		EmitVertex();\n",
    "	}\n",
@@ -1097,7 +1121,7 @@ static const char *const quad_fragment_shader[] = {
    "uniform float	fogAmbient;\n",
    "uniform bool	fixedShading;\n",
    "uniform bool	smoothShading;\n",
-   "uniform float	layerDepthBias;		// PRO-1000: >1.0 pulls layered polys towards the viewer (reverse z)\n",
+   "uniform highp float	layerDepthBias;		// PRO-1000: >1.0 pulls layered polys towards the viewer (reverse z)\n",
    "uniform bool	step15Luminous;\n",
    "uniform bool	edgeAA;\n",
    "\n",
@@ -1130,6 +1154,12 @@ static const char *const quad_fragment_shader[] = {
    "float	fsFixedShade;\n",
    "float	fsLODBase;\n",
    "\n",
+   "#ifdef EARLY_DEPTH\n",
+   "// The geometry shader has the rasterizer give more than what is written here, so that hidden\n",
+   "// fragments can be dropped before they are shaded\n",
+   "layout(depth_less) out float gl_FragDepth;\n",
+   "#endif\n",
+   "\n",
    "//outputs\n",
    "layout(location = 0) out vec4 out0;\n",
    "\n",
@@ -1139,6 +1169,7 @@ static const char *const quad_fragment_shader[] = {
    "void Step15Luminous(inout vec4 colour);\n",
    "vec4 GetTextureValue();\n",
    "void WriteOutputs(vec4 colour);\n",
+   "bool IsLeftOut(float alpha);\n",
    "void NearEdge(float at, vec2 slope);\n",
    "float Sqr(float a);\n",
    "float SqrLength(vec2 a);\n",
@@ -1255,7 +1286,14 @@ static const char *const quad_fragment_shader[] = {
    "	fsColor			= fs_in.color;\n",
    "	fsLODBase		= fs_in.LODBase;\n",
    "\n",
+   "#ifdef EARLY_DEPTH\n",
+   "	if (depth > 1.00001) {\n",
+   "		discard;		// before the near plane, where the geometry shader does not clip\n",
+   "	}\n",
+   "	gl_FragDepth = min(depth * layerDepthBias, gl_FragCoord.z);	// on slivers it is not as exact as the rasterizer\n",
+   "#else\n",
    "	gl_FragDepth = depth * layerDepthBias;\n",
+   "#endif\n",
    "}\n",
    "\n",
    "void main()\n",
@@ -1279,6 +1317,10 @@ static const char *const quad_fragment_shader[] = {
    "		}\n",
    "	}\n",
    "\n",
+   "	if(IsLeftOut(fs_in.color.a)) {\n",
+   "		discard;\n",
+   "	}\n",
+   "\n",
    "	QuadraticInterpolation(v);	// calculate our vertex attributes\n",
    "\n",
    "	fogData = vec4(fogColour.rgb * fogAmbient, CalcFog());\n",
@@ -1292,7 +1334,7 @@ static const char *const quad_fragment_shader[] = {
    "	Step15Luminous(colData);			// no-op for step 2.0+\n",
    "	finalData = tex1Data * colData;\n",
    "\n",
-   "	if (finalData.a < (1.0/32.0)) {		// basically chuck out any totally transparent pixels value = 1/16 the smallest transparency level h/w supports\n",
+   "	if (finalData.a < (1.0/32.0) || IsLeftOut(finalData.a)) {		// basically chuck out any totally transparent pixels value = 1/16 the smallest transparency level h/w supports\n",
    "		discard;\n",
    "	}\n",
    "\n",
@@ -1568,20 +1610,23 @@ static const char *const fog_fragment_shader[] = {
  Programs
 ******************************************************************************/
 
-/* Attaches a shader made of @first and then @second to a program */
-static bool attach_shader(GLuint program, GLenum type, const char *const *first, unsigned first_count,
+/* Attaches a shader made of @first, with @define after its first string, which is
+ * the version, and then @second to a program */
+static bool attach_shader(GLuint program, GLenum type, const char *define, const char *const *first, unsigned first_count,
       const char *const *second, unsigned second_count)
 {
-   const unsigned count = first_count + second_count;
+   const unsigned count = first_count + second_count + 1;
    const GLchar **source = (const GLchar **)malloc(count * sizeof(*source));
    const GLuint shader = glCreateShader(type);
    GLint compiled = GL_FALSE;
 
    if (source)
    {
-      memcpy((void *)source, first, first_count * sizeof(*source));
+      source[0] = first[0];
+      source[1] = define;
+      memcpy((void *)(source + 2), first + 1, (first_count - 1) * sizeof(*source));
       if (second_count)
-         memcpy((void *)(source + first_count), second, second_count * sizeof(*source));
+         memcpy((void *)(source + first_count + 1), second, second_count * sizeof(*source));
       glShaderSource(shader, (GLsizei)count, source, NULL);
       glCompileShader(shader);
       free((void *)source);
@@ -1601,8 +1646,26 @@ static bool attach_shader(GLuint program, GLenum type, const char *const *first,
    return compiled != GL_FALSE;
 }
 
+#if !defined(ANDROID) && !defined(CORE_GLES)
+static bool has_extension(const char *name)
+{
+   GLint count = 0;
+   GLint i;
+
+   glGetIntegerv(GL_NUM_EXTENSIONS, &count);
+   for (i = 0; i < count; i++)
+      if (!strcmp((const char *)glGetStringi(GL_EXTENSIONS, (GLuint)i), name))
+         return true;
+   return false;
+}
+#endif
+
 static bool load_mesh_program(new3d_gl_t *gl, bool quads)
 {
+   /* Without a depth range from 0 to 1 the rasterizer's depth has no precision for a
+    * reverse z, and the shaders write it: every fragment is shaded, hidden or not */
+   const char *define   = !gl->clip_control ? "" : quads
+      ? "#extension GL_ARB_conservative_depth : require\n#define EARLY_DEPTH\n" : "#define EARLY_DEPTH\n";
    const GLuint program = glCreateProgram();
    GLint linked = GL_FALSE;
    bool ok;
@@ -1611,16 +1674,16 @@ static bool load_mesh_program(new3d_gl_t *gl, bool quads)
 #if !defined(ANDROID) && !defined(CORE_GLES)
    if (quads)
    {
-      ok = attach_shader(program, GL_VERTEX_SHADER, quad_vertex_shader, COUNT(quad_vertex_shader), NULL, 0);
-      ok = attach_shader(program, GL_GEOMETRY_SHADER, quad_geometry_shader, COUNT(quad_geometry_shader), NULL, 0) && ok;
-      ok = attach_shader(program, GL_FRAGMENT_SHADER, quad_fragment_shader, COUNT(quad_fragment_shader),
+      ok = attach_shader(program, GL_VERTEX_SHADER, define, quad_vertex_shader, COUNT(quad_vertex_shader), NULL, 0);
+      ok = attach_shader(program, GL_GEOMETRY_SHADER, define, quad_geometry_shader, COUNT(quad_geometry_shader), NULL, 0) && ok;
+      ok = attach_shader(program, GL_FRAGMENT_SHADER, define, quad_fragment_shader, COUNT(quad_fragment_shader),
             mesh_fragment_common, COUNT(mesh_fragment_common)) && ok;
    }
    else
 #endif
    {
-      ok = attach_shader(program, GL_VERTEX_SHADER, mesh_vertex_shader, COUNT(mesh_vertex_shader), NULL, 0);
-      ok = attach_shader(program, GL_FRAGMENT_SHADER, mesh_fragment_shader, COUNT(mesh_fragment_shader),
+      ok = attach_shader(program, GL_VERTEX_SHADER, define, mesh_vertex_shader, COUNT(mesh_vertex_shader), NULL, 0);
+      ok = attach_shader(program, GL_FRAGMENT_SHADER, define, mesh_fragment_shader, COUNT(mesh_fragment_shader),
             mesh_fragment_common, COUNT(mesh_fragment_common)) && ok;
    }
    gl->primitive    = quads ? GL_LINES_ADJACENCY : GL_TRIANGLES;
@@ -1815,6 +1878,11 @@ bool new3d_gl_init(new3d_gl_t *gl, bool *quads, bool edges)
    memset(gl, 0, sizeof(*gl));
 
    gl->edges = edges;
+#if !defined(ANDROID) && !defined(CORE_GLES)
+   /* (the first for quads. All that have the second have it.) */
+   if (has_extension("GL_ARB_conservative_depth") && has_extension("GL_ARB_clip_control"))
+      gl->clip_control = (void (APIENTRY *)(GLenum, GLenum))gl_proc_address("glClipControl");
+#endif
    ok = load_mesh_program(gl, *quads);
    if (!ok && *quads)
    {
@@ -1905,14 +1973,23 @@ void new3d_gl_fog(new3d_gl_t *gl, const rhi_rect_t *rect, const float *rgba, flo
    glDepthMask(GL_TRUE);
 }
 
-void new3d_gl_pass(new3d_gl_t *gl)
+/* Which clip space z a frame buffer's depths are, if there is a choice */
+static void set_depth_range(new3d_gl_t *gl, GLenum range)
 {
+   if (gl->clip_control)
+      gl->clip_control(0x8CA1, range);    /* GL_LOWER_LEFT */
+}
+
+void new3d_gl_pass(new3d_gl_t *gl, bool line_of_sight)
+{
+   gl->line_of_sight = line_of_sight;
    glBindBuffer(GL_ARRAY_BUFFER, gl->vertices);
    glBindVertexArray(gl->vertices_vao);
    glUseProgram(gl->mesh_program);
    gl->mesh_dirty  = true;
    gl->model_dirty = true;
 
+   set_depth_range(gl, 0x935F);        /* GL_ZERO_TO_ONE */
    glDepthFunc(GL_GEQUAL);
    glEnable(GL_DEPTH_TEST);
    glDepthMask(GL_TRUE);
@@ -2037,6 +2114,10 @@ void new3d_gl_draw(new3d_gl_t *gl, const new3d_mesh_t *mesh)
     * sight bit is */
    if (CHANGED(no_los_return) || CHANGED(layered))
    {
+      if (mesh->layered || gl->line_of_sight)
+         glEnable(GL_STENCIL_TEST);
+      else
+         glDisable(GL_STENCIL_TEST);
       if (mesh->layered)
       {
          /* Passes where no decal has been written. Only one that passes the
@@ -2047,7 +2128,7 @@ void new3d_gl_draw(new3d_gl_t *gl, const new3d_mesh_t *mesh)
          glStencilOp(GL_KEEP, GL_KEEP, GL_INCR);
          glStencilMask(0x7F);
       }
-      else
+      else if (gl->line_of_sight)
       {
          glStencilFunc(GL_ALWAYS, mesh->no_los_return ? 0x80 : 0, 0x80);
          glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
@@ -2075,6 +2156,7 @@ void new3d_gl_scene_end(new3d_gl_t *gl, GLuint target)
 {
    glBindBuffer(GL_ARRAY_BUFFER, 0);
    glDisable(GL_STENCIL_TEST);
+   set_depth_range(gl, 0x935E);        /* GL_NEGATIVE_ONE_TO_ONE, the default */
 
    glBindFramebuffer(GL_FRAMEBUFFER, target);
 
@@ -2100,9 +2182,10 @@ void new3d_gl_scene_end(new3d_gl_t *gl, GLuint target)
       glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
-void new3d_gl_warm_up(new3d_gl_t *gl, GLuint target)
+void new3d_gl_warm_up(new3d_gl_t *gl)
 {
    static const float none[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+   const GLuint colour        = gl->colour;
    rhi_vertex_t vertices[12];         /* a quad, or four triangles, of no size */
    new3d_viewport_t vp;
    new3d_model_t model;
@@ -2121,13 +2204,27 @@ void new3d_gl_warm_up(new3d_gl_t *gl, GLuint target)
 
    new3d_gl_scene_begin(gl);
    new3d_gl_fog(gl, &vp.rect, none, 128.0f / 255.0f, 0.0f, 0.0f, none, none);
-   new3d_gl_pass(gl);
+   new3d_gl_pass(gl, false);
    new3d_gl_viewport(gl, &vp);
    new3d_gl_model(gl, &model);
    new3d_gl_draw(gl, &mesh);
    mesh.layered = true;
    new3d_gl_draw(gl, &mesh);
-   new3d_gl_scene_end(gl, target);    /* an empty one, which changes nothing there */
+   mesh.layered = false;
+   new3d_gl_pass(gl, true);
+   new3d_gl_viewport(gl, &vp);
+   new3d_gl_draw(gl, &mesh);
+
+   /* The composite, back into the scene and from another texture like it. The
+    * frontend may have no framebuffer yet. */
+   glGenTextures(1, &gl->colour);
+   glBindTexture(GL_TEXTURE_2D, gl->colour);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+   new3d_gl_scene_end(gl, gl->fbo);
+   glDeleteTextures(1, &gl->colour);
+   gl->colour = colour;
    glFinish();
 }
 

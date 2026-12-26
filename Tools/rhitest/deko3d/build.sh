@@ -51,6 +51,7 @@ ${CC:-cc} -O1 -w -DRSLC_EXTENDED -I"$RSLC_DIR/include" -I"$RSLC_DIR/gfx/shaders"
 } > "$OUT/dksh_names.h"
 for f in "$SHADERS"/glsl/*.vert "$SHADERS"/glsl/*.frag; do
    n=$(basename "$f")
+   case $n in *_log.frag) continue ;; esac      # Vulkan's
    s=$(echo "$n" | tr . _)
    "$OUT/rslc_gen" text "$OUT/obj/$n" "$f"
    # as Tools/shaders/regen.sh does for uam

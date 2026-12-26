@@ -38,6 +38,7 @@
 #include <malloc.h>
 #include <stdlib.h>
 #include <string.h>
+#include <retro_miscellaneous.h>
 
 #include "rhi.h"
 #include <libretro_deko3d.h>
@@ -241,7 +242,7 @@ static struct
    deko3d_picture_t tiles[2];
    deko3d_picture_t ui[RHI_UI_TEXTURES];
    DkShader shaders[SHADER_COUNT];
-   deko3d_memory_t code, uniforms, descriptors, rom;
+   deko3d_memory_t code, uniforms, descriptors, rom, quad_indices;
    const struct retro_hw_render_interface_deko3d *iface;
    retro_log_printf_t log;
    DkQueue queue;
@@ -1014,10 +1015,11 @@ static void deko3d_scene_view(const rhi_view_t *view, const rhi_rect_t *viewport
 
    if (!dk.frame)
       return;
-   v.misc[1] = 0.0f;
    v.misc[2] = 1.0f;            /* rows are stored from the bottom, which clip space's -1 is */
    deko3d_constants(0, VIEW_SIZE, &v, sizeof(v));
    deko3d_textures(IMAGE_BANK, IMAGE_BANK, IMAGE_BANK, SAMPLER_NEAREST);
+   if (dk.config.quads)
+      dkCmdBufBindIdxBuffer(dk.frame->cmd, DkIdxFormat_Uint16, dk.quad_indices.gpu);
    if (viewport->width > 0 && viewport->height > 0)
       deko3d_viewport(viewport);
 }
@@ -1029,6 +1031,7 @@ static void deko3d_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned c
    rhi_draw_t d   = *draw;
    DkGpuAddr from;
    uint32_t size;
+   unsigned part;
 
    if (!dk.frame || !count)
       return;
@@ -1040,19 +1043,24 @@ static void deko3d_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned c
    deko3d_depth_state(true, (bits & RHI_BIT_LAYERED) != 0, (bits & RHI_BIT_NO_LOS) != 0);
    if (dk.config.quads)
    {
-      d.bits[3] = first / 4;
-      first     = 0;
-      count     = count / 4 * 6;
       deko3d_shaders(VS_QUAD, PS_QUAD);
       deko3d_vertices(VS_QUAD, from, size);
+      d.bits[3] = first / 4;
+      for (count /= 4; count; count -= part)
+      {
+         part = MIN(count, RHI_QUADS_PER_DRAW);
+         deko3d_constants(VIEW_SIZE, DRAW_SIZE, &d, sizeof(d));
+         dkCmdBufDrawIndexed(dk.frame->cmd, DkPrimitive_Triangles, part * 6, 1, 0, 0, 0);
+         d.bits[3] += part;
+      }
    }
    else
    {
       deko3d_shaders(VS_SCENE, PS_SCENE);
       deko3d_vertices(VS_SCENE, from, size);
+      deko3d_constants(VIEW_SIZE, DRAW_SIZE, &d, sizeof(d));
+      dkCmdBufDraw(dk.frame->cmd, DkPrimitive_Triangles, count, 1, first, 0);
    }
-   deko3d_constants(VIEW_SIZE, DRAW_SIZE, &d, sizeof(d));
-   dkCmdBufDraw(dk.frame->cmd, DkPrimitive_Triangles, count, 1, first, 0);
 }
 
 static void deko3d_los_request(unsigned slot, uint32_t position)
@@ -1252,6 +1260,7 @@ static void deko3d_destroy(void)
    if (dk.queue)
       dkQueueDestroy(dk.queue);
    deko3d_memory_free(&dk.rom);
+   deko3d_memory_free(&dk.quad_indices);
    deko3d_memory_free(&dk.descriptors);
    deko3d_memory_free(&dk.uniforms);
    deko3d_memory_free(&dk.code);
@@ -1329,8 +1338,10 @@ static bool deko3d_make(void)
    if (!dk.queue || !deko3d_shaders_make() || !deko3d_buffer_make(&dk.uniforms, VIEW_SIZE + DRAW_SIZE)
          || !deko3d_buffer_make(&dk.descriptors,
             (uint32_t)(SAMPLER_COUNT * sizeof(DkSamplerDescriptor) + IMAGE_COUNT * sizeof(DkImageDescriptor)))
-         || !deko3d_memory_make(&dk.rom, RHI_ROM_VERTS * (uint32_t)sizeof(rhi_vertex_t), DkMemBlockFlags_GpuCached))
+         || !deko3d_memory_make(&dk.rom, RHI_ROM_VERTS * (uint32_t)sizeof(rhi_vertex_t), DkMemBlockFlags_GpuCached)
+         || !deko3d_buffer_make(&dk.quad_indices, RHI_QUAD_INDICES * (uint32_t)sizeof(uint16_t)))
       return false;
+   rhi_quad_indices((uint16_t *)(void *)dk.quad_indices.cpu);
    samplers = (DkSamplerDescriptor *)(void *)dk.descriptors.cpu;
    for (i = 0; i < SAMPLER_COUNT; i++)
    {

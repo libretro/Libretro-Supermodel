@@ -102,6 +102,15 @@ const rhi_backend_t *rhi_select(const char *option, retro_environment_t env, ret
    return NULL;
 }
 
+void rhi_quad_indices(uint16_t *indices)
+{
+   static const uint8_t corners[6] = { 1, 0, 2, 0, 2, 3 };
+   unsigned i;
+
+   for (i = 0; i < RHI_QUAD_INDICES; i++)
+      indices[i] = (uint16_t)(i / 6 * 4 + corners[i % 6]);
+}
+
 float rhi_depth_from_log(float stored)
 {
    return (float)pow(2.0, ((double)stored - 1.0) * 40.0);

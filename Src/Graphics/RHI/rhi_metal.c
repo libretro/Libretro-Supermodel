@@ -1028,7 +1028,6 @@ static void metal_scene_pass(void)
 static void metal_scene_view(const rhi_view_t *view, const rhi_rect_t *viewport)
 {
    mt.view         = *view;
-   mt.view.misc[1] = 0.0f;      /* depth is a float */
    mt.view.misc[2] = -1.0f;     /* rows are stored from the bottom, and clip space y is up */
    mt.viewport     = *viewport;
    mt.view_sent    = false;

@@ -146,6 +146,12 @@ typedef struct new3d_gl
    bool model_dirty;             /* the texture offsets are new */
 
    bool los_pending[4];
+   bool line_of_sight;           /* the pass writes what one needs */
+#if defined(ANDROID) || defined(CORE_GLES)
+   void (*clip_control)(GLenum origin, GLenum depth);            /* NULL */
+#else
+   void (APIENTRY *clip_control)(GLenum origin, GLenum depth);   /* NULL if there is none */
+#endif
 } new3d_gl_t;
 
 bool new3d_gl_init(new3d_gl_t *gl, bool *quads, bool edges);
@@ -154,7 +160,7 @@ bool new3d_gl_resize(new3d_gl_t *gl, int width, int height);
 /* Draws nothing with every program and state there is, before any vertices are
  * uploaded. Drivers only finish compiling a program when it is first drawn
  * with, which would hold up a frame of the game for up to half a second. */
-void new3d_gl_warm_up(new3d_gl_t *gl, GLuint target);
+void new3d_gl_warm_up(new3d_gl_t *gl);
 
 /* @texels: the first of the rectangle, in rows of RHI_BANK_WIDTH texels */
 void new3d_gl_bank_upload(new3d_gl_t *gl, int bank, int level, const rhi_rect_t *rect, const UINT16 *texels);
@@ -172,7 +178,9 @@ void new3d_gl_white(GLuint target);
 void new3d_gl_scene_begin(new3d_gl_t *gl);
 void new3d_gl_fog(new3d_gl_t *gl, const rhi_rect_t *rect, const float *rgba, float alpha, float attenuation, float ambient,
       const float *spot_rgb, const float *spot_ellipse);
-void new3d_gl_pass(new3d_gl_t *gl);
+/* @line_of_sight: new3d_gl_los_request() comes after it. Only then is the stencil
+ * bit for it written, as drivers may not test depth early with a stencil write. */
+void new3d_gl_pass(new3d_gl_t *gl, bool line_of_sight);
 void new3d_gl_viewport(new3d_gl_t *gl, const new3d_viewport_t *vp);
 void new3d_gl_model(new3d_gl_t *gl, const new3d_model_t *model);
 void new3d_gl_draw(new3d_gl_t *gl, const new3d_mesh_t *mesh);

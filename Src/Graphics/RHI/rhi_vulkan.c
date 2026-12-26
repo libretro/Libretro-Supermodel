@@ -38,6 +38,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <retro_miscellaneous.h>
 
 #define VK_NO_PROTOTYPES
 #include <libretro_vulkan.h>
@@ -193,6 +194,7 @@ static struct
    VkSampler nearest, linear;
 
    vk_buffer_t rom;             /* RHI_ROM_VERTS */
+   vk_buffer_t quad_indices;
    vk_image_t bank;             /* two layers: the pages */
    vk_image_t tiles[2];
    vk_image_t ui[RHI_UI_TEXTURES];
@@ -1098,10 +1100,18 @@ static bool vk_pipelines_make(void)
       if (i < 2)
       {
          STATE_SHADERS(s, spv_scene_vert, spv_scene_frag);
+         if (vk.depth_format != VK_FORMAT_D32_SFLOAT_S8_UINT)
+         {
+            STATE_SHADERS(s, spv_scene_vert, spv_scene_log_frag);
+         }
       }
       else
       {
          STATE_SHADERS(s, spv_quad_vert, spv_quad_frag);
+         if (vk.depth_format != VK_FORMAT_D32_SFLOAT_S8_UINT)
+         {
+            STATE_SHADERS(s, spv_quad_vert, spv_quad_log_frag);
+         }
       }
       if (!vk_pipeline_make(&s, &vk.pipelines[PIPE_SCENE + i]))
          return false;
@@ -1635,11 +1645,12 @@ static void vulkan_scene_view(const rhi_view_t *view, const rhi_rect_t *viewport
    vk.bound_set   = vk.config.quads ? VK_NULL_HANDLE : vk.frame->scene_set[0];
    dst    = (rhi_view_t *)(vk.frame->views.mapped + offset);
    memcpy(dst, view, sizeof(*view));
-   dst->misc[1] = vk.depth_format == VK_FORMAT_D32_SFLOAT_S8_UINT ? 0.0f : 1.0f;
    dst->misc[2] = 1.0f;
    if (vk.bound_set)
       vk.f.CmdBindDescriptorSets(vk.frame->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk.scene_layout, 0, 1,
             &vk.bound_set, 1, &offset);
+   if (vk.config.quads)
+      vk.f.CmdBindIndexBuffer(vk.frame->cmd, vk.quad_indices.buffer, 0, VK_INDEX_TYPE_UINT16);
    if (viewport->width > 0 && viewport->height > 0)
       vk_viewport(viewport);
 }
@@ -1648,6 +1659,7 @@ static void vulkan_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned c
 {
    VkBuffer vertices  = vk.rom.buffer;
    uint32_t last      = 0;      /* rhi_draw_t.bits[3] */
+   uint32_t part;
    uint32_t reference = (draw->bits[0] & (RHI_BIT_NO_LOS | RHI_BIT_LAYERED)) == RHI_BIT_NO_LOS ? 0x80 : 0;
 
    if (!vk.frame || vk.open_pass < 0 || !count)
@@ -1670,9 +1682,7 @@ static void vulkan_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned c
       }
       if (first >= RHI_ROM_VERTS)
          first -= RHI_ROM_VERTS;
-      last  = first / 4;
-      first = 0;
-      count = count / 4 * 6;
+      last = first / 4;
    }
    else if (first >= RHI_ROM_VERTS)
    {
@@ -1688,9 +1698,19 @@ static void vulkan_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned c
    }
    vk.f.CmdPushConstants(vk.frame->cmd, vk.scene_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
          0, offsetof(rhi_draw_t, bits) + 3 * sizeof(uint32_t), draw);
-   vk.f.CmdPushConstants(vk.frame->cmd, vk.scene_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-         offsetof(rhi_draw_t, bits) + 3 * sizeof(uint32_t), sizeof(uint32_t), &last);
-   vk.f.CmdDraw(vk.frame->cmd, count, 1, first, 0);
+   if (!vk.config.quads)
+   {
+      vk.f.CmdDraw(vk.frame->cmd, count, 1, first, 0);
+      return;
+   }
+   for (count /= 4; count; count -= part)
+   {
+      part = MIN(count, RHI_QUADS_PER_DRAW);
+      vk.f.CmdPushConstants(vk.frame->cmd, vk.scene_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+            offsetof(rhi_draw_t, bits) + 3 * sizeof(uint32_t), sizeof(uint32_t), &last);
+      vk.f.CmdDrawIndexed(vk.frame->cmd, part * 6, 1, 0, 0, 0);
+      last += part;
+   }
 }
 
 static void vulkan_los_request(unsigned slot, uint32_t position)
@@ -1938,6 +1958,7 @@ static void vulkan_destroy(void)
       vk_image_free(&vk.tiles[1]);
       vk_image_free(&vk.bank);
       vk_buffer_free(&vk.rom);
+      vk_buffer_free(&vk.quad_indices);
       if (vk.nearest)
          vk.f.DestroySampler(vk.device, vk.nearest, NULL);
       if (vk.linear)
@@ -2030,6 +2051,12 @@ static bool vk_make(void)
    if (vk.f.CreatePipelineCache(vk.device, &cache, NULL, &vk.cache) != VK_SUCCESS || !vk_pipelines_make())
       return false;
 
+   if (vk.quads)
+   {
+      if (!vk_buffer_make(&vk.quad_indices, RHI_QUAD_INDICES * sizeof(uint16_t), VK_BUFFER_USAGE_INDEX_BUFFER_BIT, true))
+         return false;
+      rhi_quad_indices((uint16_t *)vk.quad_indices.mapped);
+   }
    if (!vk_buffer_make(&vk.rom, (VkDeviceSize)RHI_ROM_VERTS * sizeof(rhi_vertex_t),
             VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false)
          || !vk_image_make(&vk.bank, VK_FORMAT_R16_UINT, RHI_PACK(RHI_BANK_WIDTH, RHI_BANK_HEIGHT), RHI_BANK_LEVELS, 2, 0,

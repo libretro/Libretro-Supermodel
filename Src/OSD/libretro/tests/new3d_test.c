@@ -16,7 +16,7 @@
 bool new3d_gl_init(new3d_gl_t *gl, bool *quads, bool edges) { (void)gl; (void)quads; (void)edges; return false; }
 void new3d_gl_free(new3d_gl_t *gl) { (void)gl; }
 bool new3d_gl_resize(new3d_gl_t *gl, int width, int height) { (void)gl; (void)width; (void)height; return false; }
-void new3d_gl_warm_up(new3d_gl_t *gl, GLuint target) { (void)gl; (void)target; }
+void new3d_gl_warm_up(new3d_gl_t *gl) { (void)gl; }
 void new3d_gl_bank_upload(new3d_gl_t *gl, int bank, int level, const rhi_rect_t *rect, const UINT16 *texels)
 { (void)gl; (void)bank; (void)level; (void)rect; (void)texels; }
 rhi_vertex_t *new3d_gl_map_vertices(new3d_gl_t *gl, int first, int count) { (void)gl; (void)first; (void)count; return NULL; }
@@ -29,7 +29,7 @@ void new3d_gl_fog(new3d_gl_t *gl, const rhi_rect_t *rect, const float *rgba, flo
       float ambient,
       const float *spot_rgb, const float *spot_ellipse)
 { (void)gl; (void)rect; (void)rgba; (void)alpha; (void)attenuation; (void)ambient; (void)spot_rgb; (void)spot_ellipse; }
-void new3d_gl_pass(new3d_gl_t *gl) { (void)gl; }
+void new3d_gl_pass(new3d_gl_t *gl, bool line_of_sight) { (void)gl; (void)line_of_sight; }
 void new3d_gl_viewport(new3d_gl_t *gl, const new3d_viewport_t *vp) { (void)gl; (void)vp; }
 void new3d_gl_model(new3d_gl_t *gl, const new3d_model_t *model) { (void)gl; (void)model; }
 void new3d_gl_draw(new3d_gl_t *gl, const new3d_mesh_t *mesh) { (void)gl; (void)mesh; }

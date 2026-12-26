@@ -2119,6 +2119,21 @@ static bool has_polygons(const new3d_t *r, int priority, bool overlay)
    return false;
 }
 
+/* The viewport with the line of sight of a priority layer, or NULL */
+static const new3d_viewport_t *los_viewport(const new3d_t *r, int priority)
+{
+   unsigned i;
+
+   for (i = 0; i < r->num_nodes; i++)
+   {
+      const new3d_viewport_t *vp = &r->nodes[i].viewport;
+
+      if (vp->priority == priority && (vp->los_x || vp->los_y))
+         return vp;
+   }
+   return NULL;
+}
+
 /* All polygons in the game's order, the translucent ones too: see scene_light.inc */
 static void draw_pass(new3d_t *r, int priority, bool overlay)
 {
@@ -2128,7 +2143,7 @@ static void draw_pass(new3d_t *r, int priority, bool overlay)
    if (r->rhi)
       r->rhi->scene_pass();
    else
-      new3d_gl_pass(&r->gl);
+      new3d_gl_pass(&r->gl, !overlay && los_viewport(r, priority));
 
    for (i = 0; i < r->num_nodes; i++)
    {
@@ -2178,26 +2193,19 @@ static void draw_pass(new3d_t *r, int priority, bool overlay)
 /* Asks for the depth at the line of sight position of a priority layer */
 static void request_los(new3d_t *r, int priority)
 {
-   unsigned i;
+   const new3d_viewport_t *vp = los_viewport(r, priority);
+   int x, y;
 
-   for (i = 0; i < r->num_nodes; i++)
-   {
-      const new3d_viewport_t *vp = &r->nodes[i].viewport;
-      int x, y;
-
-      if (vp->priority != priority || (!vp->los_x && !vp->los_y))
-         continue;
-      x = (int)r->x_offset + (int)((float)vp->los_x * r->x_ratio);
-      y = (int)r->y_offset + (int)((float)(384 - vp->los_y) * r->y_ratio);
-      if (x >= 0 && y >= 0 && x < (int)r->total_x_res && y < (int)r->total_y_res)
-      {
-         if (r->rhi)
-            r->rhi->los_request((unsigned)priority, RHI_PACK(x, y));
-         else
-            new3d_gl_los_request(&r->gl, priority, x, y);
-      }
+   if (!vp)
       return;
-   }
+   x = (int)r->x_offset + (int)((float)vp->los_x * r->x_ratio);
+   y = (int)r->y_offset + (int)((float)(384 - vp->los_y) * r->y_ratio);
+   if (x < 0 || y < 0 || x >= (int)r->total_x_res || y >= (int)r->total_y_res)
+      return;
+   if (r->rhi)
+      r->rhi->los_request((unsigned)priority, RHI_PACK(x, y));
+   else
+      new3d_gl_los_request(&r->gl, priority, x, y);
 }
 
 /* Shows the CPU the lines of sight of the last frame but one, and gets those
@@ -2510,7 +2518,7 @@ static bool new3d_configure(void *object, unsigned x_offset, unsigned y_offset, 
       return true;                    /* rhi_backend_t.configure has the size */
    if (!new3d_gl_resize(&r->gl, (int)total_x_res, (int)total_y_res))
       return false;
-   new3d_gl_warm_up(&r->gl, target);
+   new3d_gl_warm_up(&r->gl);
    return true;
 }
 

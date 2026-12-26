@@ -35,6 +35,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <retro_miscellaneous.h>
 
 #define COBJMACROS
 #define CINTERFACE
@@ -171,6 +172,7 @@ static struct
    ID3D12Resource *main;                /* only with a resolve pass */
    ID3D12Resource *los;                 /* one pixel */
    d3d12_buffer_t rom;
+   d3d12_buffer_t quad_indices;
    D3D12_CPU_DESCRIPTOR_HANDLE srv_cpu, rtv_cpu, dsv_cpu;
    D3D12_GPU_DESCRIPTOR_HANDLE srv_gpu;
    UINT64 fence_value;                  /* the last one signalled */
@@ -886,13 +888,21 @@ static void d3d12_scene_view(const rhi_view_t *view, const rhi_rect_t *viewport)
    offset = dx.view_count++ * VIEW_STRIDE;
    to     = (rhi_view_t *)(dx.frame->views.mapped + offset);
    memcpy(to, view, sizeof(*view));
-   to->misc[1] = 0.0f;
    to->misc[2] = -1.0f;         /* rows are stored from the bottom, and clip space y is up */
    d3d12_bind(dx.config.quads ? PIPE_QUAD : PIPE_SCENE, false, false);
    dx.view = dx.frame->views.address + offset;
    ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(dx.frame->cmd, ROOT_VIEW, dx.view);
    ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(dx.frame->cmd, ROOT_TEXTURES, d3d12_table(TABLE_BANK));
    dx.bound_vertices = 0;
+   if (dx.config.quads)
+   {
+      D3D12_INDEX_BUFFER_VIEW x;
+
+      x.BufferLocation = dx.quad_indices.address;
+      x.SizeInBytes    = RHI_QUAD_INDICES * (UINT)sizeof(uint16_t);
+      x.Format         = DXGI_FORMAT_R16_UINT;
+      ID3D12GraphicsCommandList_IASetIndexBuffer(dx.frame->cmd, &x);
+   }
    if (viewport->width > 0 && viewport->height > 0)
       d3d12_viewport(viewport);
 }
@@ -904,6 +914,7 @@ static void d3d12_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned co
    const unsigned layered     = (draw->bits[0] & RHI_BIT_LAYERED) ? 1 : 0;
    const unsigned reference   = !layered && (draw->bits[0] & RHI_BIT_NO_LOS) ? 0x80 : 0;
    rhi_draw_t d               = *draw;
+   unsigned part;
 
    if (!dx.frame || !count)
       return;
@@ -918,8 +929,6 @@ static void d3d12_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned co
    if (dx.config.quads)
    {
       d.bits[3] = first / 4;
-      first     = 0;
-      count     = count / 4 * 6;
       if (dx.bound_vertices != from->address)
          ID3D12GraphicsCommandList_SetGraphicsRootShaderResourceView(dx.frame->cmd, ROOT_VERTICES, from->address);
    }
@@ -934,7 +943,19 @@ static void d3d12_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned co
    }
    dx.bound_vertices = from->address;
    ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(dx.frame->cmd, ROOT_CONSTANTS, sizeof(d) / 4, &d, 0);
-   ID3D12GraphicsCommandList_DrawInstanced(dx.frame->cmd, count, 1, first, 0);
+   if (!dx.config.quads)
+   {
+      ID3D12GraphicsCommandList_DrawInstanced(dx.frame->cmd, count, 1, first, 0);
+      return;
+   }
+   for (count /= 4; count; count -= part)
+   {
+      part = MIN(count, RHI_QUADS_PER_DRAW);
+      ID3D12GraphicsCommandList_DrawIndexedInstanced(dx.frame->cmd, part * 6, 1, 0, 0, 0);
+      d.bits[3] += part;
+      if (count > part)
+         ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(dx.frame->cmd, ROOT_CONSTANTS, sizeof(d) / 4, &d, 0);
+   }
 }
 
 static void d3d12_los_request(unsigned slot, uint32_t position)
@@ -1408,6 +1429,7 @@ static void d3d12_destroy(void)
    RELEASE(ID3D12Resource, dx.bank);
    RELEASE(ID3D12Resource, dx.los);
    d3d12_buffer_free(&dx.rom);
+   d3d12_buffer_free(&dx.quad_indices);
    RELEASE(ID3D12DescriptorHeap, dx.srv_heap);
    RELEASE(ID3D12DescriptorHeap, dx.rtv_heap);
    RELEASE(ID3D12DescriptorHeap, dx.dsv_heap);
@@ -1452,6 +1474,9 @@ static bool d3d12_make(void)
    bank.Texture2DArray.PlaneSlice          = 0;
    bank.Texture2DArray.ResourceMinLODClamp = 0.0f;
    ID3D12Device_CreateShaderResourceView(dx.device, dx.bank, &bank, d3d12_handle(dx.srv_cpu, dx.srv_step, TABLE_BANK * 3));
+   if (!d3d12_buffer_make(&dx.quad_indices, RHI_QUAD_INDICES * sizeof(uint16_t), D3D12_HEAP_TYPE_UPLOAD))
+      return false;
+   rhi_quad_indices((uint16_t *)dx.quad_indices.mapped);
    for (i = 0; i < 2; i++)
    {
       if (!d3d12_texture_make(&dx.tiles[i], COLOUR_FORMAT, RHI_PACK(RHI_TILE_WIDTH, RHI_TILE_HEIGHT), 1, 1,

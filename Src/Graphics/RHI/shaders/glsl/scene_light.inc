@@ -1,13 +1,15 @@
 /* A fragment's colour from its interpolated attributes */
 layout(location = 0) out vec4 out0;
 
-/* Reverse z in [0, 1]. A logarithm of it where the depth buffer is fixed point. */
+/* Reverse z in [0, 1]. With LOG_DEPTH a logarithm of it: the depth buffer is
+ * fixed point there. */
 float StoredDepth(float z)
 {
    if (HAS(BIT_LAYERED))
       z *= 1.0 + 1.0 / 512.0;
-   if (view.viewMisc.y > 0.0)
-      z = (z > 0.0) ? log2(z) * (1.0 / 40.0) + 1.0 : 0.0;
+#ifdef LOG_DEPTH
+   z = (z > 0.0) ? log2(z) * (1.0 / 40.0) + 1.0 : 0.0;
+#endif
    return clamp(z, 0.0, 1.0);
 }
 
@@ -36,6 +38,19 @@ void NearEdge(float at, vec2 slope)
    }
 }
 
+/* As the Real3D: a translucent pixel is only drawn on the half of a checkerboard
+ * that its translucency pattern has. Highlights can make one opaque. */
+bool IsOtherHalf(vec2 fragCoord)
+{
+   return ((int(fragCoord.x) + int(fragCoord.y)) & 1) != (HAS(BIT_SECOND_LAYER) ? 1 : 0);
+}
+
+/* Whether that is so before the texture and the light are known */
+bool IsLeftOut(float alpha, vec2 fragCoord)
+{
+   return alpha < 0.999 && !HAS(BIT_SPECULAR) && IsOtherHalf(fragCoord);
+}
+
 void ShadeFragment(vec3 viewVertex, vec3 viewNormal, vec2 texCoord, vec4 colour, float fixedShade, float lodBase, vec2 fragCoord, float w)
 {
    vec4 colData = colour;
@@ -57,7 +72,7 @@ void ShadeFragment(vec3 viewVertex, vec3 viewNormal, vec2 texCoord, vec4 colour,
          colData.rgb *= 1.5;
    }
    final = tex1 * colData;
-   if (final.a < (1.0 / 32.0))
+   if (final.a < (1.0 / 32.0) || IsLeftOut(final.a, fragCoord))
       discard;
 
    {
@@ -114,14 +129,12 @@ void ShadeFragment(vec3 viewVertex, vec3 viewNormal, vec2 texCoord, vec4 colour,
          + view.spotFogColour.rgb * view.fogParams.y * view.fogColour.rgb * (enable * ellipse),
          fog);
 
-   /* As the Real3D: a translucent pixel is only drawn on the half of a
-    * checkerboard that its translucency pattern has. composite.frag mixes it with
-    * its neighbours, which have what is behind it. All alphas are halved: up to
+   /* composite.frag mixes a translucent pixel with its neighbours, which have what is behind it. All alphas are halved: up to
     * 126 of 255 is a translucent pixel's, 127 is opaque, and from 128 on is that
     * of the fog behind everything. With anti-aliased edges that is up to 191, and
     * from 192 on are opaque pixels less than one from an edge: which way it is,
     * on which side, and how far in 16 steps. */
-   if (final.a < 0.999 && ((int(fragCoord.x) + int(fragCoord.y)) & 1) != (HAS(BIT_SECOND_LAYER) ? 1 : 0))
+   if (HAS(BIT_SPECULAR) && final.a < 0.999 && IsOtherHalf(fragCoord))
       discard;
    if (final.a >= 0.999 && view.viewMisc.w > 0.0 && abs(nearest) < 1.0)
       final.a = (192.0 + (nearestX ? 32.0 : 0.0) + ((nearest > 0.0) ? 16.0 : 0.0) + floor(abs(nearest) * 16.0)) / 255.0;

@@ -3,8 +3,8 @@
 #define X out
 #include "quad_io.inc"
 /* Draws a quad as the surface its four corners span, not as two flat
- * triangles. There are six vertices to a quad and no vertex input: every one of
- * them reads all four corners. draw.bits.w is the first quad. */
+ * triangles. There is no vertex input: each corner reads all four. The index is
+ * four times the quad, from draw.bits.w on, and the corner (RHI_QUAD_INDICES). */
 layout(std430, set = 0, binding = 2) readonly buffer Vertices { float data[]; } vertices;
 #define VERTEX_FLOATS 15
 
@@ -22,12 +22,30 @@ float DifferenceOfProducts(float a, float b, float c, float d)
    return dop + err;
 }
 
+/* What the rasterizer gets as the reverse z of a corner: such that it has more
+ * than quad.frag's at every fragment, and by as little as possible. Between
+ * the surface through four corners and the two triangles there is at most the
+ * distance of a triangle to the fourth corner, and never more than between the
+ * corners. @z: theirs. @areas: twice those of the triangles 012, 023, 013, 123. */
+float DepthBound(vec4 z, vec4 areas, int corner)
+{
+   float most  = max(max(z.x, z.y), max(z.z, z.w));
+   float least = min(min(z.x, z.y), min(z.z, z.w));
+   float apart = abs(areas.w * z.x - areas.y * z.y + areas.z * z.z - areas.x * z.w)
+      / max(min(abs(areas.x), abs(areas.y)), 1e-30);
+   float more  = min(apart, most - least) + most * (1.0 / 16384.0);
+
+   /* A corner behind the near plane, or a surface that reaches out of its corners
+    * as the outline is not convex: the nearest there is, for all of it */
+   if (!(least > 0.0 && (most + more) * (1.0 + 1.0 / 512.0) < 1.0) || areas.x * areas.y < 0.0 || areas.z * areas.w < 0.0)
+      return 1.0;
+   return (z[corner] + more) * (HAS(BIT_LAYERED) ? 1.0 + 1.0 / 512.0 : 1.0);
+}
+
 void main()
 {
-   /* the strip 1, 0, 2, 3 */
-   const int corner[6] = int[6](1, 0, 2, 0, 2, 3);
-   int first  = (int(draw.bits.w) + gl_VertexIndex / 6) * (4 * VERTEX_FLOATS);
-   int ii     = corner[gl_VertexIndex % 6];
+   int first  = (int(draw.bits.w) + (gl_VertexIndex >> 2)) * (4 * VERTEX_FLOATS);
+   int ii     = gl_VertexIndex & 3;
    mat4 modelMat = mat4(
          vec4(draw.model0.x, draw.model1.x, draw.model2.x, 0.0),
          vec4(draw.model0.y, draw.model1.y, draw.model2.y, 0.0),
@@ -43,6 +61,7 @@ void main()
    vec4 oneOverW;
    vec4 colour;
    float back;
+   vec4 areas;
    bool triangle;
    int i, j;
 
@@ -79,7 +98,7 @@ void main()
    q_normal3  = vec4(normal[3], tex[1].y);
 
    /* A triangle has corner 2 twice. The surface is not defined there: it is drawn
-    * by its plain barycentric coordinates, without the second triangle. */
+    * by its plain barycentric coordinates, and the second triangle is empty. */
    triangle = pos[3].x == pos[2].x && pos[3].y == pos[2].y && pos[3].w == pos[2].w;
    q_lodBase = vec2(back * -view.fogParams.w * vertices.data[first + 14], triangle ? 1.0 : 0.0);
    q_v01    = vec4(v[0] * pos[ii].w - pos[ii].xy, v[1] * pos[ii].w - pos[ii].xy);
@@ -87,6 +106,7 @@ void main()
    q_area   = vec4(0.0);
    q_bary   = vec4((ii == 0) ? 1.0 : 0.0, (ii == 1) ? 1.0 : ((ii == 3) ? -1.0 : 0.0), (ii == 2) ? 1.0 : 0.0,
          pos[ii].w);
+   areas    = vec4(0.0);
    if (!triangle)
    {
       precise float cross[16];
@@ -106,10 +126,13 @@ void main()
          area[j]  = cross[j * 4 + next] + cross[next * 4 + ii] + cross[ii * 4 + j];
       }
       q_area = area * pos[ii].w;
+      areas = vec4(cross[1] + cross[6] + cross[8], cross[2] + cross[11] + cross[12],
+            cross[1] + cross[7] + cross[12], cross[6] + cross[11] + cross[13]);
    }
-   /* back faces, and the second half of a triangle, become a point */
-   if (back > 0.0 || (triangle && gl_VertexIndex % 6 >= 3))
+   /* back faces become a point */
+   if (back > 0.0)
       gl_Position = vec4(0.0, 0.0, 0.0, 1.0);
    else
-      gl_Position = vec4(pos[ii].x, pos[ii].y * view.viewMisc.z, pos[ii].z, pos[ii].w);
+      gl_Position = vec4(pos[ii].x, pos[ii].y * view.viewMisc.z, DepthBound(oneOverW * view.projMat[3][2], areas, ii) * pos[ii].w,
+            pos[ii].w);
 }

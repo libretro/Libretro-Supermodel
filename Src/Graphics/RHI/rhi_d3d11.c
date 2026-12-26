@@ -34,6 +34,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <retro_miscellaneous.h>
 
 #define COBJMACROS
 #define CINTERFACE
@@ -109,6 +110,7 @@ static struct
    ID3D11Buffer *vertices[2];                   /* rom, ram */
    ID3D11ShaderResourceView *vertices_srv[2];   /* for quads */
    ID3D11Buffer *ui_vertices, *ui_indices;
+   ID3D11Buffer *quad_indices;
    ID3D11Texture2D *bank;
    ID3D11ShaderResourceView *bank_srv;
    ID3D11Texture2D *tiles[2];
@@ -713,9 +715,10 @@ static void d3d11_scene_view(const rhi_view_t *view, const rhi_rect_t *viewport)
 {
    rhi_view_t v = *view;
 
-   v.misc[1] = 0.0f;
    v.misc[2] = -1.0f;           /* rows are stored from the bottom, and clip space y is up */
    d3d11_constants(dx.view_cb, &v, sizeof(v));
+   if (dx.config.quads)
+      ID3D11DeviceContext_IASetIndexBuffer(dx.context, dx.quad_indices, DXGI_FORMAT_R16_UINT, 0);
    if (viewport->width > 0 && viewport->height > 0)
       d3d11_viewport(viewport);
 }
@@ -725,6 +728,7 @@ static void d3d11_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned co
    unsigned ram     = first >= RHI_ROM_VERTS;
    unsigned layered = (draw->bits[0] & RHI_BIT_LAYERED) ? 1 : 0;
    rhi_draw_t d     = *draw;
+   unsigned part;
 
    if (!count)
       return;
@@ -740,8 +744,13 @@ static void d3d11_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned co
          ID3D11DeviceContext_VSSetShaderResources(dx.context, 2, 1, &dx.bound_quads);
       }
       d.bits[3] = first / 4;
-      first     = 0;
-      count     = count / 4 * 6;
+      for (count /= 4; count; count -= part)
+      {
+         part = MIN(count, RHI_QUADS_PER_DRAW);
+         d3d11_constants(dx.draw_cb, &d, sizeof(d));
+         ID3D11DeviceContext_DrawIndexed(dx.context, part * 6, 0, 0);
+         d.bits[3] += part;
+      }
    }
    else
    {
@@ -753,9 +762,9 @@ static void d3d11_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned co
          dx.bound_vertices = dx.vertices[ram];
          ID3D11DeviceContext_IASetVertexBuffers(dx.context, 0, 1, &dx.bound_vertices, &stride, &offset);
       }
+      d3d11_constants(dx.draw_cb, &d, sizeof(d));
+      ID3D11DeviceContext_Draw(dx.context, count, first);
    }
-   d3d11_constants(dx.draw_cb, &d, sizeof(d));
-   ID3D11DeviceContext_Draw(dx.context, count, first);
 }
 
 static void d3d11_los_request(unsigned slot, uint32_t position)
@@ -973,6 +982,7 @@ static void d3d11_destroy(void)
    RELEASE(ID3D11Texture2D, dx.bank);
    RELEASE(ID3D11Buffer, dx.ui_vertices);
    RELEASE(ID3D11Buffer, dx.ui_indices);
+   RELEASE(ID3D11Buffer, dx.quad_indices);
    RELEASE(ID3D11Buffer, dx.view_cb);
    RELEASE(ID3D11Buffer, dx.draw_cb);
    for (i = 0; i < VS_COUNT; i++)
@@ -1020,6 +1030,16 @@ static bool d3d11_make(void)
                D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, NULL, 0)
             || !d3d11_srv_make(&dx.tiles_srv[i], dx.tiles[i], DXGI_FORMAT_R8G8B8A8_UNORM))
          return false;
+   }
+   if (dx.quads)
+   {
+      D3D11_MAPPED_SUBRESOURCE map;
+
+      if (!d3d11_buffer_make(&dx.quad_indices, RHI_QUAD_INDICES * sizeof(uint16_t), D3D11_BIND_INDEX_BUFFER, true, false)
+            || FAILED(ID3D11DeviceContext_Map(dx.context, (ID3D11Resource *)dx.quad_indices, 0, D3D11_MAP_WRITE_DISCARD, 0, &map)))
+         return false;
+      rhi_quad_indices((uint16_t *)map.pData);
+      ID3D11DeviceContext_Unmap(dx.context, (ID3D11Resource *)dx.quad_indices, 0);
    }
    if (!d3d11_buffer_make(&dx.view_cb, sizeof(rhi_view_t), D3D11_BIND_CONSTANT_BUFFER, true, false)
          || !d3d11_buffer_make(&dx.draw_cb, sizeof(rhi_draw_t), D3D11_BIND_CONSTANT_BUFFER, true, false)

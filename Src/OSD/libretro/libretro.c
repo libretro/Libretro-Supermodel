@@ -261,6 +261,11 @@ static void end_gpu_query(void)
 #define end_gpu_query()      ((void)0)
 #endif
 
+gl_function_t gl_proc_address(const char *name)
+{
+   return (gl_function_t)hw_render.get_proc_address(name);
+}
+
 static void context_reset(void)
 {
    context_ready = false;

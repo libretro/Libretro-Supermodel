@@ -159,6 +159,9 @@ def define_air(name, result, args):
         return (head + "  %%l = call %s @llvm.maxnum.%s(%s %%a0, %s %%a1)\n"
                 "  %%r = call %s @llvm.minnum.%s(%s %%l, %s %%a2)\n  ret %s %%r\n}\n"
                 % (result, m.group(2), result, result, result, m.group(2), result, result, result))
+    m = re.match(r"air\.(min|max)\.([su])\.((?:v\d)?i32)$", name)
+    if m:
+        return llvm(m.group(2) + m.group(1), m.group(3))
     # a number of one kind as another: to a float, or from one, signed or not.
     # What does not fit is the nearest that does, as on a GPU, and never an
     # undefined value.

@@ -39,6 +39,10 @@
 extern "C" {
 #endif
 
+/* A function of the frontend's context, or NULL */
+typedef void (*gl_function_t)(void);
+gl_function_t gl_proc_address(const char *name);
+
 /* The program of two shaders, each given as an array of @count strings.
  * What OpenGL has to say about them is printed. */
 GLuint gl_program_load(const char *const *vertex, unsigned vertex_count, const char *const *fragment,

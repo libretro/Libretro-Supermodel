@@ -60,6 +60,10 @@ extern "C" {
 #define RHI_BANK_HEIGHT 1024
 #define RHI_BANK_LEVELS 12
 
+/* One draw with quad.vert, which has an index buffer of 16 bits */
+#define RHI_QUADS_PER_DRAW 16383    /* 0xFFFF is not an index everywhere */
+#define RHI_QUAD_INDICES   (RHI_QUADS_PER_DRAW * 6)
+
 /* The tile generator's layers */
 #define RHI_TILE_WIDTH  496
 #define RHI_TILE_HEIGHT 384
@@ -291,6 +295,10 @@ bool rhi_deko3d_library(void);
  * renderer, which is also what "auto" means where the frontend's video driver
  * has nothing more fitting. */
 const rhi_backend_t *rhi_select(const char *option, retro_environment_t env, retro_log_printf_t log);
+
+/* Fills in the index buffer of quad.vert: RHI_QUAD_INDICES, for two triangles
+ * a quad that share two of its four corners */
+void rhi_quad_indices(uint16_t *indices);
 
 /* The reverse z that shaders/glsl/scene_light.inc stored as a logarithm */
 float rhi_depth_from_log(float stored);

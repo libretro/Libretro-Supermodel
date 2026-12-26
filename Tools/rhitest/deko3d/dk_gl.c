@@ -642,6 +642,15 @@ static void run_draw(const op_t *o)
          if (v > top)
             top = v;
       }
+      glNamedBufferData(gl_ib, (GLsizeiptr)o->n * size, ib, GL_STREAM_DRAW);
+      glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, gl_ib);
+      for (i = 0; i < 8; i++)
+         glDisableVertexAttribArray(i);
+      if (!st.num_attribs)      /* the shader reads them itself */
+      {
+         glDrawElements(GL_TRIANGLES, (GLsizei)o->n, size == 2 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT, NULL);
+         return;
+      }
       /* the vertices it can reach, and no more */
       vb = at_iova(st.vb + (u64)o->base * st.stride, (u64)(top + 1) * st.stride);
       if (!vb || (u64)(o->base + (int)top + 1) * st.stride > st.vb_size)
@@ -650,9 +659,7 @@ static void run_draw(const op_t *o)
          return;
       }
       glNamedBufferData(gl_vb, (GLsizeiptr)(top + 1) * st.stride, vb, GL_STREAM_DRAW);
-      glNamedBufferData(gl_ib, (GLsizeiptr)o->n * size, ib, GL_STREAM_DRAW);
       glBindBuffer(GL_ARRAY_BUFFER, gl_vb);
-      glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, gl_ib);
       attributes();
       glDrawElements(GL_TRIANGLES, (GLsizei)o->n, size == 2 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT, NULL);
    }
