@@ -25,7 +25,7 @@
  * The Sega Custom Sound Processor, YMF292.
  *
  * How the chip behaves is from what Mednafen's author has found out with a Saturn, which has
- * the same one, and is checked against his SCSP bit by bit. All of it is in integers, as in
+ * the same one, and is checked against that SCSP bit by bit. All of it is in integers, as in
  * the chip:
  *
  * - Every 512 clocks it makes a sample. The timers count, the DSP runs its 128 steps on what
