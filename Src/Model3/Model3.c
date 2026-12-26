@@ -2239,18 +2239,18 @@ void model3_run_frame(model3_t *m, bool skip_render, INT16 *audio, unsigned audi
       m->skip_render = skip_render;
       if (m->gpu_multi_threaded)
          board_thread_post(&m->main_thread);
-      if (attached)
-         board_thread_post(&m->drive_thread);
 
       /*
-       * The sound board runs its frame once the main board has sent it all the
-       * commands of its own, as it does without threads: what it plays does not
-       * depend on how fast either is.
+       * The sound and the drive board run their frame once the main board has sent them all
+       * the commands of its own and has read what they answered to those before, as they do
+       * without threads: nothing depends on how fast any of them is.
        */
       if (!m->gpu_multi_threaded)
       {
          run_main_board_frame(m, skip_render);
          board_thread_post(&m->sound_thread);
+         if (attached)
+            board_thread_post(&m->drive_thread);
          if (!skip_render)
             sync_gpus(m);
       }
@@ -2260,7 +2260,11 @@ void model3_run_frame(model3_t *m, bool skip_render, INT16 *audio, unsigned audi
 
       board_thread_wait(&m->main_thread);
       if (m->gpu_multi_threaded)
+      {
          board_thread_post(&m->sound_thread);
+         if (attached)
+            board_thread_post(&m->drive_thread);
+      }
       board_thread_wait(&m->drive_thread);
 
       /* What has been rendered was the frame before, now this one is ready */
