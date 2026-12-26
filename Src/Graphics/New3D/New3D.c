@@ -78,7 +78,7 @@
  *
  * 0x01:
  * xxxxxxxx xxxxxxxx xxxxxxxx--------      Polygon normal X coordinate(2.22 fixed point)
- * -------- -------- -------- x-------     Edge on translucency (i guess anti-aliasing)
+ * -------- -------- -------- x-------     Edge on translucency: a contour texture has a smooth edge
  * -------- -------- -------- -x------     UV scale (0 = 13.3, 1 = 16.0)
  * -------- -------- -------- --x-----     Fixed shading (seems to only be enabled if lighting is enabled)
  * -------- -------- -------- ---x----     1 = Double-sided polygon
@@ -117,7 +117,7 @@
  * x------- -------- -------- --------     Alpha testing / contour
  * -xxxxxxx -------- -------- --------     Translator map offset?
  * -------- xxxxxx-- -------- --------     Polygon transparency 0-32
- * -------- ------x- -------- --------     Translucency pattern select (stipple alpha) - not sure if used?
+ * -------- ------x- -------- --------     Translucency pattern select: which half of a checkerboard
  * -------- -------x -------- --------     1 = disable lighting
  * -------- -------- xxxxx--- --------     Polygon light modifier(Amount that a luminous polygon will burn through fog. Valid range is 0.0 to 1.0. 0.0 is completely fogged; 1.0 has no fog.)
  * -------- -------- -----x-- --------     Texture enable
@@ -141,6 +141,7 @@
 #define POLY_UV_SCALE(h)         (((h)[1] & 0x40) ? 1.0f : 1.0f / 8.0f)
 #define POLY_DOUBLE_SIDED(h)     (((h)[1] & 0x10) != 0)
 #define POLY_LAST(h)             (((h)[1] & 0x4) != 0)
+#define POLY_TRANS_EDGE(h)       (((h)[1] & 0x80) != 0)
 #define POLY_RGB(h)              (((h)[1] & 0x2) != 0)
 #define POLY_FIXED_SHADING(h)    (((h)[1] & 0x20) != 0)
 #define POLY_SMOOTH_SHADING(h)   (((h)[1] & 0x8) != 0)
@@ -620,7 +621,8 @@ static UINT64 material_key(const UINT32 *h)
       | (((h[1] >> 5) & 1) << 2)                         /* 34: fixed shading */
       | ((h[0] >> 26) << 3)                              /* 35-40: specular coefficient */
       | ((h[6] & 0x3FFFF) << 9)                          /* 41-58: the rest of the last word */
-      | ((h[1] & 1) << 27);                              /* 59: no line of sight return */
+      | ((h[1] & 1) << 27)                               /* 59: no line of sight return */
+      | (((h[1] >> 7) & 1) << 28);                       /* 60: edge on translucency */
 
    return ((UINT64)high << 32) | low;
 }
@@ -643,7 +645,7 @@ static void setup_material(material_t *material, const UINT32 *h)
    mesh->textured       = POLY_TEXTURED(h);
    mesh->alpha_test     = POLY_ALPHA_TEST(h);
    mesh->texture_alpha  = POLY_TEXTURE_ALPHA(h);
-   mesh->poly_alpha     = POLY_TRANSLUCENT(h);
+   mesh->trans_edge     = POLY_TRANS_EDGE(h);
    mesh->lighting       = POLY_LIGHTING(h);
    mesh->fixed_shading  = POLY_FIXED_SHADING(h) && !POLY_SMOOTH_SHADING(h);
    mesh->smooth_shading = POLY_SMOOTH_SHADING(h);
@@ -701,6 +703,8 @@ static void setup_material(material_t *material, const UINT32 *h)
       (mesh->translator_map ? RHI_BIT_TRANSLATOR_MAP : 0) |
       (mesh->layered        ? RHI_BIT_LAYERED        : 0) |
       (mesh->no_los_return  ? RHI_BIT_NO_LOS         : 0) |
+      (mesh->second_layer   ? RHI_BIT_SECOND_LAYER   : 0) |
+      (mesh->trans_edge     ? RHI_BIT_TRANS_EDGE     : 0) |
       ((unsigned)mesh->format        << RHI_FORMAT_SHIFT)    |
       ((unsigned)mesh->wrap_u        << RHI_WRAP_U_SHIFT)    |
       ((unsigned)mesh->wrap_v        << RHI_WRAP_V_SHIFT)    |
@@ -2081,59 +2085,41 @@ static void rhi_draw(new3d_t *r, const new3d_mesh_t *mesh)
    r->rhi->scene_draw(&r->draw, (unsigned)mesh->first_vertex, (unsigned)mesh->num_vertices);
 }
 
-/* What there is to draw of a priority layer */
-#define HAS_MODELS       1
-#define HAS_OVERLAY      2       /* high priority polygons */
-#define HAS_TRANS(i, overlay) (4u << ((i) + (overlay) * 2))  /* those of a translucent layer */
-
-static unsigned survey_layer(const new3d_t *r, int priority)
+/* Whether a priority layer has polygons, of a high priority or not */
+static bool has_polygons(const new3d_t *r, int priority, bool overlay)
 {
-   unsigned what = 0;
    unsigned i, j, k;
 
    for (i = 0; i < r->num_nodes; i++)
    {
       const node_t *node = &r->nodes[i];
 
-      if (node->viewport.priority != priority || !node->num_models)
+      if (node->viewport.priority != priority)
          continue;
-      what |= HAS_MODELS;
       for (j = 0; j < node->num_models; j++)
       {
          const new3d_model_t *model = &r->models[node->first_model + j];
 
+         if (!overlay)
+            return true;
          for (k = 0; k < model->num_meshes; k++)
-         {
-            const new3d_mesh_t *mesh = &model->meshes[k];
-
-            if (mesh->high_priority)
-               what |= HAS_OVERLAY;
-            if (mesh->texture_alpha || mesh->poly_alpha || model->alpha < 1.0f)
-               what |= HAS_TRANS(mesh->second_layer ? 1 : 0, mesh->high_priority ? 1 : 0);
-         }
+            if (model->meshes[k].high_priority)
+               return true;
       }
    }
-   return what;
+   return false;
 }
 
-/* Whether a mesh is drawn in a pass */
-static bool in_pass(const new3d_mesh_t *mesh, enum new3d_layer layer, float alpha)
-{
-   if (layer == NEW3D_LAYER_COLOUR)
-      return !mesh->poly_alpha && !(alpha < 1.0f);
-   return (mesh->texture_alpha || mesh->poly_alpha || alpha < 1.0f)
-      && mesh->second_layer == (layer == NEW3D_LAYER_TRANS2);
-}
-
-static void draw_pass(new3d_t *r, int priority, bool overlay, enum new3d_layer layer, bool both)
+/* All polygons in the game's order, the translucent ones too: see scene_light.inc */
+static void draw_pass(new3d_t *r, int priority, bool overlay)
 {
    unsigned i, j, k;
    int layered;
 
    if (r->rhi)
-      r->rhi->scene_pass((enum rhi_pass)layer, both);
+      r->rhi->scene_pass();
    else
-      new3d_gl_pass(&r->gl, layer, both);
+      new3d_gl_pass(&r->gl);
 
    for (i = 0; i < r->num_nodes; i++)
    {
@@ -2159,8 +2145,7 @@ static void draw_pass(new3d_t *r, int priority, bool overlay, enum new3d_layer l
             {
                const new3d_mesh_t *mesh = &model->meshes[k];
 
-               if (mesh->layered != (layered == 1) || mesh->high_priority != overlay
-                     || !in_pass(mesh, layer, model->alpha))
+               if (mesh->layered != (layered == 1) || mesh->high_priority != overlay)
                   continue;
                if (r->rhi)
                {
@@ -2311,7 +2296,7 @@ static void new3d_render_frame(void *object)
 {
    static const float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
    new3d_t *r = (new3d_t *)object;
-   int priority, i;
+   int priority;
 
    collect_los(r);
 
@@ -2371,27 +2356,12 @@ static void new3d_render_frame(void *object)
 
    for (priority = 0; priority < 4; priority++)
    {
-      const unsigned what = survey_layer(r, priority);
-
-      if (!what)
+      if (!has_polygons(r, priority, false))
          continue;
-      for (i = 0; i < ((what & HAS_OVERLAY) ? 2 : 1); i++)
-      {
-         const bool first  = (what & HAS_TRANS(0, i)) != 0;
-         const bool second = (what & HAS_TRANS(1, i)) != 0;
-
-         draw_pass(r, priority, i == 1, NEW3D_LAYER_COLOUR, false);
-         /* The line of sight does not see the first translucent layer. Alone it goes over the
-          * depth that is read, and comes after this. */
-         if (i == 0 && !second)
-            request_los(r, priority);
-         if (first)
-            draw_pass(r, priority, i == 1, NEW3D_LAYER_TRANS1, second);
-         if (second)
-            draw_pass(r, priority, i == 1, NEW3D_LAYER_TRANS2, first);
-         if (i == 0 && second)
-            request_los(r, priority);
-      }
+      draw_pass(r, priority, false);
+      request_los(r, priority);
+      if (has_polygons(r, priority, true))
+         draw_pass(r, priority, true);
    }
 
    if (r->rhi)

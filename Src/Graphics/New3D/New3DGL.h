@@ -35,15 +35,6 @@
 #include "OSD/libretro/gl_api.h"
 #include "Graphics/RHI/rhi.h"
 
-/* The colour layers of the scene, which are RHI_PASS_* too */
-enum new3d_layer
-{
-   NEW3D_LAYER_COLOUR = 0,
-   NEW3D_LAYER_TRANS1,
-   NEW3D_LAYER_TRANS2,
-   NEW3D_LAYER_NONE
-};
-
 enum new3d_wrap
 {
    NEW3D_WRAP_REPEAT = 0,
@@ -76,10 +67,10 @@ typedef struct new3d_mesh
    bool inverted;
    bool texture_alpha;        /* use the alpha of the texture */
    bool alpha_test;           /* discard fragments by their alpha */
-   bool poly_alpha;           /* specified in the RGBA colour */
+   bool trans_edge;           /* or keep the alpha at the edge of the texture's contour */
    bool layered;              /* a decal */
    bool high_priority;        /* rendered over the top */
-   bool second_layer;         /* belongs in the second of the translucent layers */
+   bool second_layer;         /* its translucent pixels are on the other half of the checkerboard */
    bool translator_map;       /* colours are multiplied by 16 */
    bool no_los_return;        /* line of sight test */
    bool fixed_shading;
@@ -133,18 +124,13 @@ typedef struct new3d_gl
    GLuint banks[2];
    GLuint los_buffers[4];
 
-   GLuint colour_fbo;            /* all three layers and their depth */
-   GLuint copy_fbo;              /* a copy of the depth the opaque polygons left */
-   GLuint trans2_fbo;            /* the second translucent layer, with that copy */
+   GLuint fbo;
+   GLuint colour;
    GLuint depth_buffer;
-   GLuint depth_buffer_copy;
-   GLuint layers[3];
    int width, height;
-   enum new3d_layer bound_layer;
-   GLuint bound_fbo;
 
    GLuint composite_program;
-   GLint  composite_loc[3];
+   GLint  composite_loc;
    GLuint fog_program;
    GLint  fog_loc[5];
    GLuint mesh_program;
@@ -181,7 +167,7 @@ void new3d_gl_white(GLuint target);
 void new3d_gl_scene_begin(new3d_gl_t *gl);
 void new3d_gl_fog(new3d_gl_t *gl, const rhi_rect_t *rect, const float *rgba, float attenuation, float ambient,
       const float *spot_rgb, const float *spot_ellipse);
-void new3d_gl_pass(new3d_gl_t *gl, enum new3d_layer layer, bool both);
+void new3d_gl_pass(new3d_gl_t *gl);
 void new3d_gl_viewport(new3d_gl_t *gl, const new3d_viewport_t *vp);
 void new3d_gl_model(new3d_gl_t *gl, const new3d_model_t *model);
 void new3d_gl_draw(new3d_gl_t *gl, const new3d_mesh_t *mesh);

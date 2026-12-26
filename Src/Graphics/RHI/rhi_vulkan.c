@@ -31,9 +31,9 @@
  * with the first frame still on the GPU. A frame is submitted here and not left
  * to set_command_buffers: the frontend drops those of a frame it does not show,
  * and the texture and vertex uploads recorded in it would go with them. The
- * queue lock is the frontend's, taken for that one submission. The scene's layers, the texture
- * memory and the static vertices exist once: one queue runs the frames in
- * order, and barriers keep them apart.
+ * queue lock is the frontend's, taken for that one submission. The scene, the
+ * texture memory and the static vertices exist once: one queue runs the frames
+ * in order, and barriers keep them apart.
  */
 
 #include <stdlib.h>
@@ -129,19 +129,17 @@ typedef struct vk_output
 
 enum
 {
-   PASS_SCENE_FIRST = 0,        /* clears the colours */
+   PASS_SCENE_FIRST = 0,        /* clears the colour */
    PASS_SCENE,
-   PASS_TRANS1,
-   PASS_TRANS2,
    PASS_MAIN,
    PASS_COUNT
 };
 
 enum
 {
-   PIPE_SCENE = 0,              /* rhi_pass * 2 + layered */
-   PIPE_QUAD = PIPE_SCENE + 6,  /* the same for quads */
-   PIPE_FOG = PIPE_QUAD + 6,
+   PIPE_SCENE = 0,              /* + layered */
+   PIPE_QUAD = PIPE_SCENE + 2,  /* the same for quads */
+   PIPE_FOG = PIPE_QUAD + 2,
    PIPE_COMPOSITE,
    PIPE_TILE,
    PIPE_RESOLVE,
@@ -198,11 +196,10 @@ static struct
    vk_image_t bank;             /* two layers: the pages */
    vk_image_t tiles[2];
    vk_image_t ui[RHI_UI_TEXTURES];
-   vk_image_t colour[3];
-   vk_image_t depth[2];         /* the second one is trans2's */
+   vk_image_t colour;
+   vk_image_t depth;
    vk_image_t main;             /* only with a resolve pass */
    VkFramebuffer scene_framebuffer;
-   VkFramebuffer trans_framebuffer[3];  /* the last one is of trans2 with the first depth */
    VkFramebuffer main_framebuffer;
 
    rhi_config_t config;
@@ -226,15 +223,12 @@ static struct
    uint32_t dynamic_used;
    uint32_t stencil_reference;
    int open_pass;               /* -1: none */
-   unsigned scene_depth;        /* the depth image of the last scene pass */
    bool bottom_pending;
    bool main_begun;
    bool output_begun;
-   bool scene_begun;            /* the colours are cleared */
+   bool scene_begun;            /* the colour is cleared */
    bool depth_clean;            /* depth was cleared and nothing drawn with it */
-   bool colour_ready;           /* the layers are attachments */
    bool rom_writing;            /* rom was copied into since the last barrier */
-   bool opaque;
    bool quads;                  /* the device can */
 
    /* line of sight: the frame each request went out with */
@@ -427,16 +421,14 @@ static void vk_texture_barrier(VkImage image, VkImageLayout from, bool write)
 
 static void vk_depth_barrier(VkImage image, VkImageLayout from, VkImageLayout to)
 {
-   bool in  = from == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL || from == VK_IMAGE_LAYOUT_UNDEFINED;
-   bool out = to == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+   bool in  = from != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+   bool out = to != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
 
    vk_image_barrier(image, DEPTH_ASPECTS, from, to,
          in ? DEPTH_STAGES : VK_PIPELINE_STAGE_TRANSFER_BIT,
-         in ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
-            : from == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL ? VK_ACCESS_TRANSFER_WRITE_BIT : 0,
+         in ? VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT : 0,
          out ? DEPTH_STAGES : VK_PIPELINE_STAGE_TRANSFER_BIT,
-         out ? DEPTH_ACCESS
-            : to == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL ? VK_ACCESS_TRANSFER_WRITE_BIT : VK_ACCESS_TRANSFER_READ_BIT);
+         out ? DEPTH_ACCESS : VK_ACCESS_TRANSFER_READ_BIT);
 }
 
 /* --- the ring of frames --- */
@@ -683,22 +675,21 @@ static void vk_uploads_end(void)
 static void vk_pass_begin(int pass, VkFramebuffer framebuffer, uint32_t size)
 {
    VkRenderPassBeginInfo info;
-   VkClearValue clear[4];
+   VkClearValue clear[2];
    VkRect2D scissor;
-   unsigned i;
 
    vk_pass_end();
-   for (i = 0; i < 4; i++)
-   {
-      clear[i].color.float32[0] = 0.0f;
-      clear[i].color.float32[1] = 0.0f;
-      clear[i].color.float32[2] = 0.0f;
-      clear[i].color.float32[3] = 0.0f;
-   }
    if (pass == PASS_MAIN)
       memcpy(clear[0].color.float32, vk.clear, sizeof(vk.clear));
-   clear[3].depthStencil.depth   = 0.0f;
-   clear[3].depthStencil.stencil = 0;
+   else
+   {
+      clear[0].color.float32[0] = 0.0f;
+      clear[0].color.float32[1] = 0.0f;
+      clear[0].color.float32[2] = 0.0f;
+      clear[0].color.float32[3] = 128.0f / 255.0f;      /* nothing there, and not translucent */
+   }
+   clear[1].depthStencil.depth   = 0.0f;
+   clear[1].depthStencil.stencil = 0;
    info.sType                    = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
    info.pNext                    = NULL;
    info.renderPass               = vk.passes[pass];
@@ -707,8 +698,8 @@ static void vk_pass_begin(int pass, VkFramebuffer framebuffer, uint32_t size)
    info.renderArea.offset.y      = 0;
    info.renderArea.extent.width  = RHI_X(size);
    info.renderArea.extent.height = RHI_Y(size);
-   info.clearValueCount          = pass <= PASS_SCENE ? 4 : pass == PASS_MAIN ? 1 : 0;
-   info.pClearValues             = info.clearValueCount ? clear : NULL;
+   info.clearValueCount          = pass == PASS_MAIN ? 1 : 2;
+   info.pClearValues             = clear;
    vk.f.CmdBeginRenderPass(vk.frame->cmd, &info, VK_SUBPASS_CONTENTS_INLINE);
    scissor = info.renderArea;
    vk.f.CmdSetScissor(vk.frame->cmd, 0, 1, &scissor);
@@ -798,69 +789,38 @@ static void vk_main_open(void)
 
 static bool vk_render_pass_make(int kind, VkRenderPass *out)
 {
-   VkAttachmentDescription att[4];
-   VkAttachmentReference colour[3], depth;
+   VkAttachmentDescription att[2];
+   VkAttachmentReference colour, depth;
    VkSubpassDescription sub;
    VkSubpassDependency dep[2];
    VkRenderPassCreateInfo info;
-   unsigned i;
 
-   for (i = 0; i < 4; i++)
-   {
-      att[i].flags          = 0;
-      att[i].format         = COLOUR_FORMAT;
-      att[i].samples        = VK_SAMPLE_COUNT_1_BIT;
-      att[i].loadOp         = (kind == PASS_SCENE_FIRST || kind == PASS_MAIN) ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
-      att[i].storeOp        = VK_ATTACHMENT_STORE_OP_STORE;
-      att[i].stencilLoadOp  = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-      att[i].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-      att[i].initialLayout  = kind == PASS_MAIN ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-      att[i].finalLayout    = kind == PASS_MAIN ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-   }
-   for (i = 0; i < 3; i++)
-   {
-      colour[i].attachment = VK_ATTACHMENT_UNUSED;
-      colour[i].layout     = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-   }
-   depth.layout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-   switch (kind)
-   {
-      case PASS_MAIN:
-         colour[0].attachment = 0;
-         info.attachmentCount = 1;
-         depth.attachment     = VK_ATTACHMENT_UNUSED;
-         break;
-      case PASS_TRANS1:
-      case PASS_TRANS2:
-         /* the layer's own output location, the others go nowhere */
-         colour[kind - PASS_TRANS1 + 1].attachment = 0;
-         info.attachmentCount = 2;
-         depth.attachment     = 1;
-         break;
-      default:
-         for (i = 0; i < 3; i++)
-            colour[i].attachment = i;
-         info.attachmentCount = 4;
-         depth.attachment     = 3;
-         break;
-   }
-   if (kind != PASS_MAIN)
-   {
-      VkAttachmentDescription *d = &att[depth.attachment];
-
-      d->format         = vk.depth_format;
-      d->loadOp         = kind <= PASS_SCENE ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
-      d->stencilLoadOp  = d->loadOp;
-      d->stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
-      d->initialLayout  = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-      d->finalLayout    = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-   }
+   att[0].flags          = 0;
+   att[0].format         = COLOUR_FORMAT;
+   att[0].samples        = VK_SAMPLE_COUNT_1_BIT;
+   att[0].loadOp         = kind == PASS_SCENE ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
+   att[0].storeOp        = VK_ATTACHMENT_STORE_OP_STORE;
+   att[0].stencilLoadOp  = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+   att[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+   att[0].initialLayout  = kind == PASS_MAIN ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+   att[0].finalLayout    = kind == PASS_MAIN ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+   att[1]                = att[0];
+   att[1].format         = vk.depth_format;
+   att[1].loadOp         = VK_ATTACHMENT_LOAD_OP_CLEAR;
+   att[1].stencilLoadOp  = VK_ATTACHMENT_LOAD_OP_CLEAR;
+   att[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
+   att[1].initialLayout  = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+   att[1].finalLayout    = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+   colour.attachment     = 0;
+   colour.layout         = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+   depth.attachment      = 1;
+   depth.layout          = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
    sub.flags                   = 0;
    sub.pipelineBindPoint       = VK_PIPELINE_BIND_POINT_GRAPHICS;
    sub.inputAttachmentCount    = 0;
    sub.pInputAttachments       = NULL;
-   sub.colorAttachmentCount    = kind == PASS_MAIN ? 1 : 3;
-   sub.pColorAttachments       = colour;
+   sub.colorAttachmentCount    = 1;
+   sub.pColorAttachments       = &colour;
    sub.pResolveAttachments     = NULL;
    sub.pDepthStencilAttachment = kind == PASS_MAIN ? NULL : &depth;
    sub.preserveAttachmentCount = 0;
@@ -891,6 +851,7 @@ static bool vk_render_pass_make(int kind, VkRenderPass *out)
    info.sType           = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
    info.pNext           = NULL;
    info.flags           = 0;
+   info.attachmentCount = kind == PASS_MAIN ? 1 : 2;
    info.pAttachments    = att;
    info.subpassCount    = 1;
    info.pSubpasses      = &sub;
@@ -951,7 +912,7 @@ static bool vk_pipeline_make(const vk_state_t *s, VkPipeline *out)
    VkPipelineRasterizationStateCreateInfo raster;
    VkPipelineMultisampleStateCreateInfo multisample;
    VkPipelineDepthStencilStateCreateInfo ds;
-   VkPipelineColorBlendAttachmentState blend[3];
+   VkPipelineColorBlendAttachmentState blend;
    VkPipelineColorBlendStateCreateInfo blending;
    VkPipelineDynamicStateCreateInfo dynamic;
    VkShaderModule vs = VK_NULL_HANDLE, fs = VK_NULL_HANDLE;
@@ -1062,24 +1023,21 @@ static bool vk_pipeline_make(const vk_state_t *s, VkPipeline *out)
    ds.minDepthBounds        = 0.0f;
    ds.maxDepthBounds        = 1.0f;
 
-   for (i = 0; i < 3; i++)
-   {
-      blend[i].blendEnable         = s->blend;
-      blend[i].srcColorBlendFactor = s->src;
-      blend[i].dstColorBlendFactor = s->dst;
-      blend[i].colorBlendOp        = VK_BLEND_OP_ADD;
-      blend[i].srcAlphaBlendFactor = s->src;
-      blend[i].dstAlphaBlendFactor = s->dst;
-      blend[i].alphaBlendOp        = VK_BLEND_OP_ADD;
-      blend[i].colorWriteMask      = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-   }
+   blend.blendEnable          = s->blend;
+   blend.srcColorBlendFactor  = s->src;
+   blend.dstColorBlendFactor  = s->dst;
+   blend.colorBlendOp         = VK_BLEND_OP_ADD;
+   blend.srcAlphaBlendFactor  = s->src;
+   blend.dstAlphaBlendFactor  = s->dst;
+   blend.alphaBlendOp         = VK_BLEND_OP_ADD;
+   blend.colorWriteMask       = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
    blending.sType             = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
    blending.pNext             = NULL;
    blending.flags             = 0;
    blending.logicOpEnable     = VK_FALSE;
    blending.logicOp           = VK_LOGIC_OP_COPY;
-   blending.attachmentCount   = s->pass == PASS_MAIN ? 1 : 3;
-   blending.pAttachments      = blend;
+   blending.attachmentCount   = 1;
+   blending.pAttachments      = &blend;
    blending.blendConstants[0] = 0.0f;
    blending.blendConstants[1] = 0.0f;
    blending.blendConstants[2] = 0.0f;
@@ -1131,13 +1089,13 @@ static bool vk_pipelines_make(void)
    s.strip      = false;
    s.depth_test = true;
    s.blend      = false;
-   for (i = 0; i < (vk.quads ? 12u : 6u); i++)
+   s.pass       = PASS_SCENE;
+   s.depth      = VK_COMPARE_OP_GREATER_OR_EQUAL;
+   for (i = 0; i < (vk.quads ? 4u : 2u); i++)
    {
-      s.pass     = (i % 6) < 2 ? PASS_SCENE : (i % 6) < 4 ? PASS_TRANS1 : PASS_TRANS2;
-      s.depth    = (i % 6) < 2 ? VK_COMPARE_OP_GREATER_OR_EQUAL : VK_COMPARE_OP_GREATER;
       s.layered  = (i & 1) != 0;
-      s.vertices = i < 6 ? 1 : 0;
-      if (i < 6)
+      s.vertices = i < 2 ? 1 : 0;
+      if (i < 2)
       {
          STATE_SHADERS(s, spv_scene_vert, spv_scene_frag);
       }
@@ -1150,7 +1108,6 @@ static bool vk_pipelines_make(void)
    }
    STATE_SHADERS(s, spv_post_vert, spv_fog_frag);
    s.layout     = vk.post_layout;
-   s.pass       = PASS_SCENE;
    s.depth      = VK_COMPARE_OP_ALWAYS;
    s.vertices   = 0;
    s.strip      = true;
@@ -1233,7 +1190,7 @@ static bool vk_set_layout_make(bool scene, VkDescriptorSetLayout *out)
    info.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
    info.pNext        = NULL;
    info.flags        = 0;
-   info.bindingCount = scene && !vk.quads ? 2 : 3;
+   info.bindingCount = !scene ? 1 : vk.quads ? 3 : 2;
    info.pBindings    = binding;
    return vk.f.CreateDescriptorSetLayout(vk.device, &info, NULL, out) == VK_SUCCESS;
 }
@@ -1614,20 +1571,17 @@ static void vk_scene_open(void)
 
 static void vulkan_scene_begin(void)
 {
-   unsigned i;
-
    if (!vk_record())
       return;
    vk_pass_end();
    vk_uploads_end();
    /* nothing of the frame before is kept */
-   for (i = 0; i < 3; i++)
-      vk_image_barrier(vk.colour[i].image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
-            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-            VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
-   vk_depth_barrier(vk.depth[0].image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+   vk_image_barrier(vk.colour.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+         VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
+         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+         VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+   vk_depth_barrier(vk.depth.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
    vk.scene_begun = false;
    vk_scene_open();
 }
@@ -1641,73 +1595,29 @@ static void vulkan_scene_fog(const rhi_post_t *fog, const rhi_rect_t *viewport)
    vk_post(PIPE_FOG, SET_COUNT, fog);
 }
 
-static void vulkan_scene_pass(enum rhi_pass pass, bool both)
+static void vulkan_scene_pass(void)
 {
    if (!vk.frame)
       return;
-   vk.opaque = pass == RHI_PASS_COLOUR;
-   switch (pass)
+   if (vk.open_pass == PASS_SCENE && !vk.depth_clean)
    {
-      case RHI_PASS_COLOUR:
-         vk.scene_depth = 0;
-         if (vk.open_pass == PASS_SCENE && !vk.depth_clean)
-         {
-            VkClearAttachment att;
-            VkClearRect area;
+      VkClearAttachment att;
+      VkClearRect area;
 
-            att.aspectMask                      = DEPTH_ASPECTS;
-            att.colorAttachment                 = 0;
-            att.clearValue.depthStencil.depth   = 0.0f;
-            att.clearValue.depthStencil.stencil = 0;
-            area.rect.offset.x                  = 0;
-            area.rect.offset.y                  = 0;
-            area.rect.extent.width              = RHI_X(vk.config.main_size);
-            area.rect.extent.height             = RHI_Y(vk.config.main_size);
-            area.baseArrayLayer                 = 0;
-            area.layerCount                     = 1;
-            vk.f.CmdClearAttachments(vk.frame->cmd, 1, &att, 1, &area);
-         }
-         vk_scene_open();
-         vk.depth_clean = false;
-         break;
-      case RHI_PASS_TRANS1:
-      {
-         VkImageCopy region;
-
-         vk.scene_depth = 0;
-         if (!both)
-         {
-            vk_pass_begin(PASS_TRANS1, vk.trans_framebuffer[0], vk.config.main_size);
-            break;
-         }
-         /* trans2 starts from what the opaque polygons left as well */
-         vk_pass_end();
-         vk_depth_barrier(vk.depth[0].image, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-         vk_depth_barrier(vk.depth[1].image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-         region.srcSubresource.aspectMask     = DEPTH_ASPECTS;
-         region.srcSubresource.mipLevel       = 0;
-         region.srcSubresource.baseArrayLayer = 0;
-         region.srcSubresource.layerCount     = 1;
-         region.srcOffset.x                   = 0;
-         region.srcOffset.y                   = 0;
-         region.srcOffset.z                   = 0;
-         region.dstSubresource                = region.srcSubresource;
-         region.dstOffset                     = region.srcOffset;
-         region.extent.width                  = RHI_X(vk.config.main_size);
-         region.extent.height                 = RHI_Y(vk.config.main_size);
-         region.extent.depth                  = 1;
-         vk.f.CmdCopyImage(vk.frame->cmd, vk.depth[0].image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-               vk.depth[1].image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-         vk_depth_barrier(vk.depth[0].image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
-         vk_depth_barrier(vk.depth[1].image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
-         vk_pass_begin(PASS_TRANS1, vk.trans_framebuffer[0], vk.config.main_size);
-         break;
-      }
-      default:
-         vk_pass_begin(PASS_TRANS2, vk.trans_framebuffer[both ? 1 : 2], vk.config.main_size);
-         vk.scene_depth = both;
-         break;
+      att.aspectMask                      = DEPTH_ASPECTS;
+      att.colorAttachment                 = 0;
+      att.clearValue.depthStencil.depth   = 0.0f;
+      att.clearValue.depthStencil.stencil = 0;
+      area.rect.offset.x                  = 0;
+      area.rect.offset.y                  = 0;
+      area.rect.extent.width              = RHI_X(vk.config.main_size);
+      area.rect.extent.height             = RHI_Y(vk.config.main_size);
+      area.baseArrayLayer                 = 0;
+      area.layerCount                     = 1;
+      vk.f.CmdClearAttachments(vk.frame->cmd, 1, &att, 1, &area);
    }
+   vk_scene_open();
+   vk.depth_clean       = false;
    vk.stencil_reference = ~0u;
 }
 
@@ -1727,7 +1637,6 @@ static void vulkan_scene_view(const rhi_view_t *view, const rhi_rect_t *viewport
    memcpy(dst, view, sizeof(*view));
    dst->misc[1] = vk.depth_format == VK_FORMAT_D32_SFLOAT_S8_UINT ? 0.0f : 1.0f;
    dst->misc[2] = 1.0f;
-   dst->misc[3] = vk.opaque ? 1.0f : 0.0f;
    if (vk.bound_set)
       vk.f.CmdBindDescriptorSets(vk.frame->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk.scene_layout, 0, 1,
             &vk.bound_set, 1, &offset);
@@ -1738,13 +1647,12 @@ static void vulkan_scene_view(const rhi_view_t *view, const rhi_rect_t *viewport
 static void vulkan_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned count)
 {
    VkBuffer vertices  = vk.rom.buffer;
-   unsigned layer     = vk.open_pass == PASS_TRANS1 ? 1 : vk.open_pass == PASS_TRANS2 ? 2 : 0;
-   uint32_t last      = layer;  /* rhi_draw_t.bits[3] */
+   uint32_t last      = 0;      /* rhi_draw_t.bits[3] */
    uint32_t reference = (draw->bits[0] & (RHI_BIT_NO_LOS | RHI_BIT_LAYERED)) == RHI_BIT_NO_LOS ? 0x80 : 0;
 
    if (!vk.frame || vk.open_pass < 0 || !count)
       return;
-   vk_bind((vk.config.quads ? PIPE_QUAD : PIPE_SCENE) + layer * 2 + ((draw->bits[0] & RHI_BIT_LAYERED) ? 1 : 0));
+   vk_bind((vk.config.quads ? PIPE_QUAD : PIPE_SCENE) + ((draw->bits[0] & RHI_BIT_LAYERED) ? 1 : 0));
    if (reference != vk.stencil_reference)
    {
       vk.f.CmdSetStencilReference(vk.frame->cmd, VK_STENCIL_FRONT_AND_BACK, reference);
@@ -1762,7 +1670,7 @@ static void vulkan_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned c
       }
       if (first >= RHI_ROM_VERTS)
          first -= RHI_ROM_VERTS;
-      last |= (first / 4) << 2;
+      last  = first / 4;
       first = 0;
       count = count / 4 * 6;
    }
@@ -1788,7 +1696,7 @@ static void vulkan_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned c
 static void vulkan_los_request(unsigned slot, uint32_t position)
 {
    VkBufferImageCopy region[2];
-   VkImage image = vk.depth[vk.scene_depth].image;
+   VkImage image = vk.depth.image;
    VkMemoryBarrier b;
 
    if (!vk.frame)
@@ -1855,16 +1763,14 @@ static void vulkan_scene_end(void)
 {
    rhi_post_t post;
    rhi_rect_t rect;
-   unsigned i;
 
    if (!vk.frame || !vk.output)
       return;
    vk_pass_end();
-   for (i = 0; i < 3; i++)
-      vk_image_barrier(vk.colour[i].image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+   vk_image_barrier(vk.colour.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
    vk_main_open();
    rect.x      = 0;
    rect.y      = 0;
@@ -1873,6 +1779,7 @@ static void vulkan_scene_end(void)
    vk_viewport(&rect);
    vk_post_init(&post);
    post.a[0] = (float)(rect.height - 1);
+   post.a[1] = (float)(rect.width - 1);
    vk_post(PIPE_COMPOSITE, SET_COMPOSITE, &post);
 }
 
@@ -1953,62 +1860,36 @@ static void vulkan_ui_draw(const rhi_ui_t *ui)
 
 static void vk_targets_free(void)
 {
-   unsigned i;
-
    if (vk.scene_framebuffer)
       vk.f.DestroyFramebuffer(vk.device, vk.scene_framebuffer, NULL);
    if (vk.main_framebuffer)
       vk.f.DestroyFramebuffer(vk.device, vk.main_framebuffer, NULL);
    vk.scene_framebuffer = VK_NULL_HANDLE;
    vk.main_framebuffer  = VK_NULL_HANDLE;
-   for (i = 0; i < 3; i++)
-   {
-      if (vk.trans_framebuffer[i])
-         vk.f.DestroyFramebuffer(vk.device, vk.trans_framebuffer[i], NULL);
-      vk.trans_framebuffer[i] = VK_NULL_HANDLE;
-      vk_image_free(&vk.colour[i]);
-   }
-   vk_image_free(&vk.depth[0]);
-   vk_image_free(&vk.depth[1]);
+   vk_image_free(&vk.colour);
+   vk_image_free(&vk.depth);
    vk_image_free(&vk.main);
 }
 
 static bool vulkan_configure(const rhi_config_t *config)
 {
-   VkImageView views[4];
+   VkImageView views[2];
    unsigned i;
 
    /* uploads may have been recorded, with nothing of the targets in them */
    vk_idle();
    vk_targets_free();
    vk.config = *config;
-   for (i = 0; i < 3; i++)
-   {
-      if (!vk_image_make(&vk.colour[i], COLOUR_FORMAT, config->main_size, 1, 1, 0,
-               VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT))
-         return false;
-      views[i] = vk.colour[i].view;
-      vk_set_write(SET_COMPOSITE, i + 1, vk.colour[i].view, vk.nearest);
-   }
-   for (i = 0; i < 2; i++)
-   {
-      if (!vk_image_make(&vk.depth[i], vk.depth_format, config->main_size, 1, 1, 0,
-               VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-               DEPTH_ASPECTS))
-         return false;
-   }
-   views[3] = vk.depth[0].view;
-   if (!vk_framebuffer_make(PASS_SCENE, views, 4, config->main_size, &vk.scene_framebuffer))
+   if (!vk_image_make(&vk.colour, COLOUR_FORMAT, config->main_size, 1, 1, 0,
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT)
+         || !vk_image_make(&vk.depth, vk.depth_format, config->main_size, 1, 1, 0,
+            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, DEPTH_ASPECTS))
       return false;
-   for (i = 0; i < 3; i++)
-   {
-      VkImageView pair[2];
-
-      pair[0] = vk.colour[i ? 2 : 1].view;
-      pair[1] = vk.depth[i == 1].view;
-      if (!vk_framebuffer_make(i ? PASS_TRANS2 : PASS_TRANS1, pair, 2, config->main_size, &vk.trans_framebuffer[i]))
-         return false;
-   }
+   vk_set_write(SET_COMPOSITE, 1, vk.colour.view, vk.nearest);
+   views[0] = vk.colour.view;
+   views[1] = vk.depth.view;
+   if (!vk_framebuffer_make(PASS_SCENE, views, 2, config->main_size, &vk.scene_framebuffer))
+      return false;
    if (config->resolve)
    {
       if (!vk_image_make(&vk.main, COLOUR_FORMAT, config->main_size, 1, 1, 0,
@@ -2119,7 +2000,7 @@ static bool vk_make(void)
    sizes[0].type            = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
    sizes[0].descriptorCount = MAX_FRAMES * 2;
    sizes[1].type            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-   sizes[1].descriptorCount = MAX_FRAMES * 2 + SET_COUNT * 3;
+   sizes[1].descriptorCount = MAX_FRAMES * 2 + SET_COUNT;
    sizes[2].type            = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
    sizes[2].descriptorCount = MAX_FRAMES * 2;
    pool.sType               = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;

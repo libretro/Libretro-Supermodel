@@ -69,7 +69,7 @@ static void float_decode(float (*rows)[4], unsigned format)
    }
 }
 
-void rhi_float_view(float (*c)[4], const rhi_view_t *view, unsigned pass)
+void rhi_float_view(float (*c)[4], const rhi_view_t *view)
 {
    memcpy(c[0], view->fog_colour, sizeof(c[0]));
    memcpy(c[1], view->fog_params, sizeof(c[1]));
@@ -88,15 +88,16 @@ void rhi_float_view(float (*c)[4], const rhi_view_t *view, unsigned pass)
    c[7][0] = view->misc[0];
    c[7][1] = view->projection[14];
    c[7][2] = view->spot_range[3] > 0.0f ? 1.0f : 1e9f;
-   c[7][3] = pass == RHI_PASS_COLOUR ? 1.0f : 0.0f;
+   c[7][3] = 0.0f;
 }
 
-void rhi_float_draw(float (*c)[4], const rhi_draw_t *draw, const rhi_view_t *view, unsigned pass)
+void rhi_float_draw(float (*c)[4], const rhi_draw_t *draw, const rhi_view_t *view)
 {
    static const float exponent[4] = { 8.0f, 16.0f, 32.0f, 64.0f };
    static const float factor[4]   = { 1.6f, 1.6f, 2.4f, 3.2f };
    static const float micro[4]    = { 2.0f, 4.0f, 16.0f, 256.0f };
    uint32_t bits  = draw->bits[0];
+   bool contour   = (bits & (RHI_BIT_TEXTURED | RHI_BIT_ALPHA_TEST | RHI_BIT_TRANS_EDGE)) == (RHI_BIT_TEXTURED | RHI_BIT_ALPHA_TEST);
    float width    = (float)(draw->bits[2] & 0xFFFFu);
    float height   = (float)(draw->bits[2] >> 16);
    float ambient  = view->misc[0];
@@ -111,7 +112,7 @@ void rhi_float_draw(float (*c)[4], const rhi_draw_t *draw, const rhi_view_t *vie
    memset(c, 0, RHI_FLOAT_DRAW * sizeof(*c));
    c[0][0] = draw->params[2];
    c[0][1] = draw->params[3];
-   c[0][2] = pass == RHI_PASS_COLOUR ? 1.0f : 0.0f;
+   c[0][2] = (bits & RHI_BIT_SECOND_LAYER) ? 1.0f : 0.0f;
    c[0][3] = (bits & RHI_BIT_LIGHTING) ? 1.0f : 0.0f;
    c[1][0] = (bits & RHI_BIT_FIXED_SHADING) ? 1.0f : 0.0f;
    c[1][1] = (bits & RHI_BIT_SPECULAR) && (bits & RHI_BIT_LIGHTING) ? 1.0f : 0.0f;
@@ -128,7 +129,8 @@ void rhi_float_draw(float (*c)[4], const rhi_draw_t *draw, const rhi_view_t *vie
    if (bits & RHI_BIT_TEXTURED)
    {
       c[3][0] = (bits & RHI_BIT_ALPHA_TEST) ? 1.0f : 0.0f;
-      c[3][1] = (bits & RHI_BIT_TEXTURE_ALPHA) ? 1.0f : 0.0f;
+      /* a contour is one bit, what passes the test is opaque */
+      c[3][1] = contour || !(bits & (RHI_BIT_TEXTURE_ALPHA | RHI_BIT_ALPHA_TEST)) ? 1.0f : 0.0f;
       c[3][2] = (bits & RHI_BIT_INVERTED) ? 1.0f : 0.0f;
       /* the Real3D generates levels down to 2 texels */
       for (levels = -2; smallest; smallest >>= 1)
@@ -151,4 +153,6 @@ void rhi_float_draw(float (*c)[4], const rhi_draw_t *draw, const rhi_view_t *vie
    float_decode(&c[8], (bits >> RHI_FORMAT_SHIFT) & 15u);
    if (bits & RHI_BIT_LAYERED)
       c[12][1] = 1.0f + 1.0f / 512.0f;
+   if (contour)
+      c[12][2] = 32.0f / 255.0f;
 }

@@ -12,7 +12,8 @@
  * of the pixel. All levels of a page are in one texture there: level n is
  * 1 / 2^n as large, and begins at 1 - 1 / 2^n on both axes. The memory is there
  * twice, as A1R5G5B5 and as A4R4G4B4, which the sampler takes apart. What
- * depends on the pixel's position comes from the vertices. scene_ps has some 250
+ * depends on the pixel's position comes from the vertices, and which half of the
+ * checkerboard it is on from a texture of 2x2 texels. scene_ps has some 250
  * instructions: it is for the devices that take 512 (ps_2_a, ps_2_b). Those that
  * take 64 have d3d9_lite.hlsl.
  *
@@ -37,6 +38,7 @@ float4 vs_uv            : register(c10);
 float4 vs_columns       : register(c11);
 float4 vs_spot          : register(c12);  /* clip space to the spotlight's ellipse: scale, offset */
 float4 vs_depth         : register(c15);  /* 1 / the depth's factor */
+float4 vs_checker       : register(c17);  /* clip space to the checkerboard texture: scale, offset */
 #endif
 
 float4 to_viewport(float4 position)
@@ -59,6 +61,7 @@ void scene_vs(
       out float4 o_tex      : TEXCOORD3   /* z: LOD base, w: clip space w */
 #if SM2
       , out float4 o_spot   : TEXCOORD4   /* where in the ellipse, times clip space w. w: what the depth is made of */
+      , out float4 o_checker : TEXCOORD5
 #endif
       )
 {
@@ -89,6 +92,7 @@ void scene_vs(
    o_position = to_viewport(clip_position);
 #if SM2
    o_spot     = float4(o_position.xy * vs_spot.xy + clip_position.w * vs_spot.zw, 0.0, clip_position.w * vs_depth.x);
+   o_checker  = float4(o_position.xy * vs_checker.xy + clip_position.w * vs_checker.zw, 0.0, clip_position.w);
 #endif
 }
 
@@ -130,20 +134,23 @@ float4 spot_range      : register(c3);    /* start, extent, 1 / (1 + extent), 1 
 float4 spot_colour     : register(c4);    /* w: 1 clamps the sun */
 float4 spot_fog_colour : register(c5);
 float4 sun_vector      : register(c6);    /* w: sun intensity */
-float4 view_misc       : register(c7);    /* ambient, depth scale, the light's maximum, 1 in the opaque pass */
-float4 draw_params     : register(c8);    /* fog intensity, specular value, what is added to the alpha, 1 lights */
+float4 view_misc       : register(c7);    /* ambient, depth scale, the light's maximum */
+float4 draw_params     : register(c8);    /* fog intensity, specular value, 1: second translucency pattern, 1 lights */
 float4 draw_shading    : register(c9);    /* 1: fixed shading, 1: specular, 1: smooth specular, its exponent */
 float4 draw_luminous   : register(c10);   /* colour factor, its fixed shade's part, smooth specular's factor */
-float4 tex_flags       : register(c11);   /* 1: alpha test, 1: texture alpha, 1: inverted, highest level */
+float4 tex_flags       : register(c11);   /* 1: transparent texels take a colour, the least alpha, 1: inverted, highest level */
 float4 tex_rect        : register(c12);   /* position, size */
 float4 tex_wrap        : register(c13);   /* for each axis: 1 repeats, 1 mirrors */
 float4 micro_rect      : register(c14);   /* position, coordinate factor */
 float4 micro_params    : register(c15);   /* the weight's factor */
 float4 decode[4]       : register(c16);   /* a texel's nibbles to each component */
-float4 decode_misc     : register(c20);   /* 1: white is transparent, depth factor */
+float4 decode_misc     : register(c20);   /* 1: white is transparent, depth factor, what the alpha is tested for */
 
 sampler bank  : register(s0);             /* the polygon's page */
 sampler micro : register(s1);             /* the other one */
+#if SM2
+sampler checker : register(s2);           /* 1 on the half of the checkerboard that has the translucent pixels */
+#endif
 
 /* The two texels a coordinate falls between, on both axes, and the weights of
  * the second ones */
@@ -262,11 +269,8 @@ float4 mix_texels(float4 low, float4 high, float2 weight)
    return c;
 }
 
-#if SM2
-#define NEARLY_ONE 0.9995                 /* some have no more than 16 bits of a fraction */
-#else
-#define NEARLY_ONE 0.99999
-#endif
+/* What is less is translucent, as in shaders/glsl/scene_light.inc */
+#define OPAQUE 0.999
 
 #define BANK_SCALE float2(1.0 / 2048.0, 1.0 / 1024.0)
 
@@ -344,10 +348,10 @@ float4 sample_level(float2 uv, float level, float small)
 #endif
 }
 
-/* Shader model 2 draws to the pass's own layer alone: see rhi_d3d9.c */
 void scene_ps(
 #if SM2
       float4 spot    : TEXCOORD4,
+      float4 board   : TEXCOORD5,
 #else
       float2 pixel   : VPOS,
 #endif
@@ -355,11 +359,9 @@ void scene_ps(
       float4 normal  : TEXCOORD1,
       float4 colour  : TEXCOORD2,
       float4 tex     : TEXCOORD3,
-      out float4 o_layer  : COLOR0,       /* the pass's own layer */
+      out float4 o_layer  : COLOR0,
 #if !SM2
-      out float4 o_trans1 : COLOR1,       /* the opaque pass clears the others */
-      out float4 o_trans2 : COLOR2,
-      out float4 o_los    : COLOR3,       /* reverse z, for the line of sight */
+      out float4 o_los    : COLOR1,       /* reverse z, for the line of sight */
 #endif
       out float  o_depth  : DEPTH)
 {
@@ -390,15 +392,12 @@ void scene_ps(
 #endif
       t = lerp(t, sample_level(tex.xy, level + 1.0, small), part);
       t.rgb = lerp(t.rgb, 1.0 - t.rgb, tex_flags.z);
-      /* the alpha test, and what belongs to the other pass */
-      keep.y = min(t.a - tex_flags.x * (32.0 / 255.0),
-            tex_flags.y * (view_misc.w > 0.0 ? t.a - NEARLY_ONE : NEARLY_ONE - t.a * colour.a));
-      t.a = max(t.a, 1.0 - max(tex_flags.x, tex_flags.y));
+      keep.y = t.a - decode_misc.z;
+      t.a    = max(t.a, tex_flags.y);
       c  *= t;
    }
 #endif
-   keep.zw = c.a - 1.0 / 32.0;
-   clip(keep);                            /* one texkill, with all of its register in use */
+   keep.z = c.a - 1.0 / 32.0;
 
    fog     = draw_params.x * saturate(fog_colour.w - view.z * fog_params.x);
 #if SM2
@@ -425,18 +424,24 @@ void scene_ps(
    specular      = pow(max(0.0001, sun), draw_shading.w) * draw_luminous.z;
    specular      = (draw_shading.z > 0.0 ? specular : flat_specular) * draw_params.y * sun_vector.w;
    specular      = draw_shading.y > 0.0 ? specular : 0.0;
-   c.a           = colour.a < 1.0 ? max(c.a, specular) : c.a;
+   c.a           = colour.a < 1.0 ? saturate(max(c.a, specular)) : c.a;
    c.rgb         = min(c.rgb + specular, 1.0);
 
    c.rgb = lerp(c.rgb, fog_colour.rgb * fog_params.z
          + spot_fog_colour.rgb * fog_colour.rgb * (fog_params.y * enable * ellipse), fog);
-   o_layer  = float4(c.rgb, c.a + draw_params.z);
+   /* a translucent pixel is only drawn on its half of the checkerboard, where 1
+    * is added */
+#if SM2
+   keep.w   = c.a - OPAQUE + tex2Dproj(checker, board).x;
+#else
+   keep.w   = c.a - OPAQUE + 1.0 - 2.0 * frac((pixel.x + pixel.y + draw_params.z) * 0.5);
+#endif
+   clip(keep);                            /* one texkill, with all of its register in use */
+   o_layer  = float4(c.rgb, c.a * (127.0 / 255.0));
 #if SM2
    /* los_scene_ps makes the same of it, to the bit */
    o_depth  = saturate(1.0 - log2(spot.w) * (1.0 / 40.0));
 #else
-   o_trans1 = 0.0;
-   o_trans2 = 0.0;
    /* reverse z, as a logarithm: the depth buffer is a fixed point one */
    o_los    = saturate(z);
    o_depth  = saturate(z > 0.0 ? log2(z) * (1.0 / 40.0) + 1.0 : 0.0);
@@ -466,8 +471,6 @@ float4 post_c  : register(c4);
 float4 post_size : register(c5);          /* 1 / size of what is read */
 
 sampler tex0 : register(s0);
-sampler tex1 : register(s1);
-sampler tex2 : register(s2);
 
 #if SM2
 #define SAMPLE(texture, at)   tex2D(texture, at)
@@ -481,37 +484,56 @@ sampler tex2 : register(s2);
 /* @e: where in the spotlight's ellipse */
 float4 fog_ps(float2 e : TEXCOORD0) : COLOR0
 {
-   return float4(post_a.rgb + post_c.rgb * post_uv.rgb * (max(0.0, 1.0 - dot(e, e)) * post_c.w), post_a.w);
-}
 #else
 /* post_b.zw: 1 / size of the ellipse */
-void fog_ps(float2 pixel : VPOS, out float4 o_layer : COLOR0, out float4 o_trans1 : COLOR1, out float4 o_trans2 : COLOR2)
+float4 fog_ps(float2 pixel : VPOS) : COLOR0
 {
    float2 e      = (pixel + 0.5 - post_b.xy) * post_b.zw;
-   float ellipse = max(0.0, 1.0 - dot(e, e));
-   o_layer  = float4(post_a.rgb + post_c.rgb * post_uv.rgb * (ellipse * post_c.w), post_a.w);
-   o_trans1 = 0.0;
-   o_trans2 = 0.0;
-}
 #endif
+   float ellipse = max(0.0, 1.0 - dot(e, e));
+   /* the alpha: shaders/glsl/scene_light.inc */
+   return float4(post_a.rgb + post_c.rgb * post_uv.rgb * (ellipse * post_c.w), post_a.w * (127.0 / 255.0) + 128.0 / 255.0);
+}
 
-/* The scene is stored bottom row first; a.x is the last row */
+/* shaders/glsl/composite.frag. The scene is stored bottom row first; a.x is the
+ * last row. b: 1.5 and 0.5 of a pixel, c: 1 less those */
 #if SM2
 float4 composite_ps(float2 at : TEXCOORD0) : COLOR0
 {
 #else
 float4 composite_ps(float2 pixel : VPOS) : COLOR0
 {
-   float4 at     = float4((float2(pixel.x, post_a.x - pixel.y) + 0.5) * post_size.xy, 0.0, 0.0);
+   float2 at     = (float2(pixel.x, post_a.x - pixel.y) + 0.5) * post_size.xy;
 #endif
-   float4 base   = SAMPLE(tex0, at);
-   float4 trans1 = SAMPLE(tex1, at);
-   float4 trans2 = SAMPLE(tex2, at);
-   float4 both   = float4(lerp(trans1.rgb, trans2.rgb, (trans2.a + (1.0 - trans1.a)) * 0.5), 1.0);
-   float4 trans  = trans1.a > 0.0 ? trans1 : trans2;
-   trans = trans1.a * trans2.a > 0.0 ? both : trans;
-   /* premultiplied */
-   return float4(trans.a * trans.rgb + (1.0 - trans.a) * base.a * base.rgb, trans.a + base.a - trans.a * base.a);
+   /* at the borders there is the one opposite */
+   float2 before = abs(at - post_b.xy) + post_b.zw;
+   float2 after  = post_c.zw - abs(post_c.xy - at);
+   float4 centre = SAMPLE_2(tex0, at);
+   float4 n0     = SAMPLE_2(tex0, float2(before.x, at.y));
+   float4 n1     = SAMPLE_2(tex0, float2(after.x, at.y));
+   float4 n2     = SAMPLE_2(tex0, float2(at.x, before.y));
+   float4 n3     = SAMPLE_2(tex0, float2(at.x, after.y));
+   float4 alpha  = float4(n0.a, n1.a, n2.a, n3.a);
+   float4 marked = alpha < 0.496 ? 1.0 : 0.0;
+   float4 other  = alpha < 0.5 ? 1.0 - marked : alpha * (255.0 / 127.0) - (128.0 / 127.0);
+   float  num    = dot(marked, 1.0);
+   float  part   = 1.0 / max(num, 1.0);
+   float  trans  = centre.a * (255.0 / 127.0);
+   float  solid  = centre.a < 0.5 ? 1.0 : trans - (128.0 / 127.0);
+   float4 there, behind, front, over;
+
+   there      = (n0 * marked.x + n1 * marked.y + n2 * marked.z + n3 * marked.w) * part;
+   there.a   *= 255.0 / 127.0;
+   behind.rgb = (n0.rgb * other.x + n1.rgb * other.y + n2.rgb * other.z + n3.rgb * other.w) * 0.25;
+   behind.a   = dot(other, 0.25);
+   /* a translucent one, mixed with those of the other pattern */
+   over       = float4(lerp(there.rgb, centre.rgb, (trans + 1.0 - there.a) * 0.5), 1.0);
+   over       = num > 0.5 ? over : float4(centre.rgb, trans);
+   /* one that is not, behind them */
+   front      = num > 1.5 ? there : 0.0;
+   front      = centre.a < 0.496 ? over : front;
+   behind     = centre.a < 0.496 ? behind : float4(centre.rgb * solid, solid);
+   return float4(front.rgb * front.a, front.a) + behind * (1.0 - front.a);    /* premultiplied */
 }
 
 /* The stencil test let the pixel through */
@@ -521,8 +543,7 @@ float4 los_ps() : COLOR0
 }
 
 #if SM2
-/* Clears the layers of the translucent polygons where there are opaque ones, and
- * the alpha of los_scene_ps where the stencil test let the pixel through */
+/* Clears the alpha of los_scene_ps where the stencil test let the pixel through */
 float4 none_ps() : COLOR0
 {
    return 0.0;

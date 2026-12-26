@@ -26,8 +26,8 @@
  * through when the frontend's context is not the OpenGL core (or ES 3) one.
  *
  * Three pictures are involved:
- *   scene  three colour layers and a depth/stencil buffer the 3D is drawn in,
- *          stored bottom row first, so that viewports, gl_FragCoord and the
+ *   scene  a colour and a depth/stencil buffer the 3D is drawn in, stored
+ *          bottom row first, so that viewports, gl_FragCoord and the
  *          line of sight positions mean what they mean to OpenGL.
  *   main   the tile layers with the scene composited in between, top row
  *          first. It is the output itself unless there is a resolve pass.
@@ -92,18 +92,13 @@ extern "C" {
 #define RHI_MICRO_LOD_SHIFT    23
 #define RHI_SHININESS_SHIFT    25
 #define RHI_BIT_NO_LOS         (1u << 27)
+#define RHI_BIT_SECOND_LAYER   (1u << 28)       /* translucent pixels on the other half of the checkerboard */
+#define RHI_BIT_TRANS_EDGE     (1u << 29)       /* no test of the alpha that the alpha test bit is for */
 
 /* A target pixel of our own: x (or width) low, y (or height) high */
 #define RHI_PACK(x, y) (((uint32_t)(x) & 0xFFFFu) | ((uint32_t)(y) << 16))
 #define RHI_X(p)       ((unsigned)((p) & 0xFFFFu))
 #define RHI_Y(p)       ((unsigned)((p) >> 16))
-
-enum rhi_pass
-{
-   RHI_PASS_COLOUR = 0,         /* draws all three layers */
-   RHI_PASS_TRANS1,
-   RHI_PASS_TRANS2
-};
 
 /* The vertex New3D builds (New3D::FVertex) */
 typedef struct rhi_vertex
@@ -138,8 +133,7 @@ typedef struct rhi_view
    float spot_fog_colour[4];
    float sun_vector[4];         /* w: sun intensity */
    float misc[4];               /* x: ambient intensity. The rest is the backend's:
-                                   y: logarithmic depth, z: clip space y sign,
-                                   w: opaque pass */
+                                   y: logarithmic depth, z: clip space y sign */
 } rhi_view_t;
 
 typedef struct rhi_draw
@@ -242,16 +236,12 @@ typedef struct rhi_backend
    /* @viewport: main pixels, y down */
    void (*tile_draw)(unsigned layer, const rhi_rect_t *viewport);
 
-   /* Clears the layers and starts on them */
+   /* Clears the scene and starts on it */
    void (*scene_begin)(void);
    /* @viewport: scene pixels, y up */
    void (*scene_fog)(const rhi_post_t *fog, const rhi_rect_t *viewport);
-   /* RHI_PASS_COLOUR clears depth and stencil. The transparent passes test
-    * against, and write over, a depth and stencil that starts as the colour
-    * pass left it. @both: trans1 follows that pass and trans2 follows trans1, so
-    * that each needs one of its own. Else there is only one of them, which goes
-    * on with that of the colour pass. */
-   void (*scene_pass)(enum rhi_pass pass, bool both);
+   /* Clears depth and stencil, and goes on with what comes over the polygons so far */
+   void (*scene_pass)(void);
    void (*scene_view)(const rhi_view_t *view, const rhi_rect_t *viewport);
    void (*scene_draw)(const rhi_draw_t *draw, unsigned first, unsigned count);
    /* Reads depth and stencil of the last pass at a scene pixel, y up */
@@ -259,7 +249,7 @@ typedef struct rhi_backend
    /* What a request of the frame before gave, waiting for it if it has to.
     * False when there was none. */
    bool (*los_result)(unsigned slot, float *depth, unsigned *stencil);
-   /* Composites the layers over main */
+   /* Composites the scene over main */
    void (*scene_end)(void);
 
    /* Resolves main into the output, with rhi_config_t.resolve */

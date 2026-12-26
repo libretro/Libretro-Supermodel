@@ -109,7 +109,7 @@ vec4 texBiLinear(int type, int page, ivec2 wrapMode, vec2 texSize, ivec2 texPos,
 }
 
 /* @w: 1 / clip space w of the fragment */
-vec4 GetTextureValue(vec2 texCoord, float lodBase, float w, float colourAlpha)
+vec4 GetTextureValue(vec2 texCoord, float lodBase, float w)
 {
    int type       = TEX_FORMAT;
    int page       = HAS(BIT_PAGE) ? 1 : 0;
@@ -147,19 +147,14 @@ vec4 GetTextureValue(vec2 texCoord, float lodBase, float w, float colourAlpha)
 
    if (HAS(BIT_INVERTED))
       tex1.rgb = vec3(1.0) - tex1.rgb;
-   if (HAS(BIT_ALPHA_TEST) && tex1.a < (32.0 / 255.0))
-      discard;
-   if (HAS(BIT_TEXTURE_ALPHA))
+   if (HAS(BIT_ALPHA_TEST) && !HAS(BIT_TRANS_EDGE))
    {
-      if (view.viewMisc.w > 0.0)     /* the opaque pass */
-      {
-         if (tex1.a < 1.0)
-            discard;
-      }
-      else if ((tex1.a * colourAlpha) >= 1.0)
+      /* a contour: one bit, and what passes is opaque */
+      if (tex1.a < (32.0 / 255.0))
          discard;
+      tex1.a = 1.0;
    }
-   else if (!HAS(BIT_ALPHA_TEST))
+   else if (!HAS(BIT_ALPHA_TEST) && !HAS(BIT_TEXTURE_ALPHA))
       tex1.a = 1.0;
    return tex1;
 }

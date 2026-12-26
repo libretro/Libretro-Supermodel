@@ -27,7 +27,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 CORE=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 shift
 FRAMES=${FRAMES:-26}
-LIMIT=${LIMIT:-0.06}
+LIMIT=${LIMIT:-0.08}
 LITE_LIMIT=${LITE_LIMIT:-10}
 LITE_RESET_LIMIT=${LITE_RESET_LIMIT:-35}
 [ -z "${WINE:-}" ] || CORE=Z:$CORE

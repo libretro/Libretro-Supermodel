@@ -40,9 +40,10 @@ float4 vs_sun           : register(c10);  /* vector, 1: fixed shading */
 float4 vs_fog           : register(c11);  /* start, density, luminous colour's factor and fixed shade's part */
 float4 vs_spot          : register(c12);  /* clip space to the spotlight's ellipse */
 float4 vs_range         : register(c13);  /* spotlight: start, factor, offset. The specular factor of z */
-float4 vs_kill          : register(c14);  /* yzw: see px_kill0 */
+float4 vs_kill          : register(c14);  /* yzw: see px_kill */
 float4 vs_depth         : register(c15);  /* 1 / z's factor, the square of that */
 float4 vs_micro         : register(c16);  /* microtexture: factor */
+float4 vs_checker       : register(c17);  /* clip space to the checkerboard texture: scale, offset */
 
 void scene_lite_vs(
       float4 position      : POSITION,
@@ -58,7 +59,8 @@ void scene_lite_vs(
       out float4 o_colour   : TEXCOORD2,
       out float4 o_kill     : TEXCOORD3,
       out float4 o_spot     : TEXCOORD4,  /* ellipse, start, distance */
-      out float3 o_micro    : TEXCOORD5)  /* coordinates, 1: not opaque */
+      out float3 o_micro    : TEXCOORD5,  /* coordinates, 1: not opaque */
+      out float4 o_checker  : TEXCOORD6)
 {
    float4 view, clip_position;
    float3 rotated;
@@ -100,15 +102,15 @@ void scene_lite_vs(
    o_spot.w   = view.z * vs_range.y + vs_range.z;
    o_micro.xy = tex_coord * vs_micro.xy;
    o_micro.z  = o_colour.a < 1.0 ? 1.0 : 0.0;
+   o_checker  = float4(o_position.xy * vs_checker.xy + clip_position.w * vs_checker.zw, 0.0, clip_position.w);
 }
 
 float4 px_fog       : register(c0);    /* colour, intensity */
 float4 px_fog_spot  : register(c1);    /* what the spotlight adds to it */
 float4 px_light     : register(c2);    /* the sun's intensity, ambient, maximum, the least cosine */
 float4 px_spot      : register(c3);    /* colour */
-float4 px_specular  : register(c4);    /* flat: offset. Smooth: exponent, logarithm of the factor. What is added to the alpha */
-float4 px_kill0     : register(c5);    /* the texture's alpha times this, */
-float4 px_kill1     : register(c6);    /* and the pixel's times this, and o_kill, is negative where nothing is drawn */
+float4 px_specular  : register(c4);    /* flat: offset. Smooth: exponent, logarithm of the factor */
+float4 px_kill      : register(c5);    /* the alpha times this, and o_kill, is negative where nothing is drawn */
 float4 px_wrap0     : register(c7);
 float4 px_wrap1     : register(c8);
 float4 px_limit     : register(c9);    /* half a texel of level 0 */
@@ -120,10 +122,11 @@ float4 px_level     : register(c14);   /* highest one, the microtexture's weight
 float4 px_micro     : register(c15);   /* position */
 float4 px_row       : register(c16);   /* a texel's nibbles to luminance, inverted already but with KIND 4 */
 float4 px_alpha     : register(c17);   /* and to alpha */
-float4 px_invert    : register(c18);   /* factor, offset. The least alpha */
+float4 px_invert    : register(c18);   /* factor, offset. The same for the alpha: a contour is one bit */
 
 sampler bank  : register(s0);
 sampler micro : register(s1);
+sampler checker : register(s2);        /* 1 on the half of the checkerboard that has the translucent pixels */
 
 #if KIND
 float4 texture_lite(float2 uv, float lod, float2 micro_uv)
@@ -196,12 +199,12 @@ void scene_lite_ps(
       float4 colour : TEXCOORD2,
       float4 kill   : TEXCOORD3,
       float3 more   : TEXCOORD5,
+      float4 board  : TEXCOORD6,
       out float4 o_layer : COLOR0,
       out float  o_depth : DEPTH)
 {
    float  height = log2(tex.w);
    float4 c      = colour;
-   float  alpha  = 1.0;
    float  fog, sun, specular;
 
    o_depth = saturate(1.0 - height * (1.0 / 40.0));
@@ -211,12 +214,10 @@ void scene_lite_ps(
 
       c.rgb *= t.rgb;
 #if KIND == 2 || KIND > 3
-      alpha  = max(t.a, px_invert.z);
+      c.a   *= saturate(t.a * px_invert.z + px_invert.w);
 #endif
    }
 #endif
-   c.a *= alpha;
-   clip(alpha * px_kill0 + c.a * px_kill1 + kill);
 #if LIGHT
    sun      = min(max(shade.y, px_light.w), 1.0);
    c.rgb   *= min(sun * px_light.x + px_light.y, px_light.z);
@@ -227,11 +228,13 @@ void scene_lite_ps(
 #endif
 #if LIGHT > 1
    c.rgb   += specular;
-   c.a      = max(c.a, specular * more.z);
+   c.a      = saturate(max(c.a, specular * more.z));
 #endif
 #endif
+   kill.z  += tex2Dproj(checker, board).x;
+   clip(c.a * px_kill + kill);
    fog      = saturate(shade.x) * px_fog.w;
-   o_layer  = float4(lerp(saturate(c.rgb), px_fog.rgb, fog), c.a + px_specular.w);
+   o_layer  = float4(lerp(saturate(c.rgb), px_fog.rgb, fog), c.a * (127.0 / 255.0));
 }
 
 /* d3d9.hlsl's los_scene_ps */
@@ -288,7 +291,8 @@ void more_lite_ps(
 #else
       specular = exp2(log2(max(sun, 0.0001)) * px_specular.y + px_specular.z);
 #endif
-      o_layer = float4((specular - specular * fog).xxx, specular * more.z);
+      /* (it stays one of a translucent pixel) */
+      o_layer = float4((specular - specular * fog).xxx, saturate(specular) * more.z * (126.0 / 255.0));
    }
 #endif
 }

@@ -42,7 +42,7 @@ def lite(entry, profile='ps_2_0', **macros):
 
 # What there is no room for is None: rhi_d3d9.c adds it with more_lite_ps
 def scene_lite(kind, micro, light):
-    if (kind in (0, 4) and micro) or (kind == 4 and light > 1) or (kind in (2, 5, 6) and micro and light > 2):
+    if (kind in (0, 4) and micro) or (kind == 4 and light > 1) or (kind in (2, 3, 5, 6) and micro and light > 2):
         return None
     return lite('scene_lite_ps', KIND=kind, MICRO=micro, LIGHT=light)
 

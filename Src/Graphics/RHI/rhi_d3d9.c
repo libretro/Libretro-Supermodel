@@ -38,8 +38,7 @@
  * the shader's choosing and no floats to draw to:
  *  - all levels of a page of the texture memory are in one texture, in formats
  *    that the sampler takes apart
- *  - what the opaque pass clears in the translucent layers is cleared after it
- *    by two rectangles, where the depth buffer has been drawn to
+ *  - which half of the checkerboard a pixel is on comes from a texture
  *  - the line of sight has what was drawn drawn once more, one pixel of it, where
  *    the depth is the same. The colour is the depth then.
  *
@@ -83,6 +82,7 @@
 #define VS_COLUMNS    11
 #define VS_SPOT       12
 #define VS_DEPTH      15
+#define VS_CHECKER    17
 #define VS_LITE       9                /* d3d9_lite.hlsl's own, up to and with VS_LITE + LITE_VS - 1 */
 #define LITE_VS       8
 #define LITE_PS       19
@@ -201,17 +201,18 @@ static struct
    IDirect3DTexture9 *bank_staging[2][BANK_COUNT];
    IDirect3DTexture9 *tiles[2];
    IDirect3DTexture9 *ui[RHI_UI_TEXTURES];
+   IDirect3DTexture9 *checker;                  /* shader model 2 */
 
-   d3d9_target_t colour[3];
+   d3d9_target_t colour;
    d3d9_target_t main;                          /* only with a resolve pass */
    d3d9_target_t outputs[MAX_OUTPUTS];
-   d3d9_target_t distance[2];                   /* depth as floats, the second one is trans2's */
+   d3d9_target_t distance;                      /* depth as floats */
    d3d9_target_t los;                           /* depth, stencil bit */
    d3d9_target_t los_layer;                     /* shader model 2: the depth as a colour */
    d3d9_seen_t *seen;                           /* shader model 2: SEEN_DRAWS of them */
    d3d9_seen_view_t *seen_views;
    IDirect3DSurface9 *los_staging[4];
-   IDirect3DSurface9 *depth[2];                 /* the second one is trans2's */
+   IDirect3DSurface9 *depth;
 
    rhi_config_t config;
 
@@ -236,8 +237,7 @@ static struct
    uint32_t max_vertex;                         /* the last index a draw may reach */
    uint32_t seen_draws, seen_view_count;
    unsigned output;                             /* index of this frame's */
-   unsigned pass;                               /* rhi_pass */
-   unsigned scene_depth;                        /* the depth buffer of the last pass */
+   unsigned checker_layer;                      /* what VS_CHECKER is for. 2: none */
    unsigned los_frames;                         /* more than 0: the scene writes its depth */
    uint32_t ui_vertex_used, ui_index_used;
    bool los_pending[4];
@@ -249,9 +249,8 @@ static struct
    bool output_begun;
    bool view_set;                               /* the view's constants are in their registers */
    bool draw_set;                               /* and so are the draw's */
-   bool los_target;                             /* the device draws to four targets */
+   bool los_target;                             /* the device draws to two targets */
    bool separate_alpha;                         /* it blends alpha its own way */
-   bool layers_stale;                           /* shader model 2: d3d9_layers_clear is due */
    bool los_drawn;                              /* the scene has written its depth */
    bool made;
 } dx;
@@ -485,9 +484,9 @@ static void d3d9_shaders(unsigned vs, unsigned ps)
 /* The top stencil bit is the line of sight's: whether the polygon drawn last is
  * to be ignored. The others count the decals on a pixel: only the first one is
  * drawn. */
-static void d3d9_depth_state(bool enabled, bool transparent, bool layered, bool no_los)
+static void d3d9_depth_state(bool enabled, bool layered, bool no_los)
 {
-   uint32_t key = (enabled ? 1u : 0) | (transparent ? 2u : 0) | (layered ? 4u : 0) | (no_los ? 8u : 0);
+   uint32_t key = (enabled ? 1u : 0) | (layered ? 2u : 0) | (no_los ? 4u : 0);
    uint32_t old = dx.bound_ds;
 
    if (key == old)
@@ -504,7 +503,7 @@ static void d3d9_depth_state(bool enabled, bool transparent, bool layered, bool 
       dx.bound_ds = 0;
       return;
    }
-   d3d9_state(D3DRS_ZFUNC, transparent ? D3DCMP_GREATER : D3DCMP_GREATEREQUAL);
+   d3d9_state(D3DRS_ZFUNC, D3DCMP_GREATEREQUAL);
    d3d9_state(D3DRS_STENCILMASK, layered ? 0x7F : 0x80);
    d3d9_state(D3DRS_STENCILWRITEMASK, layered ? 0x7F : 0x80);
    d3d9_state(D3DRS_STENCILFUNC, layered ? D3DCMP_EQUAL : D3DCMP_ALWAYS);
@@ -652,7 +651,7 @@ static void d3d9_post(unsigned ps, unsigned blend, const rhi_post_t *post, const
 {
    float c[5][4];
 
-   d3d9_depth_state(false, false, false, false);
+   d3d9_depth_state(false, false, false);
    d3d9_blend(blend);
    memcpy(c[0], post->uv, sizeof(c[0]));
    memcpy(c[1], post->a, sizeof(c[1]));
@@ -896,25 +895,12 @@ static void d3d9_tile_draw(unsigned layer, const rhi_rect_t *viewport)
 
 static void d3d9_scene_begin(void)
 {
-   static const float none[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-   d3d9_target_t *targets[3];
-   unsigned i;
+   static const float none[4] = { 0.0f, 0.0f, 0.0f, 128.0f / 255.0f };   /* nothing there, and not translucent */
+   d3d9_target_t *target      = &dx.colour;
 
    d3d9_enter();
-   for (i = 0; i < 3; i++)
-      targets[i] = &dx.colour[i];
-   if (dx.level == DEVICE_3)
-   {
-      d3d9_targets(targets, 3, NULL);
-      d3d9_clear(none);
-      return;
-   }
-   /* the first one last: scene_fog draws there */
-   for (i = 3; i--;)
-   {
-      d3d9_targets(&targets[i], 1, NULL);
-      d3d9_clear(none);
-   }
+   d3d9_targets(&target, 1, NULL);
+   d3d9_clear(none);
 }
 
 static void d3d9_scene_fog(const rhi_post_t *fog, const rhi_rect_t *viewport)
@@ -930,8 +916,7 @@ static void d3d9_scene_fog(const rhi_post_t *fog, const rhi_rect_t *viewport)
    d3d9_scissor(viewport->x, viewport->y, viewport->width, viewport->height);
    if (dx.level != DEVICE_3)
    {
-      /* where the corners are in the spotlight's ellipse. The other two layers
-       * are clear yet. */
+      /* where the corners are in the spotlight's ellipse */
       float uv[4];
 
       for (i = 0; i < 2; i++)
@@ -948,100 +933,32 @@ static void d3d9_scene_fog(const rhi_post_t *fog, const rhi_rect_t *viewport)
    d3d9_post(PS_FOG, BLEND_NONE, &p, NULL, NULL, viewport, 0);
 }
 
-/* Between two targets of the same size. Depth cannot be copied in a scene. */
-static void d3d9_copy(IDirect3DSurface9 *from, IDirect3DSurface9 *to)
+static void d3d9_scene_pass(void)
 {
-   if (dx.in_scene)
-      IDirect3DDevice9_EndScene(dx.device);
-   dx.in_scene = false;
-   IDirect3DDevice9_StretchRect(dx.device, from, NULL, to, NULL, D3DTEXF_NONE);
-}
+   static const float none[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+   d3d9_target_t *targets[2];
+   unsigned count = 1;
 
-/* Shader model 2: the opaque polygons hide the translucent ones drawn before
- * them. They are where the depth is not what it was cleared to. */
-static void d3d9_layers_clear(void)
-{
-   static const float whole[4] = { -1.0f, 1.0f, 1.0f, -1.0f };
-   d3d9_target_t *t;
-   rhi_rect_t rect;
-   unsigned i;
-
-   if (!dx.layers_stale)
-      return;
-   dx.layers_stale = false;
-   d3d9_whole(&rect, dx.config.main_size);
-   d3d9_blend(BLEND_NONE);
-   for (i = 1; i < 3; i++)
-   {
-      t = &dx.colour[i];
-      d3d9_targets(&t, 1, dx.depth[0]);
-      if (i == 1)
-      {
-         d3d9_state(D3DRS_ZENABLE, D3DZB_TRUE);
-         d3d9_state(D3DRS_ZWRITEENABLE, FALSE);
-         d3d9_state(D3DRS_STENCILENABLE, FALSE);
-         d3d9_state(D3DRS_ZFUNC, D3DCMP_LESS);
-         dx.bound_ds = ~0u;
-      }
-      d3d9_quad(PS_LOS, whole, whole, NULL, &rect);
-   }
-}
-
-static void d3d9_scene_pass(enum rhi_pass pass, bool both)
-{
-   d3d9_target_t *targets[4];
-   unsigned count = 0;
-   bool los;
-
+   targets[0] = &dx.colour;
    if (dx.level != DEVICE_3)
    {
-      d3d9_layers_clear();
-      if (pass == RHI_PASS_COLOUR)
-      {
-         dx.los_drawn       = dx.los_frames != 0;
-         dx.seen_draws      = 0;
-         dx.seen_view_count = 0;
-      }
-   }
-   else if (pass == RHI_PASS_COLOUR)
-      dx.los_drawn = dx.los_frames && dx.distance[1].surface;
-   los = dx.los_drawn && dx.level == DEVICE_3;
-   /* the last pass starts from what the opaque polygons left */
-   if (pass == RHI_PASS_TRANS1 && both)
-   {
-      d3d9_textures_none();
-      IDirect3DDevice9_SetDepthStencilSurface(dx.device, NULL);
-      d3d9_copy(dx.depth[0], dx.depth[1]);
-      if (los)
-         d3d9_copy(dx.distance[0].surface, dx.distance[1].surface);
-   }
-   dx.pass        = pass;
-   dx.scene_depth = pass == RHI_PASS_TRANS2 && both;
-   if (pass == RHI_PASS_COLOUR)
-   {
-      static const float none[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-
-      if (los)
-      {
-         targets[0] = &dx.distance[0];
-         d3d9_targets(targets, 1, NULL);
-         d3d9_clear(none);
-      }
-      targets[count++] = &dx.colour[0];
-      if (dx.level == DEVICE_3)
-      {
-         targets[count++] = &dx.colour[1];
-         targets[count++] = &dx.colour[2];
-      }
-      dx.layers_stale = dx.level != DEVICE_3;
+      dx.los_drawn       = dx.los_frames != 0;
+      dx.seen_draws      = 0;
+      dx.seen_view_count = 0;
    }
    else
-      targets[count++] = &dx.colour[pass];
-   d3d9_targets(targets, count, dx.depth[dx.scene_depth]);
-   if (los)
-      IDirect3DDevice9_SetRenderTarget(dx.device, 3, dx.distance[dx.scene_depth].surface);
-   if (pass == RHI_PASS_COLOUR)
-      IDirect3DDevice9_Clear(dx.device, 0, NULL, D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL, 0, 0.0f, 0);
+   {
+      dx.los_drawn = dx.los_frames && dx.distance.surface;
+      if (dx.los_drawn)
+      {
+         targets[1] = &dx.distance;
+         d3d9_targets(&targets[1], 1, NULL);
+         d3d9_clear(none);
+         count = 2;
+      }
+   }
+   d3d9_targets(targets, count, dx.depth);
+   IDirect3DDevice9_Clear(dx.device, 0, NULL, D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL, 0, 0.0f, 0);
    d3d9_blend(BLEND_NONE);
 }
 
@@ -1085,7 +1002,7 @@ static void d3d9_scene_view(const rhi_view_t *view, const rhi_rect_t *viewport)
       d3d9_viewport(dx.vs_view[8], viewport, true);
    }
    dx.view = *view;
-   rhi_float_view(dx.ps_view, view, dx.pass);
+   rhi_float_view(dx.ps_view, view);
    dx.view_set = false;
    if (dx.level != DEVICE_3)
       d3d9_view_sm2();
@@ -1095,7 +1012,7 @@ static void d3d9_draw_constants(const rhi_draw_t *draw)
 {
    float c[RHI_FLOAT_DRAW][4];
 
-   rhi_float_draw(c, draw, &dx.view, dx.pass);
+   rhi_float_draw(c, draw, &dx.view);
    if (dx.level != DEVICE_3)
    {
       /* nibbles come as 0 to 1 */
@@ -1143,9 +1060,8 @@ static unsigned d3d9_lite_constants(const rhi_draw_t *draw, float (*c)[4], float
    float (*ps)[4]   = dx.lite_ps;
    uint32_t bits    = draw->bits[0];
    unsigned format  = (bits >> RHI_FORMAT_SHIFT) & 15u;
-   bool opaque      = dx.pass == RHI_PASS_COLOUR;
-   bool test        = c[3][0] > 0.0f;
-   bool alpha       = c[3][1] > 0.0f;
+   bool test        = (bits & (RHI_BIT_TEXTURED | RHI_BIT_ALPHA_TEST)) == (RHI_BIT_TEXTURED | RHI_BIT_ALPHA_TEST);
+   bool alpha       = (bits & (RHI_BIT_TEXTURED | RHI_BIT_TEXTURE_ALPHA)) == (RHI_BIT_TEXTURED | RHI_BIT_TEXTURE_ALPHA);
    float specular   = c[0][1] * view[6][3];
    float invert     = c[3][2] > 0.0f ? -1.0f : 1.0f;
    unsigned kind    = LITE_PLAIN;
@@ -1164,18 +1080,12 @@ static unsigned d3d9_lite_constants(const rhi_draw_t *draw, float (*c)[4], float
    vs[4][1] = view[3][2];
    vs[4][2] = (vs[4][0] + view[3][1]) * view[3][2] - 1.0f;
    vs[4][3] = 2.0f * specular;
-   /* o_kill, and what px_kill0 and px_kill1 take of it */
-   vs[5][1] = test ? -32.0f / 255.0f : 1.0f;
-   ps[5][1] = test ? 1.0f : 0.0f;
-   vs[5][2] = 1.0f;
-   if (alpha)
-   {
-      vs[5][2] = opaque ? -0.9995f : 0.9995f;
-      ps[5][2] = opaque ? 1.0f : 0.0f;
-      ps[6][2] = opaque ? 0.0f : -1.0f;
-   }
+   /* o_kill, and what of the alpha is added to it */
+   vs[5][1] = 1.0f;
+   vs[5][2] = -0.999f;          /* and 1 on a translucent pixel's half of the checkerboard */
+   ps[5][2] = 1.0f;
    vs[5][3] = -1.0f / 32.0f;
-   ps[6][3] = 1.0f;
+   ps[5][3] = 1.0f;
    vs[6][0] = depth;
    vs[6][1] = depth * depth;
 
@@ -1189,13 +1099,20 @@ static unsigned d3d9_lite_constants(const rhi_draw_t *draw, float (*c)[4], float
    ps[2][0] = view[6][3];
    ps[2][1] = view[7][0];
    ps[2][2] = view[7][2];
-   ps[2][3] = opaque && view[4][3] <= 0.0f ? -1.0f : 0.0f;
+   /* translucent polygons are always clamped */
+   ps[2][3] = view[4][3] <= 0.0f && draw->params[1] >= 0.999f && !alpha ? -1.0f : 0.0f;
    ps[4][0] = -view[6][2] * specular;
    ps[4][1] = c[1][3];
    ps[4][2] = specular * c[2][2] > 0.0f ? (float)(log(specular * c[2][2]) / log(2.0)) : -1000.0f;
-   ps[4][3] = c[0][2];
    ps[18][0] = invert;
    ps[18][1] = invert < 0.0f ? 1.0f : 0.0f;
+   ps[18][2] = 1.0f;
+   if (c[12][2] > 0.0f)
+   {
+      /* what passes the test is opaque */
+      ps[18][2] = 4096.0f;
+      ps[18][3] = 1.0f - 4096.0f * c[12][2];
+   }
    if (!(bits & RHI_BIT_TEXTURED))
       return kind;
 
@@ -1279,7 +1196,7 @@ static void d3d9_draw_lite(const rhi_draw_t *draw, unsigned ram, unsigned first,
    unsigned light = 0, more = 0, kind, shader;
 
    memcpy(old, dx.lite_ps, sizeof(old));
-   rhi_float_draw(c, draw, &dx.view, dx.pass);
+   rhi_float_draw(c, draw, &dx.view);
    kind = d3d9_lite_constants(draw, c, depth);
    if (kind)
       d3d9_scene_banks((bits & RHI_BIT_PAGE) ? 1 : 0, kind == LITE_CUT_OUT ? BANK_CUT_OUT
@@ -1301,7 +1218,7 @@ static void d3d9_draw_lite(const rhi_draw_t *draw, unsigned ram, unsigned first,
    first       = d3d9_scene_vertices(ram, first, count);
    IDirect3DDevice9_DrawPrimitive(dx.device, D3DPT_TRIANGLELIST, first, count / 3);
    if (more)
-      d3d9_more(more == 2 ? MORE_FLAT : MORE_SMOOTH, dx.pass != RHI_PASS_COLOUR && dx.separate_alpha, first, count);
+      d3d9_more(more == 2 ? MORE_FLAT : MORE_SMOOTH, dx.separate_alpha, first, count);
    if ((bits & RHI_BIT_LIGHTING) && d3d9_any(ps[3]))
    {
       if (kind == LITE_WHITE && ps[18][0] < 0.0f)
@@ -1318,6 +1235,21 @@ static void d3d9_draw_lite(const rhi_draw_t *draw, unsigned ram, unsigned first,
    }
    else if (d3d9_any(ps[1]) && ps[0][3] > 0.0f)
       d3d9_more(MORE_SPOT_FOG, false, first, count);
+}
+
+/* The two halves of the checkerboard: two pixels to the texture on each axis, one
+ * further for the second translucency pattern */
+static void d3d9_checker(unsigned layer)
+{
+   float c[4];
+
+   c[0] = (float)RHI_X(dx.target_size) * 0.25f;
+   c[1] = (float)RHI_Y(dx.target_size) * -0.25f;
+   c[2] = c[0] + 0.25f + 0.5f * (float)layer;
+   c[3] = 0.25f - c[1];
+   IDirect3DDevice9_SetVertexShaderConstantF(dx.device, VS_CHECKER, c, 1);
+   d3d9_texture(2, dx.checker, false, true);
+   dx.checker_layer = layer;
 }
 
 static void d3d9_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned count)
@@ -1347,7 +1279,7 @@ static void d3d9_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned cou
       }
       d3d9_shaders(VS_SCENE, shader);
    }
-   d3d9_depth_state(true, dx.pass != RHI_PASS_COLOUR, (bits & RHI_BIT_LAYERED) != 0, (bits & RHI_BIT_NO_LOS) != 0);
+   d3d9_depth_state(true, (bits & RHI_BIT_LAYERED) != 0, (bits & RHI_BIT_NO_LOS) != 0);
    if (!dx.view_set)
    {
       IDirect3DDevice9_SetVertexShaderConstantF(dx.device, 0, dx.vs_view[0], 4);
@@ -1357,8 +1289,9 @@ static void d3d9_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned cou
       if (dx.level == DEVICE_2X)
          IDirect3DDevice9_SetVertexShaderConstantF(dx.device, VS_SPOT, dx.vs_spot, 1);
       d3d9_scissor(dx.view_rect.x, dx.view_rect.y, dx.view_rect.width, dx.view_rect.height);
-      dx.view_set = true;
-      dx.draw_set = false;
+      dx.view_set      = true;
+      dx.draw_set      = false;
+      dx.checker_layer = 2;
    }
    memcpy(params, dx.vs_view[7], sizeof(params));
    params[0] = 1.0f / draw->params[0];
@@ -1368,10 +1301,13 @@ static void d3d9_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned cou
    IDirect3DDevice9_SetVertexShaderConstantF(dx.device, 7, params, 1);
    if (dx.level != DEVICE_3)
    {
+      const unsigned layer = (bits & RHI_BIT_SECOND_LAYER) ? 1 : 0;
       /* the depth is depth[0] times clip space w, upside down */
       float factor = dx.view.projection[14] * ((bits & RHI_BIT_LAYERED) ? 1.0f + 1.0f / 512.0f : 1.0f);
 
       depth[0] = factor > 0.0f ? 1.0f / factor : 1e18f;
+      if (dx.checker_layer != layer)
+         d3d9_checker(layer);
       if (dx.los_drawn && dx.seen_draws < SEEN_DRAWS && dx.seen_view_count)
       {
          d3d9_seen_t *seen = &dx.seen[dx.seen_draws++];
@@ -1420,7 +1356,7 @@ static void d3d9_los_request_sm2(unsigned slot, uint32_t position)
    here.top    = 0;
    here.right  = 1;
    here.bottom = 1;
-   d3d9_targets(&to, 1, dx.depth[dx.scene_depth]);
+   d3d9_targets(&to, 1, dx.depth);
    IDirect3DDevice9_Clear(dx.device, 1, &pixel, D3DCLEAR_TARGET, 0xFF000000u, 1.0f, 0);
    d3d9_scissor((int)at.left, (int)at.top, 1, 1);
    d3d9_blend(BLEND_NONE);
@@ -1447,7 +1383,7 @@ static void d3d9_los_request_sm2(unsigned slot, uint32_t position)
             d3d9_scene_vertices(seen->ram, seen->first, seen->count), seen->count / 3);
    }
    /* the alpha goes where the stencil bit is set */
-   d3d9_depth_state(true, true, false, true);
+   d3d9_depth_state(true, false, true);
    d3d9_state(D3DRS_ZENABLE, D3DZB_FALSE);
    d3d9_state(D3DRS_STENCILENABLE, TRUE);
    d3d9_state(D3DRS_STENCILFUNC, D3DCMP_EQUAL);
@@ -1463,7 +1399,7 @@ static void d3d9_los_request_sm2(unsigned slot, uint32_t position)
 
 static void d3d9_los_request(unsigned slot, uint32_t position)
 {
-   d3d9_target_t *from = &dx.distance[dx.scene_depth];
+   d3d9_target_t *from = &dx.distance;
    rhi_post_t post;
    rhi_rect_t rect;
    RECT at, here;
@@ -1476,8 +1412,7 @@ static void d3d9_los_request(unsigned slot, uint32_t position)
    if (!dx.los_target)
       return;
    dx.los_frames = LOS_FRAMES;
-   if (!from->surface && (!d3d9_target_make(&dx.distance[0], D3DFMT_R32F, dx.config.main_size)
-            || !d3d9_target_make(&dx.distance[1], D3DFMT_R32F, dx.config.main_size)))
+   if (!from->surface && !d3d9_target_make(from, D3DFMT_R32F, dx.config.main_size))
       return;
    if (!dx.los_drawn)
       return;                   /* this scene was drawn without: the next one is not */
@@ -1489,14 +1424,14 @@ static void d3d9_los_request(unsigned slot, uint32_t position)
    here.top    = 0;
    here.right  = 1;
    here.bottom = 1;
-   d3d9_targets(&from, 1, dx.depth[dx.scene_depth]);
+   d3d9_targets(&from, 1, dx.depth);
    IDirect3DDevice9_StretchRect(dx.device, from->surface, &at, dx.los.surface, &here, D3DTEXF_NONE);
    /* where the stencil bit is set the pixel turns negative, for as long as it
     * takes to copy it */
    d3d9_post_init(&post);
    d3d9_whole(&rect, dx.config.main_size);
    d3d9_scissor((int)at.left, (int)at.top, 1, 1);
-   d3d9_depth_state(true, true, false, true);
+   d3d9_depth_state(true, false, true);
    d3d9_state(D3DRS_ZENABLE, D3DZB_FALSE);
    d3d9_state(D3DRS_STENCILFUNC, D3DCMP_EQUAL);
    d3d9_state(D3DRS_STENCILPASS, D3DSTENCILOP_KEEP);
@@ -1545,15 +1480,20 @@ static void d3d9_scene_end(void)
    static const float uv[4] = { 0.0f, 1.0f, 1.0f, 0.0f };
    rhi_post_t post;
    rhi_rect_t rect;
-   unsigned i;
 
-   d3d9_layers_clear();
    d3d9_main_open();
    d3d9_whole(&rect, dx.config.main_size);
    d3d9_post_init(&post);
    post.a[0] = (float)(rect.height - 1);
-   for (i = 0; i < 3; i++)
-      d3d9_texture(i, dx.colour[i].texture, false, false);
+   post.b[0] = 1.5f / (float)rect.width;
+   post.b[1] = 1.5f / (float)rect.height;
+   post.b[2] = 0.5f / (float)rect.width;
+   post.b[3] = 0.5f / (float)rect.height;
+   post.c[0] = 1.0f - post.b[0];
+   post.c[1] = 1.0f - post.b[1];
+   post.c[2] = 1.0f - post.b[2];
+   post.c[3] = 1.0f - post.b[3];
+   d3d9_texture(0, dx.colour.texture, false, false);
    d3d9_post(PS_COMPOSITE, BLEND_PREMULTIPLIED, &post, uv, NULL, &rect, dx.config.main_size);
 }
 
@@ -1636,7 +1576,7 @@ static void d3d9_ui_draw(const rhi_ui_t *ui)
    }
    d3d9_texture(0, dx.ui[ui->texture], true, false);
    d3d9_shaders(VS_UI, PS_UI);
-   d3d9_depth_state(false, false, false, false);
+   d3d9_depth_state(false, false, false);
    d3d9_blend(ui->blend ? BLEND_ALPHA : BLEND_NONE);
    d3d9_viewport(vs[0], &ui->viewport, false);
    vs[1][0] = ui->scale[0] * 2.0f;
@@ -1682,15 +1622,9 @@ static void d3d9_unbind(void)
 
 static void d3d9_targets_free(void)
 {
-   unsigned i;
-
-   for (i = 0; i < 3; i++)
-      d3d9_target_free(&dx.colour[i]);
-   for (i = 0; i < 2; i++)
-   {
-      d3d9_target_free(&dx.distance[i]);
-      RELEASE(IDirect3DSurface9, dx.depth[i]);
-   }
+   d3d9_target_free(&dx.colour);
+   d3d9_target_free(&dx.distance);
+   RELEASE(IDirect3DSurface9, dx.depth);
    d3d9_target_free(&dx.main);
    d3d9_target_free(&dx.los_layer);
 }
@@ -1698,19 +1632,11 @@ static void d3d9_targets_free(void)
 static bool d3d9_sized_make(void)
 {
    uint32_t size = dx.config.main_size;
-   unsigned i;
 
-   for (i = 0; i < 3; i++)
-   {
-      if (!d3d9_target_make(&dx.colour[i], D3DFMT_A8R8G8B8, size))
-         return false;
-   }
-   for (i = 0; i < 2; i++)
-   {
-      if (FAILED(IDirect3DDevice9_CreateDepthStencilSurface(dx.device, RHI_X(size), RHI_Y(size), D3DFMT_D24S8,
-                  D3DMULTISAMPLE_NONE, 0, FALSE, &dx.depth[i], NULL)))
-         return false;
-   }
+   if (!d3d9_target_make(&dx.colour, D3DFMT_A8R8G8B8, size)
+         || FAILED(IDirect3DDevice9_CreateDepthStencilSurface(dx.device, RHI_X(size), RHI_Y(size), D3DFMT_D24S8,
+               D3DMULTISAMPLE_NONE, 0, FALSE, &dx.depth, NULL)))
+      return false;
    if (dx.config.tile_filter < 0 || dx.config.tile_filter > 3)
       dx.config.tile_filter = 0;
    return !dx.config.resolve || (dx.config.supersampling <= 8 && d3d9_target_make(&dx.main, D3DFMT_X8R8G8B8, size));
@@ -1764,6 +1690,7 @@ static void d3d9_destroy(void)
       RELEASE(IDirect3DSurface9, dx.los_staging[i]);
    for (i = 0; i < RHI_UI_TEXTURES; i++)
       RELEASE(IDirect3DTexture9, dx.ui[i]);
+   RELEASE(IDirect3DTexture9, dx.checker);
    for (i = 0; i < 2; i++)
    {
       unsigned format;
@@ -1819,6 +1746,7 @@ static bool d3d9_banks_make(void)
 static bool d3d9_make(void)
 {
    static const uint32_t white      = 0xFFFFFFFFu;
+   static const uint32_t checker[4] = { 0xFFFFFFFFu, 0, 0, 0xFFFFFFFFu };
    static const float corners[4][2] = { { 0.0f, 0.0f }, { 0.0f, 1.0f }, { 1.0f, 0.0f }, { 1.0f, 1.0f } };
    void *to                         = NULL;
    unsigned i;
@@ -1829,7 +1757,8 @@ static bool d3d9_make(void)
    {
       dx.seen       = (d3d9_seen_t *)malloc(SEEN_DRAWS * sizeof(*dx.seen));
       dx.seen_views = (d3d9_seen_view_t *)malloc(SEEN_VIEWS * sizeof(*dx.seen_views));
-      if (!dx.seen || !dx.seen_views)
+      if (!dx.seen || !dx.seen_views || !d3d9_texture_make(&dx.checker, 2, 2)
+            || !d3d9_texels(dx.checker, 2, 2, checker, 2))
          return false;
    }
    for (i = 0; i < 2; i++)
@@ -1886,12 +1815,12 @@ static bool d3d9_choose(const D3DCAPS9 *caps)
    dx.max_vertex     = ~0u;
    dx.separate_alpha = (caps->PrimitiveMiscCaps & D3DPMISCCAPS_SEPARATEALPHABLEND) != 0;
    if (caps->PixelShaderVersion >= D3DPS_VERSION(3, 0) && caps->VertexShaderVersion >= D3DVS_VERSION(3, 0)
-         && caps->NumSimultaneousRTs >= 3 && caps->MaxTextureWidth >= RHI_BANK_WIDTH)
+         && caps->MaxTextureWidth >= RHI_BANK_WIDTH)
    {
       dx.level      = DEVICE_3;
-      dx.los_target = caps->NumSimultaneousRTs >= 4;
+      dx.los_target = dx.max_targets >= 2;
       if (!dx.los_target)
-         dx.log(RETRO_LOG_WARN, "[Supermodel] Direct3D 9: fewer than four targets, the line of sight is not read back.\n");
+         dx.log(RETRO_LOG_WARN, "[Supermodel] Direct3D 9: a single target, the line of sight is not read back.\n");
       return true;
    }
    if (caps->PixelShaderVersion < D3DPS_VERSION(2, 0) || caps->VertexShaderVersion < D3DVS_VERSION(2, 0))

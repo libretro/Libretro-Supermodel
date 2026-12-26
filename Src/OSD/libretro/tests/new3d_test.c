@@ -27,7 +27,7 @@ void new3d_gl_scene_begin(new3d_gl_t *gl) { (void)gl; }
 void new3d_gl_fog(new3d_gl_t *gl, const rhi_rect_t *rect, const float *rgba, float attenuation, float ambient,
       const float *spot_rgb, const float *spot_ellipse)
 { (void)gl; (void)rect; (void)rgba; (void)attenuation; (void)ambient; (void)spot_rgb; (void)spot_ellipse; }
-void new3d_gl_pass(new3d_gl_t *gl, enum new3d_layer layer, bool both) { (void)gl; (void)layer; (void)both; }
+void new3d_gl_pass(new3d_gl_t *gl) { (void)gl; }
 void new3d_gl_viewport(new3d_gl_t *gl, const new3d_viewport_t *vp) { (void)gl; (void)vp; }
 void new3d_gl_model(new3d_gl_t *gl, const new3d_model_t *model) { (void)gl; (void)model; }
 void new3d_gl_draw(new3d_gl_t *gl, const new3d_mesh_t *mesh) { (void)gl; (void)mesh; }
@@ -45,10 +45,10 @@ static struct
 {
    rhi_draw_t draw;
    unsigned first, count;
-   enum rhi_pass pass;
+   unsigned pass;
 } draws[MAX_DRAWS];
 static unsigned num_draws, num_uploaded, num_drawn;
-static enum rhi_pass current_pass;
+static unsigned num_passes;
 static char steps[64];           /* what a frame did, in order */
 static unsigned num_steps;
 static rhi_vertex_t *rom_vertices, *ram_vertices;
@@ -65,17 +65,12 @@ static void ram_unmap(unsigned count) { (void)count; }
 static void nothing(void) { }
 static void main_clear(const float *colour) { (void)colour; }
 static void scene_fog(const rhi_post_t *fog, const rhi_rect_t *viewport) { (void)fog; (void)viewport; }
-static void scene_pass(enum rhi_pass pass, bool both)
+static void scene_pass(void)
 {
-   const unsigned depth = pass == RHI_PASS_TRANS2 && both ? 1 : 0;
-
-   /* Three characters for each: the pass, whether depth is copied and which one is drawn with */
-   current_pass = pass;
-   if (num_steps < sizeof(steps) - 4)
+   num_passes++;
+   if (num_steps < sizeof(steps) - 1)
    {
-      steps[num_steps++] = (char)('0' + pass);
-      steps[num_steps++] = pass == RHI_PASS_TRANS1 && both ? 'c' : '-';
-      steps[num_steps++] = (char)('0' + depth);
+      steps[num_steps++] = 'P';
       steps[num_steps]   = '\0';
    }
 }
@@ -87,7 +82,7 @@ static void scene_draw(const rhi_draw_t *draw, unsigned first, unsigned count)
       draws[num_draws].draw  = *draw;
       draws[num_draws].first = first;
       draws[num_draws].count = count;
-      draws[num_draws].pass  = current_pass;
+      draws[num_draws].pass  = num_passes;
       num_draws++;
    }
 }
@@ -177,7 +172,7 @@ static void start(UINT32 child)
 
 static void frame(void)
 {
-   num_draws = num_uploaded = num_steps = 0;
+   num_draws = num_uploaded = num_steps = num_passes = 0;
    steps[0]  = '\0';
    renderer.real3d.render_frame(renderer.real3d.object);
 }
@@ -255,7 +250,7 @@ static bool is_drawn_right(bool quads, unsigned *sent)
    static rhi_vertex_t *vertices;
    static rhi_draw_t drawn[MAX_DRAWS];
    static unsigned counts[MAX_DRAWS];
-   static enum rhi_pass passes[MAX_DRAWS];
+   static unsigned passes[MAX_DRAWS];
    rhi_vertex_t *rom, *new_rom;
    render3d_t other;
    unsigned i, total = 0, count, dynamic = 0;
@@ -286,7 +281,7 @@ static bool is_drawn_right(bool quads, unsigned *sent)
    rom_vertices = new_rom;
    if (!create(&other, quads))
       return false;
-   num_draws = 0;
+   num_draws = num_passes = 0;
    other.real3d.render_frame(other.real3d.object);
    if (num_draws != count)
       right = false;
@@ -434,38 +429,36 @@ static void test_big_scenes(void)
    renderer.free(renderer.real3d.object);
 }
 
-/* A pass for each translucent layer there is, and a depth of its own for the second one only when
- * there are both. The line of sight reads the depth that the first one has not been drawn to. */
+/* One pass has all polygons in the game's order, whatever is translucent of them. The line of sight
+ * is read after it, and what is of a high priority comes in a second one over that. */
 static void test_passes(void)
 {
-   static const struct { bool first, second; const char *steps; } cases[4] = {
-      { false, false, "0-0L" }, { true, false, "0-0L1-0" }, { false, true, "0-02-0L" }, { true, true, "0-01c02-1L" }
-   };
+   const uint32_t kinds = RHI_BIT_SECOND_LAYER | RHI_BIT_TRANS_EDGE;
    unsigned i;
 
    CHECK(create(&renderer, false));
    start(0x1000);
    hi[0x1C] = 100 * 16 << 16 | 100 * 16;        /* the line of sight */
-   for (i = 0; i < 4; i++)
-   {
-      put_triangle(poly + 0x3000, 0.0f, 0, true);
-      put_triangle(poly + 0x3100, 0.0f, 0, true);
-      put_triangle(poly + 0x3200, 0.0f, 0, true);
-      if (cases[i].first)
-         poly[0x3106] = 0x410000;
-      if (cases[i].second)
-         poly[0x3206] = 0x430000;
-      put_node(0x1000, 0.0f, -10.0f, 0x01003000, 0x100A);
-      put_node(0x100A, 0.0f, -10.0f, 0x01003100, 0x1014);
-      put_node(0x1014, 0.0f, -10.0f, 0x01003200, 0);
-      frame();
-      CHECK(num_draws == 3);
-      if (strcmp(steps, cases[i].steps))
-      {
-         printf("passes: %s instead of %s\n", steps, cases[i].steps);
-         failures++;
-      }
-   }
+   put_triangle(poly + 0x3000, 0.0f, 0, true);
+   put_triangle(poly + 0x3100, 0.0f, 0, true);
+   put_triangle(poly + 0x3200, 0.0f, 0, true);
+   poly[0x3106]  = 0x410000;                    /* half, the first pattern */
+   poly[0x3206]  = 0x430000;                    /* the second one */
+   poly[0x3201] |= 0x80;
+   put_node(0x1000, 0.0f, -10.0f, 0x01003000, 0x100A);
+   put_node(0x100A, 0.0f, -10.0f, 0x01003100, 0x1014);
+   put_node(0x1014, 0.0f, -10.0f, 0x01003200, 0);
+   frame();
+   CHECK(num_draws == 3 && !strcmp(steps, "PL"));
+   CHECK((draws[0].draw.bits[0] & kinds) == kinds);
+   CHECK(!(draws[1].draw.bits[0] & kinds) && !(draws[2].draw.bits[0] & kinds));
+   CHECK(vertices_of(1)[0].colour[3] < 255 && vertices_of(2)[0].colour[3] == 255);
+
+   poly[0x3206] |= 0x10;                        /* of a high priority */
+   frame();
+   CHECK(num_draws == 3 && !strcmp(steps, "PLP"));
+   for (i = 0; i < 3; i++)
+      CHECK(draws[i].pass == (i == 2 ? 2u : 1u) && ((draws[i].draw.bits[0] & kinds) != 0) == (i == 2));
    renderer.free(renderer.real3d.object);
 }
 
@@ -504,7 +497,7 @@ int main(void)
    put_node(0x1000, 0.0f, -10.0f, 0x01002000, 0);
    frame();
    CHECK(num_draws == 1 && draws[0].count == 3 && draws[0].first == RHI_ROM_VERTS);
-   CHECK(draws[0].pass == RHI_PASS_COLOUR);
+   CHECK(draws[0].pass == 1);
    CHECK(draws[0].draw.model[11] == -10.0f);
    if (num_draws)
    {
@@ -581,16 +574,16 @@ int main(void)
    frame();
    CHECK(num_draws == 1 && num_uploaded == 0 && draws[0].first == RHI_ROM_VERTS);
 
-   /* Translucent polygons are in the pass of their layer, and what has no
-    * alpha at all in none */
+   /* Translucent polygons say which pattern they have, and what has no alpha at
+    * all is not drawn */
    put_triangle(poly + 0x2000, 0.0f, 0, true);
    poly[0x2006] = 0x410000;                  /* half */
    put_node(0x1000, 0.0f, -10.0f, 0x01002000, 0);
    frame();
-   CHECK(num_draws == 1 && draws[0].pass == RHI_PASS_TRANS1);
+   CHECK(num_draws == 1 && !(draws[0].draw.bits[0] & RHI_BIT_SECOND_LAYER));
    poly[0x2006] |= 0x20000;
    frame();
-   CHECK(num_draws == 1 && draws[0].pass == RHI_PASS_TRANS2);
+   CHECK(num_draws == 1 && (draws[0].draw.bits[0] & RHI_BIT_SECOND_LAYER));
    poly[0x2006]  = 0x010000;
    frame();
    CHECK(num_draws == 0);

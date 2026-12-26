@@ -1,7 +1,5 @@
 /* A fragment's colour from its interpolated attributes */
-layout(location = 0) out vec4 out0;       /* opaque */
-layout(location = 1) out vec4 out1;       /* transparent layer 1 */
-layout(location = 2) out vec4 out2;       /* transparent layer 2 */
+layout(location = 0) out vec4 out0;
 
 /* Reverse z in [0, 1]. A logarithm of it where the depth buffer is fixed point. */
 float StoredDepth(float z)
@@ -28,7 +26,7 @@ void ShadeFragment(vec3 viewVertex, vec3 viewNormal, vec2 texCoord, vec4 colour,
    float enable, ellipse, d;
 
    if (HAS(BIT_TEXTURED))
-      tex1 = GetTextureValue(texCoord, lodBase, w, colour.a);
+      tex1 = GetTextureValue(texCoord, lodBase, w);
 
    if (view.spotRange.z > 0.0 && !HAS(BIT_LIGHTING))
    {
@@ -86,7 +84,7 @@ void ShadeFragment(vec3 viewVertex, vec3 viewNormal, vec2 texCoord, vec4 colour,
          specular *= draw.params.w;
          specular *= view.sunVector.w;
          if (colData.a < 1.0)
-            final.a = max(final.a, specular);
+            final.a = min(max(final.a, specular), 1.0);
          final.rgb += vec3(specular);
       }
    }
@@ -96,13 +94,12 @@ void ShadeFragment(vec3 viewVertex, vec3 viewNormal, vec2 texCoord, vec4 colour,
          + view.spotFogColour.rgb * view.fogParams.y * view.fogColour.rgb * (enable * ellipse),
          fog);
 
-   out0 = vec4(0.0);
-   out1 = vec4(0.0);
-   out2 = vec4(0.0);
-   if (LAYER == 0)
-      out0 = vec4(final.rgb, 1.0);
-   else if (LAYER == 1)
-      out1 = final;
-   else
-      out2 = final;
+   /* As the Real3D: a translucent pixel is only drawn on the half of a
+    * checkerboard that its translucency pattern has. composite.frag mixes it with
+    * its neighbours, which have what is behind it. All alphas are halved: up to
+    * 126 of 255 is a translucent pixel's, 127 is opaque, and from 128 on is that
+    * of the fog behind everything. */
+   if (final.a < 0.999 && ((int(fragCoord.x) + int(fragCoord.y)) & 1) != (HAS(BIT_SECOND_LAYER) ? 1 : 0))
+      discard;
+   out0 = vec4(final.rgb, final.a * (127.0 / 255.0));
 }

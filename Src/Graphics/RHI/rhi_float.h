@@ -28,7 +28,7 @@
 #define RHI_FLOAT_VIEW 8
 #define RHI_FLOAT_DRAW 13
 
-void rhi_float_view(float (*c)[4], const rhi_view_t *view, unsigned pass);
-void rhi_float_draw(float (*c)[4], const rhi_draw_t *draw, const rhi_view_t *view, unsigned pass);
+void rhi_float_view(float (*c)[4], const rhi_view_t *view);
+void rhi_float_draw(float (*c)[4], const rhi_draw_t *draw, const rhi_view_t *view);
 
 #endif  /* INCLUDED_RHI_FLOAT_H */

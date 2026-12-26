@@ -9,7 +9,7 @@ layout(std140, set = 0, binding = 0) uniform View
    vec4 spotColour;     /* w: > 0 clamps the sun */
    vec4 spotFogColour;
    vec4 sunVector;      /* w: sun intensity */
-   vec4 viewMisc;       /* x: ambient, y: > 0 stores depth as a logarithm, z: clip space y sign, w: > 0 drops transparent texels */
+   vec4 viewMisc;       /* x: ambient, y: > 0 stores depth as a logarithm, z: clip space y sign */
 } view;
 
 layout(push_constant) uniform Draw
@@ -18,7 +18,7 @@ layout(push_constant) uniform Draw
    vec4 model1;
    vec4 model2;
    vec4 params;         /* model scale, node alpha, fog intensity, specular value */
-   uvec4 bits;          /* x: BIT_*, y: texture x | y << 16, z: width | height << 16, w: layer (and see quad.vert) */
+   uvec4 bits;          /* x: BIT_*, y: texture x | y << 16, z: width | height << 16, w: see quad.vert */
 } draw;
 
 #define BIT_TEXTURED      0x1u
@@ -39,4 +39,5 @@ layout(push_constant) uniform Draw
 #define MICRO_ID          int((draw.bits.x >> 20) & 7u)
 #define MICRO_MIN_LOD     int((draw.bits.x >> 23) & 3u)
 #define SHININESS         int((draw.bits.x >> 25) & 3u)
-#define LAYER             int(draw.bits.w & 3u)
+#define BIT_SECOND_LAYER  0x10000000u
+#define BIT_TRANS_EDGE    0x20000000u

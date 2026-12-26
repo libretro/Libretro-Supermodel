@@ -150,10 +150,10 @@ enum
 {
    IMAGE_BANK = 0,
    IMAGE_COLOUR,
-   IMAGE_MAIN = IMAGE_COLOUR + 3,
+   IMAGE_MAIN,
    IMAGE_TILE,
-   IMAGE_DEPTH = IMAGE_TILE + 2,        /* depth and stencil of each */
-   IMAGE_UI = IMAGE_DEPTH + 4,
+   IMAGE_DEPTH = IMAGE_TILE + 2,        /* depth and stencil */
+   IMAGE_UI = IMAGE_DEPTH + 2,
    IMAGE_COUNT = IMAGE_UI + RHI_UI_TEXTURES
 };
 
@@ -233,8 +233,8 @@ static struct
 {
    deko3d_frame_t frames[FRAMES];
    deko3d_picture_t outputs[MAX_OUTPUTS];
-   deko3d_picture_t colour[3];
-   deko3d_picture_t depth[2];                   /* the second one is trans2's */
+   deko3d_picture_t colour;
+   deko3d_picture_t depth;
    deko3d_picture_t main;                       /* only with a resolve pass */
    deko3d_picture_t los;                        /* one pixel */
    deko3d_picture_t bank;
@@ -259,8 +259,6 @@ static struct
    unsigned bound_vs, bound_ps;
    unsigned layout;                             /* VS_* whose attributes are set, + 1 */
    unsigned output;
-   unsigned pass;                               /* rhi_pass */
-   unsigned scene_depth;                        /* the depth buffer of the last pass */
    bool in_frame;
    bool main_begun;
    bool output_begun;
@@ -745,9 +743,9 @@ static void deko3d_textures(unsigned a, unsigned b, unsigned c, unsigned sampler
 /* The top stencil bit is the line of sight's: whether the polygon drawn last is
  * to be ignored. The others count the decals on a pixel: only the first one is
  * drawn. */
-static void deko3d_depth_state(bool enabled, bool transparent, bool layered, bool no_los)
+static void deko3d_depth_state(bool enabled, bool layered, bool no_los)
 {
-   uint32_t key = !enabled ? 1u : 2u | (transparent ? 4u : 0) | (layered ? 8u : 0) | (no_los && !layered ? 16u : 0);
+   uint32_t key = !enabled ? 1u : 2u | (layered ? 4u : 0) | (no_los && !layered ? 8u : 0);
    DkDepthStencilState ds;
 
    if (key == dk.bound_ds)
@@ -757,7 +755,7 @@ static void deko3d_depth_state(bool enabled, bool transparent, bool layered, boo
    ds.depthTestEnable         = enabled;
    ds.depthWriteEnable        = enabled;
    ds.stencilTestEnable       = enabled;
-   ds.depthCompareOp          = transparent ? DkCompareOp_Greater : DkCompareOp_Gequal;
+   ds.depthCompareOp          = DkCompareOp_Gequal;
    ds.stencilFrontFailOp      = DkStencilOp_Keep;
    ds.stencilFrontDepthFailOp = DkStencilOp_Keep;
    ds.stencilFrontPassOp      = layered ? DkStencilOp_Incr : DkStencilOp_Replace;
@@ -812,26 +810,20 @@ static void deko3d_scissor(int x, int y, int width, int height)
    dkCmdBufSetScissors(dk.frame->cmd, 0, &s, 1);
 }
 
-/* Binds targets of one size, all of their channels written, and sets the
- * scissor to their whole */
-static void deko3d_targets(deko3d_picture_t *const *colours, unsigned count, deko3d_picture_t *depth)
+/* Binds a target, all of its channels written, and sets the scissor to its whole */
+static void deko3d_target(const deko3d_picture_t *colour, const deko3d_picture_t *depth)
 {
-   DkImageView views[4];
-   DkImageView const *pointers[3];
+   DkImageView views[2];
+   DkImageView const *pointer = &views[0];
    DkColorWriteState writes;
-   unsigned i;
 
-   for (i = 0; i < count; i++)
-   {
-      dkImageViewDefaults(&views[i], &colours[i]->image);
-      pointers[i] = &views[i];
-   }
+   dkImageViewDefaults(&views[0], &colour->image);
    if (depth)
-      dkImageViewDefaults(&views[3], &depth->image);
-   dkCmdBufBindRenderTargets(dk.frame->cmd, pointers, count, depth ? &views[3] : NULL);
+      dkImageViewDefaults(&views[1], &depth->image);
+   dkCmdBufBindRenderTargets(dk.frame->cmd, &pointer, 1, depth ? &views[1] : NULL);
    dkColorWriteStateDefaults(&writes);
    dkCmdBufBindColorWriteState(dk.frame->cmd, &writes);
-   deko3d_scissor(0, 0, (int)RHI_X(colours[0]->size), (int)RHI_Y(colours[0]->size));
+   deko3d_scissor(0, 0, (int)RHI_X(colour->size), (int)RHI_Y(colour->size));
 }
 
 static void deko3d_clear(const float *colour)
@@ -846,7 +838,7 @@ static void deko3d_main_open(void)
    deko3d_picture_t *p = dk.config.resolve ? &dk.main : &dk.outputs[dk.output];
 
    deko3d_draw_begin();
-   deko3d_targets(&p, 1, NULL);
+   deko3d_target(p, NULL);
    if (!dk.main_begun)
       deko3d_clear(NULL);
    dk.main_begun = true;
@@ -859,7 +851,7 @@ static void deko3d_output_open(void)
    deko3d_picture_t *p = &dk.outputs[dk.output];
 
    deko3d_draw_begin();
-   deko3d_targets(&p, 1, NULL);
+   deko3d_target(p, NULL);
    if (!dk.output_begun)
       deko3d_clear(NULL);
    dk.output_begun = true;
@@ -886,7 +878,7 @@ static void deko3d_post(unsigned ps, unsigned blend, const rhi_post_t *post, con
    deko3d_draw_begin();
    deko3d_shaders(VS_POST, ps);
    deko3d_vertices(VS_POST, 0, 0);
-   deko3d_depth_state(false, false, false, false);
+   deko3d_depth_state(false, false, false);
    deko3d_blend(blend);
    deko3d_viewport(viewport);
    deko3d_constants(VIEW_SIZE, DRAW_SIZE, post, sizeof(*post));
@@ -987,29 +979,17 @@ static void deko3d_tile_draw(unsigned layer, const rhi_rect_t *viewport)
    deko3d_post(ps, BLEND_ALPHA, &post, viewport);
 }
 
-static void deko3d_scene_targets(deko3d_picture_t *depth)
-{
-   deko3d_picture_t *targets[3];
-   unsigned i;
-
-   for (i = 0; i < 3; i++)
-      targets[i] = &dk.colour[i];
-   deko3d_targets(targets, 3, depth);
-}
-
 static void deko3d_scene_begin(void)
 {
-   static const float none[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-   unsigned i;
+   static const float none[4] = { 0.0f, 0.0f, 0.0f, 128.0f / 255.0f };   /* nothing there, and not translucent */
 
    if (!deko3d_record())
       return;
    deko3d_draw_begin();
-   /* (a scene before it in the frame has been composited from them) */
+   /* (a scene before it in the frame has been composited from it) */
    dkCmdBufBarrier(dk.frame->cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
-   deko3d_scene_targets(NULL);
-   for (i = 0; i < 3; i++)
-      dkCmdBufClearColor(dk.frame->cmd, i, DkColorMask_RGBA, none);
+   deko3d_target(&dk.colour, NULL);
+   deko3d_clear(none);
 }
 
 static void deko3d_scene_fog(const rhi_post_t *fog, const rhi_rect_t *viewport)
@@ -1018,51 +998,13 @@ static void deko3d_scene_fog(const rhi_post_t *fog, const rhi_rect_t *viewport)
       deko3d_post(PS_FOG, BLEND_NONE, fog, viewport);
 }
 
-static void deko3d_scene_pass(enum rhi_pass pass, bool both)
+static void deko3d_scene_pass(void)
 {
-   DkCmdBuf cmd;
-
    if (!dk.frame)
       return;
-   cmd = dk.frame->cmd;
-   if (pass == RHI_PASS_TRANS1 && both)
-   {
-      /* the last pass starts from what the opaque polygons left */
-      DkImageView from, to;
-      DkImageRect rect;
-
-      dkImageViewDefaults(&from, &dk.depth[0].image);
-      dkImageViewDefaults(&to, &dk.depth[1].image);
-      rect.x      = 0;
-      rect.y      = 0;
-      rect.z      = 0;
-      rect.width  = RHI_X(dk.depth[0].size);
-      rect.height = RHI_Y(dk.depth[0].size);
-      rect.depth  = 1;
-      dkCmdBufBarrier(cmd, DkBarrier_Primitives, 0);
-      dkCmdBufCopyImage(cmd, &from, &rect, &to, &rect, 0);
-      dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Zcull);
-   }
-   dk.pass        = pass;
-   dk.scene_depth = pass == RHI_PASS_TRANS2 && both;
    deko3d_draw_begin();
-   deko3d_scene_targets(&dk.depth[dk.scene_depth]);
-   if (pass == RHI_PASS_COLOUR)
-      dkCmdBufClearDepthStencil(cmd, true, 0.0f, 0xFF, 0);
-   else
-   {
-      /* a layer keeps its own output location */
-      DkColorWriteState writes;
-      unsigned i;
-
-      dkColorWriteStateDefaults(&writes);
-      for (i = 0; i < 3; i++)
-      {
-         if (i != (unsigned)pass)
-            dkColorWriteStateSetMask(&writes, i, 0);
-      }
-      dkCmdBufBindColorWriteState(cmd, &writes);
-   }
+   deko3d_target(&dk.colour, &dk.depth);
+   dkCmdBufClearDepthStencil(dk.frame->cmd, true, 0.0f, 0xFF, 0);
    deko3d_blend(BLEND_NONE);
 }
 
@@ -1074,7 +1016,6 @@ static void deko3d_scene_view(const rhi_view_t *view, const rhi_rect_t *viewport
       return;
    v.misc[1] = 0.0f;
    v.misc[2] = 1.0f;            /* rows are stored from the bottom, which clip space's -1 is */
-   v.misc[3] = dk.pass == RHI_PASS_COLOUR ? 1.0f : 0.0f;
    deko3d_constants(0, VIEW_SIZE, &v, sizeof(v));
    deko3d_textures(IMAGE_BANK, IMAGE_BANK, IMAGE_BANK, SAMPLER_NEAREST);
    if (viewport->width > 0 && viewport->height > 0)
@@ -1095,14 +1036,13 @@ static void deko3d_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned c
    size = (ram ? RHI_RAM_VERTS : RHI_ROM_VERTS) * (uint32_t)sizeof(rhi_vertex_t);
    if (ram)
       first -= RHI_ROM_VERTS;
-   d.bits[3] = dk.pass;
    deko3d_draw_begin();
-   deko3d_depth_state(true, dk.pass != RHI_PASS_COLOUR, (bits & RHI_BIT_LAYERED) != 0, (bits & RHI_BIT_NO_LOS) != 0);
+   deko3d_depth_state(true, (bits & RHI_BIT_LAYERED) != 0, (bits & RHI_BIT_NO_LOS) != 0);
    if (dk.config.quads)
    {
-      d.bits[3] |= (first / 4) << 2;
-      first      = 0;
-      count      = count / 4 * 6;
+      d.bits[3] = first / 4;
+      first     = 0;
+      count     = count / 4 * 6;
       deko3d_shaders(VS_QUAD, PS_QUAD);
       deko3d_vertices(VS_QUAD, from, size);
    }
@@ -1117,7 +1057,6 @@ static void deko3d_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned c
 
 static void deko3d_los_request(unsigned slot, uint32_t position)
 {
-   deko3d_picture_t *target = &dk.los;
    DkImageView view;
    DkImageRect rect;
    DkCopyBuf to;
@@ -1127,7 +1066,7 @@ static void deko3d_los_request(unsigned slot, uint32_t position)
    if (!dk.frame)
       return;
    dkCmdBufBarrier(dk.frame->cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
-   deko3d_targets(&target, 1, NULL);
+   deko3d_target(&dk.los, NULL);
    deko3d_post_init(&post);
    post.a[0]    = (float)RHI_X(position);
    post.a[1]    = (float)RHI_Y(position);
@@ -1135,7 +1074,7 @@ static void deko3d_los_request(unsigned slot, uint32_t position)
    pixel.y      = 0;
    pixel.width  = 1;
    pixel.height = 1;
-   deko3d_textures(IMAGE_DEPTH + dk.scene_depth * 2, IMAGE_DEPTH + dk.scene_depth * 2 + 1, IMAGE_BANK, SAMPLER_NEAREST);
+   deko3d_textures(IMAGE_DEPTH, IMAGE_DEPTH + 1, IMAGE_BANK, SAMPLER_NEAREST);
    deko3d_post(PS_LOS, BLEND_NONE, &post, &pixel);
    dkImageViewDefaults(&view, &dk.los.image);
    rect.x         = 0;
@@ -1183,7 +1122,8 @@ static void deko3d_scene_end(void)
    deko3d_whole(&rect, dk.config.main_size);
    deko3d_post_init(&post);
    post.a[0] = (float)(rect.height - 1);
-   deko3d_textures(IMAGE_COLOUR, IMAGE_COLOUR + 1, IMAGE_COLOUR + 2, SAMPLER_NEAREST);
+   post.a[1] = (float)(rect.width - 1);
+   deko3d_textures(IMAGE_COLOUR, IMAGE_COLOUR, IMAGE_COLOUR, SAMPLER_NEAREST);
    deko3d_post(PS_COMPOSITE, BLEND_PREMULTIPLIED, &post, &rect);
 }
 
@@ -1233,7 +1173,7 @@ static void deko3d_ui_draw(const rhi_ui_t *ui)
    post.rect[3] = ui->offset[1] * 2.0f - 1.0f;
    deko3d_shaders(VS_UI, PS_UI);
    deko3d_vertices(VS_UI, dk.frame->dynamic.gpu + at, vertex_size);
-   deko3d_depth_state(false, false, false, false);
+   deko3d_depth_state(false, false, false);
    deko3d_blend(ui->blend ? BLEND_ALPHA : BLEND_NONE);
    deko3d_viewport(&ui->viewport);
    deko3d_scissor(ui->scissor.x, ui->scissor.y, ui->scissor.width, ui->scissor.height);
@@ -1252,12 +1192,8 @@ static void deko3d_ui_draw(const rhi_ui_t *ui)
 
 static void deko3d_targets_free(void)
 {
-   unsigned i;
-
-   for (i = 0; i < 3; i++)
-      deko3d_picture_free(&dk.colour[i]);
-   for (i = 0; i < 2; i++)
-      deko3d_picture_free(&dk.depth[i]);
+   deko3d_picture_free(&dk.colour);
+   deko3d_picture_free(&dk.depth);
    deko3d_picture_free(&dk.main);
 }
 
@@ -1268,19 +1204,12 @@ static bool deko3d_configure(const rhi_config_t *config)
    deko3d_idle();
    deko3d_targets_free();
    dk.config = *config;
-   for (i = 0; i < 3; i++)
-   {
-      if (!deko3d_picture_make(&dk.colour[i], DkImageFormat_RGBA8_Unorm, config->main_size, 1, 1, DkImageFlags_UsageRender))
-         return false;
-      deko3d_descriptor(IMAGE_COLOUR + i, &dk.colour[i], DkDsSource_Depth);
-   }
-   for (i = 0; i < 2; i++)
-   {
-      if (!deko3d_picture_make(&dk.depth[i], DkImageFormat_ZF32_X24S8, config->main_size, 1, 1, DkImageFlags_UsageRender))
-         return false;
-      deko3d_descriptor(IMAGE_DEPTH + i * 2, &dk.depth[i], DkDsSource_Depth);
-      deko3d_descriptor(IMAGE_DEPTH + i * 2 + 1, &dk.depth[i], DkDsSource_Stencil);
-   }
+   if (!deko3d_picture_make(&dk.colour, DkImageFormat_RGBA8_Unorm, config->main_size, 1, 1, DkImageFlags_UsageRender)
+         || !deko3d_picture_make(&dk.depth, DkImageFormat_ZF32_X24S8, config->main_size, 1, 1, DkImageFlags_UsageRender))
+      return false;
+   deko3d_descriptor(IMAGE_COLOUR, &dk.colour, DkDsSource_Depth);
+   deko3d_descriptor(IMAGE_DEPTH, &dk.depth, DkDsSource_Depth);
+   deko3d_descriptor(IMAGE_DEPTH + 1, &dk.depth, DkDsSource_Stencil);
    if (config->resolve)
    {
       if (!deko3d_picture_make(&dk.main, DkImageFormat_RGBA8_Unorm, config->main_size, 1, 1, DkImageFlags_UsageRender))

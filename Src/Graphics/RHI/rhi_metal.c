@@ -100,10 +100,7 @@ typedef unsigned long mtl_uint;         /* NSUInteger */
 #define MTL_BLEND_ONE                 1
 #define MTL_BLEND_SRC_ALPHA           4
 #define MTL_BLEND_INV_SRC_ALPHA       5
-#define MTL_WRITE_NONE                0
-#define MTL_WRITE_ALL                 15
 #define MTL_COMPARE_EQUAL             2
-#define MTL_COMPARE_GREATER           4
 #define MTL_COMPARE_GREATER_EQUAL     6
 #define MTL_COMPARE_ALWAYS            7
 #define MTL_STENCIL_KEEP              0
@@ -145,8 +142,8 @@ typedef struct { double x, y, width, height, znear, zfar; } mtl_viewport_t;
 
 enum
 {
-   MTL_PIPE_SCENE = 0,          /* + rhi_pass */
-   MTL_PIPE_FOG = MTL_PIPE_SCENE + 3,
+   MTL_PIPE_SCENE = 0,
+   MTL_PIPE_FOG,
    MTL_PIPE_COMPOSITE,
    MTL_PIPE_TILE,               /* as sampled, biquintic, bicubic */
    MTL_PIPE_RESOLVE = MTL_PIPE_TILE + 3,
@@ -178,16 +175,16 @@ enum
    MTL_BLEND_PREMULTIPLIED
 };
 
-/* depth and stencil: bit 0 layered, bit 1 a transparent pass, and none */
-#define MTL_DS_NONE  4
-#define MTL_DS_COUNT 5
+/* depth and stencil: 0 and 1 the scene's, for what is layered, and none */
+#define MTL_DS_NONE  2
+#define MTL_DS_COUNT 3
 
 /* what is being encoded */
 enum
 {
    MTL_ENC_NONE = 0,
    MTL_ENC_BLIT,
-   MTL_ENC_SCENE,               /* the layers, with one of the depth buffers */
+   MTL_ENC_SCENE,               /* the scene, with its depth buffer */
    MTL_ENC_MAIN,
    MTL_ENC_OUTPUT               /* the output where it is not main */
 };
@@ -230,8 +227,8 @@ static struct
    id bank;
    id tiles[2];
    id ui[RHI_UI_TEXTURES];
-   mtl_target_t colour[3];
-   mtl_target_t depth[2];       /* the second one is trans2's */
+   mtl_target_t colour;
+   mtl_target_t depth;
    mtl_target_t main;           /* only with a resolve pass */
    mtl_target_t outputs[MTL_OUTPUTS];
    mtl_frame_t frames[MTL_FRAMES];
@@ -247,7 +244,6 @@ static struct
    id cmd;                      /* kept */
    id encoder;                  /* kept */
    unsigned encoding;           /* MTL_ENC_* */
-   unsigned encoding_depth;     /* the depth buffer of MTL_ENC_SCENE */
 
    /* what the encoder has, forgotten with it */
    id bound_pipeline;
@@ -262,12 +258,10 @@ static struct
    rhi_rect_t bottom;           /* the lower tile layer waits for main to be opened */
    float clear[4];
    uint32_t dynamic_used;
-   unsigned pass;               /* rhi_pass */
-   unsigned scene_depth;        /* the depth buffer of the last pass */
    bool bottom_pending;
    bool main_begun;
    bool output_begun;
-   bool colour_clear;           /* the layers are to be cleared when next drawn into */
+   bool colour_clear;           /* the scene is to be cleared when next drawn into */
    bool depth_clear;            /* and so are depth and stencil */
    bool depth_clean;            /* they were cleared and nothing drawn with them */
 
@@ -755,43 +749,36 @@ static bool mtl_picture_open(const mtl_target_t *t, unsigned encoding, mtl_uint 
    return ok;
 }
 
-/* The pass over the three layers with a depth buffer. What scene_begin and the
- * colour pass asked to be cleared is, by how the pass loads it: a pass that is
- * open is ended for that. */
-static bool mtl_scene_open(unsigned depth)
+/* The scene with its depth buffer. What scene_begin and scene_pass asked to be
+ * cleared is, by how the pass loads it: a pass that is open is ended for that. */
+static bool mtl_scene_open(void)
 {
-   static const float none[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-   const bool clear_depth     = mt.depth_clear && depth == 0;
+   static const float none[4] = { 0.0f, 0.0f, 0.0f, 128.0f / 255.0f };   /* nothing there, and not translucent */
    id pool, desc, a;
-   unsigned i;
    bool ok;
 
-   if (mt.encoding == MTL_ENC_SCENE && mt.encoding_depth == depth && !mt.colour_clear && !clear_depth)
+   if (mt.encoding == MTL_ENC_SCENE && !mt.colour_clear && !mt.depth_clear)
       return true;
    mtl_encoder_end();
    pool = mtl_pool_new();
    desc = mtl_send((id)objc_getClass("MTLRenderPassDescriptor"), "renderPassDescriptor");
-   for (i = 0; i < 3; i++)
-   {
-      a = mtl_send_uint(mtl_send(desc, "colorAttachments"), "objectAtIndexedSubscript:", i);
-      mtl_attachment(a, mt.colour[i].texture, mt.colour_clear ? MTL_LOAD_CLEAR : MTL_LOAD_LOAD);
-      if (mt.colour_clear)
-         mtl_clear_colour(a, none);
-   }
+   a    = mtl_send_uint(mtl_send(desc, "colorAttachments"), "objectAtIndexedSubscript:", 0);
+   mtl_attachment(a, mt.colour.texture, mt.colour_clear ? MTL_LOAD_CLEAR : MTL_LOAD_LOAD);
+   if (mt.colour_clear)
+      mtl_clear_colour(a, none);
    /* reverse z: 0 is the far end */
    a = mtl_send(desc, "depthAttachment");
-   mtl_attachment(a, mt.depth[depth].texture, clear_depth ? MTL_LOAD_CLEAR : MTL_LOAD_LOAD);
+   mtl_attachment(a, mt.depth.texture, mt.depth_clear ? MTL_LOAD_CLEAR : MTL_LOAD_LOAD);
    ((void (*)(id, SEL, double))mtl_message)(a, MTL_SEL("setClearDepth:"), 0.0);
    a = mtl_send(desc, "stencilAttachment");
-   mtl_attachment(a, mt.depth[depth].texture, clear_depth ? MTL_LOAD_CLEAR : MTL_LOAD_LOAD);
+   mtl_attachment(a, mt.depth.texture, mt.depth_clear ? MTL_LOAD_CLEAR : MTL_LOAD_LOAD);
    mtl_set_u32(a, "setClearStencil:", 0);
    ok = mtl_pass_begin(desc, MTL_ENC_SCENE);
    mtl_pool_drain(pool);
    if (!ok)
       return false;
-   mt.encoding_depth = depth;
-   mt.colour_clear   = false;
-   if (clear_depth)
+   mt.colour_clear = false;
+   if (mt.depth_clear)
    {
       mt.depth_clear = false;
       mt.depth_clean = true;
@@ -1018,65 +1005,24 @@ static void metal_scene_begin(void)
    if (!mt.frame)
       return;
    /* Nothing of the frame before is kept. Depth and stencil go with the
-    * layers, in the one pass that the fog and the first polygons then share. */
+    * colour, in the one pass that the fog and the first polygons then share. */
    mt.colour_clear = true;
    mt.depth_clear  = true;
    mt.depth_clean  = false;
-   mt.pass         = RHI_PASS_COLOUR;
-   mt.scene_depth  = 0;
 }
 
 static void metal_scene_fog(const rhi_post_t *fog, const rhi_rect_t *viewport)
 {
-   if (!mt.frame || viewport->width <= 0 || viewport->height <= 0 || !mtl_scene_open(mt.scene_depth))
+   if (!mt.frame || viewport->width <= 0 || viewport->height <= 0 || !mtl_scene_open())
       return;
    mtl_post(MTL_PIPE_FOG, fog, viewport, mt.config.main_size);
    mt.view_sent = false;        /* the viewport is the fog's now */
 }
 
-static void metal_scene_pass(enum rhi_pass pass, bool both)
+static void metal_scene_pass(void)
 {
-   if (!mt.frame)
-      return;
-   switch (pass)
-   {
-      case RHI_PASS_COLOUR:
-         if (!mt.depth_clean)
-            mt.depth_clear = true;
-         mt.scene_depth = 0;
-         break;
-      case RHI_PASS_TRANS1:
-      {
-         mtl_origin_t zero;
-         mtl_size_t size;
-         id blit;
-
-         mt.scene_depth = 0;
-         if (!both)
-            break;
-         /* trans2 starts from what the opaque polygons left as well */
-         if (mt.colour_clear || mt.depth_clear)
-            mtl_scene_open(0);
-         blit = mtl_blit_open();
-         if (blit)
-         {
-            memset(&zero, 0, sizeof(zero));
-            size.width  = RHI_X(mt.config.main_size);
-            size.height = RHI_Y(mt.config.main_size);
-            size.depth  = 1;
-            ((void (*)(id, SEL, id, mtl_uint, mtl_uint, mtl_origin_t, mtl_size_t, id, mtl_uint, mtl_uint,
-                  mtl_origin_t))mtl_message)(blit,
-                  MTL_SEL("copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:"
-                     "toTexture:destinationSlice:destinationLevel:destinationOrigin:"),
-                  mt.depth[0].texture, 0, 0, zero, size, mt.depth[1].texture, 0, 0, zero);
-         }
-         break;
-      }
-      default:
-         mt.scene_depth = both;
-         break;
-   }
-   mt.pass = pass;
+   if (mt.frame && !mt.depth_clean)
+      mt.depth_clear = true;
 }
 
 static void metal_scene_view(const rhi_view_t *view, const rhi_rect_t *viewport)
@@ -1084,7 +1030,6 @@ static void metal_scene_view(const rhi_view_t *view, const rhi_rect_t *viewport)
    mt.view         = *view;
    mt.view.misc[1] = 0.0f;      /* depth is a float */
    mt.view.misc[2] = -1.0f;     /* rows are stored from the bottom, and clip space y is up */
-   mt.view.misc[3] = mt.pass == RHI_PASS_COLOUR ? 1.0f : 0.0f;
    mt.viewport     = *viewport;
    mt.view_sent    = false;
 }
@@ -1093,20 +1038,17 @@ static void metal_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned co
 {
    const unsigned layered = (draw->bits[0] & RHI_BIT_LAYERED) ? 1 : 0;
    id vertices            = mt.rom;
-   rhi_draw_t d;
 
-   if (!mt.frame || !count || mt.viewport.width <= 0 || mt.viewport.height <= 0 || !mtl_scene_open(mt.scene_depth))
+   if (!mt.frame || !count || mt.viewport.width <= 0 || mt.viewport.height <= 0 || !mtl_scene_open())
       return;
    if (first >= RHI_ROM_VERTS)
    {
       first   -= RHI_ROM_VERTS;
       vertices = mt.frame->vertices;
    }
-   if (mt.scene_depth == 0)
-      mt.depth_clean = false;
-   mtl_pipeline(MTL_PIPE_SCENE + mt.pass);
-   mtl_depth_state(layered | (mt.pass == RHI_PASS_COLOUR ? 0 : 2),
-         !layered && (draw->bits[0] & RHI_BIT_NO_LOS) ? 0x80 : 0);
+   mt.depth_clean = false;
+   mtl_pipeline(MTL_PIPE_SCENE);
+   mtl_depth_state(layered, !layered && (draw->bits[0] & RHI_BIT_NO_LOS) ? 0x80 : 0);
    if (!mt.view_sent)
    {
       ((void (*)(id, SEL, const void *, mtl_uint, mtl_uint))mtl_message)(mt.encoder, mtl_sel_vertex_bytes,
@@ -1127,9 +1069,7 @@ static void metal_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned co
             vertices, 0, MTL_BUFFER_VERTICES);
       mt.bound_vertices = vertices;
    }
-   d         = *draw;
-   d.bits[3] = mt.pass;
-   mtl_push(&d, sizeof(d));
+   mtl_push(draw, sizeof(*draw));
    ((void (*)(id, SEL, mtl_uint, mtl_uint, mtl_uint))mtl_message)(mt.encoder, mtl_sel_draw,
          MTL_PRIMITIVE_TRIANGLE, first, count);
 }
@@ -1146,8 +1086,8 @@ static void metal_los_request(unsigned slot, uint32_t position)
          || RHI_Y(position) >= RHI_Y(mt.config.main_size))
       return;
    /* a pass that drew nothing still cleared */
-   if (mt.scene_depth == 0 && (mt.colour_clear || mt.depth_clear))
-      mtl_scene_open(0);
+   if (mt.colour_clear || mt.depth_clear)
+      mtl_scene_open();
    if (!(blit = mtl_blit_open()))
       return;
    at.x        = RHI_X(position);
@@ -1162,7 +1102,7 @@ static void metal_los_request(unsigned slot, uint32_t position)
             mtl_uint))mtl_message)(blit,
             MTL_SEL("copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:"
                "toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:options:"),
-            mt.depth[mt.scene_depth].texture, 0, 0, at, size, mt.frame->los, slot * 8 + i * 4,
+            mt.depth.texture, 0, 0, at, size, mt.frame->los, slot * 8 + i * 4,
             i ? 1 : 4, i ? 1 : 4, option[i]);
    mt.frame->los_mask |= 1u << slot;
    mt.los_asked[slot]  = mt.serial + 1;
@@ -1198,7 +1138,7 @@ static void metal_scene_end(void)
 
    if (!mt.frame || !mt.output)
       return;
-   /* layers that were never drawn into are empty: nothing to put over main */
+   /* a scene that was never drawn into is empty: nothing to put over main */
    if (mt.colour_clear)
    {
       mt.colour_clear = false;
@@ -1210,9 +1150,8 @@ static void metal_scene_end(void)
    mtl_whole(&rect, mt.config.main_size);
    mtl_post_init(&post);
    post.a[0] = (float)(rect.height - 1);
-   mtl_texture(1, mt.colour[0].texture, mt.nearest);
-   mtl_texture(2, mt.colour[1].texture, mt.nearest);
-   mtl_texture(3, mt.colour[2].texture, mt.nearest);
+   post.a[1] = (float)(rect.width - 1);
+   mtl_texture(1, mt.colour.texture, mt.nearest);
    mtl_post(MTL_PIPE_COMPOSITE, &post, &rect, mt.config.main_size);
 }
 
@@ -1290,12 +1229,8 @@ static void metal_ui_draw(const rhi_ui_t *ui)
 
 static void mtl_targets_free(void)
 {
-   unsigned i;
-
-   for (i = 0; i < 3; i++)
-      mtl_target_free(&mt.colour[i]);
-   for (i = 0; i < 2; i++)
-      mtl_target_free(&mt.depth[i]);
+   mtl_target_free(&mt.colour);
+   mtl_target_free(&mt.depth);
    mtl_target_free(&mt.main);
 }
 
@@ -1304,7 +1239,7 @@ static bool metal_configure(const rhi_config_t *config)
 {
    id pool;
    unsigned i;
-   bool ok = true;
+   bool ok;
 
    if (!mt.made)
       return false;
@@ -1312,11 +1247,8 @@ static bool metal_configure(const rhi_config_t *config)
    mtl_targets_free();
    mt.config       = *config;
    mt.config.quads = false;
-   for (i = 0; ok && i < 3; i++)
-      ok = mtl_target_make(&mt.colour[i], MTL_FORMAT_RGBA8, config->main_size,
-            MTL_USAGE_RENDER_TARGET | MTL_USAGE_SHADER_READ);
-   for (i = 0; ok && i < 2; i++)
-      ok = mtl_target_make(&mt.depth[i], MTL_FORMAT_DEPTH32_STENCIL8, config->main_size, MTL_USAGE_RENDER_TARGET);
+   ok = mtl_target_make(&mt.colour, MTL_FORMAT_RGBA8, config->main_size, MTL_USAGE_RENDER_TARGET | MTL_USAGE_SHADER_READ)
+      && mtl_target_make(&mt.depth, MTL_FORMAT_DEPTH32_STENCIL8, config->main_size, MTL_USAGE_RENDER_TARGET);
    if (ok && config->resolve)
       ok = mtl_target_make(&mt.main, MTL_FORMAT_RGBA8, config->main_size,
             MTL_USAGE_RENDER_TARGET | MTL_USAGE_SHADER_READ);
@@ -1457,8 +1389,7 @@ typedef struct mtl_state
 {
    uint8_t vs, fs;              /* MTL_FN_* */
    uint8_t vertices;            /* as mtl_vertex_descriptor() */
-   uint8_t targets;             /* 1: a picture, 3: the layers, with depth and stencil */
-   uint8_t written;             /* which of them, by bit */
+   bool depth;                  /* the target is the scene, with depth and stencil */
    uint8_t blend;               /* MTL_BLEND_* */
 } mtl_state_t;
 
@@ -1466,26 +1397,21 @@ static bool mtl_pipeline_make(unsigned which, const mtl_state_t *s, const id *fu
 {
    id error = NULL;
    id desc  = mtl_new("MTLRenderPipelineDescriptor");
-   unsigned i;
+   id colour;
 
    mtl_set_id(desc, "setVertexFunction:", functions[s->vs]);
    mtl_set_id(desc, "setFragmentFunction:", functions[s->fs]);
    if (s->vertices)
       mtl_set_id(desc, "setVertexDescriptor:", mtl_vertex_descriptor(s->vertices));
-   if (s->targets == 3)
+   if (s->depth)
    {
       mtl_set(desc, "setDepthAttachmentPixelFormat:", MTL_FORMAT_DEPTH32_STENCIL8);
       mtl_set(desc, "setStencilAttachmentPixelFormat:", MTL_FORMAT_DEPTH32_STENCIL8);
    }
-   for (i = 0; i < s->targets; i++)
+   colour = mtl_send_uint(mtl_send(desc, "colorAttachments"), "objectAtIndexedSubscript:", 0);
+   mtl_set(colour, "setPixelFormat:", MTL_FORMAT_RGBA8);
+   if (s->blend != MTL_BLEND_NONE)
    {
-      id colour = mtl_send_uint(mtl_send(desc, "colorAttachments"), "objectAtIndexedSubscript:", i);
-
-      mtl_set(colour, "setPixelFormat:", MTL_FORMAT_RGBA8);
-      /* a layer keeps its own output location */
-      mtl_set(colour, "setWriteMask:", (s->written & (1u << i)) ? MTL_WRITE_ALL : MTL_WRITE_NONE);
-      if (s->blend == MTL_BLEND_NONE)
-         continue;
       mtl_set_bool(colour, "setBlendingEnabled:", true);
       mtl_set(colour, "setSourceRGBBlendFactor:", s->blend == MTL_BLEND_ALPHA ? MTL_BLEND_SRC_ALPHA : MTL_BLEND_ONE);
       mtl_set(colour, "setSourceAlphaBlendFactor:", s->blend == MTL_BLEND_ALPHA ? MTL_BLEND_SRC_ALPHA : MTL_BLEND_ONE);
@@ -1521,17 +1447,15 @@ static bool mtl_pipelines_make(void)
    };
    static const mtl_state_t states[MTL_PIPE_COUNT] =
    {
-      { MTL_FN_SCENE_VERT, MTL_FN_SCENE_FRAG, 1, 3, 7, MTL_BLEND_NONE },
-      { MTL_FN_SCENE_VERT, MTL_FN_SCENE_FRAG, 1, 3, 2, MTL_BLEND_NONE },
-      { MTL_FN_SCENE_VERT, MTL_FN_SCENE_FRAG, 1, 3, 4, MTL_BLEND_NONE },
-      { MTL_FN_POST_VERT, MTL_FN_FOG_FRAG, 0, 3, 7, MTL_BLEND_NONE },
-      { MTL_FN_POST_VERT, MTL_FN_COMPOSITE_FRAG, 0, 1, 1, MTL_BLEND_PREMULTIPLIED },
-      { MTL_FN_POST_VERT, MTL_FN_TILE_FRAG, 0, 1, 1, MTL_BLEND_ALPHA },
-      { MTL_FN_POST_VERT, MTL_FN_TILE_BIQUINTIC_FRAG, 0, 1, 1, MTL_BLEND_ALPHA },
-      { MTL_FN_POST_VERT, MTL_FN_TILE_BICUBIC_FRAG, 0, 1, 1, MTL_BLEND_ALPHA },
-      { MTL_FN_POST_VERT, MTL_FN_RESOLVE_FRAG, 0, 1, 1, MTL_BLEND_NONE },
-      { MTL_FN_UI_VERT, MTL_FN_UI_FRAG, 2, 1, 1, MTL_BLEND_NONE },
-      { MTL_FN_UI_VERT, MTL_FN_UI_FRAG, 2, 1, 1, MTL_BLEND_ALPHA }
+      { MTL_FN_SCENE_VERT, MTL_FN_SCENE_FRAG, 1, true, MTL_BLEND_NONE },
+      { MTL_FN_POST_VERT, MTL_FN_FOG_FRAG, 0, true, MTL_BLEND_NONE },
+      { MTL_FN_POST_VERT, MTL_FN_COMPOSITE_FRAG, 0, false, MTL_BLEND_PREMULTIPLIED },
+      { MTL_FN_POST_VERT, MTL_FN_TILE_FRAG, 0, false, MTL_BLEND_ALPHA },
+      { MTL_FN_POST_VERT, MTL_FN_TILE_BIQUINTIC_FRAG, 0, false, MTL_BLEND_ALPHA },
+      { MTL_FN_POST_VERT, MTL_FN_TILE_BICUBIC_FRAG, 0, false, MTL_BLEND_ALPHA },
+      { MTL_FN_POST_VERT, MTL_FN_RESOLVE_FRAG, 0, false, MTL_BLEND_NONE },
+      { MTL_FN_UI_VERT, MTL_FN_UI_FRAG, 2, false, MTL_BLEND_NONE },
+      { MTL_FN_UI_VERT, MTL_FN_UI_FRAG, 2, false, MTL_BLEND_ALPHA }
    };
    id functions[MTL_FN_COUNT];
    unsigned i;
@@ -1573,14 +1497,14 @@ static bool mtl_states_make(void)
     * first one is drawn. */
    for (i = 0; i < MTL_DS_COUNT; i++)
    {
-      const bool layered = (i & 1) != 0;
+      const bool layered = i == 1;
       id desc            = mtl_new("MTLDepthStencilDescriptor");
 
       if (i != MTL_DS_NONE)
       {
          id stencil = mtl_new("MTLStencilDescriptor");
 
-         mtl_set(desc, "setDepthCompareFunction:", (i & 2) ? MTL_COMPARE_GREATER : MTL_COMPARE_GREATER_EQUAL);
+         mtl_set(desc, "setDepthCompareFunction:", MTL_COMPARE_GREATER_EQUAL);
          mtl_set_bool(desc, "setDepthWriteEnabled:", true);
          mtl_set(stencil, "setStencilCompareFunction:", layered ? MTL_COMPARE_EQUAL : MTL_COMPARE_ALWAYS);
          mtl_set(stencil, "setStencilFailureOperation:", MTL_STENCIL_KEEP);

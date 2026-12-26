@@ -80,9 +80,8 @@ enum
 /* render target views */
 enum
 {
-   RTV_NONE = 0,                /* writes to it go nowhere */
-   RTV_COLOUR,
-   RTV_MAIN = RTV_COLOUR + 3,
+   RTV_COLOUR = 0,
+   RTV_MAIN,
    RTV_LOS,
    RTV_OUTPUT,
    RTV_COUNT = RTV_OUTPUT + MAX_FRAMES
@@ -90,9 +89,9 @@ enum
 
 enum
 {
-   PIPE_SCENE = 0,              /* rhi_pass * 2 + layered */
-   PIPE_QUAD = PIPE_SCENE + 6,  /* the same for quads */
-   PIPE_FOG = PIPE_QUAD + 6,
+   PIPE_SCENE = 0,              /* + layered */
+   PIPE_QUAD = PIPE_SCENE + 2,  /* the same for quads */
+   PIPE_FOG = PIPE_QUAD + 2,
    PIPE_COMPOSITE,
    PIPE_TILE,
    PIPE_RESOLVE,
@@ -144,8 +143,7 @@ typedef struct d3d12_state
    ID3D12RootSignature *root;
    D3D12_COMPARISON_FUNC depth;
    D3D12_BLEND src, dst;
-   DXGI_FORMAT formats[3];
-   unsigned targets;
+   DXGI_FORMAT format;
    uint8_t vertices;            /* 0: none, 1: rhi_vertex_t, 2: rhi_ui_vertex_t */
    bool depth_test;
    bool layered;
@@ -168,8 +166,8 @@ static struct
    ID3D12Resource *bank;
    ID3D12Resource *tiles[2];
    ID3D12Resource *ui[RHI_UI_TEXTURES];
-   ID3D12Resource *colour[3];
-   ID3D12Resource *depth[2];            /* the second one is trans2's */
+   ID3D12Resource *colour;
+   ID3D12Resource *depth;
    ID3D12Resource *main;                /* only with a resolve pass */
    ID3D12Resource *los;                 /* one pixel */
    d3d12_buffer_t rom;
@@ -190,8 +188,6 @@ static struct
    unsigned stencil_reference;
    unsigned view_count;
    unsigned output;
-   unsigned pass;                       /* rhi_pass */
-   unsigned scene_depth;                /* the depth buffer of the last pass */
    bool in_frame;
    bool main_begun;
    bool output_begun;
@@ -305,8 +301,9 @@ static bool d3d12_buffer_make(d3d12_buffer_t *b, UINT64 size, D3D12_HEAP_TYPE ty
    return true;
 }
 
+/* @alpha: what the alpha of a target is cleared to */
 static bool d3d12_texture_make(ID3D12Resource **out, DXGI_FORMAT format, uint32_t size, unsigned levels, unsigned layers,
-      D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state)
+      D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state, float alpha)
 {
    D3D12_HEAP_PROPERTIES heap;
    D3D12_RESOURCE_DESC desc;
@@ -336,7 +333,7 @@ static bool d3d12_texture_make(ID3D12Resource **out, DXGI_FORMAT format, uint32_
       clear.Color[0] = 0.0f;
       clear.Color[1] = 0.0f;
       clear.Color[2] = 0.0f;
-      clear.Color[3] = 0.0f;
+      clear.Color[3] = alpha;
    }
    return SUCCEEDED(ID3D12Device_CreateCommittedResource(dx.device, &heap, D3D12_HEAP_FLAG_NONE, &desc, state,
             flags ? &clear : NULL, &IID_ID3D12Resource, (void **)out));
@@ -600,7 +597,7 @@ static void d3d12_ui_texture(unsigned slot, unsigned width, unsigned height, con
    d3d12_idle();
    RELEASE(ID3D12Resource, dx.ui[slot]);
    if (!d3d12_texture_make(&dx.ui[slot], COLOUR_FORMAT, RHI_PACK(width, height), 1, 1, D3D12_RESOURCE_FLAG_NONE,
-            D3D12_RESOURCE_STATE_COPY_DEST) || !d3d12_record())
+            D3D12_RESOURCE_STATE_COPY_DEST, 0.0f) || !d3d12_record())
       return;
    d3d12_srv(TABLE_UI + slot, 0, dx.ui[slot], COLOUR_FORMAT, 0);
    rect.x      = 0;
@@ -769,7 +766,7 @@ static bool d3d12_output_make(unsigned index)
    RELEASE(ID3D12Resource, o->resource);
    o->size = 0;
    if (!d3d12_texture_make(&o->resource, COLOUR_FORMAT, dx.config.output_size, 1, 1,
-            D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, dx.iface->required_state))
+            D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, dx.iface->required_state, 0.0f))
       return false;
    ID3D12Device_CreateRenderTargetView(dx.device, o->resource, NULL,
          d3d12_handle(dx.rtv_cpu, dx.rtv_step, RTV_OUTPUT + index));
@@ -835,32 +832,27 @@ static void d3d12_tile_draw(unsigned layer, const rhi_rect_t *viewport)
    d3d12_post(PIPE_TILE, dx.config.tile_filter != 0, TABLE_TILE + layer, &post, viewport);
 }
 
-static void d3d12_scene_targets(unsigned pass, const D3D12_CPU_DESCRIPTOR_HANDLE *dsv)
-{
-   D3D12_CPU_DESCRIPTOR_HANDLE targets[3];
-   unsigned i;
+/* Nothing there, and not translucent: composite.frag */
+#define SCENE_CLEAR_ALPHA (128.0f / 255.0f)
 
-   /* a layer keeps its own output location */
-   for (i = 0; i < 3; i++)
-      targets[i] = d3d12_handle(dx.rtv_cpu, dx.rtv_step,
-            pass == RHI_PASS_COLOUR || pass == i ? RTV_COLOUR + i : RTV_NONE);
-   ID3D12GraphicsCommandList_OMSetRenderTargets(dx.frame->cmd, 3, targets, FALSE, dsv);
+static void d3d12_scene_target(const D3D12_CPU_DESCRIPTOR_HANDLE *dsv)
+{
+   D3D12_CPU_DESCRIPTOR_HANDLE rtv = d3d12_handle(dx.rtv_cpu, dx.rtv_step, RTV_COLOUR);
+
+   ID3D12GraphicsCommandList_OMSetRenderTargets(dx.frame->cmd, 1, &rtv, FALSE, dsv);
    d3d12_scissor(0, 0, (int)RHI_X(dx.config.main_size), (int)RHI_Y(dx.config.main_size));
 }
 
 static void d3d12_scene_begin(void)
 {
-   unsigned i;
+   static const float none[4] = { 0.0f, 0.0f, 0.0f, SCENE_CLEAR_ALPHA };
 
    if (!d3d12_record())
       return;
    d3d12_uploads_end();
-   for (i = 0; i < 3; i++)
-   {
-      d3d12_barrier(dx.colour[i], D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
-      d3d12_clear(RTV_COLOUR + i, NULL);
-   }
-   d3d12_scene_targets(RHI_PASS_COLOUR, NULL);
+   d3d12_barrier(dx.colour, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+   d3d12_clear(RTV_COLOUR, none);
+   d3d12_scene_target(NULL);
 }
 
 static void d3d12_scene_fog(const rhi_post_t *fog, const rhi_rect_t *viewport)
@@ -869,28 +861,16 @@ static void d3d12_scene_fog(const rhi_post_t *fog, const rhi_rect_t *viewport)
       d3d12_post(PIPE_FOG, false, TABLE_COUNT, fog, viewport);
 }
 
-static void d3d12_scene_pass(enum rhi_pass pass, bool both)
+static void d3d12_scene_pass(void)
 {
    D3D12_CPU_DESCRIPTOR_HANDLE dsv;
 
    if (!dx.frame)
       return;
-   if (pass == RHI_PASS_TRANS1 && both)
-   {
-      /* the transparent passes start from what the opaque polygons left */
-      d3d12_barrier(dx.depth[0], D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COPY_SOURCE);
-      d3d12_barrier(dx.depth[1], D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COPY_DEST);
-      ID3D12GraphicsCommandList_CopyResource(dx.frame->cmd, dx.depth[1], dx.depth[0]);
-      d3d12_barrier(dx.depth[0], D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
-      d3d12_barrier(dx.depth[1], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_DEPTH_WRITE);
-   }
-   dx.pass        = pass;
-   dx.scene_depth = pass == RHI_PASS_TRANS2 && both;
-   dsv            = d3d12_handle(dx.dsv_cpu, dx.dsv_step, dx.scene_depth);
-   if (pass == RHI_PASS_COLOUR)
-      ID3D12GraphicsCommandList_ClearDepthStencilView(dx.frame->cmd, dsv,
-            D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 0.0f, 0, 0, NULL);
-   d3d12_scene_targets(pass, &dsv);
+   dsv = d3d12_handle(dx.dsv_cpu, dx.dsv_step, 0);
+   ID3D12GraphicsCommandList_ClearDepthStencilView(dx.frame->cmd, dsv,
+         D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL, 0.0f, 0, 0, NULL);
+   d3d12_scene_target(&dsv);
    dx.stencil_reference = ~0u;
 }
 
@@ -908,7 +888,6 @@ static void d3d12_scene_view(const rhi_view_t *view, const rhi_rect_t *viewport)
    memcpy(to, view, sizeof(*view));
    to->misc[1] = 0.0f;
    to->misc[2] = -1.0f;         /* rows are stored from the bottom, and clip space y is up */
-   to->misc[3] = dx.pass == RHI_PASS_COLOUR ? 1.0f : 0.0f;
    d3d12_bind(dx.config.quads ? PIPE_QUAD : PIPE_SCENE, false, false);
    dx.view = dx.frame->views.address + offset;
    ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(dx.frame->cmd, ROOT_VIEW, dx.view);
@@ -930,8 +909,7 @@ static void d3d12_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned co
       return;
    if (ram)
       first -= RHI_ROM_VERTS;
-   d.bits[3] = dx.pass;
-   d3d12_bind((dx.config.quads ? PIPE_QUAD : PIPE_SCENE) + dx.pass * 2 + layered, false, false);
+   d3d12_bind((dx.config.quads ? PIPE_QUAD : PIPE_SCENE) + layered, false, false);
    if (reference != dx.stencil_reference)
    {
       ID3D12GraphicsCommandList_OMSetStencilRef(dx.frame->cmd, reference);
@@ -939,9 +917,9 @@ static void d3d12_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned co
    }
    if (dx.config.quads)
    {
-      d.bits[3] |= (first / 4) << 2;
-      first      = 0;
-      count      = count / 4 * 6;
+      d.bits[3] = first / 4;
+      first     = 0;
+      count     = count / 4 * 6;
       if (dx.bound_vertices != from->address)
          ID3D12GraphicsCommandList_SetGraphicsRootShaderResourceView(dx.frame->cmd, ROOT_VERTICES, from->address);
    }
@@ -964,11 +942,10 @@ static void d3d12_los_request(unsigned slot, uint32_t position)
    D3D12_TEXTURE_COPY_LOCATION dst, src;
    rhi_post_t post;
    rhi_rect_t rect;
-   ID3D12Resource *depth = dx.depth[dx.scene_depth];
 
    if (!dx.frame)
       return;
-   d3d12_barrier(depth, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+   d3d12_barrier(dx.depth, D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
    d3d12_target_bind(RTV_LOS, RHI_PACK(1, 1));
    d3d12_post_init(&post);
    post.a[0]   = (float)RHI_X(position);
@@ -977,8 +954,8 @@ static void d3d12_los_request(unsigned slot, uint32_t position)
    rect.y      = 0;
    rect.width  = 1;
    rect.height = 1;
-   d3d12_post(PIPE_LOS, false, TABLE_DEPTH + dx.scene_depth, &post, &rect);
-   d3d12_barrier(depth, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+   d3d12_post(PIPE_LOS, false, TABLE_DEPTH, &post, &rect);
+   d3d12_barrier(dx.depth, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
    d3d12_barrier(dx.los, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
    src.pResource                          = dx.los;
    src.Type                               = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
@@ -1017,16 +994,15 @@ static void d3d12_scene_end(void)
 {
    rhi_post_t post;
    rhi_rect_t rect;
-   unsigned i;
 
    if (!dx.in_frame || !dx.frame)
       return;
-   for (i = 0; i < 3; i++)
-      d3d12_barrier(dx.colour[i], D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+   d3d12_barrier(dx.colour, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
    d3d12_main_open();
    d3d12_whole(&rect, dx.config.main_size);
    d3d12_post_init(&post);
    post.a[0] = (float)(rect.height - 1);
+   post.a[1] = (float)(rect.width - 1);
    d3d12_post(PIPE_COMPOSITE, false, TABLE_COMPOSITE, &post, &rect);
 }
 
@@ -1223,7 +1199,7 @@ static bool d3d12_pipeline_make(const d3d12_state_t *s, ID3D12PipelineState **ou
       desc.BlendState.RenderTarget[i].BlendOpAlpha          = D3D12_BLEND_OP_ADD;
       desc.BlendState.RenderTarget[i].LogicOp               = D3D12_LOGIC_OP_NOOP;
       desc.BlendState.RenderTarget[i].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
-      desc.RTVFormats[i]                                    = i < s->targets ? s->formats[i] : DXGI_FORMAT_UNKNOWN;
+      desc.RTVFormats[i]                                    = i ? DXGI_FORMAT_UNKNOWN : s->format;
    }
    desc.SampleMask                            = 0xFFFFFFFFu;
    desc.RasterizerState.FillMode              = D3D12_FILL_MODE_SOLID;
@@ -1255,7 +1231,7 @@ static bool d3d12_pipeline_make(const d3d12_state_t *s, ID3D12PipelineState **ou
    desc.InputLayout.NumElements        = s->vertices == 1 ? 7 : s->vertices ? 3 : 0;
    desc.IBStripCutValue                = D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED;
    desc.PrimitiveTopologyType          = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-   desc.NumRenderTargets               = s->targets;
+   desc.NumRenderTargets               = 1;
    desc.DSVFormat                      = s->depth_test ? DEPTH_FORMAT : DXGI_FORMAT_UNKNOWN;
    desc.SampleDesc.Count               = 1;
    desc.SampleDesc.Quality             = 0;
@@ -1275,24 +1251,20 @@ static bool d3d12_pipeline_make(const d3d12_state_t *s, ID3D12PipelineState **ou
 static bool d3d12_pipelines_make(void)
 {
    d3d12_state_t s;
-   unsigned i, j;
+   unsigned i;
 
    s.root       = dx.root[0];
    s.src        = D3D12_BLEND_ONE;
    s.dst        = D3D12_BLEND_ZERO;
-   s.targets    = 3;
+   s.format     = COLOUR_FORMAT;
+   s.depth      = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
    s.depth_test = true;
    s.blend      = false;
-   for (i = 0; i < 12; i++)
+   for (i = 0; i < 4; i++)
    {
-      unsigned pass = (i % 6) / 2;
-
-      for (j = 0; j < 3; j++)
-         s.formats[j] = !pass || j == pass ? COLOUR_FORMAT : DXGI_FORMAT_UNKNOWN;
-      s.depth    = pass ? D3D12_COMPARISON_FUNC_GREATER : D3D12_COMPARISON_FUNC_GREATER_EQUAL;
       s.layered  = (i & 1) != 0;
-      s.vertices = i < 6 ? 1 : 0;
-      if (i < 6)
+      s.vertices = i < 2 ? 1 : 0;
+      if (i < 2)
       {
          STATE_SHADERS(s, dxil_scene_vert, dxil_scene_frag);
       }
@@ -1303,8 +1275,6 @@ static bool d3d12_pipelines_make(void)
       if (!d3d12_pipeline_make(&s, &dx.pipelines[PIPE_SCENE + i]))
          return false;
    }
-   for (j = 0; j < 3; j++)
-      s.formats[j] = COLOUR_FORMAT;
    s.depth      = D3D12_COMPARISON_FUNC_ALWAYS;
    s.vertices   = 0;
    s.depth_test = false;
@@ -1312,17 +1282,16 @@ static bool d3d12_pipelines_make(void)
    STATE_SHADERS(s, dxil_post_vert, dxil_fog_frag);
    if (!d3d12_pipeline_make(&s, &dx.pipelines[PIPE_FOG]))
       return false;
-   s.targets = 1;
    STATE_SHADERS(s, dxil_post_vert, dxil_resolve_frag);
    if (!d3d12_pipeline_make(&s, &dx.pipelines[PIPE_RESOLVE]))
       return false;
-   s.formats[0] = DXGI_FORMAT_R32G32B32A32_UINT;
+   s.format = DXGI_FORMAT_R32G32B32A32_UINT;
    STATE_SHADERS(s, dxil_post_vert, dxil_los_frag);
    if (!d3d12_pipeline_make(&s, &dx.pipelines[PIPE_LOS]))
       return false;
-   s.formats[0] = COLOUR_FORMAT;
-   s.blend      = true;
-   s.dst        = D3D12_BLEND_INV_SRC_ALPHA;
+   s.format = COLOUR_FORMAT;
+   s.blend  = true;
+   s.dst    = D3D12_BLEND_INV_SRC_ALPHA;
    STATE_SHADERS(s, dxil_post_vert, dxil_composite_frag);
    if (!d3d12_pipeline_make(&s, &dx.pipelines[PIPE_COMPOSITE]))
       return false;
@@ -1357,8 +1326,7 @@ static bool d3d12_tile_pipeline_make(void)
    s.depth      = D3D12_COMPARISON_FUNC_ALWAYS;
    s.src        = D3D12_BLEND_SRC_ALPHA;
    s.dst        = D3D12_BLEND_INV_SRC_ALPHA;
-   s.formats[0] = COLOUR_FORMAT;
-   s.targets    = 1;
+   s.format     = COLOUR_FORMAT;
    s.vertices   = 0;
    s.depth_test = false;
    s.layered    = false;
@@ -1370,50 +1338,37 @@ static bool d3d12_tile_pipeline_make(void)
 
 static void d3d12_targets_free(void)
 {
-   unsigned i;
-
-   for (i = 0; i < 3; i++)
-      RELEASE(ID3D12Resource, dx.colour[i]);
-   for (i = 0; i < 2; i++)
-      RELEASE(ID3D12Resource, dx.depth[i]);
+   RELEASE(ID3D12Resource, dx.colour);
+   RELEASE(ID3D12Resource, dx.depth);
    RELEASE(ID3D12Resource, dx.main);
 }
 
 static bool d3d12_configure(const rhi_config_t *config)
 {
+   D3D12_DEPTH_STENCIL_VIEW_DESC dsv;
    unsigned i;
 
    d3d12_idle();
    d3d12_targets_free();
    dx.config = *config;
-   for (i = 0; i < 3; i++)
-   {
-      if (!d3d12_texture_make(&dx.colour[i], COLOUR_FORMAT, config->main_size, 1, 1,
-               D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE))
-         return false;
-      ID3D12Device_CreateRenderTargetView(dx.device, dx.colour[i], NULL,
-            d3d12_handle(dx.rtv_cpu, dx.rtv_step, RTV_COLOUR + i));
-      d3d12_srv(TABLE_COMPOSITE, i, dx.colour[i], COLOUR_FORMAT, 0);
-   }
-   for (i = 0; i < 2; i++)
-   {
-      D3D12_DEPTH_STENCIL_VIEW_DESC dsv;
-
-      if (!d3d12_texture_make(&dx.depth[i], DXGI_FORMAT_R32G8X24_TYPELESS, config->main_size, 1, 1,
-               D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_STATE_DEPTH_WRITE))
-         return false;
-      dsv.Format             = DEPTH_FORMAT;
-      dsv.ViewDimension      = D3D12_DSV_DIMENSION_TEXTURE2D;
-      dsv.Flags              = D3D12_DSV_FLAG_NONE;
-      dsv.Texture2D.MipSlice = 0;
-      ID3D12Device_CreateDepthStencilView(dx.device, dx.depth[i], &dsv, d3d12_handle(dx.dsv_cpu, dx.dsv_step, i));
-      d3d12_srv(TABLE_DEPTH + i, 0, dx.depth[i], DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS, 0);
-      d3d12_srv(TABLE_DEPTH + i, 1, dx.depth[i], DXGI_FORMAT_X32_TYPELESS_G8X24_UINT, 1);
-   }
+   if (!d3d12_texture_make(&dx.colour, COLOUR_FORMAT, config->main_size, 1, 1,
+            D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, SCENE_CLEAR_ALPHA)
+         || !d3d12_texture_make(&dx.depth, DXGI_FORMAT_R32G8X24_TYPELESS, config->main_size, 1, 1,
+            D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_STATE_DEPTH_WRITE, 0.0f))
+      return false;
+   ID3D12Device_CreateRenderTargetView(dx.device, dx.colour, NULL, d3d12_handle(dx.rtv_cpu, dx.rtv_step, RTV_COLOUR));
+   d3d12_srv(TABLE_COMPOSITE, 0, dx.colour, COLOUR_FORMAT, 0);
+   dsv.Format             = DEPTH_FORMAT;
+   dsv.ViewDimension      = D3D12_DSV_DIMENSION_TEXTURE2D;
+   dsv.Flags              = D3D12_DSV_FLAG_NONE;
+   dsv.Texture2D.MipSlice = 0;
+   ID3D12Device_CreateDepthStencilView(dx.device, dx.depth, &dsv, d3d12_handle(dx.dsv_cpu, dx.dsv_step, 0));
+   d3d12_srv(TABLE_DEPTH, 0, dx.depth, DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS, 0);
+   d3d12_srv(TABLE_DEPTH, 1, dx.depth, DXGI_FORMAT_X32_TYPELESS_G8X24_UINT, 1);
    if (config->resolve)
    {
       if (!d3d12_texture_make(&dx.main, COLOUR_FORMAT, config->main_size, 1, 1,
-               D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE))
+               D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, 0.0f))
          return false;
       ID3D12Device_CreateRenderTargetView(dx.device, dx.main, NULL, d3d12_handle(dx.rtv_cpu, dx.rtv_step, RTV_MAIN));
       d3d12_srv(TABLE_MAIN, 0, dx.main, COLOUR_FORMAT, 0);
@@ -1466,31 +1421,24 @@ static bool d3d12_make(void)
 {
    static const uint32_t white = 0xFFFFFFFFu;
    D3D12_SHADER_RESOURCE_VIEW_DESC bank;
-   D3D12_RENDER_TARGET_VIEW_DESC none;
    unsigned i, j, mask = 1;
 
    dx.event = CreateEventA(NULL, FALSE, FALSE, NULL);
    if (!dx.event || FAILED(ID3D12Device_CreateFence(dx.device, 0, D3D12_FENCE_FLAG_NONE, &IID_ID3D12Fence, (void **)&dx.fence))
          || !d3d12_heap_make(&dx.srv_heap, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, TABLE_COUNT * 3, true, &dx.srv_cpu, &dx.srv_step)
          || !d3d12_heap_make(&dx.rtv_heap, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, RTV_COUNT, false, &dx.rtv_cpu, &dx.rtv_step)
-         || !d3d12_heap_make(&dx.dsv_heap, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 2, false, &dx.dsv_cpu, &dx.dsv_step)
+         || !d3d12_heap_make(&dx.dsv_heap, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 1, false, &dx.dsv_cpu, &dx.dsv_step)
          || !d3d12_root_make(false, &dx.root[0]) || !d3d12_root_make(true, &dx.root[1])
          || !d3d12_pipelines_make())
       return false;
    for (i = 0; i < TABLE_COUNT; i++)
       for (j = 0; j < 3; j++)
          d3d12_srv(i, j, NULL, COLOUR_FORMAT, 0);
-   none.Format               = COLOUR_FORMAT;
-   none.ViewDimension        = D3D12_RTV_DIMENSION_TEXTURE2D;
-   none.Texture2D.MipSlice   = 0;
-   none.Texture2D.PlaneSlice = 0;
-   ID3D12Device_CreateRenderTargetView(dx.device, NULL, &none, d3d12_handle(dx.rtv_cpu, dx.rtv_step, RTV_NONE));
-
    if (!d3d12_buffer_make(&dx.rom, (UINT64)RHI_ROM_VERTS * sizeof(rhi_vertex_t), D3D12_HEAP_TYPE_DEFAULT)
          || !d3d12_texture_make(&dx.bank, DXGI_FORMAT_R16_UINT, RHI_PACK(RHI_BANK_WIDTH, RHI_BANK_HEIGHT), RHI_BANK_LEVELS, 2,
-            D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)
+            D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, 0.0f)
          || !d3d12_texture_make(&dx.los, DXGI_FORMAT_R32G32B32A32_UINT, RHI_PACK(1, 1), 1, 1,
-            D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET))
+            D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET, 0.0f))
       return false;
    ID3D12Device_CreateRenderTargetView(dx.device, dx.los, NULL, d3d12_handle(dx.rtv_cpu, dx.rtv_step, RTV_LOS));
    bank.Format                             = DXGI_FORMAT_R16_UINT;
@@ -1506,7 +1454,7 @@ static bool d3d12_make(void)
    for (i = 0; i < 2; i++)
    {
       if (!d3d12_texture_make(&dx.tiles[i], COLOUR_FORMAT, RHI_PACK(RHI_TILE_WIDTH, RHI_TILE_HEIGHT), 1, 1,
-               D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE))
+               D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, 0.0f))
          return false;
       d3d12_srv(TABLE_TILE + i, 0, dx.tiles[i], COLOUR_FORMAT, 0);
    }

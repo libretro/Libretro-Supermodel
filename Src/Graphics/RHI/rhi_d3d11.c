@@ -86,9 +86,9 @@ enum
    BLEND_COUNT
 };
 
-/* depth and stencil: bit 0 layered, bit 1 a transparent pass, and none */
-#define DS_NONE  4
-#define DS_COUNT 5
+/* depth and stencil: 0 and 1 the scene's, for what is layered, and none */
+#define DS_NONE  2
+#define DS_COUNT 3
 
 static struct
 {
@@ -115,14 +115,14 @@ static struct
    ID3D11ShaderResourceView *tiles_srv[2];
    ID3D11ShaderResourceView *ui_srv[RHI_UI_TEXTURES];
 
-   d3d11_target_t colour[3];
+   d3d11_target_t colour;
    d3d11_target_t main;                         /* only with a resolve pass */
    d3d11_target_t outputs[MAX_OUTPUTS];
    d3d11_target_t los;                          /* one pixel for each slot */
    ID3D11Texture2D *los_staging[4];
-   ID3D11Texture2D *depth[2];                   /* the second one is trans2's */
-   ID3D11DepthStencilView *dsv[2];
-   ID3D11ShaderResourceView *depth_srv[2], *stencil_srv[2];
+   ID3D11Texture2D *depth;
+   ID3D11DepthStencilView *dsv;
+   ID3D11ShaderResourceView *depth_srv, *stencil_srv;
 
    rhi_config_t config;
 
@@ -134,8 +134,6 @@ static struct
    uint32_t bound_ds;
 
    unsigned output;                             /* index of this frame's */
-   unsigned pass;                               /* rhi_pass */
-   unsigned scene_depth;                        /* the depth buffer of the last pass */
    uint32_t ui_vertex_used, ui_index_used;
    bool los_pending[4];
    bool held;                                   /* the context is ours */
@@ -331,11 +329,11 @@ static bool d3d11_states_make(void)
     * first one is drawn. */
    for (i = 0; i < DS_COUNT; i++)
    {
-      bool layered = (i & 1) != 0;
+      bool layered = i == 1;
 
       ds.DepthEnable                  = i != DS_NONE;
       ds.DepthWriteMask               = i != DS_NONE ? D3D11_DEPTH_WRITE_MASK_ALL : D3D11_DEPTH_WRITE_MASK_ZERO;
-      ds.DepthFunc                    = (i & 2) ? D3D11_COMPARISON_GREATER : D3D11_COMPARISON_GREATER_EQUAL;
+      ds.DepthFunc                    = D3D11_COMPARISON_GREATER_EQUAL;
       ds.StencilEnable                = i != DS_NONE;
       ds.StencilReadMask              = layered ? 0x7F : 0x80;
       ds.StencilWriteMask             = layered ? 0x7F : 0x80;
@@ -686,18 +684,12 @@ static void d3d11_tile_draw(unsigned layer, const rhi_rect_t *viewport)
 
 static void d3d11_scene_begin(void)
 {
-   static const float none[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-   ID3D11RenderTargetView *targets[3];
-   unsigned i;
+   static const float none[4] = { 0.0f, 0.0f, 0.0f, 128.0f / 255.0f };   /* nothing there, and not translucent */
 
    d3d11_enter();
    d3d11_textures(NULL, NULL, NULL, NULL);
-   for (i = 0; i < 3; i++)
-   {
-      targets[i] = dx.colour[i].rtv;
-      ID3D11DeviceContext_ClearRenderTargetView(dx.context, targets[i], none);
-   }
-   ID3D11DeviceContext_OMSetRenderTargets(dx.context, 3, targets, NULL);
+   ID3D11DeviceContext_ClearRenderTargetView(dx.context, dx.colour.rtv, none);
+   ID3D11DeviceContext_OMSetRenderTargets(dx.context, 1, &dx.colour.rtv, NULL);
    d3d11_scissor(0, 0, (int)RHI_X(dx.config.main_size), (int)RHI_Y(dx.config.main_size));
 }
 
@@ -707,23 +699,11 @@ static void d3d11_scene_fog(const rhi_post_t *fog, const rhi_rect_t *viewport)
       d3d11_post(PS_FOG, BLEND_NONE, fog, viewport);
 }
 
-static void d3d11_scene_pass(enum rhi_pass pass, bool both)
+static void d3d11_scene_pass(void)
 {
-   ID3D11RenderTargetView *targets[3];
-   unsigned i;
-
-   /* the transparent passes start from what the opaque polygons left */
-   if (pass == RHI_PASS_TRANS1 && both)
-      ID3D11DeviceContext_CopyResource(dx.context, (ID3D11Resource *)dx.depth[1], (ID3D11Resource *)dx.depth[0]);
-   dx.pass        = pass;
-   dx.scene_depth = pass == RHI_PASS_TRANS2 && both;
-   if (pass == RHI_PASS_COLOUR)
-      ID3D11DeviceContext_ClearDepthStencilView(dx.context, dx.dsv[0], D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 0.0f, 0);
-   /* a layer keeps its own output location */
-   for (i = 0; i < 3; i++)
-      targets[i] = pass == RHI_PASS_COLOUR || i == (unsigned)pass ? dx.colour[i].rtv : NULL;
+   ID3D11DeviceContext_ClearDepthStencilView(dx.context, dx.dsv, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 0.0f, 0);
    d3d11_textures(NULL, NULL, NULL, NULL);
-   ID3D11DeviceContext_OMSetRenderTargets(dx.context, 3, targets, dx.dsv[dx.scene_depth]);
+   ID3D11DeviceContext_OMSetRenderTargets(dx.context, 1, &dx.colour.rtv, dx.dsv);
    d3d11_scissor(0, 0, (int)RHI_X(dx.config.main_size), (int)RHI_Y(dx.config.main_size));
    d3d11_blend(BLEND_NONE);
    d3d11_textures(dx.bank_srv, NULL, NULL, dx.nearest);
@@ -735,7 +715,6 @@ static void d3d11_scene_view(const rhi_view_t *view, const rhi_rect_t *viewport)
 
    v.misc[1] = 0.0f;
    v.misc[2] = -1.0f;           /* rows are stored from the bottom, and clip space y is up */
-   v.misc[3] = dx.pass == RHI_PASS_COLOUR ? 1.0f : 0.0f;
    d3d11_constants(dx.view_cb, &v, sizeof(v));
    if (viewport->width > 0 && viewport->height > 0)
       d3d11_viewport(viewport);
@@ -751,9 +730,7 @@ static void d3d11_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned co
       return;
    if (ram)
       first -= RHI_ROM_VERTS;
-   d.bits[3] = dx.pass;
-   d3d11_depth_state(layered | (dx.pass == RHI_PASS_COLOUR ? 0 : 2),
-         !layered && (draw->bits[0] & RHI_BIT_NO_LOS) ? 0x80 : 0);
+   d3d11_depth_state(layered, !layered && (draw->bits[0] & RHI_BIT_NO_LOS) ? 0x80 : 0);
    if (dx.config.quads)
    {
       d3d11_shaders(VS_QUAD, PS_QUAD);
@@ -762,9 +739,9 @@ static void d3d11_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned co
          dx.bound_quads = dx.vertices_srv[ram];
          ID3D11DeviceContext_VSSetShaderResources(dx.context, 2, 1, &dx.bound_quads);
       }
-      d.bits[3] |= (first / 4) << 2;
-      first      = 0;
-      count      = count / 4 * 6;
+      d.bits[3] = first / 4;
+      first     = 0;
+      count     = count / 4 * 6;
    }
    else
    {
@@ -794,7 +771,7 @@ static void d3d11_los_request(unsigned slot, uint32_t position)
    rect.y      = 0;
    rect.width  = 1;
    rect.height = 1;
-   d3d11_textures(dx.depth_srv[dx.scene_depth], dx.stencil_srv[dx.scene_depth], NULL, dx.nearest);
+   d3d11_textures(dx.depth_srv, dx.stencil_srv, NULL, dx.nearest);
    d3d11_post(PS_LOS, BLEND_NONE, &post, &rect);
    ID3D11DeviceContext_CopyResource(dx.context, (ID3D11Resource *)dx.los_staging[slot], (ID3D11Resource *)dx.los.texture);
    dx.los_pending[slot] = true;
@@ -827,7 +804,8 @@ static void d3d11_scene_end(void)
    d3d11_whole(&rect, dx.config.main_size);
    d3d11_post_init(&post);
    post.a[0] = (float)(rect.height - 1);
-   d3d11_textures(dx.colour[0].srv, dx.colour[1].srv, dx.colour[2].srv, dx.nearest);
+   post.a[1] = (float)(rect.width - 1);
+   d3d11_textures(dx.colour.srv, NULL, NULL, dx.nearest);
    d3d11_post(PS_COMPOSITE, BLEND_PREMULTIPLIED, &post, &rect);
 }
 
@@ -917,47 +895,33 @@ static void d3d11_ui_draw(const rhi_ui_t *ui)
 
 static void d3d11_targets_free(void)
 {
-   unsigned i;
-
-   for (i = 0; i < 3; i++)
-      d3d11_target_free(&dx.colour[i]);
+   d3d11_target_free(&dx.colour);
    d3d11_target_free(&dx.main);
-   for (i = 0; i < 2; i++)
-   {
-      RELEASE(ID3D11ShaderResourceView, dx.depth_srv[i]);
-      RELEASE(ID3D11ShaderResourceView, dx.stencil_srv[i]);
-      RELEASE(ID3D11DepthStencilView, dx.dsv[i]);
-      RELEASE(ID3D11Texture2D, dx.depth[i]);
-   }
+   RELEASE(ID3D11ShaderResourceView, dx.depth_srv);
+   RELEASE(ID3D11ShaderResourceView, dx.stencil_srv);
+   RELEASE(ID3D11DepthStencilView, dx.dsv);
+   RELEASE(ID3D11Texture2D, dx.depth);
 }
 
 static bool d3d11_configure(const rhi_config_t *config)
 {
+   D3D11_DEPTH_STENCIL_VIEW_DESC dsv;
    unsigned i;
    bool ok;
 
    d3d11_targets_free();
-   dx.config = *config;
-   for (i = 0; i < 3; i++)
-   {
-      if (!d3d11_target_make(&dx.colour[i], DXGI_FORMAT_R8G8B8A8_UNORM, config->main_size))
-         return false;
-   }
-   for (i = 0; i < 2; i++)
-   {
-      D3D11_DEPTH_STENCIL_VIEW_DESC dsv;
-
-      dsv.Format             = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
-      dsv.ViewDimension      = D3D11_DSV_DIMENSION_TEXTURE2D;
-      dsv.Flags              = 0;
-      dsv.Texture2D.MipSlice = 0;
-      if (!d3d11_texture_make(&dx.depth[i], DXGI_FORMAT_R32G8X24_TYPELESS, config->main_size, 1, 1, D3D11_USAGE_DEFAULT,
-               D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE, 0, NULL, 0)
-            || FAILED(ID3D11Device_CreateDepthStencilView(dx.device, (ID3D11Resource *)dx.depth[i], &dsv, &dx.dsv[i]))
-            || !d3d11_srv_make(&dx.depth_srv[i], dx.depth[i], DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS)
-            || !d3d11_srv_make(&dx.stencil_srv[i], dx.depth[i], DXGI_FORMAT_X32_TYPELESS_G8X24_UINT))
-         return false;
-   }
+   dx.config              = *config;
+   dsv.Format             = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+   dsv.ViewDimension      = D3D11_DSV_DIMENSION_TEXTURE2D;
+   dsv.Flags              = 0;
+   dsv.Texture2D.MipSlice = 0;
+   if (!d3d11_target_make(&dx.colour, DXGI_FORMAT_R8G8B8A8_UNORM, config->main_size)
+         || !d3d11_texture_make(&dx.depth, DXGI_FORMAT_R32G8X24_TYPELESS, config->main_size, 1, 1, D3D11_USAGE_DEFAULT,
+            D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE, 0, NULL, 0)
+         || FAILED(ID3D11Device_CreateDepthStencilView(dx.device, (ID3D11Resource *)dx.depth, &dsv, &dx.dsv))
+         || !d3d11_srv_make(&dx.depth_srv, dx.depth, DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS)
+         || !d3d11_srv_make(&dx.stencil_srv, dx.depth, DXGI_FORMAT_X32_TYPELESS_G8X24_UINT))
+      return false;
    if (config->resolve && !d3d11_target_make(&dx.main, DXGI_FORMAT_R8G8B8A8_UNORM, config->main_size))
       return false;
    if (config->tile_filter == 1)

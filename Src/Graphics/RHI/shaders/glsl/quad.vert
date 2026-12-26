@@ -4,7 +4,7 @@
 #include "quad_io.inc"
 /* Draws a quad as the surface its four corners span, not as two flat
  * triangles. There are six vertices to a quad and no vertex input: every one of
- * them reads all four corners. draw.bits.w is layer | (first quad << 2). */
+ * them reads all four corners. draw.bits.w is the first quad. */
 layout(std430, set = 0, binding = 2) readonly buffer Vertices { float data[]; } vertices;
 #define VERTEX_FLOATS 15
 
@@ -26,7 +26,7 @@ void main()
 {
    /* the strip 1, 0, 2, 3 */
    const int corner[6] = int[6](1, 0, 2, 0, 2, 3);
-   int first  = (int(draw.bits.w >> 2) + gl_VertexIndex / 6) * (4 * VERTEX_FLOATS);
+   int first  = (int(draw.bits.w) + gl_VertexIndex / 6) * (4 * VERTEX_FLOATS);
    int ii     = corner[gl_VertexIndex % 6];
    mat4 modelMat = mat4(
          vec4(draw.model0.x, draw.model1.x, draw.model2.x, 0.0),

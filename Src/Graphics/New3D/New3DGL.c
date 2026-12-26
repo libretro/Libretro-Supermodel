@@ -54,7 +54,7 @@ enum mesh_uniform
    U_TEX_TYPE,
    U_TEXTURE_INVERTED,
    U_WRAP_MODE,
-   U_COLOUR_LAYER,
+   U_TRANS_LAYER,
    U_LAYER_DEPTH_BIAS,
    U_FOG_INTENSITY,
    U_FOG_DENSITY,
@@ -80,8 +80,8 @@ enum mesh_uniform
    U_NODE_ALPHA,
    U_PROJECTION,
    U_MODEL_MATRIX,
-   U_HARDWARE_STEP,
-   U_DISCARD_ALPHA,
+   U_STEP15_LUMINOUS,
+   U_TRANS_EDGE,
    U_COTA,
    NUM_MESH_UNIFORMS
 };
@@ -100,7 +100,7 @@ static const char *const mesh_uniform_names[] = {
    "baseTexType",
    "textureInverted",
    "textureWrapMode",
-   "colourLayer",
+   "transLayer",
    "layerDepthBias",
    "fogIntensity",
    "fogDensity",
@@ -126,8 +126,8 @@ static const char *const mesh_uniform_names[] = {
    "nodeAlpha",
    "projMat",
    "modelMat",
-   "hardwareStep",
-   "discardAlpha",
+   "step15Luminous",
+   "transEdge",
    "cota"
 };
 
@@ -240,7 +240,8 @@ static const char *const mesh_fragment_shader[] = {
    "uniform bool	textureInverted;\n",
    "uniform bool	textureAlpha;\n",
    "uniform bool	alphaTest;\n",
-   "uniform bool	discardAlpha;\n",
+   "uniform bool	transEdge;			// edge on translucency: the edge of a contour texture keeps its alpha\n",
+   "uniform bool	transLayer;			// the translucency pattern of the polygon\n",
    "uniform ivec2	textureWrapMode;\n",
    "uniform int		texturePage;\n",
    "\n",
@@ -265,8 +266,7 @@ static const char *const mesh_fragment_shader[] = {
    "uniform bool	fixedShading;\n",
    "uniform bool	smoothShading;\n",
    "uniform float	layerDepthBias;		// PRO-1000: >1.0 pulls layered polys towards the viewer (reverse z)\n",
-   "uniform int		hardwareStep;\n",
-   "uniform int		colourLayer;\n",
+   "uniform bool	step15Luminous;\n",
    "\n",
    "// matrices (shared with vertex shader - must be highp in both to match vertex precision)\n",
    "uniform highp mat4	projMat;\n",
@@ -281,16 +281,14 @@ static const char *const mesh_fragment_shader[] = {
    "in highp float	fsLODBase;\n",
    "\n",
    "//outputs\n",
-   "layout(location = 0) out vec4 out0;		// opaque\n",
-   "layout(location = 1) out vec4 out1;		// trans layer 1\n",
-   "layout(location = 2) out vec4 out2;		// trans layer 2\n",
+   "layout(location = 0) out vec4 out0;\n",
    "\n",
    "// forward declarations (see common file)\n",
    "\n",
    "float CalcFog();\n",
    "void Step15Luminous(inout vec4 colour);\n",
    "vec4 GetTextureValue();\n",
-   "void WriteOutputs(vec4 colour, int layer);\n",
+   "void WriteOutputs(vec4 colour);\n",
    "float Sqr(float a);\n",
    "float SqrLength(vec2 a);\n",
    "void ComputeSpotlight(vec4 spotEllipse, vec2 spotRange, float viewZ, out float lobeEffect, out float lobeFogEffect);\n",
@@ -411,17 +409,13 @@ static const char *const mesh_fragment_shader[] = {
    "	finalData.rgb = mix(finalData.rgb, fogData.rgb + lSpotFogColor, fogData.a);\n",
    "\n",
    "	// Write outputs to colour buffers\n",
-   "	WriteOutputs(finalData,colourLayer);\n",
+   "	WriteOutputs(finalData);\n",
    "}\n",
 };
 
 /* What both fragment shaders of the scene end with */
 static const char *const mesh_fragment_common[] = {
    "\n",
-   "\n",
-   "#define LayerColour 0x0\n",
-   "#define LayerTrans0 0x1\n",
-   "#define LayerTrans1 0x2\n",
    "\n",
    "vec4 ExtractColour(int type, uint value)\n",
    "{\n",
@@ -677,23 +671,12 @@ static const char *const mesh_fragment_common[] = {
    "		tex1Data.rgb = vec3(1.0) - tex1Data.rgb;\n",
    "	}\n",
    "\n",
-   "	if (alphaTest) {\n",
+   "	// contour: a 1 bit test, what passes is opaque\n",
+   "	if (alphaTest && !transEdge) {\n",
    "		if (tex1Data.a < (32.0/255.0)) {\n",
    "			discard;\n",
    "		}\n",
-   "	}\n",
-   "\n",
-   "	if(textureAlpha) {\n",
-   "		if(discardAlpha) {					// opaque 1st pass\n",
-   "			if (tex1Data.a < 1.0) {\n",
-   "				discard;\n",
-   "			}\n",
-   "		}\n",
-   "		else {								// transparent 2nd pass\n",
-   "			if ((tex1Data.a * fsColor.a) >= 1.0) {\n",
-   "				discard;\n",
-   "			}\n",
-   "		}\n",
+   "		tex1Data.a = 1.0;\n",
    "	}\n",
    "\n",
    "	if (textureAlpha == false && alphaTest == false) {\n",
@@ -708,7 +691,7 @@ static const char *const mesh_fragment_common[] = {
    "	// luminous polys seem to behave very differently on step 1.5 hardware\n",
    "	// when fixed shading is enabled the colour is modulated by the vp ambient + fixed shade value\n",
    "	// when disabled it appears to be multiplied by 1.5, presumably to allow a higher range\n",
-   "	if(hardwareStep==0x15) {\n",
+   "	if(step15Luminous) {\n",
    "		if(!lightEnabled) {\n",
    "			if(fixedShading) {\n",
    "				colour.rgb *= 1.0 + fsFixedShade + lighting[1].y;\n",
@@ -782,28 +765,19 @@ static const char *const mesh_fragment_common[] = {
    "    lobeFogEffect = enable * ellipse;\n",
    "}\n",
    "\n",
-   "void WriteOutputs(vec4 colour, int layer)\n",
+   "// As the Real3D: a translucent pixel is only drawn on the half of a checkerboard that its\n",
+   "// translucency pattern has. The composite shader mixes it with its neighbours, which have\n",
+   "// what is behind it. All alphas are halved: up to 126 of 255 is a translucent pixel's, 127 is\n",
+   "// opaque, and from 128 on is that of the fog behind everything.\n",
+   "void WriteOutputs(vec4 colour)\n",
    "{\n",
-   "	vec4 blank = vec4(0.0);\n",
-   "\n",
-   "	if(layer==LayerColour) {\n",
-   "		colour.a = 1.0;		// always have alpha of 1\n",
-   "		out0 = colour;\n",
-   "		out1 = blank;\n",
-   "		out2 = blank;\n",
+   "	if(colour.a < 0.999) {\n",
+   "		if(((int(gl_FragCoord.x) + int(gl_FragCoord.y)) & 1) != (transLayer ? 1 : 0)) {\n",
+   "			discard;\n",
+   "		}\n",
    "	}\n",
-   "	else if(layer==LayerTrans0) {\n",
-   "		out0 = blank;\n",
-   "		out1 = colour;\n",
-   "		out2 = blank;\n",
-   "	}\n",
-   "	else if(layer==LayerTrans1) {\n",
-   "		out0 = blank;\n",
-   "		out1 = blank;\n",
-   "		out2 = colour;\n",
-   "	}\n",
+   "	out0 = vec4(colour.rgb, min(colour.a, 1.0) * (127.0/255.0));\n",
    "}\n",
-   "\n",
 };
 
 #if !defined(ANDROID) && !defined(CORE_GLES)
@@ -1040,7 +1014,8 @@ static const char *const quad_fragment_shader[] = {
    "uniform bool	textureInverted;\n",
    "uniform bool	textureAlpha;\n",
    "uniform bool	alphaTest;\n",
-   "uniform bool	discardAlpha;\n",
+   "uniform bool	transEdge;			// edge on translucency: the edge of a contour texture keeps its alpha\n",
+   "uniform bool	transLayer;			// the translucency pattern of the polygon\n",
    "uniform ivec2	textureWrapMode;\n",
    "uniform int		texturePage;\n",
    "\n",
@@ -1065,8 +1040,7 @@ static const char *const quad_fragment_shader[] = {
    "uniform bool	fixedShading;\n",
    "uniform bool	smoothShading;\n",
    "uniform float	layerDepthBias;		// PRO-1000: >1.0 pulls layered polys towards the viewer (reverse z)\n",
-   "uniform int		hardwareStep;\n",
-   "uniform int		colourLayer;\n",
+   "uniform bool	step15Luminous;\n",
    "\n",
    "// matrices (shared with vertex shader)\n",
    "uniform mat4	projMat;\n",
@@ -1098,16 +1072,14 @@ static const char *const quad_fragment_shader[] = {
    "float	fsLODBase;\n",
    "\n",
    "//outputs\n",
-   "layout(location = 0) out vec4 out0;		// opaque\n",
-   "layout(location = 1) out vec4 out1;		// trans layer 1\n",
-   "layout(location = 2) out vec4 out2;		// trans layer 2\n",
+   "layout(location = 0) out vec4 out0;\n",
    "\n",
    "// forward declarations (see common file)\n",
    "\n",
    "float CalcFog();\n",
    "void Step15Luminous(inout vec4 colour);\n",
    "vec4 GetTextureValue();\n",
-   "void WriteOutputs(vec4 colour, int layer);\n",
+   "void WriteOutputs(vec4 colour);\n",
    "float Sqr(float a);\n",
    "float SqrLength(vec2 a);\n",
    "void ComputeSpotlight(vec4 spotEllipse, vec2 spotRange, float viewZ, out float lobeEffect, out float lobeFogEffect);\n",
@@ -1337,7 +1309,7 @@ static const char *const quad_fragment_shader[] = {
    "	finalData.rgb = mix(finalData.rgb, fogData.rgb + lSpotFogColor, fogData.a);\n",
    "\n",
    "	// Write outputs to colour buffers\n",
-   "	WriteOutputs(finalData,colourLayer);\n",
+   "	WriteOutputs(finalData);\n",
    "}\n",
 };
 #endif
@@ -1362,42 +1334,62 @@ static const char *const cover_vertex_shader[] = {
 static const char *const composite_fragment_shader[] = {
    GLSL_VERSION_3D,
    "\n",
+   "// Translucent pixels are drawn on half of a checkerboard, and their alpha says which they are\n",
+   "// (WriteOutputs()). Of such a pixel the four neighbours are on the other half:\n",
+   "//   - it goes over their average, which is what is behind it,\n",
+   "//   - but if some are translucent too the other pattern overlaps, and the two are mixed: opaque.\n",
+   "//   - What is not translucent and has two or more translucent neighbours is behind them. With\n",
+   "//     only one it is beside them.\n",
+   "uniform sampler2D tex0;\n",
    "\n",
-   "	uniform sampler2D tex0;		// opaque layer\n",
-   "	uniform sampler2D tex1;		// trans layer 1\n",
-   "	uniform sampler2D tex2;		// trans layer 2\n",
+   "out vec4 fragColor;\n",
    "\n",
-   "	out vec4 fragColor;\n",
+   "void main()\n",
+   "{\n",
+   "	const ivec2 offsets[4] = ivec2[4](ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1));\n",
+   "	ivec2 p		= ivec2(gl_FragCoord.xy);\n",
+   "	ivec2 last	= textureSize(tex0, 0) - 1;\n",
+   "	vec4 centre	= texelFetch(tex0, p, 0);\n",
+   "	bool marked	= centre.a < 0.496;\n",
+   "	vec4 there	= vec4(0.0);		// the sum of the translucent neighbours,\n",
+   "	vec4 behind	= vec4(0.0);		// and that of the others, premultiplied\n",
+   "	float num	= 0.0;\n",
+   "	vec4 front;\n",
+   "	int i;\n",
    "\n",
-   "	void main()\n",
-   "	{\n",
-   "		ivec2 tc = ivec2(gl_FragCoord.xy);\n",
-   "		vec4 base       = texelFetch(tex0, tc, 0);\n",
-   "		vec4 colTrans1  = texelFetch(tex1, tc, 0);\n",
-   "		vec4 colTrans2  = texelFetch(tex2, tc, 0);\n",
-   "\n",
-   "		vec4 trans;\n",
-   "		if (colTrans1.a * colTrans2.a > 0.0) {\n",
-   "			vec3 mixCol = mix(colTrans1.rgb, colTrans2.rgb, (colTrans2.a + (1.0 - colTrans1.a)) / 2.0);\n",
-   "			trans = vec4(mixCol, 1.0);\n",
-   "		}\n",
-   "		else if (colTrans1.a > 0.0) {\n",
-   "			trans = colTrans1;\n",
+   "	for(i=0; i<4; i++) {\n",
+   "		// at the borders there is the one opposite, which is on the same half\n",
+   "		ivec2 at	= last - abs(last - abs(p + offsets[i]));\n",
+   "		vec4 c		= texelFetch(tex0, at, 0);\n",
+   "		if(c.a < 0.496) {\n",
+   "			there	+= vec4(c.rgb, c.a * (255.0/127.0));\n",
+   "			num		+= 1.0;\n",
    "		}\n",
    "		else {\n",
-   "			trans = colTrans2;\n",
+   "			float a	= c.a < 0.5 ? 1.0 : c.a * (255.0/127.0) - (128.0/127.0);\n",
+   "			behind	+= vec4(c.rgb * a, a);\n",
    "		}\n",
-   "\n",
-   "		// Premultiplied-alpha output equivalent to the old two-pass blend:\n",
-   "		//   pass1: GL_SRC_ALPHA on base (att0.a is 1.0 for geometry, 0 for sky/background)\n",
-   "		//   pass2: GL_SRC_ALPHA on trans composited on top\n",
-   "		// Combined with GL_ONE / GL_ONE_MINUS_SRC_ALPHA at the draw call.\n",
-   "		vec3  outRGB   = trans.a * trans.rgb + (1.0 - trans.a) * base.a * base.rgb;\n",
-   "		float outAlpha = trans.a + base.a - trans.a * base.a;\n",
-   "		fragColor = vec4(outRGB, outAlpha);\n",
    "	}\n",
    "\n",
-   "	",
+   "	front	= num > 0.0 ? there / num : vec4(0.0);\n",
+   "	if(marked) {\n",
+   "		centre.a *= 255.0/127.0;\n",
+   "		if(num > 0.0) {\n",
+   "			fragColor	= vec4(mix(front.rgb, centre.rgb, (centre.a + (1.0 - front.a)) / 2.0), 1.0);\n",
+   "			return;\n",
+   "		}\n",
+   "		front	= centre;\n",
+   "		behind	*= 0.25;\n",
+   "	}\n",
+   "	else {\n",
+   "		float a	= centre.a < 0.5 ? 1.0 : centre.a * (255.0/127.0) - (128.0/127.0);\n",
+   "		behind	= vec4(centre.rgb * a, a);\n",
+   "		if(num < 1.5) {\n",
+   "			front = vec4(0.0);\n",
+   "		}\n",
+   "	}\n",
+   "	fragColor = vec4(front.rgb * front.a, front.a) + behind * (1.0 - front.a);	// premultiplied\n",
+   "}\n",
 };
 
 static const char *const fog_fragment_shader[] = {
@@ -1421,18 +1413,7 @@ static const char *const fog_fragment_shader[] = {
    "vec4	scrollFog;\n",
    "\n",
    "// outputs\n",
-   "layout(location = 0) out vec4 out0;		// opaque\n",
-   "layout(location = 1) out vec4 out1;		// trans layer 1\n",
-   "layout(location = 2) out vec4 out2;		// trans layer 2\n",
-   "\n",
-   "void WriteOutputs(vec4 colour)\n",
-   "{\n",
-   "	vec4 blank = vec4(0.0);\n",
-   "	\n",
-   "	out0 = colour;\n",
-   "	out1 = blank;\n",
-   "	out2 = blank;	\n",
-   "}\n",
+   "layout(location = 0) out vec4 out0;\n",
    "\n",
    "void main()\n",
    "{\n",
@@ -1454,7 +1435,7 @@ static const char *const fog_fragment_shader[] = {
    "	scrollFog = vec4(lFogColor + lSpotFogColor, fogColour.a);\n",
    "\n",
    "	// Final Color\n",
-   "	WriteOutputs(scrollFog);\n",
+   "	out0 = vec4(scrollFog.rgb, (128.0 + 127.0 * scrollFog.a) / 255.0);	// not translucent, see WriteOutputs()\n",
    "}\n",
    "\n",
 };
@@ -1652,15 +1633,12 @@ static void create_vertices(new3d_gl_t *gl)
 static void free_framebuffers(new3d_gl_t *gl)
 {
    /* Names that are 0 are ignored */
-   glDeleteFramebuffers(1, &gl->colour_fbo);
-   glDeleteFramebuffers(1, &gl->copy_fbo);
-   glDeleteFramebuffers(1, &gl->trans2_fbo);
+   glDeleteFramebuffers(1, &gl->fbo);
    glDeleteRenderbuffers(1, &gl->depth_buffer);
-   glDeleteRenderbuffers(1, &gl->depth_buffer_copy);
-   glDeleteTextures(3, gl->layers);
-   gl->colour_fbo = gl->copy_fbo = gl->trans2_fbo = 0;
-   gl->depth_buffer = gl->depth_buffer_copy = 0;
-   gl->layers[0] = gl->layers[1] = gl->layers[2] = 0;
+   glDeleteTextures(1, &gl->colour);
+   gl->fbo          = 0;
+   gl->depth_buffer = 0;
+   gl->colour       = 0;
 }
 
 static GLuint create_depth(int width, int height)
@@ -1675,80 +1653,28 @@ static GLuint create_depth(int width, int height)
 
 bool new3d_gl_resize(new3d_gl_t *gl, int width, int height)
 {
-   static const GLenum trans2_buffers[] = { GL_NONE, GL_NONE, GL_COLOR_ATTACHMENT2 };
    bool complete;
-   int i;
 
    free_framebuffers(gl);
    gl->width  = width;
    gl->height = height;
 
-   glGenTextures(3, gl->layers);
-   for (i = 0; i < 3; i++)
-   {
-      glBindTexture(GL_TEXTURE_2D, gl->layers[i]);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-   }
-   gl->depth_buffer      = create_depth(width, height);
-   gl->depth_buffer_copy = create_depth(width, height);
+   glGenTextures(1, &gl->colour);
+   glBindTexture(GL_TEXTURE_2D, gl->colour);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+   gl->depth_buffer = create_depth(width, height);
 
-   glGenFramebuffers(1, &gl->colour_fbo);
-   glBindFramebuffer(GL_FRAMEBUFFER, gl->colour_fbo);
-   for (i = 0; i < 3; i++)
-      glFramebufferTexture2D(GL_FRAMEBUFFER, (GLenum)(GL_COLOR_ATTACHMENT0 + i), GL_TEXTURE_2D, gl->layers[i], 0);
+   glGenFramebuffers(1, &gl->fbo);
+   glBindFramebuffer(GL_FRAMEBUFFER, gl->fbo);
+   glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, gl->colour, 0);
    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, gl->depth_buffer);
    complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
-
-   /* This one has no colour at all, so a core profile wants its draw and read
-    * buffers disabled for it to be complete */
-   glGenFramebuffers(1, &gl->copy_fbo);
-   glBindFramebuffer(GL_FRAMEBUFFER, gl->copy_fbo);
-   glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, gl->depth_buffer_copy);
-   glDrawBuffer(GL_NONE);
-   glReadBuffer(GL_NONE);
-   complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE && complete;
-
-   /* The shader writes the second translucent layer to its output 2, so the
-    * texture has to be attachment 2 even here, where it is the only one */
-   glGenFramebuffers(1, &gl->trans2_fbo);
-   glBindFramebuffer(GL_FRAMEBUFFER, gl->trans2_fbo);
-   glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT2, GL_TEXTURE_2D, gl->layers[2], 0);
-   glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, gl->depth_buffer_copy);
-   glDrawBuffers(COUNT(trans2_buffers), trans2_buffers);
-   glReadBuffer(GL_NONE);
-   complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE && complete;
-
    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-   gl->bound_layer = NEW3D_LAYER_NONE;
    return complete;
-}
-
-/* Draws to a layer. The colour pass writes all three. */
-static void bind_layer(new3d_gl_t *gl, enum new3d_layer layer, GLuint fbo)
-{
-   static const GLenum buffers[3][3] = {
-      { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2 },
-      { GL_NONE,              GL_COLOR_ATTACHMENT1, GL_NONE              },
-      { GL_NONE,              GL_NONE,              GL_COLOR_ATTACHMENT2 }
-   };
-
-   if (gl->bound_layer == layer && gl->bound_fbo == fbo)
-      return;
-   gl->bound_layer = layer;
-   gl->bound_fbo   = fbo;
-
-   if (layer == NEW3D_LAYER_NONE)
-   {
-      glBindFramebuffer(GL_FRAMEBUFFER, 0);
-      glDrawBuffer(GL_BACK);
-      return;
-   }
-   glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-   glDrawBuffers(3, buffers[layer]);
 }
 
 /******************************************************************************
@@ -1759,12 +1685,10 @@ bool new3d_gl_init(new3d_gl_t *gl, bool quads)
 {
    static const char *const fog_names[] =
       { "fogColour", "fogAttenuation", "fogAmbient", "spotFogColor", "spotEllipse" };
-   static const char *const composite_names[] = { "tex0", "tex1", "tex2" };
    bool ok;
    int i;
 
    memset(gl, 0, sizeof(*gl));
-   gl->bound_layer = NEW3D_LAYER_NONE;
 
    ok = load_mesh_program(gl, quads);
    create_vertices(gl);
@@ -1778,8 +1702,7 @@ bool new3d_gl_init(new3d_gl_t *gl, bool quads)
 
    gl->composite_program = gl_program_load(cover_vertex_shader, COUNT(cover_vertex_shader),
          composite_fragment_shader, COUNT(composite_fragment_shader));
-   for (i = 0; i < 3; i++)
-      gl->composite_loc[i] = glGetUniformLocation(gl->composite_program, composite_names[i]);
+   gl->composite_loc = glGetUniformLocation(gl->composite_program, "tex0");
 
    /* One for the line of sight of each priority layer */
    glGenBuffers(4, gl->los_buffers);
@@ -1822,9 +1745,8 @@ void new3d_gl_white(GLuint target)
 
 void new3d_gl_scene_begin(new3d_gl_t *gl)
 {
-   /* Opaque pixels mask the translucent layers this way */
-   bind_layer(gl, NEW3D_LAYER_COLOUR, gl->colour_fbo);
-   glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+   glBindFramebuffer(GL_FRAMEBUFFER, gl->fbo);
+   glClearColor(0.0f, 0.0f, 0.0f, 128.0f / 255.0f);  /* nothing there, and not translucent */
    glClear(GL_COLOR_BUFFER_BIT);
 }
 
@@ -1850,56 +1772,29 @@ void new3d_gl_fog(new3d_gl_t *gl, const rhi_rect_t *rect, const float *rgba, flo
    glDepthMask(GL_TRUE);
 }
 
-/* @both: as rhi_backend_t.scene_pass */
-void new3d_gl_pass(new3d_gl_t *gl, enum new3d_layer layer, bool both)
+void new3d_gl_pass(new3d_gl_t *gl)
 {
-   const GLint *loc = gl->mesh_loc;
+   glBindBuffer(GL_ARRAY_BUFFER, gl->vertices);
+   glBindVertexArray(gl->vertices_vao);
+   glUseProgram(gl->mesh_program);
+   gl->mesh_dirty  = true;
+   gl->model_dirty = true;
 
-   if (layer == NEW3D_LAYER_COLOUR)
-   {
-      glBindBuffer(GL_ARRAY_BUFFER, gl->vertices);
-      glBindVertexArray(gl->vertices_vao);
-      glUseProgram(gl->mesh_program);
-      gl->mesh_dirty  = true;
-      gl->model_dirty = true;
+   glDepthFunc(GL_GEQUAL);
+   glEnable(GL_DEPTH_TEST);
+   glDepthMask(GL_TRUE);
+   glDisable(GL_CULL_FACE);      /* the shader does it */
+   glEnable(GL_STENCIL_TEST);
+   glStencilMask(0xFF);
+   glDisable(GL_BLEND);
 
-      glDepthFunc(GL_GEQUAL);
-      glEnable(GL_DEPTH_TEST);
-      glDepthMask(GL_TRUE);
-      glDisable(GL_CULL_FACE);      /* the shader does it */
-      glEnable(GL_STENCIL_TEST);
-      glStencilMask(0xFF);
-      glDisable(GL_BLEND);
+   glClearDepth(0.0);
+   glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
 
-      bind_layer(gl, NEW3D_LAYER_COLOUR, gl->colour_fbo);
-      glClearDepth(0.0);
-      glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
-
-      glActiveTexture(GL_TEXTURE1);
-      glBindTexture(GL_TEXTURE_2D, gl->banks[1]);
-      glActiveTexture(GL_TEXTURE0);
-      glBindTexture(GL_TEXTURE_2D, gl->banks[0]);
-   }
-   else
-   {
-      const GLuint fbo = layer == NEW3D_LAYER_TRANS2 && both ? gl->trans2_fbo : gl->colour_fbo;
-
-      if (layer == NEW3D_LAYER_TRANS1 && both)
-      {
-         /* The second translucent layer has its own copy of the opaque depth */
-         glBindFramebuffer(GL_READ_FRAMEBUFFER, gl->colour_fbo);
-         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, gl->copy_fbo);
-         glBlitFramebuffer(0, 0, gl->width, gl->height, 0, 0, gl->width, gl->height,
-               GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, GL_NEAREST);
-         gl->bound_fbo = 0;
-      }
-      glDepthFunc(GL_GREATER);
-      bind_layer(gl, layer, fbo);
-   }
-
-   /* The colour pass leaves out what is translucent in textures */
-   glUniform1i(loc[U_DISCARD_ALPHA], layer == NEW3D_LAYER_COLOUR);
-   glUniform1i(loc[U_COLOUR_LAYER], (GLint)layer);
+   glActiveTexture(GL_TEXTURE1);
+   glBindTexture(GL_TEXTURE_2D, gl->banks[1]);
+   glActiveTexture(GL_TEXTURE0);
+   glBindTexture(GL_TEXTURE_2D, gl->banks[0]);
 }
 
 void new3d_gl_viewport(new3d_gl_t *gl, const new3d_viewport_t *vp)
@@ -1928,7 +1823,7 @@ void new3d_gl_viewport(new3d_gl_t *gl, const new3d_viewport_t *vp)
    glUniform3fv(loc[U_SPOT_COLOUR], 1, vp->spot_colour);
    glUniform3fv(loc[U_SPOT_FOG_COLOUR], 1, vp->spot_fog_colour);
    glUniformMatrix4fv(loc[U_PROJECTION], 1, GL_FALSE, vp->projection);
-   glUniform1i(loc[U_HARDWARE_STEP], vp->step);
+   glUniform1i(loc[U_STEP15_LUMINOUS], vp->step == 0x15);
    glUniform1f(loc[U_COTA], vp->cota);
 }
 
@@ -1979,8 +1874,12 @@ void new3d_gl_draw(new3d_gl_t *gl, const new3d_mesh_t *mesh)
       glUniform1i(loc[U_TEXTURE_INVERTED], mesh->inverted);
    if (CHANGED(alpha_test))
       glUniform1i(loc[U_ALPHA_TEST], mesh->alpha_test);
+   if (CHANGED(trans_edge))
+      glUniform1i(loc[U_TRANS_EDGE], mesh->trans_edge);
    if (CHANGED(texture_alpha))
       glUniform1i(loc[U_TEXTURE_ALPHA], mesh->texture_alpha);
+   if (CHANGED(second_layer))
+      glUniform1i(loc[U_TRANS_LAYER], mesh->second_layer);
    if (CHANGED(fog_intensity))
       glUniform1f(loc[U_FOG_INTENSITY], mesh->fog_intensity);
    if (CHANGED(lighting))
@@ -2040,14 +1939,10 @@ void new3d_gl_draw(new3d_gl_t *gl, const new3d_mesh_t *mesh)
 
 void new3d_gl_scene_end(new3d_gl_t *gl, GLuint target)
 {
-   int i;
-
    glBindBuffer(GL_ARRAY_BUFFER, 0);
    glDisable(GL_STENCIL_TEST);
 
-   bind_layer(gl, NEW3D_LAYER_NONE, 0);
-   if (target)
-      glBindFramebuffer(GL_FRAMEBUFFER, target);
+   glBindFramebuffer(GL_FRAMEBUFFER, target);
 
    glViewport(0, 0, gl->width, gl->height);
    glDisable(GL_DEPTH_TEST);
@@ -2055,16 +1950,12 @@ void new3d_gl_scene_end(new3d_gl_t *gl, GLuint target)
    glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);    /* the alpha is premultiplied */
    glEnable(GL_BLEND);
 
-   for (i = 2; i >= 0; i--)
-   {
-      glActiveTexture((GLenum)(GL_TEXTURE0 + i));
-      glBindTexture(GL_TEXTURE_2D, gl->layers[i]);
-   }
+   glActiveTexture(GL_TEXTURE0);
+   glBindTexture(GL_TEXTURE_2D, gl->colour);
 
    glBindVertexArray(gl->empty_vao);
    glUseProgram(gl->composite_program);
-   for (i = 0; i < 3; i++)
-      glUniform1i(gl->composite_loc[i], i);
+   glUniform1i(gl->composite_loc, 0);
    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
    glUseProgram(0);
    glBindVertexArray(0);
