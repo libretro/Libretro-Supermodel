@@ -44,8 +44,9 @@ scsp_test$(EXE): scsp_test.c $(SCSP_SOURCES) $(ROOT)/Src/Sound/SCSP.h $(ROOT)/Sr
 DSB_SOURCES := dsb_test.c $(ROOT)/Src/Model3/DSB.c $(ROOT)/Src/Sound/MPEG/MpegAudio.c $(ROOT)/Src/CPU/Z80/Z80.c \
                $(ROOT)/Src/CPU/Bus.c $(ROOT)/Src/BlockFile.c $(COMMON)/formats/mp3/rmp3.c
 
+# The test includes DSB.c
 dsb_test$(EXE): $(DSB_SOURCES) $(ROOT)/Src/Model3/DSB.h $(ROOT)/Src/Sound/MPEG/MpegAudio.h
-	$(CC) $(CFLAGS) $(DSB_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
+	$(CC) $(CFLAGS) $(filter-out %/DSB.c,$(DSB_SOURCES)) $(LDFLAGS) $(LIBS) -lm -o $@
 
 MUSASHI     := $(ROOT)/Src/CPU/68K/Musashi
 MUSASHI_OPS := $(addprefix $(MUSASHI)/generated/,m68kops.c m68kopac.c m68kopdm.c m68kopnz.c)

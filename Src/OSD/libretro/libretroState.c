@@ -115,7 +115,8 @@ static enum state_layout find_layout(model3_t *machine, const blockfile_t *file)
    /* States from before these were added are complete without them */
    static const char *const optional[] =
    {
-      "WheelBoardServo", NET_BOARD_STATE_BLOCK, "Sound Board UART", "SCSP 1", "SCSP 2", "Sound Link", NULL
+      "WheelBoardServo", NET_BOARD_STATE_BLOCK, "Sound Board UART", "SCSP 1", "SCSP 2", "Sound Link",
+      "DSB Music", NULL
    };
    static const char *const former[]   = { "SCSP x 2", NULL };
    int layout;

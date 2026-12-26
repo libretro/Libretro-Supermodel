@@ -59,8 +59,8 @@
     PutBYTE((a)+1,((v)>>8));  \
   } while (0)
 
-#define OUTPUT(a,v)   bus_io_write8(bus, (a)&0xFF,v)
-#define INPUT(a)    ( bus_io_read8(bus, (a)&0xFF) )
+#define OUTPUT(a,v)   (z80->ran = numCycles - cycles, bus_io_write8(bus, (a)&0xFF,v))
+#define INPUT(a)    ( z80->ran = numCycles - cycles, bus_io_read8(bus, (a)&0xFF) )
 
 /* Flags */
 #define FLAG_C  1

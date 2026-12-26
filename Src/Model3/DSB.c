@@ -36,10 +36,10 @@
  * So streams of any rate play at their speed, and exactly.
  */
 
+#include <math.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
-
-#include <retro_atomic.h>
 
 #include "DSB.h"
 #include "CPU/Bus.h"
@@ -51,12 +51,27 @@
 #define FIFO_STACK_SIZE      0x100
 #define FIFO_STACK_SIZE_MASK (FIFO_STACK_SIZE - 1)
 
+#define MIN(a, b)            ((a) < (b) ? (a) : (b))
+
+#define QUEUE_SIZE           1024    /* bytes that are on their way */
+
 #define OUTPUT_RATE          44100
 #define MPEG_RATE            32000   /* before a stream says otherwise */
 
 #define DSB1_CLOCK            4000000
 #define DSB2_CLOCK            11000000
 #define DSB2_TIMER_PERIOD    (DSB2_CLOCK/1000)  /* 1 kHz timer */
+#define MAX_SLICE            500     /* cycles with commands that wait for the CPU */
+
+/* The resampler makes a sample of this many of the music's, half of them before it */
+#define TAPS                 32
+/* The most different places between two samples, which is at 32 and 16 kHz */
+#define MAX_PHASES           441
+
+/* Interrupts of the 68K. That of level 2 is taken to be from a timer at 1 kHz (a discovery of
+ * Matthew Daniels'): music fades and timing depend on it. It is likely to be configurable. */
+#define DSB2_IRQ_COMMAND     1
+#define DSB2_IRQ_TIMER       2
 
 /* Stereo mode of type 2. The values are those of the save state. */
 #define DSB2_STEREO          0   /* both channels */
@@ -102,15 +117,35 @@ struct dsb
 
    enum dsb_type type;
 
-   /* Resampler: the two input samples the output is in between, and where (in 1/44100) */
-   float prev[2];
-   float next[2];
+   /* Resampler: the last samples of each channel, twice, where the oldest is, and where the
+    * output is between the two in the middle (in 1/44100) */
+   float history[2][2 * TAPS];
+   int newest;
    UINT32 phase;
+   int filter_rate;             /* of the music that @filter is for */
+   UINT32 filter_step;          /* of the phase from one of its rows to the next */
+   float filter[MAX_PHASES][TAPS];
 
-   /* Command FIFO */
-   retro_atomic_int_t fifo[FIFO_STACK_SIZE];
-   retro_atomic_int_t fifo_idx_w;   /* write position, belongs to the main board's thread */
-   int fifo_idx_r;                  /* read position */
+   /* From the main board, in the order they were sent */
+   struct
+   {
+      UINT32 time;              /* in the frame, of 65536. Later ones are in the next. */
+      UINT8  data;
+   } queue[QUEUE_SIZE];
+   int queued;
+
+   /* Commands that have arrived */
+   UINT8 fifo[FIFO_STACK_SIZE];
+   int fifo_idx_w;
+   int fifo_idx_r;
+
+   /* The frame that is running */
+   float *music;
+   int rendered;                /* samples of it that are there */
+   int frames;
+   float level;                 /* of the music volume setting */
+   int slice_start;             /* the cycle that the CPU was given time at last */
+   int overrun;                 /* cycles that it has run of the next frame */
 
    /* MPEG playback registers */
    int mpeg_start;
@@ -130,9 +165,10 @@ struct dsb
    UINT32 start_latch;          /* type 1: MPEG start and end address latches */
    UINT32 end_latch;
 
-   /* Type 2: the 68K and its timer interrupt */
-   int cycles_elapsed_this_frame;
-   int next_timer_interrupt_cycles;
+   /* Type 2: the cycle of the next timer interrupt, and the interrupts that the 68K has not
+    * taken yet, a bit for each level */
+   int next_timer;
+   unsigned interrupts;
 
    UINT8 ram[0x20000];          /* 32 KB of type 1, 128 KB of type 2 */
    UINT8 status;                /* type 1 */
@@ -147,54 +183,132 @@ struct dsb
 ******************************************************************************/
 
 /*
+ * The filter for music of a rate: what a sample between two others is with all that is below
+ * half of the lower rate. A row for each place in between that there is, normalized.
+ */
+static void make_filter(dsb_t *dsb, int rate)
+{
+   const double pi     = 3.14159265358979323846;
+   const double cutoff = rate > OUTPUT_RATE ? (double)OUTPUT_RATE / rate : 1.0;
+   int step            = OUTPUT_RATE;
+   int rest            = rate;
+   int row, i;
+
+   while (rest)
+   {
+      const int next = step % rest;
+      step = rest;
+      rest = next;
+   }
+   dsb->filter_rate = rate;
+   dsb->filter_step = (UINT32)step;
+   dsb->phase      -= dsb->phase % dsb->filter_step;
+   for (row = 0; row < OUTPUT_RATE / step && row < MAX_PHASES; row++)
+   {
+      const double at = (double)row * step / OUTPUT_RATE + (TAPS / 2 - 1);
+      double sum      = 0.0;
+      double values[TAPS];
+
+      for (i = 0; i < TAPS; i++)
+      {
+         const double x      = (i - at) * pi;
+         const double angle  = x / (TAPS / 2);
+         /* Blackman's window, 0 at the ends */
+         const double window = 0.42 + 0.5 * cos(angle) + 0.08 * cos(2.0 * angle);
+
+         values[i] = fabs(x) < 1e-9 ? 1.0 : (fabs(i - at) >= TAPS / 2 ? 0.0 : sin(x * cutoff) / (x * cutoff) * window);
+         sum      += values[i];
+      }
+      for (i = 0; i < TAPS; i++)
+         dsb->filter[row][i] = (float)(values[i] / sum);
+   }
+}
+
+static void next_sample(dsb_t *dsb)
+{
+   mpeg_audio_t *mpeg = &dsb->mpeg;
+   float left         = 0.0f;
+   float right        = 0.0f;
+
+   /* Straight from the decoder's frame, which is refilled when it has been played */
+   if (!mpeg->stopped && (mpeg->pcm_pos < mpeg->num_samples * mpeg->info.channels || mpeg_audio_next_frame(mpeg)))
+   {
+      left           = mpeg->pcm[mpeg->pcm_pos];
+      right          = mpeg->pcm[mpeg->pcm_pos + mpeg->info.channels - 1];
+      mpeg->pcm_pos += mpeg->info.channels;
+   }
+   dsb->history[0][dsb->newest] = dsb->history[0][dsb->newest + TAPS] = left;
+   dsb->history[1][dsb->newest] = dsb->history[1][dsb->newest + TAPS] = right;
+   dsb->newest                  = (dsb->newest + 1) % TAPS;
+}
+
+/*
  * Writes @count stereo frames of music. @left and @right say which channel of
  * the stream goes to which side, and the volumes are factors.
  */
 static void resample(dsb_t *dsb, float *out, int count,
       int left, int right, float volumeL, float volumeR)
 {
-   mpeg_audio_t *mpeg = &dsb->mpeg;
-   UINT32 phase       = dsb->phase;
-   float prevL        = dsb->prev[left];
-   float prevR        = dsb->prev[right];
-   float nextL        = dsb->next[left];
-   float nextR        = dsb->next[right];
-   int i;
+   const mpeg_audio_t *mpeg = &dsb->mpeg;
+   int i, k;
 
    for (i = 0; i < count; i++)
    {
-      const float frac = (float)phase * (1.0f / OUTPUT_RATE);
+      const int rate = (mpeg->num_samples > 0 && mpeg->info.hz > 0) ? mpeg->info.hz : MPEG_RATE;
+      const float *filter, *l, *r;
+      float sumL = 0.0f, sumR = 0.0f;
 
-      *out++ = (prevL + (nextL - prevL) * frac) * volumeL;
-      *out++ = (prevR + (nextR - prevR) * frac) * volumeR;
-
-      phase += (mpeg->num_samples > 0 && mpeg->info.hz > 0) ? (UINT32)mpeg->info.hz : MPEG_RATE;
-      while (phase >= OUTPUT_RATE)
+      if (rate != dsb->filter_rate)
+         make_filter(dsb, rate);
+      filter = dsb->filter[dsb->phase / dsb->filter_step];
+      l      = dsb->history[left] + dsb->newest;
+      r      = dsb->history[right] + dsb->newest;
+      for (k = 0; k < TAPS; k++)
       {
-         int channels;
+         sumL += l[k] * filter[k];
+         sumR += r[k] * filter[k];
+      }
+      *out++ = sumL * volumeL;
+      *out++ = sumR * volumeR;
 
-         phase -= OUTPUT_RATE;
-         dsb->prev[0] = dsb->next[0];
-         dsb->prev[1] = dsb->next[1];
-         dsb->next[0] = 0.0f;
-         dsb->next[1] = 0.0f;
-         /* Straight from the decoder's frame, which is refilled when it has been played */
-         channels = mpeg->info.channels;
-         if (!mpeg->stopped && (mpeg->pcm_pos < mpeg->num_samples * channels || mpeg_audio_next_frame(mpeg)))
-         {
-            channels       = mpeg->info.channels;
-            dsb->next[0]   = mpeg->pcm[mpeg->pcm_pos];
-            dsb->next[1]   = mpeg->pcm[mpeg->pcm_pos + channels - 1];
-            mpeg->pcm_pos += channels;
-         }
-         prevL = dsb->prev[left];
-         prevR = dsb->prev[right];
-         nextL = dsb->next[left];
-         nextR = dsb->next[right];
+      dsb->phase += (UINT32)rate;
+      while (dsb->phase >= OUTPUT_RATE)
+      {
+         dsb->phase -= OUTPUT_RATE;
+         next_sample(dsb);
       }
    }
+}
 
-   dsb->phase = phase;
+/* The music of the frame up to sample @to, as the CPU has set it up */
+static void render(dsb_t *dsb, int to)
+{
+   const int count = MIN(to, dsb->frames) - dsb->rendered;
+   float *out      = dsb->music + 2 * dsb->rendered;
+
+   if (count <= 0)
+      return;
+   dsb->rendered += count;
+   if (dsb->type == DSB_TYPE_1)
+   {
+      const float volume = dsb->level * (float)dsb->volume[0] * (1.0f / 127.0f);
+      resample(dsb, out, count, 0, 1, volume, volume);
+   }
+   else
+   {
+      const int left     = dsb->stereo == DSB2_MONO_RIGHT ? 1 : 0;
+      const int right    = dsb->stereo == DSB2_MONO_LEFT ? 0 : 1;
+      const float volume = dsb->level * (1.0f / 255.0f);
+      resample(dsb, out, count, left, right,
+            volume * (float)dsb->volume[left], volume * (float)dsb->volume[right]);
+   }
+}
+
+/* The CPU, @ran cycles into its slice, accesses what plays the music */
+static void catch_up(dsb_t *dsb, int ran)
+{
+   const int clock = dsb->type == DSB_TYPE_1 ? DSB1_CLOCK : DSB2_CLOCK;
+   render(dsb, (int)((INT64)(dsb->slice_start + ran) * OUTPUT_RATE / clock));
 }
 
 
@@ -226,6 +340,7 @@ static void dsb1_io_write8(void *object, UINT32 addr, UINT8 data)
 {
    dsb_t *dsb = (dsb_t *)object;
 
+   catch_up(dsb, dsb->cpu.z80.ran);
    switch ((addr&0xFF))
    {
    case 0xE0:  /* MPEG trigger */
@@ -318,8 +433,10 @@ static UINT8 dsb1_io_read8(void *object, UINT32 addr)
 {
    dsb_t *dsb = (dsb_t *)object;
    int progress;
-   int idxW;
    UINT8 d;
+
+   if (addr >= 0xE2 && addr <= 0xE4)
+      catch_up(dsb, dsb->cpu.z80.ran);
 
    switch ((addr&0xFF))
    {
@@ -336,20 +453,19 @@ static UINT8 dsb1_io_read8(void *object, UINT32 addr)
       return progress&0xFF;
 
    case 0xF0:  /* Latch */
-      idxW = retro_atomic_load_acquire_int(&dsb->fifo_idx_w);
-      d = (UINT8)retro_atomic_load_relaxed_int(&dsb->fifo[dsb->fifo_idx_r]);  /* next command byte */
-      if (dsb->fifo_idx_r != idxW)   /* if these are equal, nothing has been written yet (don't advance) */
+      d = dsb->fifo[dsb->fifo_idx_r];     /* next command byte */
+      if (dsb->fifo_idx_r != dsb->fifo_idx_w)   /* if these are equal, nothing has been written yet (don't advance) */
       {
          dsb->fifo_idx_r++;
          dsb->fifo_idx_r &= FIFO_STACK_SIZE_MASK;
       }
 
-      if (dsb->fifo_idx_r == idxW)   /* FIFO empty? */
+      if (dsb->fifo_idx_r == dsb->fifo_idx_w)   /* FIFO empty? */
          dsb->status &= ~2;          /* yes, indicate no commands left */
       else
          dsb->status |= 2;
 
-      z80_set_int(&dsb->cpu.z80, false);   /* clear IRQ */
+      z80_set_int(&dsb->cpu.z80, dsb->fifo_idx_r != dsb->fifo_idx_w);
       return d;
 
    case 0xF1:  /* Status */
@@ -370,34 +486,20 @@ static int dsb1_irq_callback(z80_t *z80)
    return 0x38;
 }
 
-static void dsb1_run_frame(dsb_t *dsb, float *music, int frames, int music_volume)
+/* A command byte is there */
+static void dsb1_receive(dsb_t *dsb, UINT8 data)
 {
-   int   cycles;
-   float v;
-
-   /* While FIFO not empty, fire interrupts, run for up to one frame */
-   for (cycles = (int)(((INT64)DSB1_CLOCK * frames) / OUTPUT_RATE); (cycles > 0) && (dsb->fifo_idx_r != retro_atomic_load_acquire_int(&dsb->fifo_idx_w));  )
-   {
-      z80_set_int(&dsb->cpu.z80, true);   /* fire an IRQ to indicate pending command */
-      cycles -= z80_run(&dsb->cpu.z80, 500);
-   }
-
-   /* Run remaining cycles */
-   z80_run(&dsb->cpu.z80, cycles);
-
-   /* Volume 0x00-0x7F and the music volume setting, for samples of +-1.0 */
-   v = (float)(music_volume < 0 ? 0 : (music_volume > 200 ? 200 : music_volume)) * (32768.0f / 100.0f)
-         * (float)dsb->volume[0] * (1.0f / 127.0f);
-   resample(dsb, music, frames, 0, 1, v, v);
+   dsb->fifo[dsb->fifo_idx_w] = data;
+   dsb->fifo_idx_w            = (dsb->fifo_idx_w + 1) & FIFO_STACK_SIZE_MASK;
+   dsb->status               |= 2;
+   z80_set_int(&dsb->cpu.z80, true);
 }
 
 static void dsb1_save_state(dsb_t *dsb, blockfile_t *StateFile)
 {
    UINT32 playOffset, endOffset;
    UINT8  isPlaying;
-   UINT8  commands[FIFO_STACK_SIZE];
    UINT8  cmdLatch;
-   int    i, idxW;
 
    blockfile_new_block(StateFile, "DSB1", "Src/Model3/DSB.cpp");
 
@@ -416,12 +518,9 @@ static void dsb1_save_state(dsb_t *dsb, blockfile_t *StateFile)
 
    /* MPEG board state */
    blockfile_write(StateFile, dsb->ram, 0x8000);
-   for (i = 0; i < FIFO_STACK_SIZE; i++)
-      commands[i] = (UINT8)retro_atomic_load_relaxed_int(&dsb->fifo[i]);
-   blockfile_write(StateFile, commands, sizeof(commands));
+   blockfile_write(StateFile, dsb->fifo, sizeof(dsb->fifo));
    blockfile_write(StateFile, &dsb->fifo_idx_r, sizeof(dsb->fifo_idx_r));
-   idxW = retro_atomic_load_acquire_int(&dsb->fifo_idx_w);
-   blockfile_write(StateFile, &idxW, sizeof(idxW));
+   blockfile_write(StateFile, &dsb->fifo_idx_w, sizeof(dsb->fifo_idx_w));
    blockfile_write(StateFile, &dsb->mpeg_start, sizeof(dsb->mpeg_start));
    blockfile_write(StateFile, &dsb->mpeg_end, sizeof(dsb->mpeg_end));
    blockfile_write(StateFile, &dsb->mpeg_state, sizeof(dsb->mpeg_state));
@@ -459,9 +558,7 @@ static void dsb1_load_state(dsb_t *dsb, blockfile_t *StateFile)
 {
    UINT32 playOffset, endOffset;
    UINT8  isPlaying;
-   UINT8  commands[FIFO_STACK_SIZE];
    UINT8  cmdLatch;
-   int    i, idxW = 0;
 
    if (!blockfile_find_block(StateFile, "DSB1"))
    {
@@ -477,13 +574,11 @@ static void dsb1_load_state(dsb_t *dsb, blockfile_t *StateFile)
    blockfile_read(StateFile, &dsb->using_loop_start, sizeof(dsb->using_loop_start));
    blockfile_read(StateFile, &dsb->using_loop_end, sizeof(dsb->using_loop_end));
    blockfile_read(StateFile, dsb->ram, 0x8000);
-   memset(commands, 0, sizeof(commands));
-   blockfile_read(StateFile, commands, sizeof(commands));
-   for (i = 0; i < FIFO_STACK_SIZE; i++)
-      retro_atomic_store_relaxed_int(&dsb->fifo[i], commands[i]);
+   blockfile_read(StateFile, dsb->fifo, sizeof(dsb->fifo));
    blockfile_read(StateFile, &dsb->fifo_idx_r, sizeof(dsb->fifo_idx_r));
-   blockfile_read(StateFile, &idxW, sizeof(idxW));
-   retro_atomic_store_release_int(&dsb->fifo_idx_w, idxW & FIFO_STACK_SIZE_MASK);
+   blockfile_read(StateFile, &dsb->fifo_idx_w, sizeof(dsb->fifo_idx_w));
+   dsb->fifo_idx_r &= FIFO_STACK_SIZE_MASK;
+   dsb->fifo_idx_w &= FIFO_STACK_SIZE_MASK;
    blockfile_read(StateFile, &dsb->mpeg_start, sizeof(dsb->mpeg_start));
    blockfile_read(StateFile, &dsb->mpeg_end, sizeof(dsb->mpeg_end));
    blockfile_read(StateFile, &dsb->mpeg_state, sizeof(dsb->mpeg_state));
@@ -714,7 +809,10 @@ static void dsb2_write8(void *object, UINT32 addr, UINT8 data)
    }
 
    if (addr == 0xe00003)
+   {
+      catch_up(dsb, m68k_cycles_run());
       dsb2_write_mpeg_fifo(dsb, data);
+   }
 }
 
 static void dsb2_write16(void *object, UINT32 addr, UINT16 data)
@@ -739,73 +837,34 @@ static void dsb2_write32(void *object, UINT32 addr, UINT32 data)
    }
 }
 
-static void dsb2_run_frame(dsb_t *dsb, float *music, int frames, int music_volume)
+/* The board whose 68K is running */
+static dsb_t *dsb2_running;
+
+static void dsb2_set_interrupts(const dsb_t *dsb)
 {
-   const int frame_period = (int)(((INT64)DSB2_CLOCK * frames) / OUTPUT_RATE);
-   const float volume = (float)(music_volume < 0 ? 0 : (music_volume > 200 ? 200 : music_volume))
-         * (32768.0f / 100.0f) * (1.0f / 255.0f);
+   M68KSetIRQ(dsb->interrupts & (1u << DSB2_IRQ_TIMER) ? DSB2_IRQ_TIMER
+         : (dsb->interrupts & (1u << DSB2_IRQ_COMMAND) ? DSB2_IRQ_COMMAND : 0));
+}
 
-   M68KSetContext(&dsb->cpu.m68k);
+/* One that is taken is over. The other one stays. */
+static int dsb2_irq_ack(int level)
+{
+   dsb2_running->interrupts &= ~(1u << level);
+   dsb2_set_interrupts(dsb2_running);
+   return M68K_IRQ_AUTOVECTOR;
+}
 
-   /* While FIFO not empty... */
-   while (dsb->fifo_idx_r != retro_atomic_load_acquire_int(&dsb->fifo_idx_w))
-   {
-      dsb->cmd_latch = (UINT8)retro_atomic_load_relaxed_int(&dsb->fifo[dsb->fifo_idx_r]);   /* next command byte */
-      dsb->fifo_idx_r++;
-      dsb->fifo_idx_r &= FIFO_STACK_SIZE_MASK;
-
-      M68KSetIRQ(1);   /* indicate pending command */
-      dsb->cycles_elapsed_this_frame += M68KRun(500);
-   }
-
-   /*
-    * IRQ2 is taken to be a timer interrupt at 1 kHz (a discovery of Matthew
-    * Daniels'): music fades and timing depend on it. The timer is likely to be
-    * configurable.
-    */
-   while (dsb->cycles_elapsed_this_frame < frame_period)
-   {
-      int cyclesToRun;
-
-      if (dsb->cycles_elapsed_this_frame >= dsb->next_timer_interrupt_cycles)
-      {
-         /* Fire timer interrupt and schedule next one */
-         M68KSetIRQ(2);
-         dsb->next_timer_interrupt_cycles += DSB2_TIMER_PERIOD;
-      }
-      cyclesToRun = (dsb->next_timer_interrupt_cycles < frame_period ? dsb->next_timer_interrupt_cycles : frame_period)
-            - dsb->cycles_elapsed_this_frame;
-      dsb->cycles_elapsed_this_frame += M68KRun(cyclesToRun);
-   }
-   dsb->cycles_elapsed_this_frame   -= frame_period;
-   dsb->next_timer_interrupt_cycles -= frame_period;
-
-   M68KGetContext(&dsb->cpu.m68k);
-
-   switch (dsb->stereo)
-   {
-      default:
-      case DSB2_STEREO:
-         resample(dsb, music, frames, 0, 1,
-               volume * (float)dsb->volume[0], volume * (float)dsb->volume[1]);
-         break;
-      case DSB2_MONO_LEFT:
-         resample(dsb, music, frames, 0, 0,
-               volume * (float)dsb->volume[0], volume * (float)dsb->volume[0]);
-         break;
-      case DSB2_MONO_RIGHT:
-         resample(dsb, music, frames, 1, 1,
-               volume * (float)dsb->volume[1], volume * (float)dsb->volume[1]);
-         break;
-   }
+static void dsb2_receive(dsb_t *dsb, UINT8 data)
+{
+   dsb->cmd_latch   = data;
+   dsb->interrupts |= 1u << DSB2_IRQ_COMMAND;
+   dsb2_set_interrupts(dsb);
 }
 
 static void dsb2_save_state(dsb_t *dsb, blockfile_t *StateFile)
 {
    UINT32 playOffset, endOffset;
    UINT8  isPlaying;
-   UINT8  commands[FIFO_STACK_SIZE];
-   int    i, idxW;
 
    blockfile_new_block(StateFile, "DSB2", "Src/Model3/DSB.cpp");
 
@@ -824,12 +883,9 @@ static void dsb2_save_state(dsb_t *dsb, blockfile_t *StateFile)
 
    /* MPEG board state */
    blockfile_write(StateFile, dsb->ram, 0x20000);
-   for (i = 0; i < FIFO_STACK_SIZE; i++)
-      commands[i] = (UINT8)retro_atomic_load_relaxed_int(&dsb->fifo[i]);
-   blockfile_write(StateFile, commands, sizeof(commands));
+   blockfile_write(StateFile, dsb->fifo, sizeof(dsb->fifo));
    blockfile_write(StateFile, &dsb->fifo_idx_r, sizeof(dsb->fifo_idx_r));
-   idxW = retro_atomic_load_acquire_int(&dsb->fifo_idx_w);
-   blockfile_write(StateFile, &idxW, sizeof(idxW));
+   blockfile_write(StateFile, &dsb->fifo_idx_w, sizeof(dsb->fifo_idx_w));
    blockfile_write(StateFile, &dsb->cmd_latch, sizeof(dsb->cmd_latch));
    blockfile_write(StateFile, &dsb->mpeg_state, sizeof(dsb->mpeg_state));
    blockfile_write(StateFile, &dsb->mpeg_start, sizeof(dsb->mpeg_start));
@@ -847,8 +903,6 @@ static void dsb2_load_state(dsb_t *dsb, blockfile_t *StateFile)
 {
    UINT32 playOffset, endOffset;
    UINT8  isPlaying;
-   UINT8  commands[FIFO_STACK_SIZE];
-   int    i, idxW = 0;
 
    if (!blockfile_find_block(StateFile, "DSB2"))
    {
@@ -865,13 +919,11 @@ static void dsb2_load_state(dsb_t *dsb, blockfile_t *StateFile)
    blockfile_read(StateFile, &dsb->using_loop_end, sizeof(dsb->using_loop_end));
 
    blockfile_read(StateFile, dsb->ram, 0x20000);
-   memset(commands, 0, sizeof(commands));
-   blockfile_read(StateFile, commands, sizeof(commands));
-   for (i = 0; i < FIFO_STACK_SIZE; i++)
-      retro_atomic_store_relaxed_int(&dsb->fifo[i], commands[i]);
+   blockfile_read(StateFile, dsb->fifo, sizeof(dsb->fifo));
    blockfile_read(StateFile, &dsb->fifo_idx_r, sizeof(dsb->fifo_idx_r));
-   blockfile_read(StateFile, &idxW, sizeof(idxW));
-   retro_atomic_store_release_int(&dsb->fifo_idx_w, idxW & FIFO_STACK_SIZE_MASK);
+   blockfile_read(StateFile, &dsb->fifo_idx_w, sizeof(dsb->fifo_idx_w));
+   dsb->fifo_idx_r &= FIFO_STACK_SIZE_MASK;
+   dsb->fifo_idx_w &= FIFO_STACK_SIZE_MASK;
    blockfile_read(StateFile, &dsb->cmd_latch, sizeof(dsb->cmd_latch));
    blockfile_read(StateFile, &dsb->mpeg_state, sizeof(dsb->mpeg_state));
    blockfile_read(StateFile, &dsb->mpeg_start, sizeof(dsb->mpeg_start));
@@ -884,10 +936,6 @@ static void dsb2_load_state(dsb_t *dsb, blockfile_t *StateFile)
    M68KLoadState(StateFile, "DSB2 68K");
    M68KGetContext(&dsb->cpu.m68k);
 
-   /* The state does not have these */
-   dsb->cycles_elapsed_this_frame   = 0;
-   dsb->next_timer_interrupt_cycles = DSB2_TIMER_PERIOD;
-
    restore_playback(dsb, isPlaying, playOffset);
 }
 
@@ -896,42 +944,115 @@ static void dsb2_load_state(dsb_t *dsb, blockfile_t *StateFile)
  Interface
 ******************************************************************************/
 
-void dsb_send_command(dsb_t *dsb, UINT8 data)
+void dsb_send_command(dsb_t *dsb, UINT8 data, UINT32 time)
 {
-   /*
-    * Commands are buffered in a FIFO. The board's CPU is not synced up with
-    * the other ones and processes all commands it has received over the
-    * course of a frame at once.
-    */
-   const int idxW = retro_atomic_load_relaxed_int(&dsb->fifo_idx_w);
-
-   retro_atomic_store_relaxed_int(&dsb->fifo[idxW], data);
-   retro_atomic_store_release_int(&dsb->fifo_idx_w, (idxW + 1) & FIFO_STACK_SIZE_MASK);
+   if (dsb->queued == QUEUE_SIZE)
+   {
+      ErrorLog("Too many commands for the Digital Sound Board.");
+      return;
+   }
+   dsb->queue[dsb->queued].time   = time;
+   dsb->queue[dsb->queued++].data = data;
 }
 
+/*
+ * The CPU runs up to the next command or timer interrupt. The music is made up to where it
+ * changes something about it, and to the end of the frame.
+ */
 void dsb_run_frame(dsb_t *dsb, float *music, int frames, int music_volume)
 {
+   const bool is_z80 = dsb->type == DSB_TYPE_1;
+   const int period  = (int)(((INT64)(is_z80 ? DSB1_CLOCK : DSB2_CLOCK) * frames) / OUTPUT_RATE);
+   int now           = dsb->overrun;
+   int sent          = 0;
+   int i;
+
    if (!dsb->emulate)
+   {
       memset(music, 0, (size_t)frames * 2 * sizeof(*music));
-   else if (dsb->type == DSB_TYPE_1)
-      dsb1_run_frame(dsb, music, frames, music_volume);
-   else
-      dsb2_run_frame(dsb, music, frames, music_volume);
+      dsb->queued = 0;
+      return;
+   }
+
+   dsb->music    = music;
+   dsb->frames   = frames;
+   dsb->rendered = 0;
+   dsb->level    = (float)(music_volume < 0 ? 0 : (music_volume > 200 ? 200 : music_volume)) * (32768.0f / 100.0f);
+   dsb2_running  = dsb;
+   if (!is_z80)
+      M68KSetContext(&dsb->cpu.m68k);
+
+   while (now < period)
+   {
+      int until = period;
+      int ran;
+
+      for (; sent < dsb->queued; sent++)
+      {
+         const UINT32 time = dsb->queue[sent].time;
+         const int at      = time < 65536 ? (int)(((INT64)time * period) >> 16) : period;
+
+         if (at > now)
+         {
+            until = MIN(until, at);
+            break;
+         }
+         /* There is room for one if the 68K has not taken the one before */
+         if (!is_z80 && (dsb->interrupts & (1u << DSB2_IRQ_COMMAND)))
+         {
+            until = MIN(until, now + MAX_SLICE);
+            break;
+         }
+         if (is_z80)
+            dsb1_receive(dsb, dsb->queue[sent].data);
+         else
+            dsb2_receive(dsb, dsb->queue[sent].data);
+      }
+      if (!is_z80)
+      {
+         if (now >= dsb->next_timer)
+         {
+            dsb->interrupts |= 1u << DSB2_IRQ_TIMER;
+            dsb2_set_interrupts(dsb);
+            dsb->next_timer += DSB2_TIMER_PERIOD;
+         }
+         until = MIN(until, dsb->next_timer);
+      }
+
+      dsb->slice_start = now;
+      ran              = is_z80 ? z80_run(&dsb->cpu.z80, until - now) : M68KRun(until - now);
+      /* It may have halted */
+      now              = now + ran > until ? now + ran : until;
+   }
+
+   if (!is_z80)
+   {
+      M68KGetContext(&dsb->cpu.m68k);
+      dsb->next_timer -= period;
+   }
+   dsb->overrun = now - period;
+   render(dsb, frames);
+
+   /* What has not arrived yet does in the next frame */
+   dsb->queued -= sent;
+   memmove(dsb->queue, dsb->queue + sent, (size_t)dsb->queued * sizeof(dsb->queue[0]));
+   for (i = 0; i < dsb->queued; i++)
+      dsb->queue[i].time = dsb->queue[i].time > 65536 ? dsb->queue[i].time - 65536 : 0;
 }
 
 void dsb_reset(dsb_t *dsb)
 {
-   int i;
-
    dsb->mpeg.stopped     = true;
    dsb->phase            = 0;
-   dsb->prev[0]          = dsb->prev[1] = 0.0f;
-   dsb->next[0]          = dsb->next[1] = 0.0f;
+   dsb->newest           = 0;
+   memset(dsb->history, 0, sizeof(dsb->history));
 
-   for (i = 0; i < FIFO_STACK_SIZE; i++)
-      retro_atomic_store_relaxed_int(&dsb->fifo[i], 0);
+   memset(dsb->fifo, 0, sizeof(dsb->fifo));
    dsb->fifo_idx_r = 0;
-   retro_atomic_store_release_int(&dsb->fifo_idx_w, 0);
+   dsb->fifo_idx_w = 0;
+   dsb->queued     = 0;
+   dsb->overrun    = 0;
+   dsb->interrupts = 0;
 
    dsb->mpeg_state       = 0;
    dsb->stereo           = 0;
@@ -959,9 +1080,63 @@ void dsb_reset(dsb_t *dsb)
       M68KReset();
       M68KGetContext(&dsb->cpu.m68k);
 
-      dsb->cycles_elapsed_this_frame   = 0;
-      dsb->next_timer_interrupt_cycles = DSB2_TIMER_PERIOD;
+      dsb->overrun    = 0;
+      dsb->next_timer = DSB2_TIMER_PERIOD;
    }
+}
+
+typedef void (*transfer_t)(blockfile_t *file, void *data, size_t size);
+
+static void write_state(blockfile_t *file, void *data, size_t size) { blockfile_write(file, data, size); }
+static void read_state(blockfile_t *file, void *data, size_t size)  { blockfile_read(file, data, size); }
+
+#define TRANSFER(field)    transfer(file, &(field), sizeof(field))
+
+/* What makes the music go on as if nothing had happened, and what is on its way to the board */
+static void transfer_music(dsb_t *dsb, blockfile_t *file, transfer_t transfer)
+{
+   TRANSFER(dsb->history);
+   TRANSFER(dsb->newest);
+   TRANSFER(dsb->phase);
+   TRANSFER(dsb->queue);
+   TRANSFER(dsb->queued);
+   TRANSFER(dsb->overrun);
+   TRANSFER(dsb->next_timer);
+   TRANSFER(dsb->interrupts);
+   TRANSFER(dsb->start_latch);
+   TRANSFER(dsb->end_latch);
+   transfer(file, &dsb->mpeg.mp3d, offsetof(rmp3dec, scratch));
+   TRANSFER(dsb->mpeg.info);
+   TRANSFER(dsb->mpeg.pcm);
+   TRANSFER(dsb->mpeg.num_samples);
+   TRANSFER(dsb->mpeg.pcm_pos);
+}
+
+static bool is_music_valid(const dsb_t *dsb)
+{
+   const mpeg_audio_t *mpeg = &dsb->mpeg;
+
+   return (unsigned)dsb->newest < TAPS && dsb->phase < OUTPUT_RATE && (unsigned)dsb->queued <= QUEUE_SIZE
+      && (unsigned)dsb->overrun < 0x10000 && (unsigned)dsb->next_timer <= 2 * DSB2_TIMER_PERIOD
+      && mpeg->num_samples >= 0 && mpeg->pcm_pos >= 0 && (mpeg->num_samples == 0
+            || ((mpeg->info.channels == 1 || mpeg->info.channels == 2) && mpeg->info.hz >= 8000 && mpeg->info.hz <= 48000
+               && mpeg->num_samples <= RMP3_MAX_SAMPLES_PER_FRAME / 2))
+      && mpeg->mp3d.reserv >= 0 && mpeg->mp3d.reserv <= (int)sizeof(mpeg->mp3d.reserv_buf)
+      && mpeg->mp3d.free_format_bytes >= 0 && mpeg->mp3d.free_format_bytes <= 2304;
+}
+
+static void reset_music(dsb_t *dsb)
+{
+   memset(dsb->history, 0, sizeof(dsb->history));
+   dsb->newest           = 0;
+   dsb->phase            = 0;
+   dsb->queued           = 0;
+   dsb->overrun          = 0;
+   dsb->next_timer       = DSB2_TIMER_PERIOD;
+   dsb->interrupts       = 0;
+   dsb->mpeg.num_samples = 0;
+   dsb->mpeg.pcm_pos     = 0;
+   rmp3dec_init(&dsb->mpeg.mp3d);
 }
 
 void dsb_save_state(dsb_t *dsb, blockfile_t *file)
@@ -970,6 +1145,8 @@ void dsb_save_state(dsb_t *dsb, blockfile_t *file)
       dsb1_save_state(dsb, file);
    else
       dsb2_save_state(dsb, file);
+   blockfile_new_block(file, "DSB Music", "Src/Model3/DSB.c");
+   transfer_music(dsb, file, write_state);
 }
 
 void dsb_load_state(dsb_t *dsb, blockfile_t *file)
@@ -978,12 +1155,19 @@ void dsb_load_state(dsb_t *dsb, blockfile_t *file)
       dsb1_load_state(dsb, file);
    else
       dsb2_load_state(dsb, file);
+   reset_music(dsb);
+   /* Older states have none: the music goes on with the next frame of the stream */
+   if (blockfile_find_block(file, "DSB Music"))
+   {
+      transfer_music(dsb, file, read_state);
+      if (!is_music_valid(dsb))
+         reset_music(dsb);
+   }
 }
 
 dsb_t *dsb_create(enum dsb_type type, const UINT8 *prog_rom, const UINT8 *mpeg_rom, bool emulate)
 {
    dsb_t *dsb = (dsb_t *)calloc(1, sizeof(*dsb));
-   int i;
 
    if (!dsb)
       return NULL;
@@ -992,9 +1176,8 @@ dsb_t *dsb_create(enum dsb_type type, const UINT8 *prog_rom, const UINT8 *mpeg_r
    dsb->prog_rom = prog_rom;
    dsb->mpeg_rom = mpeg_rom;
    dsb->emulate  = emulate;
-   for (i = 0; i < FIFO_STACK_SIZE; i++)
-      retro_atomic_int_init(&dsb->fifo[i], 0);
-   retro_atomic_int_init(&dsb->fifo_idx_w, 0);
+   /* The usual one is there when the music starts */
+   make_filter(dsb, MPEG_RATE);
 
    bus_init(&dsb->bus, dsb);
    if (type == DSB_TYPE_1)
@@ -1009,7 +1192,7 @@ dsb_t *dsb_create(enum dsb_type type, const UINT8 *prog_rom, const UINT8 *mpeg_r
    {
       dsb->volume[0] = 0xFF;
       dsb->volume[1] = 0xFF;
-      dsb->next_timer_interrupt_cycles = DSB2_TIMER_PERIOD;
+      dsb->next_timer = DSB2_TIMER_PERIOD;
 
       dsb->bus.read8   = dsb2_read8;
       dsb->bus.read16  = dsb2_read16;
@@ -1017,7 +1200,7 @@ dsb_t *dsb_create(enum dsb_type type, const UINT8 *prog_rom, const UINT8 *mpeg_r
       dsb->bus.write8  = dsb2_write8;
       dsb->bus.write16 = dsb2_write16;
       dsb->bus.write32 = dsb2_write32;
-      M68KInit(&dsb->bus, NULL);   /* autovectored, and clears the interrupt */
+      M68KInit(&dsb->bus, dsb2_irq_ack);
       M68KGetContext(&dsb->cpu.m68k);
    }
 

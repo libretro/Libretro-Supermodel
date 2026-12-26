@@ -54,8 +54,9 @@ typedef struct dsb dsb_t;
 dsb_t *dsb_create(enum dsb_type type, const UINT8 *prog_rom, const UINT8 *mpeg_rom, bool emulate);
 void dsb_reset(dsb_t *dsb);
 
-/* A command byte from the main board. Its thread is the only one to call this. */
-void dsb_send_command(dsb_t *dsb, UINT8 data);
+/* A command byte from the main board that arrives at @time of 65536 of the next frame, or
+ * after it. Not while the board is running. */
+void dsb_send_command(dsb_t *dsb, UINT8 data, UINT32 time);
 
 /*
  * Runs the board for the time of @frames samples at 44.1 kHz and writes as

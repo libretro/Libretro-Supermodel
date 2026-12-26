@@ -388,7 +388,7 @@ static int irq_ack(int irqLevel)
 void sound_board_write_midi(sound_board_t *board, UINT8 data, UINT32 time)
 {
    if (board->dsb)
-      dsb_send_command(board->dsb, data);
+      dsb_send_command(board->dsb, data, time);
    if (board->queued == SOUND_BOARD_QUEUE)
    {
       ErrorLog("Too many commands for the sound board.");

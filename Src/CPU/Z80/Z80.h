@@ -87,6 +87,7 @@ typedef struct z80
    UINT8 im;                    /* interrupt mode (0, 1 or 2) */
    int regs_sel;                /* active register set */
    int af_sel;                  /* active AF */
+   int ran;                     /* cycles of z80_run() before the access to a port */
    bool nmi_trigger;
    bool int_line;
 } z80_t;
