@@ -356,6 +356,7 @@ extern void ppc_shutdown(void);					/* when the core goes: what it took of the s
 extern int ppc_execute(int cycles);
 extern void ppc_set_irq_line(int irqline);
 extern int ppc_get_cycles_per_sec(void);
+extern UINT64 ppc_get_total_cycles(void);	/* that have been run since the reset */
 extern int ppc_get_bus_freq_multipler(void);
 extern void ppc_set_timer_ratio(int ratio);
 extern void ppc_set_jit_enabled(bool enabled);

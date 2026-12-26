@@ -22,9 +22,10 @@
 /*
  * SCSP.h
  *
- * The two SCSPs (Sega Custom Sound Processor) of the sound board and the
- * 68K that programs them. The first chip is the master: it has the timers,
- * the interrupts and the MIDI port.
+ * The Sega Custom Sound Processor (YMF292): 32 slots that play samples from its RAM, an
+ * effect DSP, three timers, a MIDI port and the interrupts of the 68K that programs it.
+ * This is one chip and nothing else. When it runs, and for how many samples, is up to the
+ * sound board, which has two of them.
  */
 
 #ifndef INCLUDED_SCSP_H
@@ -39,46 +40,151 @@
 extern "C" {
 #endif
 
-#define MAX_SCSP 2
+#define SCSP_RAM_SIZE   0x100000
+#define SCSP_SLOTS      32
+#define SCSP_MAX_BLOCK  64       /* samples that are rendered in one go */
 
-/*
- * @ram1, @ram2: the 1 MB of sound RAM of each chip, in the byte order of the
- * host. The 68K context of the sound board has to be the active one when the
- * chips are used.
- */
-void SCSP_Init(UINT8 *ram1, UINT8 *ram2, bool legacy_dsp);
+/* The phases of an envelope */
+enum { SCSP_ATTACK = 0, SCSP_DECAY1, SCSP_DECAY2, SCSP_RELEASE };
 
-/* Register accesses of the 68K. @chip: 0 is the master */
-void SCSP_w8(int chip, UINT32 addr, UINT8 val);
-void SCSP_w16(int chip, UINT32 addr, UINT16 val);
-void SCSP_w32(int chip, UINT32 addr, UINT32 val);
-UINT8 SCSP_r8(int chip, UINT32 addr);
-UINT16 SCSP_r16(int chip, UINT32 addr);
-/* Long reads give nothing */
-#define SCSP_r32(chip, addr) 0xffffffffu
-
-/* A byte from the main board. Its thread is the only one to call this. */
-void SCSP_MidiIn(UINT8 val);
-
-/* What the output is mixed from, each with a gain for the left and the right channel */
-enum
+typedef struct scsp_slot
 {
-   SCSP_GAIN_FRONT = 0,     /* the master's output */
-   SCSP_GAIN_REAR  = 2,     /* the slave's */
-   SCSP_GAIN_MUSIC = 4,
-   SCSP_GAINS      = 6
-};
+   UINT16 regs[16];
 
-/*
- * Runs the chips and the 68K for @length samples at 44.1 kHz and writes them
- * to @out as stereo frames of 16 bits. A chip's own output is 16 bits, or 18
- * bits at four times the level. @music: stereo frames to mix in, or NULL.
- * @flip_stereo: the right channel comes first.
- */
-void SCSP_Update(INT16 *out, const float *music, int length, const float *gains, bool flip_stereo);
+   /* what the registers say */
+   UINT32 start;                 /* in bytes */
+   UINT16 loop_start, loop_end;  /* in samples */
+   UINT16 invert;                /* the bits of a sample that are turned around (SBCTL) */
+   UINT8  key;
+   UINT8  source;                /* 0 RAM, 1 noise, 2 nothing */
+   UINT8  loop_mode;             /* 0 none, 1 forward, 2 backward, 3 both in turn */
+   UINT8  is_8bit;
+   UINT8  rates[4];              /* of the phases */
+   UINT8  decay_level;
+   UINT8  key_scale;             /* what the pitch adds to the rates */
+   UINT8  attack_hold;           /* no attenuation while in the attack */
+   UINT8  loop_link;             /* the attack ends at the loop's start */
+   UINT8  bypass;                /* no envelope */
+   UINT8  direct;                /* no envelope, level or LFO */
+   UINT8  stack_inhibit;
+   UINT8  mod_level, mod_x, mod_y;
+   UINT8  octave;                /* with the sign bit turned around */
+   UINT16 frequency;
+   UINT8  alfo_level, alfo_wave, plfo_level, plfo_wave;
+   UINT8  lfo_rate, lfo_reset;
+   UINT8  input, input_level;    /* of the DSP */
+   UINT16 total_level;           /* in steps of the envelope */
+   UINT32 wave_mask;
+   INT16  volume[2];             /* 1.14, left and right */
+   INT16  effect_volume[2];
 
-void SCSP_SaveState(blockfile_t *StateFile);
-void SCSP_LoadState(blockfile_t *StateFile);
+   /* where it is */
+   UINT32 phase;                 /* 14 bits after the point */
+   UINT16 address;               /* in samples from the start */
+   UINT8  in_loop;
+   UINT8  backward;
+   UINT8  playing;
+   UINT8  state;
+   UINT16 level;                 /* attenuation, 0 to 3FFh */
+   UINT8  lfo;
+   UINT16 lfo_count;
+} scsp_slot_t;
+
+typedef struct scsp_step
+{
+   UINT8  ira, iwa, ewa, masa, cra, twa, tra, ysel;
+   UINT32 flags;
+} scsp_step_t;
+
+/* What a program comes down to, see translate_program() */
+typedef struct scsp_op
+{
+   UINT8 code, a, b, y;
+} scsp_op_t;
+
+typedef struct scsp
+{
+   UINT16 *ram;                  /* 1 MB of 68K words in host order */
+   scsp_slot_t slots[SCSP_SLOTS];
+
+   UINT32 samples;               /* since the reset */
+   UINT32 noise;                 /* 17 bits */
+   UINT8  key_execute;
+   UINT16 volume;                /* 1.8 */
+   UINT8  mvol, dac18, mem4;
+   UINT8  monitor_slot;
+   UINT16 monitor;
+   UINT8  ring_base, ring_length;
+
+   /* What slots modulate each other with: their output of the last four samples, and what
+    * is left of slots that do not write it any more */
+   INT16  history[4][SCSP_SLOTS];
+   INT16  stack[2 * SCSP_SLOTS];
+
+   struct
+   {
+      UINT8 control;
+      UINT8 count;
+      INT16 reload;              /* -1 for none */
+   } timers[3];
+   UINT16 sound_enable, sound_pending;
+   UINT16 main_enable, main_pending;
+   UINT8  levels[3];
+   int    irq;                   /* level for the 68K, 0 to 7 */
+
+   UINT8  midi[4];               /* input FIFO */
+   UINT8  midi_read, midi_count, midi_overflow;
+
+   UINT32 dma_ram;               /* in words */
+   UINT16 dma_reg, dma_length;
+   UINT8  dma_control;
+
+   struct
+   {
+      UINT16 program[128 * 4];
+      INT32  temp[128];          /* 24 bits */
+      INT32  mems[32];
+      INT32  mixs[16];           /* 20 bits */
+      UINT16 coef[64];           /* 13 bits */
+      UINT16 madrs[32];
+      INT16  efreg[16];
+      INT16  exts[2];
+
+      INT32  inputs, shifted, y, read_value;
+      UINT16 frc, adrs, dec, write_value;
+      UINT32 address;
+      UINT8  read_pending, write_pending;
+
+      /* the steps that do anything */
+      scsp_step_t steps[128];
+      int    num_steps;
+      scsp_op_t ops[128 * 8 + 1];
+      INT16  factors[64 + 4];    /* the coefficients, and by YSEL what stays the same */
+      UINT8  translated;
+      UINT8  changed;
+      UINT8  writes_ram, writes_table;    /* the latter anywhere in 64K words */
+   } dsp;
+} scsp_t;
+
+/* @ram: SCSP_RAM_SIZE bytes, which stay the caller's */
+void   scsp_init(scsp_t *chip, UINT16 *ram);
+
+/* Accesses to the registers, from the 68K or by DMA. The chip has to have been run up to the
+ * sample they are at. */
+UINT16 scsp_read(scsp_t *chip, UINT32 addr, UINT16 mask);
+void   scsp_write(scsp_t *chip, UINT32 addr, UINT16 data, UINT16 mask);
+
+/* A byte at the MIDI port. False, and nothing done, if there is no room for it. */
+bool   scsp_midi_in(scsp_t *chip, UINT8 data);
+
+/* How many samples it takes until a timer or the sample clock may change @irq, at most @count */
+int    scsp_until_irq(const scsp_t *chip, int count);
+
+/* Runs the chip for @count samples: stereo, 16 bits, @count frames to @out */
+void   scsp_run(scsp_t *chip, INT16 *out, int count);
+
+void   scsp_save_state(const scsp_t *chip, blockfile_t *file, const char *name);
+bool   scsp_load_state(scsp_t *chip, blockfile_t *file, const char *name);
 
 #ifdef __cplusplus
 }

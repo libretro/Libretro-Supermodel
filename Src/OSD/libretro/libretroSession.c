@@ -194,7 +194,6 @@ static void load_config(void)
    config_set_bool(&config, "EmulateSound",     g_options.sound_enable);
    config_set_bool(&config, "ForceFeedback",    g_options.force_feedback);   /* for the drive board */
    config_set_int(&config,  "CRTcolors",        legacy ? 0 : g_options.crt_colors);
-   config_set_bool(&config, "LegacySoundDSP",   g_options.legacy_sound_dsp);
    config_set_bool(&config, "MultiThreaded",    g_options.emulation_threading != EMULATION_SINGLE_THREAD);
    config_set_bool(&config, "GPUMultiThreaded", g_options.emulation_threading == EMULATION_MULTI_THREADED_GPU);
    InfoLog("Libretro emulation threading: MultiThreaded=%d, GPUMultiThreaded=%d",

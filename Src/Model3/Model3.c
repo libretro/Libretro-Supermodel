@@ -898,6 +898,26 @@ static void set_crom_bank(model3_t *m, unsigned idx)
    DebugLog("CROM bank setting: %d (%02X), PC=%08X, LR=%08X\n", idx, m->crom_bank_reg, ppc_get_pc(), ppc_get_lr());
 }
 
+/*
+ * The link to the sound board is a UART with a byte that is being sent and one that waits.
+ * The next one can be written once that has got its turn.
+ */
+static bool midi_ready(const model3_t *m)
+{
+   return ppc_get_total_cycles() + m->midi_byte_cycles >= m->midi_sent;
+}
+
+static void send_midi(model3_t *m, UINT8 data)
+{
+   const UINT64 now = ppc_get_total_cycles();
+   UINT64 time;
+
+   m->midi_sent = (m->midi_sent > now ? m->midi_sent : now) + m->midi_byte_cycles;
+   /* The sound board runs the same frame afterwards */
+   time         = m->frame_cycles ? ((m->midi_sent - m->frame_start) << 16) / m->frame_cycles : 0;
+   sound_board_write_midi(&m->sound_board, data, (UINT32)MIN(time, 0xFFFFFFFFu));
+}
+
 static UINT8 read_system_register(model3_t *m, unsigned reg)
 {
    switch (reg&0x3F)
@@ -999,7 +1019,7 @@ static UINT8 model3_read8(void *object, UINT32 addr)
          case 0x0:         /* MIDI data port */
             return 0x00;    /* Something to do with region locked in magtruck (0=locked, 1=unlocked). /!\ no effect if rom patch is activated! */
          case 0x4:         /* MIDI control port */
-            return 0x83;    /* magtruck country check */
+            return midi_ready(m) ? 0x83 : 0x82; /* bit 0: a byte can be written. The others are for the country check of magtruck. */
          default:
             return 0;
          }
@@ -1408,7 +1428,7 @@ static void model3_write8(void *object, UINT32 addr, UINT8 data)
       case 0x08:
          if ((addr & 0xF) == 0)      /* MIDI data port */
          {
-            sound_board_write_midi(&m->sound_board, data);
+            send_midi(m, data);
             irq_deassert(&m->irq, 0x40);
          }
          else if ((addr & 0xF) == 4) /* MIDI control port */
@@ -1853,6 +1873,13 @@ void model3_save_state(model3_t *m, blockfile_t *file)
    blockfile_write(file, &m->midi_control, sizeof(m->midi_control));
    blockfile_write(file, &security_first_read, sizeof(security_first_read));
 
+   {
+      const UINT64 now       = ppc_get_total_cycles();
+      const UINT32 midi_busy = m->midi_sent > now ? (UINT32)(m->midi_sent - now) : 0;
+      blockfile_new_block(file, "Sound Board UART", BLOCK_COMMENT);
+      blockfile_write(file, &midi_busy, sizeof(midi_busy));
+   }
+
    ppc_save_state(file);
    irq_save_state(&m->irq, file);
    mpc10x_save_state(&m->pci_bridge, file);
@@ -1903,6 +1930,13 @@ void model3_load_state(model3_t *m, blockfile_t *file)
    mpc10x_load_state(&m->pci_bridge, file);
    irq_load_state(&m->irq, file);
    ppc_load_state(file);
+   m->midi_sent = 0;
+   if (blockfile_find_block(file, "Sound Board UART"))
+   {
+      UINT32 midi_busy = 0;
+      blockfile_read(file, &midi_busy, sizeof(midi_busy));
+      m->midi_sent     = ppc_get_total_cycles() + midi_busy;
+   }
    sound_board_load_state(&m->sound_board, file);
    drive_board_load_state(&m->drive_board, file);
    crypto_load_state(&m->crypto, file);
@@ -1958,10 +1992,24 @@ static unsigned ppc_frequency(const model3_t *m)
 }
 
 /* The vertical blank, once there is a frame to show. The rest of its cycles come last. */
+/*
+ * The interrupt of the link to the sound board says that it is ready for a byte. Bit 0x20 of
+ * its control port enables it. Often games will write 0x27, send a series of commands, and
+ * write 0x06 to stop. Others, like Star Wars Trilogy and Sega Rally 2, enable interrupts at
+ * the beginning by writing 0x37 and then disable and enable the IRQ to control command
+ * output, so none are made while it is disabled. Returns whether they are wanted.
+ */
+static bool update_midi_irq(model3_t *m)
+{
+   if (!(m->midi_control & 0x20) || !(irq_read_enable(&m->irq) & 0x40))
+      return false;
+   if (midi_ready(m))
+      irq_assert(&m->irq, 0x40);
+   return true;
+}
+
 static void run_vblank(model3_t *m, int cycles)
 {
-   int midi_irqs = 0;
-
    tilegen_begin_vblank(&m->tilegen);
    real3d_begin_vblank(&m->gpu);
 
@@ -1973,23 +2021,18 @@ static void run_vblank(model3_t *m, int cycles)
       cycles -= 1000;
    }
 
-   /*
-    * Bit 0x20 of the MIDI control port appears to enable periodic interrupts, which
-    * are used to send MIDI commands. Often games will write 0x27, send a series of
-    * commands, and write 0x06 to stop. Others, like Star Wars Trilogy and Sega Rally 2,
-    * enable interrupts at the beginning by writing 0x37 and then disable and enable the
-    * IRQ to control command output, so none are made while it is disabled.
-    */
-   while ((m->midi_control & 0x20) && (irq_read_enable(&m->irq) & 0x40))
+   while (cycles > 0 && update_midi_irq(m))
    {
-      irq_assert(&m->irq, 0x40);
-      ppc_execute(1000);   /* time to acknowledge it */
-      cycles -= 1000;
-      if (++midi_irqs > 128)
-         break;
+      const UINT64 now = ppc_get_total_cycles();
+      /* Some time to answer it, or until the next one */
+      const int wait   = midi_ready(m) ? 1000 : (int)(m->midi_sent - m->midi_byte_cycles - now);
+      const int step   = MIN(cycles, wait);
+      ppc_execute(step);
+      cycles -= step;
    }
 
-   ppc_execute(cycles);
+   if (cycles > 0)
+      ppc_execute(cycles);
    irq_assert(&m->irq, 0x0D);
    real3d_end_vblank(&m->gpu);
 }
@@ -2001,6 +2044,11 @@ static void run_main_board_frame(model3_t *m, bool skip_render)
    const unsigned line_cycles  = (unsigned)((float)ppc_cycles / FRAME_RATE) / FRAME_LINES;
    UINT32 flip_line;
    unsigned line;
+
+   m->frame_start  = ppc_get_total_cycles();
+   m->frame_cycles = line_cycles * FRAME_LINES;
+   /* 31250 Hz, with a start and a stop bit */
+   m->midi_byte_cycles = ppc_cycles / 3125;
 
    rtc_run_frame(&m->rtc);
 
@@ -2032,6 +2080,7 @@ static void run_main_board_frame(model3_t *m, bool skip_render)
          irq_assert(&m->irq, 0x02);
       if (!skip_render)
          tilegen_draw_line(&m->tilegen, line);
+      update_midi_irq(m);
       ppc_execute((int)line_cycles);
    }
 
@@ -2278,6 +2327,7 @@ void model3_reset(model3_t *m)
    m->serial_fifo2        = 0;
    m->adc_channel         = 0;
    m->midi_control        = 0;
+   m->midi_sent           = 0;
 
    ppc_reset();
    irq_reset(&m->irq);
@@ -2407,8 +2457,7 @@ static bool init_devices(model3_t *m)
    if (!sound_board_init(&m->sound_board, m->sound_rom, m->sample_rom,
             config_get_float(m->config, "Balance", 0.0f),
             config_get_float(m->config, "BalanceLeftRight", 0.0f),
-            config_get_float(m->config, "BalanceFrontRear", 0.0f),
-            config_get_bool(m->config, "LegacySoundDSP", false)))
+            config_get_float(m->config, "BalanceFrontRear", 0.0f)))
    {
       ErrorLog("Insufficient memory for the sound board.");
       return false;

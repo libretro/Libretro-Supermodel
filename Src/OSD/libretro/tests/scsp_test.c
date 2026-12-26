@@ -1,491 +1,368 @@
-/* Checks the SCSPs through their registers: what the 68K writes and reads, and
- * the samples that come out. The 68K itself is not there. */
+/*
+ * Checks the SCSP through its registers: what the 68K writes and reads, the samples that come
+ * out and the interrupts. The sums in here are of when it made the same as Mednafen's, which
+ * was compared to the hardware: samples, registers, RAM and interrupts.
+ */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "BlockFile.h"
 #include "Sound/SCSP.h"
-#include "CPU/68K/68K.h"
 #include "OSD/Logger.h"
 
-#define RAM_SIZE   0x100000
-#define STATE_SIZE 0x10000
+#define STATE_SIZE 0x4000
+#define SCENES     24
+#define ROUNDS     12
+#define LONGEST    400
 
 static int failures;
-static UINT8 *ram;              /* of both chips, and a guard after each */
-static int irq_level;
+static UINT16 *ram;
+static scsp_t chip;
 
 #define CHECK(x) \
    do { if (!(x)) { printf("line %d: %s\n", __LINE__, #x); failures++; } } while (0)
 
-/* What the SCSP needs of the rest of the machine */
-int M68KRun(int cycles) { return cycles; }
-void M68KSetIRQ(int level) { irq_level = level; }
 enum Result ErrorLog(const char *fmt, ...) { (void)fmt; failures++; return FAIL; }
 
-static void init(bool legacy_dsp)
+static UINT32 seed;
+
+static UINT32 rnd(UINT32 below)
 {
-   memset(ram, 0, 4 * RAM_SIZE);
-   memset(ram + RAM_SIZE, 0x55, RAM_SIZE);
-   memset(ram + 3 * RAM_SIZE, 0x55, RAM_SIZE);
-   SCSP_Init(ram, ram + 2 * RAM_SIZE, legacy_dsp);
+   seed ^= seed << 13;
+   seed ^= seed >> 17;
+   seed ^= seed << 5;
+   return (seed >> 3) % below;
 }
 
-static size_t save(UINT8 *state)
+static UINT32 sum(UINT32 hash, const void *data, size_t words)
 {
-   blockfile_t file;
-
-   blockfile_open_write(&file, state, STATE_SIZE);
-   SCSP_SaveState(&file);
-   return blockfile_finish(&file) ? file.offset : 0;
+   const UINT16 *w = (const UINT16 *)data;
+   while (words--)
+      hash = (hash ^ *w++) * 16777619u;
+   return hash;
 }
 
-#define FRAME 256
-static float out[4][FRAME];     /* left channel of the front (0) and of the rear (2) */
-static INT16 stereo[2 * FRAME + 2];
-
-/* Byte @addr of a chip's sound RAM, which holds 68K words in host order */
-#define RAM8(chip, addr) ram[(chip) * 2 * RAM_SIZE + ((addr) ^ 1)]
-
-static void put16(int chip, UINT32 addr, int value)
+static void put(UINT32 addr, UINT32 data)
 {
-   RAM8(chip, addr)     = (UINT8)(value >> 8);
-   RAM8(chip, addr + 1) = (UINT8)value;
+   scsp_write(&chip, addr, (UINT16)data, 0xFFFF);
 }
 
-/*
- * Sets up a slot and keys it on: no envelope, level or LFO (SDIR), straight to
- * the left output at full level, where a 16 bit sample comes out as it is.
- * @control: SBCTL, SSCTL, LPCTL and PCM8B of register 0.
- */
-static void key_on(int chip, int slot, UINT16 control, UINT32 sa, UINT16 lsa, UINT16 lea, UINT16 pitch, UINT16 lfo)
+static void init(void)
 {
-   UINT32 base = slot * 0x20;
-
-   SCSP_w16(chip, base + 0x00, 0x1000);                 /* key off */
-   SCSP_w16(chip, base + 0x02, (UINT16)sa);
-   SCSP_w16(chip, base + 0x04, lsa);
-   SCSP_w16(chip, base + 0x06, lea);
-   SCSP_w16(chip, base + 0x08, 0x003f);                 /* EGHOLD, fastest attack */
-   SCSP_w16(chip, base + 0x0a, 0x001f);
-   SCSP_w16(chip, base + 0x0c, 0x0300);                 /* SDIR, STWINH */
-   SCSP_w16(chip, base + 0x0e, 0);
-   SCSP_w16(chip, base + 0x10, pitch);
-   SCSP_w16(chip, base + 0x12, lfo);
-   SCSP_w16(chip, base + 0x14, 0);
-   SCSP_w16(chip, base + 0x16, 0xe000);                 /* DISDL 7, DIPAN 0 */
-   SCSP_w16(chip, base + 0x00, (UINT16)(0x1800 | control | (sa >> 16)));
+   memset(ram, 0, SCSP_RAM_SIZE);
+   scsp_init(&chip, ram);
+   put(0x400, 0x000F);
 }
 
-/* Runs the chips for @count samples, with the front on the left and the rear,
- * whose slots are not panned in these tests, on the right */
-static void run_samples(int count)
+/* A slot without envelope, level or LFO, on the left at full level */
+static void play(int slot, UINT32 control, UINT32 start, UINT32 loop_start, UINT32 loop_end, UINT32 pitch)
 {
-   static const float gains[SCSP_GAINS] = { 1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f };
+   const UINT32 base = (UINT32)slot * 0x20;
+
+   put(base + 0x02, start);
+   put(base + 0x04, loop_start);
+   put(base + 0x06, loop_end);
+   put(base + 0x08, 0x003F);
+   put(base + 0x0A, 0x001F);
+   put(base + 0x0C, 0x0300);
+   put(base + 0x10, pitch);
+   put(base + 0x16, 0xFF00);
+   put(base, 0x1800 | control | start >> 16);
+}
+
+/* Slots, a DSP program and timers of any kind */
+static void random_slot(int slot, bool modulated)
+{
+   const UINT32 base  = (UINT32)slot * 0x20;
+   const UINT32 start = rnd(0x70000);
+   const UINT32 from  = rnd(1000);
+
+   put(base + 0x02, start);
+   put(base + 0x04, from);
+   put(base + 0x06, from + rnd(2000));
+   put(base + 0x08, rnd(0x10000));
+   put(base + 0x0A, rnd(0x4000));
+   put(base + 0x0C, rnd(4) ? rnd(0x100) : rnd(0x1000));
+   put(base + 0x0E, modulated && rnd(2) ? rnd(0x10000) : 0);
+   put(base + 0x10, (rnd(4) + 14) % 16 << 11 | rnd(0x400));
+   put(base + 0x12, rnd(2) ? 0 : rnd(0x10000));
+   put(base + 0x14, rnd(0x80));
+   put(base + 0x16, rnd(0x10000));
+   put(base, 0x1000 | (rnd(4) ? 0x800 : 0) | (rnd(8) ? 0 : 0x80) | rnd(4) << 5 | rnd(2) << 4 | start >> 16);
+}
+
+/* Steps as games have them: products with coefficients, and one access to RAM at a time */
+static void regular_program(void)
+{
+   UINT32 i;
+
+   for (i = 0; i < 128; i++)
+   {
+      UINT32 access = rnd(3) || i == 127 ? 0 : 0x2000u << rnd(2);
+      UINT32 read   = rnd(128);
+
+      put(0x800 + i * 8, read << 8 | rnd(2) << 7 | (rnd(4) ? rnd(128) : read));
+      put(0x802 + i * 8, rnd(2) << 15 | (rnd(4) ? 0x2000 : 0) | rnd(0x32) << 6 | rnd(64));
+      put(0x804 + i * 8, rnd(2) << 15 | access | rnd(32) << 8 | rnd(4) << 4 | rnd(4));
+      put(0x806 + i * 8, rnd(0x10000) & 0xFFFD);
+   }
+}
+
+static void random_scene(unsigned scene)
+{
+   const bool modulated = scene % 3 == 0;
    int i;
 
-   SCSP_Update(stereo, NULL, count, gains, false);
-   for (i = 0; i < count; i++)
+   seed = scene * 2654435761u + 1;
+   init();
+   for (i = 0; i < SCSP_RAM_SIZE / 4; i++)
+      ram[i] = (UINT16)rnd(0x10000);
+   put(0x402, rnd(4) << 7 | rnd(0x30));
+   for (i = 0; i < 64; i++)
+      put(0x700 + (UINT32)i * 2, rnd(0x10000));
+   for (i = 0; i < 32; i++)
+      put(0x780 + (UINT32)i * 2, rnd(0x10000));
+   if (scene % 4)
+      for (i = 0; i < 512; i++)
+         put(0x800 + (UINT32)i * 2, rnd(0x10000) & rnd(0x10000));
+   if (scene & 1)
+      regular_program();
+   for (i = 0; i < SCSP_SLOTS; i++)
+      random_slot(i, modulated);
+   put(0x41E, 0x3FF);
+   put(0x424, rnd(256));
+   put(0x426, rnd(256));
+   put(0x428, rnd(256));
+}
+
+static void random_change(unsigned scene)
+{
+   switch (rnd(6))
    {
-      out[0][i] = stereo[2 * i];
-      out[2][i] = stereo[2 * i + 1];
+      case 0:  random_slot((int)rnd(SCSP_SLOTS), scene % 3 == 0); break;
+      case 1:  put(rnd(SCSP_SLOTS) * 0x20 + 0x10, rnd(0x800));    break;
+      case 2:  put(0x418 + rnd(3) * 2, rnd(0x800));               break;
+      case 3:  put(0x422, rnd(0x400));                            break;
+      case 4:  put(0x408, rnd(32) << 11);                         break;
+      default: put(rnd(SCSP_SLOTS) * 0x20 + 0x16, rnd(0x10000));  break;
    }
 }
 
-#define run() run_samples(FRAME)
-
-/* Accesses that hit no register change nothing and read as 0 */
-static void test_register_bounds(void)
+static void run(INT16 *out, int count, int at_once)
 {
-   static UINT8 before[STATE_SIZE], after[STATE_SIZE];
-   size_t size;
-   UINT32 addr;
-   int chip;
-
-   init(false);
-   for (chip = 0; chip < 2; chip++)
-      for (addr = 0; addr < 0x430; addr += 2)   /* nothing keys on */
-         SCSP_w16(chip, addr, (UINT16)(addr == 0x422 ? 0 : (0x0100 + addr) & 0xe7ff));
-   size = save(before);
-   CHECK(size != 0);
-
-   for (chip = 0; chip < 2; chip++)
+   while (count > 0)
    {
-      /* past the common registers */
-      for (addr = 0x430; addr < 0x600; addr++)
-      {
-         SCSP_w8(chip, addr, 0xa5);
-         CHECK(SCSP_r8(chip, addr) == 0);
-      }
-      for (addr = 0x430; addr < 0x600; addr += 2)
-      {
-         SCSP_w16(chip, addr, 0xa5a5);
-         if (addr + 2 < 0x600)
-            SCSP_w32(chip, addr, 0xa5a5a5a5);
-         CHECK(SCSP_r16(chip, addr) == 0);
-      }
-      /* past the 64 words of the sound stack */
-      for (addr = 0x680; addr < 0x700; addr += 2)
-      {
-         SCSP_w8(chip, addr, 0xa5);
-         SCSP_w16(chip, addr, 0xa5a5);
-         if (addr + 2 < 0x700)
-            SCSP_w32(chip, addr, 0xa5a5a5a5);
-         CHECK(SCSP_r16(chip, addr) == 0);
-      }
-      /* past the 32 words of MADRS */
-      for (addr = 0x7c0; addr < 0x800; addr += 2)
-      {
-         SCSP_w8(chip, addr, 0xa5);
-         SCSP_w16(chip, addr, 0xa5a5);
-         CHECK(SCSP_r16(chip, addr) == 0);
-      }
-   }
-   CHECK(save(after) == size);
-   CHECK(!memcmp(before, after, size));
-}
-
-/* A long word is two words, the high one at the lower address, wherever it is */
-static void test_long_writes(void)
-{
-   init(false);
-
-   /* the last register of a slot and the first of the next */
-   SCSP_w32(0, 0x01e, 0x12340020);
-   CHECK(SCSP_r16(0, 0x01e) == 0x1234);
-   CHECK(SCSP_r16(0, 0x020) == 0x0020);
-
-   /* the last common register and what follows */
-   SCSP_w32(0, 0x42e, 0x0000a5a5);
-   CHECK(SCSP_r16(0, 0x430) == 0);
-
-   /* the end of COEF and the start of MADRS */
-   SCSP_w32(1, 0x77e, 0x11112222);
-   CHECK(SCSP_r16(1, 0x77e) == 0x1111);
-   CHECK(SCSP_r16(1, 0x780) == 0x2222);
-
-   /* the sound stack */
-   SCSP_w32(1, 0x67e, 0x33334444);
-   CHECK(SCSP_r16(1, 0x67e) == 0x3333);
-   CHECK(SCSP_r16(1, 0x680) == 0);
-}
-
-/* MADRS is 32 words at 780h: clearing 7C0h-7FFh leaves it alone, with either DSP */
-static void test_madrs(void)
-{
-   UINT32 addr;
-   int legacy;
-
-   for (legacy = 0; legacy < 2; legacy++)
-   {
-      init(legacy != 0);
-      for (addr = 0x780; addr < 0x7c0; addr += 2)
-         SCSP_w16(0, addr, (UINT16)(0x4000 + addr));
-      SCSP_w16(0, 0x800, 0x1357);   /* first word of the program */
-      for (addr = 0x7c0; addr < 0x800; addr += 2)
-         SCSP_w16(0, addr, 0);
-      for (addr = 0x780; addr < 0x7c0; addr += 2)
-         CHECK(SCSP_r16(0, addr) == 0x4000 + addr);
-      CHECK(SCSP_r16(0, 0x800) == 0x1357);
+      const int n = count < at_once ? count : at_once;
+      scsp_run(&chip, out, n);
+      out   += 2 * n;
+      count -= n;
    }
 }
 
-/* Samples are read from the 1 MB of sound RAM, around its end and from any address in it */
-static void test_sample_addresses(void)
+/* The same comes out however the samples are cut into runs, and also with a state in between */
+static void test_scenes(void)
 {
-   static const UINT8 bytes[8] = { 10, 20, 30, 40, 50, 60, 70, 80 };
-   int chip, odd, i;
+   static const UINT32 expected[SCENES] =
+   {
+      0xd8440f96u, 0x85bb67a2u, 0xef039db8u, 0x3d3f23feu, 0x6b76914cu, 0x6ce53651u,
+      0x5844cf03u, 0x97da2aa9u, 0x1142b456u, 0x299a715du, 0xe477adcdu, 0x42c40278u,
+      0x7657c278u, 0x1538567du, 0x84a5f033u, 0x0db87620u, 0xc61c6b1eu, 0x6589a1f8u,
+      0x8053b9d6u, 0x227f0d0du, 0xfb0a3c24u, 0x33327377u, 0x23211c58u, 0x39389bf6u
+   };
+   static UINT8 state[STATE_SIZE];
+   static INT16 out[2 * LONGEST + 2];
+   unsigned scene;
+   int way;
 
-   for (chip = 0; chip < 2; chip++)
-      for (odd = 0; odd < 2; odd++)
+   for (scene = 0; scene < SCENES; scene++)
+      for (way = 0; way < 4; way++)
       {
-         /* 8 bit samples that start 4 or 3 bytes before the end of the RAM */
-         init(false);
-         for (i = 0; i < 8; i++)
-            RAM8(chip, (0xffffc + i) & 0xfffff) = bytes[i];
-         key_on(chip, 3, 0x0010, 0xffffc + odd, 0, 8, 0, 0);
-         run();
-         for (i = 0; i < 7 - odd; i++)
-            CHECK(out[chip * 2][i] == bytes[i + odd] * 256.0f);
+         static const int at_once[4] = { LONGEST, 1, 7, LONGEST };
+         UINT32 hash = 2166136261u;
+         int i;
+
+         random_scene(scene);
+         for (i = 0; i < ROUNDS; i++)
+         {
+            const int count = 1 + (int)rnd(LONGEST);
+
+            out[2 * count] = 0x1234;
+            run(out, count, at_once[way]);
+            CHECK(out[2 * count] == 0x1234);
+            hash = sum(hash, out, 2 * (size_t)count);
+            hash = (hash ^ (UINT32)chip.irq) * 16777619u;
+            if (way == 3)
+            {
+               blockfile_t file;
+               size_t size;
+
+               blockfile_open_write(&file, state, STATE_SIZE);
+               scsp_save_state(&chip, &file, "SCSP");
+               size = file.offset;
+               CHECK(blockfile_finish(&file));
+               memset(&chip, 0x55, sizeof(chip));
+               scsp_init(&chip, ram);
+               blockfile_open_read(&file, state, size);
+               CHECK(scsp_load_state(&chip, &file, "SCSP"));
+            }
+            random_change(scene);
+         }
+         hash = sum(hash, ram, SCSP_RAM_SIZE / 4);
+         if (hash != expected[scene])
+         {
+            printf("scene %u, way %d: %08x\n", scene, way, hash);
+            failures++;
+         }
       }
-
-   /* 16 bit samples in the upper half of the RAM */
-   init(false);
-   put16(0, 0x00000, 0x0111);
-   put16(0, 0x80000, 0x1234);
-   put16(0, 0x80002, 0x2345);
-   key_on(0, 0, 0, 0x80000, 0, 8, 0, 0);
-   run();
-   CHECK(out[0][0] == (float)0x1234);
-   CHECK(out[0][1] == (float)0x2345);
 }
 
-/* A ramp of 16 bit samples for slot 0 of the master: sample i is i * @slope */
-static void ramp(unsigned count, int slope)
+/* Samples come out as they are in the RAM, with 8 and with 16 bits, at any address */
+static void test_samples(void)
 {
-   unsigned i;
-
-   for (i = 0; i < count; i++)
-      put16(0, 0x1000 + i * 2, (int)i * slope);
-}
-
-/* Smallest and largest step between two output samples, where the ramp did not start over */
-static void steps(float *lowest, float *highest)
-{
+   INT16 out[2 * 16];
    int i;
 
-   *lowest  = 1e9f;
-   *highest = -1e9f;
-   for (i = 1; i < FRAME; i++)
-   {
-      float step = out[0][i] - out[0][i - 1];
-      if (step < -1000.0f)
-         continue;
-      if (step < *lowest)
-         *lowest = step;
-      if (step > *highest)
-         *highest = step;
-   }
+   init();
+   for (i = 0; i < 16; i++)
+      ram[0x3FFF8 + i] = (UINT16)(1000 * i - 7000);
+   play(0, 0, 0x7FFF0, 0, 8, 0);
+   scsp_run(&chip, out, 8);
+   for (i = 1; i < 6; i++)
+      CHECK(out[2 * i] - out[2 * i - 2] == 1000 && out[2 * i + 1] == 0);
+
+   init();
+   for (i = 0; i < 16; i++)
+      ram[0x100 + i] = (UINT16)((2 * i) << 8 | (2 * i + 1));
+   play(5, 0x0010, 0x201, 0, 20, 0);
+   scsp_run(&chip, out, 8);
+   for (i = 1; i < 6; i++)
+      CHECK(out[2 * i] - out[2 * i - 2] == 256);
 }
 
-/* The pitch LFO bends the pitch of the highest octave like any other: by less than a third at most */
-static void test_pitch_lfo_high_octave(void)
-{
-   float lowest, highest;
-
-   init(false);
-   ramp(0x8000, 1);
-   /* OCT 7, FNS 3FFh: 256 samples per output sample; LFOF 1Fh, saw, PLFOS 7 */
-   key_on(0, 0, 0x0020, 0x1000, 0, 0x7800, 0x3bff, 0x7ce0);
-   run();
-   steps(&lowest, &highest);
-   CHECK(lowest >= 256.0f * 0.74f);
-   CHECK(highest <= 256.0f * 1.34f);
-   CHECK(highest > lowest);
-}
-
-/* Every depth and waveform of the pitch LFO bends the pitch, and by no more than the depth allows */
-static void test_pitch_lfo(void)
-{
-   /* cents of PLFOS 1 to 7, as factors */
-   static const float deepest[8] = { 1.0f, 1.0041f, 1.0079f, 1.0158f, 1.0323f, 1.0669f, 1.1421f, 1.3303f };
-   float lowest, highest;
-   int depth, wave;
-
-   for (depth = 1; depth < 8; depth++)
-      for (wave = 0; wave < 4; wave++)
-      {
-         init(false);
-         ramp(0x400, 64);
-         /* one sample per output sample; LFOF 1Fh: a cycle of the LFO is 256 samples */
-         key_on(0, 0, 0, 0x1000, 0, 0x3f0, 0, (UINT16)(0x7c00 | (wave << 8) | (depth << 5)));
-         run();
-         steps(&lowest, &highest);
-         CHECK(highest > lowest);
-         CHECK(lowest >= 64.0f / deepest[depth] - 1.0f);
-         CHECK(highest <= 64.0f * deepest[depth] + 1.0f);
-         /* at least a third of the depth is reached */
-         CHECK(highest - lowest >= 64.0f * (deepest[depth] - 1.0f) / 3.0f);
-      }
-}
-
-/* The interrupts and the DAC of the master are its own, whichever chip was accessed last */
-static void test_master(void)
-{
-   init(false);
-
-   /* a MIDI byte is pending in the master's SCIPD while its interrupt is not enabled */
-   SCSP_r16(1, 0x400);
-   SCSP_MidiIn(0x42);
-   run_samples(1);
-   CHECK(SCSP_r16(0, 0x420) & 0x0008);
-   CHECK(!(SCSP_r16(1, 0x420) & 0x0008));
-
-   /* 18 bit output of the master: four times the level, and none of it on the slave */
-   init(false);
-   put16(0, 0x1000, 0x1000);
-   put16(0, 0x1002, 0x1000);
-   put16(1, 0x1000, 0x1000);
-   put16(1, 0x1002, 0x1000);
-   key_on(0, 0, 0, 0x1000, 0, 8, 0, 0);
-   key_on(1, 0, 0, 0x1000, 0, 8, 0, 0);
-   SCSP_w16(0, 0x400, 0x0100);
-   SCSP_w16(1, 0x400, 0x0000);
-   run_samples(1);
-   CHECK(out[0][0] == (float)0x4000);
-   CHECK(out[2][0] == (float)0x1000);
-}
-
-/* The first key on after power on starts a slot */
-static void test_first_key_on(void)
-{
-   int chip;
-
-   for (chip = 0; chip < 2; chip++)
-   {
-      init(false);
-      put16(chip, 0x1000, 0x1000);
-      put16(chip, 0x1002, 0x1000);
-      SCSP_w16(chip, 0x02, 0x1000);
-      SCSP_w16(chip, 0x06, 8);
-      SCSP_w16(chip, 0x08, 0x003f);
-      SCSP_w16(chip, 0x0c, 0x0300);
-      SCSP_w16(chip, 0x16, 0xe000);
-      SCSP_w16(chip, 0x00, 0x1800);
-      run_samples(1);
-      CHECK(out[chip * 2][0] == (float)0x1000);
-   }
-}
-
-/* The noise of the LFOs does not depend on what the C library's rand() gives */
-static void test_lfo_noise(void)
-{
-   static float first[FRAME];
-   int pass, i;
-
-   for (pass = 0; pass < 2; pass++)
-   {
-      srand(pass ? 12345 : 1);
-      init(false);
-      ramp(0x400, 64);
-      /* pitch LFO: noise at depth 7 */
-      key_on(0, 0, 0, 0x1000, 0, 0x3f0, 0, 0x7fe0);
-      run();
-      if (!pass)
-         memcpy(first, out[0], sizeof(first));
-   }
-   CHECK(!memcmp(first, out[0], sizeof(first)));
-
-   /* and it is noise: steps of many sizes */
-   {
-      int sizes = 0;
-      for (i = 2; i < FRAME; i++)
-         sizes += (out[0][i] - out[0][i - 1]) != (out[0][i - 1] - out[0][i - 2]);
-      CHECK(sizes > FRAME / 2);
-   }
-}
-
-/* A slot of each chip that plays the same 16 bit sample over and over */
-static void constant(int front, int rear)
-{
-   init(false);
-   put16(0, 0x1000, front);
-   put16(0, 0x1002, front);
-   put16(1, 0x1000, rear);
-   put16(1, 0x1002, rear);
-   key_on(0, 0, 0x0020, 0x1000, 0, 1, 0, 0);
-   key_on(1, 0, 0x0020, 0x1000, 0, 1, 0, 0);
-}
-
-/* The output: as many stereo frames as asked for, mixed with the gains and rounded */
+/* The output ends at 16 bits, goes by the main volume and does not get louder with the 18 bit DAC */
 static void test_output(void)
 {
-   static const float mean[SCSP_GAINS]  = { 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 0.25f };
-   static const float front[SCSP_GAINS] = { 1.0f, 2.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-   static const float music[2 * 3]      = { 100.0f, -100.0f, 0.25f, -0.25f, 40000.0f, -400000.0f };
-   static const int counts[4]           = { 1, 735, 766, 767 };
-   static INT16 whole[2 * 2269], parts[2 * 2269 + 2];   /* 1 + 735 + 766 + 767 frames */
-   int pass, i, done;
+   INT16 out[2], again[2];
+   int i, volume, last = 0;
 
-   /* the mean of front and rear, to the nearest of the 16 bit steps */
-   constant(0x1001, 0x0002);
-   SCSP_Update(stereo, NULL, 2, mean, false);
-   CHECK(stereo[2] == 0x0802 && stereo[3] == 0x0802);    /* 2049.5 */
-   constant(-0x1001, -0x0002);
-   SCSP_Update(stereo, NULL, 2, mean, false);
-   CHECK(stereo[2] == -0x0802 && stereo[3] == -0x0802);
+   init();
+   ram[0x100] = ram[0x101] = 0x7000;
+   for (i = 0; i < 4; i++)
+      play(i, 0x20, 0x200, 0, 1, 0);
+   scsp_run(&chip, out, 1);
+   scsp_run(&chip, out, 1);
+   CHECK(out[0] == 32767 && out[1] == 0);
 
-   /* each side has its gain, the output stays within 16 bits and can be swapped */
-   constant(0x5000, 0);
-   SCSP_Update(stereo, NULL, 1, front, false);
-   CHECK(stereo[0] == 0x5000 && stereo[1] == 32767);
-   constant(-0x5000, 0);
-   SCSP_Update(stereo, NULL, 1, front, true);
-   CHECK(stereo[0] == -32768 && stereo[1] == -0x5000);
-
-   /* music is mixed in */
-   constant(0x0100, 0x0200);
-   SCSP_Update(stereo, music, 3, mean, false);
-   CHECK(stereo[0] == 0x0180 + 50 && stereo[1] == 0x0180 - 25);
-   CHECK(stereo[2] == 0x0180 && stereo[3] == 0x0180);    /* an eighth and a sixteenth */
-   CHECK(stereo[4] == 0x0180 + 20000 && stereo[5] == -32768);
-
-   /* a run of samples is the same however it is cut into frames, and nothing is written past them */
-   for (pass = 0; pass < 2; pass++)
+   init();
+   ram[0x100] = ram[0x101] = 0x4000;
+   play(0, 0x20, 0x200, 0, 1, 0);
+   for (volume = 0; volume < 16; volume++)
    {
-      init(false);
-      ramp(0x400, 64);
-      key_on(0, 0, 0x0020, 0x1000, 0, 0x3f0, 0x0123, 0x7de7);
-      if (!pass)
-         SCSP_Update(whole, NULL, 2269, mean, false);
-      else
-         for (i = 0, done = 0; i < 4; done += counts[i], i++)
-         {
-            parts[2 * (done + counts[i])] = 0x1234;
-            SCSP_Update(parts + 2 * done, NULL, counts[i], mean, false);
-            CHECK(parts[2 * (done + counts[i])] == 0x1234);
-         }
+      put(0x400, (UINT32)volume);
+      scsp_run(&chip, out, 1);
+      scsp_run(&chip, out, 1);
+      put(0x400, 0x100 | (UINT32)volume);
+      scsp_run(&chip, again, 1);
+      CHECK(again[0] == out[0]);
+      CHECK(volume ? out[0] > last : out[0] == 0);
+      last = out[0];
    }
-   CHECK(!memcmp(whole, parts, sizeof(whole)));
 }
 
-/* The slots of the slave modulate each other, whatever the master plays */
-static void test_fm_of_slave(void)
+/* A long word past the registers changes nothing */
+static void test_bounds(void)
 {
-   static float alone[FRAME];
-   int pass, i, moved = 0;
+   static scsp_t before;
+   UINT32 addr;
 
-   for (pass = 0; pass < 2; pass++)
+   init();
+   scsp_run(&chip, (INT16 *)before.slots, 1);
+   before = chip;
+   for (addr = 0x430; addr < 0x600; addr += 2)
    {
-      init(false);
-      ramp(0x400, 60);
-      for (i = 0; i < 0x400; i++)
-         RAM8(1, 0x1000 + i) = (UINT8)(i * 37);
-      if (pass)
-      {
-         /* a slot of the master that writes to its sound stack */
-         for (i = 0; i < 32; i++)
-         {
-            key_on(0, i, 0x0020, 0x1000, 0, 0x3f0, 0x0155, 0);
-            SCSP_w16(0, i * 0x20 + 0x0c, 0x0100);
-         }
-      }
-      /* slot 0 of the slave is the modulator of its slot 1, and is not heard itself */
-      key_on(1, 0, 0x0030, 0x1000, 0, 0x3f0, 0, 0);
-      SCSP_w16(1, 0x0c, 0x0100);
-      SCSP_w16(1, 0x16, 0x0000);
-      key_on(1, 1, 0x0030, 0x1100, 0, 0x200, 0, 0);
-      SCSP_w16(1, 0x20 + 0x0e, 0xcfff);     /* MDL 12, both inputs the slot before */
-      run();
-      if (!pass)
-         memcpy(alone, out[2], sizeof(alone));
+      put(addr, 0xA5A5);
+      CHECK(scsp_read(&chip, addr, 0xFFFF) == 0);
    }
-   CHECK(!memcmp(alone, out[2], sizeof(alone)));
+   for (addr = 0x7C0; addr < 0x800; addr += 2)
+      put(addr, 0xA5A5);
+   for (addr = 0xEE4; addr < 0x1000; addr += 2)
+      put(addr, 0xA5A5);
+   CHECK(!memcmp(&before, &chip, sizeof(chip)));
 
-   /* and they do modulate: without it the samples come one after the other */
-   for (i = 0; i < 64; i++)
-      moved += alone[i] != (float)((signed char)(UINT8)((i + 0x100) * 37) * 256);
-   CHECK(moved > 16);
+   /* each byte of a word on its own */
+   scsp_write(&chip, 0x780, 0x1200, 0xFF00);
+   scsp_write(&chip, 0x780, 0x0034, 0x00FF);
+   CHECK(scsp_read(&chip, 0x780, 0xFFFF) == 0x1234);
+}
+
+/* Four bytes wait, the next one has to try again, and they come out in order */
+static void test_midi(void)
+{
+   int i;
+
+   init();
+   put(0x41E, 0x008);
+   put(0x424, 0x008);
+   for (i = 0; i < 4; i++)
+      CHECK(scsp_midi_in(&chip, (UINT8)(0x90 + i)));
+   CHECK(!scsp_midi_in(&chip, 0xFF));
+   CHECK(chip.irq == 1);
+   for (i = 0; i < 4; i++)
+      CHECK((scsp_read(&chip, 0x404, 0xFFFF) & 0xFF) == (UINT16)(0x90 + i));
+   CHECK(chip.irq == 0);
+   CHECK(scsp_midi_in(&chip, 0x12));
+   CHECK((scsp_read(&chip, 0x404, 0xFFFF) & 0xFF) == 0x12);
+}
+
+/* An interrupt never comes before the chip says that it may */
+static void test_until_irq(void)
+{
+   INT16 out[2];
+   unsigned scene;
+   int came = 0;
+
+   for (scene = 0; scene < 200; scene++)
+   {
+      int i, until, before;
+
+      seed = scene * 2654435761u + 5;
+      init();
+      put(0x41E, 0x1C0 & rnd(0x400));
+      put(0x424, 0x40);
+      put(0x426, 0x80);
+      put(0x418 + rnd(3) * 2, rnd(0x800));
+      put(0x418 + rnd(3) * 2, rnd(0x800));
+      for (i = 0; i < 40; i++)
+      {
+         before = chip.irq;
+         until  = scsp_until_irq(&chip, 600);
+         CHECK(until >= 1 && until <= 600);
+         while (until-- > 1)
+         {
+            scsp_run(&chip, out, 1);
+            CHECK(chip.irq == before);
+         }
+         scsp_run(&chip, out, 1);
+         came += chip.irq != before;
+         put(0x422, 0x7FF);
+      }
+   }
+   CHECK(came > 200);
 }
 
 int main(void)
 {
-   ram = (UINT8 *)malloc(4 * RAM_SIZE);
+   ram = (UINT16 *)malloc(SCSP_RAM_SIZE);
    if (!ram)
       return 1;
 
-   test_register_bounds();
-   test_long_writes();
-   test_madrs();
-   test_sample_addresses();
-   test_pitch_lfo();
-   test_pitch_lfo_high_octave();
-   test_master();
-   test_first_key_on();
-   test_lfo_noise();
+   test_scenes();
+   test_samples();
    test_output();
-   test_fm_of_slave();
+   test_bounds();
+   test_midi();
+   test_until_irq();
 
    free(ram);
    if (failures)

@@ -632,20 +632,7 @@ static const struct retro_core_option_v2_definition option_defs[] = {
       },
       "100"
    },
-   {
-      "supermodel_scsp_dsp",
-      "SCSP DSP Engine",
-      NULL,
-      "Select the Sega Custom Sound Processor DSP implementation. The modern MAME-derived engine is recommended; use Legacy ElSemi for games with audio compatibility issues such as Fighting Vipers 2. Takes effect after restarting content.",
-      NULL,
-      "audio",
-      {
-         { "new",    "New (MAME, Default)" },
-         { "legacy", "Legacy (ElSemi)" },
-         { NULL, NULL },
-      },
-      "new"
-   },
+
    /* CPU */
    {
       "supermodel_frameskip",

@@ -50,7 +50,6 @@ static const config_default_t defaults[] = {
    { "EmulateDSB", "1" },
    { "SoundVolume", "100" },
    { "MusicVolume", "100" },
-   { "LegacySoundDSP", "0" },  /* for games that do not play right with MAME's SCSP DSP */
    { "ForceFeedback", "0" },
 
    /* Video */

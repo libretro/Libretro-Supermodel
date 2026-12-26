@@ -121,6 +121,10 @@ typedef struct model3
    tilegen_t         tilegen;
    real3d_t          gpu;
    sound_board_t     sound_board;
+   UINT64            frame_start;      /* of the video frame, in cycles of the PowerPC */
+   UINT32            frame_cycles;
+   UINT64            midi_sent;        /* when the last byte is through the link */
+   UINT32            midi_byte_cycles;
    dsb_t            *dsb;           /* NULL without one */
    drive_board_t     drive_board;
    crypto_t          crypto;

@@ -136,7 +136,6 @@ struct CoreOptions g_options =
    1000,                         /* brake_output_range_per_mille */
    100,                          /* sound_volume */
    100,                          /* music_volume */
-   false,                        /* legacy_sound_dsp */
    true,                         /* service_on_sticks */
    0,                            /* ppc_frequency */
    0,                            /* frameskip */
@@ -556,7 +555,6 @@ void options_read(void)
    o->sound_enable      = option_is("supermodel_sound_enable", "enabled", "enabled");
    o->sound_volume      = atoi(option_get("supermodel_sound_volume", "100"));
    o->music_volume      = atoi(option_get("supermodel_music_volume", "100"));
-   o->legacy_sound_dsp  = option_is("supermodel_scsp_dsp", "new", "legacy");
 
    o->service_on_sticks = option_is("supermodel_service_buttons", "sticks", "sticks");
    value = option_get("supermodel_driving_layout", "triggers_hgate");

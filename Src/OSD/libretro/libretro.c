@@ -613,7 +613,6 @@ static void apply_options(void)
       || o->crt_colors           != old.crt_colors
       || o->supersampling        != old.supersampling
       || o->no_white_flash       != old.no_white_flash
-      || o->legacy_sound_dsp     != old.legacy_sound_dsp
       || strcmp(o->renderer, old.renderer))
       show_message("Renderer/audio engine changes will apply after restarting the content.", 180);
    if (o->av_timing_mode != old.av_timing_mode)

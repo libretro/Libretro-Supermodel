@@ -116,11 +116,18 @@ bool blockfile_finish(blockfile_t *file)
    return !file->error;
 }
 
+static bool is_listed(const char *const *list, const char *name)
+{
+   for (; list && *list; list++)
+      if (!strcmp(*list, name))
+         return true;
+   return false;
+}
+
 bool blockfile_matches(const blockfile_t *file, const blockfile_t *expected,
-      const char *const *optional)
+      const char *const *optional, const char *const *former)
 {
    block_info_t info;
-   const char *const *name;
    size_t start = 0;
    unsigned i;
 
@@ -128,6 +135,8 @@ bool blockfile_matches(const blockfile_t *file, const blockfile_t *expected,
    {
       const blockfile_block_t *block = &expected->blocks[i];
 
+      while (blockfile_parse(file, start, &info) && is_listed(former, info.name))
+         start = info.end;
       if (blockfile_parse(file, start, &info) && !strcmp(info.name, block->name))
       {
          if (info.end - info.data != block->size)
@@ -135,8 +144,7 @@ bool blockfile_matches(const blockfile_t *file, const blockfile_t *expected,
          start = info.end;
          continue;
       }
-      for (name = optional; name && *name && strcmp(*name, block->name); name++);
-      if (!name || !*name)
+      if (!is_listed(optional, block->name))
          return false;
    }
    return start == file->capacity;

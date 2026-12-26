@@ -43,12 +43,117 @@
 #define OFFSET_RAM2             0x100000    /* 1 MB SCSP2 RAM */
 #define OFFSET_MUSIC            0x200000    /* a frame of stereo music */
 #define LENGTH_MUSIC            (2*sizeof(float)*SOUND_BOARD_MAX_FRAMES)
+#define OFFSET_OUTPUT           (OFFSET_MUSIC + LENGTH_MUSIC)
+#define LENGTH_OUTPUT           (2*sizeof(INT16)*SOUND_BOARD_MAX_FRAMES)    /* of each SCSP */
 
-#define MEMORY_POOL_SIZE        (0x100000 + 0x100000 + LENGTH_MUSIC)
+#define MEMORY_POOL_SIZE        (OFFSET_OUTPUT + 2 * LENGTH_OUTPUT)
+
+/* The 68K runs at 11.2896 MHz, the SCSPs at twice that make a sample of 512 clocks */
+#define CYCLES_PER_SAMPLE       256
+/* Of the SCSPs compared to the music. There is an analog mixer behind them on the board, this
+ * is by ear. */
+#define SCSP_LEVEL              4.0f
+/* The most samples the 68K is ahead of what the SCSPs read of its RAM */
+#define MAX_SLICE               32
 
 #define UPDATE_ROM_BANKS(board) \
    ((board)->sample_bank = &(board)->sample_rom[((board)->ctrl_reg & 0x10) ? 0x800000 : 0x000000])
 
+
+/******************************************************************************
+ The 68K and the SCSPs
+******************************************************************************/
+
+#define SCSP_MONITOR            0x408
+
+/* Runs the chips up to sample @to of the frame */
+static void render(sound_board_t *board, int to)
+{
+   const int count = to - board->rendered;
+   int i;
+
+   if (count <= 0)
+      return;
+   for (i = 0; i < 2; i++)
+   {
+      /* Only the last sample is seen of what is watched */
+      if (board->monitor[i].at >= 0 && board->monitor[i].at < to)
+      {
+         scsp_write(&board->scsp[i], SCSP_MONITOR, board->monitor[i].data, 0xFFFF);
+         board->monitor[i].at = -1;
+      }
+   }
+   scsp_run(&board->scsp[0], board->output[0] + 2 * board->rendered, count);
+   scsp_run(&board->scsp[1], board->output[1] + 2 * board->rendered, count);
+   board->rendered = to;
+}
+
+/* The sample the 68K is at */
+static int position(const sound_board_t *board)
+{
+   return board->slice_start + (board->overrun + m68k_cycles_run()) / CYCLES_PER_SAMPLE;
+}
+
+/* The 68K accesses a register: the chips get to the sample that it is at */
+static void catch_up(sound_board_t *board)
+{
+   const int now = position(board);
+   render(board, now < board->slice_end ? now : board->slice_end);
+}
+
+/* It may have changed when the next interrupt comes, or whether there is one. */
+static void interrupts_changed(sound_board_t *board)
+{
+   const int now  = position(board);
+   const int left = board->slice_end - board->rendered;
+   int next;
+
+   M68KSetIRQ(board->scsp[0].irq);
+   if (left <= 1)
+      return;
+   next = scsp_until_irq(&board->scsp[0], left);
+   if (next < left)
+   {
+      /* The end of the slice comes closer, but not before now */
+      const int end = board->rendered + next > now ? board->rendered + next : now + 1;
+      if (end < board->slice_end)
+      {
+         m68k_modify_timeslice(-(board->slice_end - end) * CYCLES_PER_SAMPLE);
+         board->slice_end = end;
+      }
+   }
+}
+
+static UINT16 read_scsp(sound_board_t *board, int chip, UINT32 addr, UINT16 mask)
+{
+   UINT16 data;
+
+   catch_up(board);
+   data = scsp_read(&board->scsp[chip], addr, mask);
+   if (chip == 0)
+      M68KSetIRQ(board->scsp[0].irq);     /* reading takes a MIDI byte */
+   return data;
+}
+
+static void write_scsp(sound_board_t *board, int chip, UINT32 addr, UINT16 data, UINT16 mask)
+{
+   /* The sound programs do this all the time, and seldom look at what it shows. There is no
+    * need to run the chips for it. */
+   if ((addr & 0xFFF) == SCSP_MONITOR && mask == 0xFFFF)
+   {
+      const int now = position(board);
+
+      if (board->monitor[chip].at >= 0 && board->monitor[chip].at < now)
+         scsp_write(&board->scsp[chip], SCSP_MONITOR, board->monitor[chip].data, 0xFFFF);
+      board->monitor[chip].at   = now;
+      board->monitor[chip].data = data;
+      return;
+   }
+   catch_up(board);
+   scsp_write(&board->scsp[chip], addr, data, mask);
+   if (chip == 0 && (addr & 0xFC0) == 0x400)
+      interrupts_changed(board);
+}
 
 /******************************************************************************
  68K Address Space Handlers
@@ -64,13 +169,13 @@ static UINT8 sound_read8(void *object, UINT32 a)
       return board->ram1[a^1];
 
    case 0x1:   /* SCSP registers (master): 100000-10FFFF, mirrored up to 1FFFFF */
-      return SCSP_r8(0, a);
+      return (UINT8)(a & 1 ? read_scsp(board, 0, a, 0x00FF) : read_scsp(board, 0, a, 0xFF00) >> 8);
 
    case 0x2:   /* SCSP RAM 2 (slave): 200000-2FFFFF */
       return board->ram2[(a&0x0FFFFF)^1];
 
    case 0x3:   /* SCSP registers (slave): 300000-30FFFF, mirrored up to 3FFFFF */
-      return SCSP_r8(1, a);
+      return (UINT8)(a & 1 ? read_scsp(board, 1, a, 0x00FF) : read_scsp(board, 1, a, 0xFF00) >> 8);
 
    case 0x6:   /* Program ROM: 600000-67FFFF, mirrored up to 6FFFFF */
       return board->sound_rom[(a&0x07FFFF)^1];
@@ -101,14 +206,14 @@ static UINT16 sound_read16(void *object, UINT32 a)
       break;
 
    case 0x1:
-      return SCSP_r16(0, a);
+      return read_scsp(board, 0, a, 0xFFFF);
 
    case 0x2:
       memcpy(&d, &board->ram2[a&0x0FFFFF], sizeof(d));
       break;
 
    case 0x3:
-      return SCSP_r16(1, a);
+      return read_scsp(board, 1, a, 0xFFFF);
 
    case 0x6:
       memcpy(&d, &board->sound_rom[a&0x07FFFF], sizeof(d));
@@ -142,7 +247,9 @@ static UINT32 sound_read32(void *object, UINT32 a)
       break;
 
    case 0x1:
-      return SCSP_r32(0, a);
+      hi = read_scsp(board, 0, a, 0xFFFF);
+      lo = read_scsp(board, 0, a + 2, 0xFFFF);
+      break;
 
    case 0x2:
       memcpy(&hi, &board->ram2[a&0x0FFFFF], sizeof(hi));
@@ -150,7 +257,9 @@ static UINT32 sound_read32(void *object, UINT32 a)
       break;
 
    case 0x3:
-      return SCSP_r32(1, a);
+      hi = read_scsp(board, 1, a, 0xFFFF);
+      lo = read_scsp(board, 1, a + 2, 0xFFFF);
+      break;
 
    case 0x6:
       memcpy(&hi, &board->sound_rom[a&0x07FFFF], sizeof(hi));
@@ -184,7 +293,10 @@ static void sound_write8(void *object, UINT32 a, UINT8 d)
       break;
 
    case 0x1:
-      SCSP_w8(0, a, d);
+      if (a & 1)
+         write_scsp(board, 0, a, d, 0x00FF);
+      else
+         write_scsp(board, 0, a, (UINT16)(d << 8), 0xFF00);
       break;
 
    case 0x2:
@@ -192,7 +304,10 @@ static void sound_write8(void *object, UINT32 a, UINT8 d)
       break;
 
    case 0x3:
-      SCSP_w8(1, a, d);
+      if (a & 1)
+         write_scsp(board, 1, a, d, 0x00FF);
+      else
+         write_scsp(board, 1, a, (UINT16)(d << 8), 0xFF00);
       break;
 
    default:
@@ -216,7 +331,7 @@ static void sound_write16(void *object, UINT32 a, UINT16 d)
       break;
 
    case 0x1:
-      SCSP_w16(0, a, d);
+      write_scsp(board, 0, a, d, 0xFFFF);
       break;
 
    case 0x2:
@@ -224,7 +339,7 @@ static void sound_write16(void *object, UINT32 a, UINT16 d)
       break;
 
    case 0x3:
-      SCSP_w16(1, a, d);
+      write_scsp(board, 1, a, d, 0xFFFF);
       break;
    }
 }
@@ -242,7 +357,8 @@ static void sound_write32(void *object, UINT32 a, UINT32 d)
       break;
 
    case 0x1:
-      SCSP_w32(0, a, d);
+      write_scsp(board, 0, a, hi, 0xFFFF);
+      write_scsp(board, 0, a + 2, lo, 0xFFFF);
       break;
 
    case 0x2:
@@ -251,7 +367,8 @@ static void sound_write32(void *object, UINT32 a, UINT32 d)
       break;
 
    case 0x3:
-      SCSP_w32(1, a, d);
+      write_scsp(board, 1, a, hi, 0xFFFF);
+      write_scsp(board, 1, a + 2, lo, 0xFFFF);
       break;
    }
 }
@@ -268,26 +385,102 @@ static int irq_ack(int irqLevel)
  Sound Board Interface
 ******************************************************************************/
 
-void sound_board_write_midi(sound_board_t *board, UINT8 data)
+void sound_board_write_midi(sound_board_t *board, UINT8 data, UINT32 time)
 {
-   SCSP_MidiIn(data);
    if (board->dsb)
       dsb_send_command(board->dsb, data);
+   if (board->queued == SOUND_BOARD_QUEUE)
+   {
+      ErrorLog("Too many commands for the sound board.");
+      return;
+   }
+   board->queue[board->queued].time   = time;
+   board->queue[board->queued++].data = data;
+}
+
+/*
+ * The 68K runs up to where something happens that it has not brought about: a byte from the
+ * main board or a timer of the SCSP. In between the chips follow it.
+ */
+static void run_board(sound_board_t *board, int frames)
+{
+   int sent = 0;
+   int i;
+
+   board->rendered      = 0;
+   board->monitor[0].at = -1;
+   board->monitor[1].at = -1;
+   while (board->rendered < frames)
+   {
+      const int now = board->rendered;
+      int next      = now + MAX_SLICE < frames ? now + MAX_SLICE : frames;
+      int cycles;
+
+      while (sent < board->queued)
+      {
+         const UINT32 time = board->queue[sent].time;
+         const int at      = time < 65536 ? (int)((time * (UINT32)frames) >> 16) : frames;
+
+         if (at > now)
+         {
+            if (at < next)
+               next = at;
+            break;
+         }
+         /* It waits if the 68K has not taken the ones before yet */
+         if (!scsp_midi_in(&board->scsp[0], board->queue[sent].data))
+         {
+            next = now + 1;
+            break;
+         }
+         sent++;
+      }
+      M68KSetIRQ(board->scsp[0].irq);
+
+      board->slice_start = now;
+      board->slice_end   = now + scsp_until_irq(&board->scsp[0], next - now);
+      cycles             = (board->slice_end - now) * CYCLES_PER_SAMPLE - board->overrun;
+      if (cycles > 0)
+      {
+         const int ran  = M68KRun(cycles);
+         /* It may have been given less in the meantime */
+         board->overrun = ran + board->overrun - (board->slice_end - now) * CYCLES_PER_SAMPLE;
+      }
+      else
+         board->overrun = -cycles;
+      render(board, board->slice_end);
+   }
+
+   for (i = 0; i < 2; i++)
+      if (board->monitor[i].at >= 0)
+         scsp_write(&board->scsp[i], SCSP_MONITOR, board->monitor[i].data, 0xFFFF);
+
+   /* What has not arrived yet does in the next frame */
+   board->queued -= sent;
+   memmove(board->queue, board->queue + sent, (size_t)board->queued * sizeof(board->queue[0]));
+   for (sent = 0; sent < board->queued; sent++)
+      board->queue[sent].time = board->queue[sent].time > 65536 ? board->queue[sent].time - 65536 : 0;
+}
+
+/* To the nearest, away from 0, and within 16 bits */
+static INT16 to_output(float value)
+{
+   if (value >= 32767.0f)
+      return 32767;
+   if (value <= -32768.0f)
+      return -32768;
+   return (INT16)(value + (value < 0.0f ? -0.5f : 0.5f));
 }
 
 void sound_board_run_frame(sound_board_t *board, INT16 *out, unsigned frames,
       int sound_volume, int music_volume, bool flip_stereo)
 {
    /* The sound volume setting is for the SCSPs only, the DSB has its own */
-   const float soundVol = (float)(sound_volume < 0 ? 0 : (sound_volume > 200 ? 200 : sound_volume)) * (1.0f / 100.0f);
-   float gains[SCSP_GAINS];
-
-   gains[SCSP_GAIN_FRONT]     = board->gains[SCSP_GAIN_FRONT] * soundVol;
-   gains[SCSP_GAIN_FRONT + 1] = board->gains[SCSP_GAIN_FRONT + 1] * soundVol;
-   gains[SCSP_GAIN_REAR]      = board->gains[SCSP_GAIN_REAR] * soundVol;
-   gains[SCSP_GAIN_REAR + 1]  = board->gains[SCSP_GAIN_REAR + 1] * soundVol;
-   gains[SCSP_GAIN_MUSIC]     = board->gains[SCSP_GAIN_MUSIC];
-   gains[SCSP_GAIN_MUSIC + 1] = board->gains[SCSP_GAIN_MUSIC + 1];
+   const float volume = (float)(sound_volume < 0 ? 0 : (sound_volume > 200 ? 200 : sound_volume)) * (SCSP_LEVEL / 100.0f);
+   const int first    = flip_stereo != board->flip_game ? 1 : 0;
+   const INT16 *front = board->output[0];
+   const INT16 *rear  = board->output[1];
+   int side;
 
    if (frames > SOUND_BOARD_MAX_FRAMES)
       frames = SOUND_BOARD_MAX_FRAMES;
@@ -295,10 +488,31 @@ void sound_board_run_frame(sound_board_t *board, INT16 *out, unsigned frames,
    if (board->dsb)
       dsb_run_frame(board->dsb, board->music, (int)frames, music_volume);
 
-   /* The SCSPs mix the frame where the frontend takes it from */
    M68KSetContext(&board->m68k);
-   SCSP_Update(out, board->dsb ? board->music : NULL, (int)frames, gains, flip_stereo != board->flip_game);
+   run_board(board, (int)frames);
    M68KGetContext(&board->m68k);
+
+   /* The four channels and the music become the stereo output */
+   for (side = 0; side < 2; side++)
+   {
+      const float from_front = board->gains[SOUND_GAIN_FRONT + side] * volume;
+      const float from_rear  = board->gains[SOUND_GAIN_REAR + side] * volume;
+      const float from_music = board->gains[SOUND_GAIN_MUSIC + side];
+      INT16 *to              = out + (side ^ first);
+      unsigned i;
+
+      if (board->dsb)
+      {
+         for (i = 0; i < frames; i++)
+            to[2 * i] = to_output((float)front[2 * i + side] * from_front + (float)rear[2 * i + side] * from_rear
+                  + board->music[2 * i + side] * from_music);
+      }
+      else
+      {
+         for (i = 0; i < frames; i++)
+            to[2 * i] = to_output((float)front[2 * i + side] * from_front + (float)rear[2 * i + side] * from_rear);
+      }
+   }
 }
 
 void sound_board_reset(sound_board_t *board)
@@ -309,6 +523,10 @@ void sound_board_reset(sound_board_t *board)
    M68KSetContext(&board->m68k);
    M68KReset();
    M68KGetContext(&board->m68k);
+   scsp_init(&board->scsp[0], (UINT16 *)board->ram1);
+   scsp_init(&board->scsp[1], (UINT16 *)board->ram2);
+   board->overrun   = 0;
+   board->queued    = 0;
    if (board->dsb)
       dsb_reset(board->dsb);
 }
@@ -322,9 +540,68 @@ void sound_board_save_state(sound_board_t *board, blockfile_t *file)
 
    M68KSetContext(&board->m68k);
    M68KSaveState(file, "Sound Board 68K");
-   SCSP_SaveState(file);
+   scsp_save_state(&board->scsp[0], file, "SCSP 1");
+   scsp_save_state(&board->scsp[1], file, "SCSP 2");
+   blockfile_new_block(file, "Sound Link", "Src/Model3/SoundBoard.c");
+   blockfile_write(file, &board->overrun, sizeof(board->overrun));
+   blockfile_write(file, &board->queued, sizeof(board->queued));
+   blockfile_write(file, board->queue, sizeof(board->queue));
    if (board->dsb)
       dsb_save_state(board->dsb, file);
+}
+
+/*
+ * States of before had other SCSPs. Their registers are the same, so that the program goes on
+ * with what it has set up. What was playing has stopped.
+ */
+static void write_registers(scsp_t *chip, UINT32 addr, const UINT16 *data, int count)
+{
+   int i;
+   for (i = 0; i < count; i++)
+      scsp_write(chip, addr + (UINT32)i * 2, data[i], 0xFFFF);
+}
+
+static void load_old_state(sound_board_t *board, blockfile_t *file)
+{
+   UINT8 other[512];      /* what there is no use for */
+   UINT16 words[512];
+   int i, slot;
+
+   if (!blockfile_find_block(file, "SCSP x 2"))
+   {
+      ErrorLog("Unable to load SCSP state. Save state file is corrupt.");
+      return;
+   }
+   blockfile_read(file, other, 314);
+   for (i = 0; i < 2; i++)
+   {
+      scsp_t *chip = &board->scsp[i];
+      UINT16 common[24];
+
+      scsp_init(chip, chip->ram);
+      blockfile_read(file, common, sizeof(common));
+      blockfile_read(file, other, 2);
+      for (slot = 0; slot < SCSP_SLOTS; slot++)
+      {
+         blockfile_read(file, words, 32);
+         words[0] &= ~0x1800;
+         write_registers(chip, (UINT32)slot * 0x20, words, 12);
+         blockfile_read(file, other, 71);
+      }
+      blockfile_read(file, other, 8);
+      blockfile_read(file, words, 128);
+      write_registers(chip, 0x700, words, 64);
+      blockfile_read(file, words, 64);
+      write_registers(chip, 0x780, words, 32);
+      blockfile_read(file, words, 1024);
+      write_registers(chip, 0x800, words, 512);
+      blockfile_read(file, other, 512);                           /* TEMP */
+      blockfile_read(file, other, 128 + 4 + 64 + 4 + 32 + 1 + 4);
+
+      write_registers(chip, 0x400, common, 2);
+      write_registers(chip, 0x418, common + 0x18 / 2, 4);         /* timers and their enable bits */
+      write_registers(chip, 0x424, common + 0x24 / 2, 3);
+   }
 }
 
 void sound_board_load_state(sound_board_t *board, blockfile_t *file)
@@ -343,13 +620,27 @@ void sound_board_load_state(sound_board_t *board, blockfile_t *file)
    M68KSetContext(&board->m68k);   /* the context's callbacks are kept */
    M68KLoadState(file, "Sound Board 68K");
    M68KGetContext(&board->m68k);
-   SCSP_LoadState(file);
+   if (     !scsp_load_state(&board->scsp[0], file, "SCSP 1")
+         || !scsp_load_state(&board->scsp[1], file, "SCSP 2"))
+      load_old_state(board, file);
+   board->overrun   = 0;
+   board->queued    = 0;
+   if (blockfile_find_block(file, "Sound Link"))
+   {
+      blockfile_read(file, &board->overrun, sizeof(board->overrun));
+         blockfile_read(file, &board->queued, sizeof(board->queued));
+      blockfile_read(file, board->queue, sizeof(board->queue));
+      if (board->queued < 0 || board->queued > SOUND_BOARD_QUEUE)
+         board->queued = 0;
+      if (board->overrun < 0 || board->overrun > 0x10000)
+         board->overrun = 0;
+   }
    if (board->dsb)
       dsb_load_state(board->dsb, file);
 }
 
 bool sound_board_init(sound_board_t *board, const UINT8 *sound_rom, const UINT8 *sample_rom,
-      float balance, float balance_left_right, float balance_front_rear, bool legacy_dsp)
+      float balance, float balance_left_right, float balance_front_rear)
 {
    float left, right, front, rear;
 
@@ -366,6 +657,8 @@ bool sound_board_init(sound_board_t *board, const UINT8 *sound_rom, const UINT8 
    board->ram1  = &board->memory_pool[OFFSET_RAM1];
    board->ram2  = &board->memory_pool[OFFSET_RAM2];
    board->music = (float *)&board->memory_pool[OFFSET_MUSIC];
+   board->output[0] = (INT16 *)&board->memory_pool[OFFSET_OUTPUT];
+   board->output[1] = (INT16 *)&board->memory_pool[OFFSET_OUTPUT + LENGTH_OUTPUT];
 
    /* A balance takes from one side and leaves the other as it is. The music
     * plays on the front channels, whatever the balance of the SCSPs. */
@@ -376,12 +669,12 @@ bool sound_board_init(sound_board_t *board, const UINT8 *sound_rom, const UINT8 
    right = 0.5f * (balance_left_right > 0.f ? 1.f - balance_left_right : 1.f);
    front = balance_front_rear < 0.f ? 1.f + balance_front_rear : 1.f;
    rear  = balance_front_rear > 0.f ? 1.f - balance_front_rear : 1.f;
-   board->gains[SCSP_GAIN_MUSIC]     = left * front;
-   board->gains[SCSP_GAIN_MUSIC + 1] = right * front;
-   board->gains[SCSP_GAIN_FRONT]     = left * front * (1.0f + balance);
-   board->gains[SCSP_GAIN_FRONT + 1] = right * front * (1.0f + balance);
-   board->gains[SCSP_GAIN_REAR]      = left * rear * (1.0f - balance);
-   board->gains[SCSP_GAIN_REAR + 1]  = right * rear * (1.0f - balance);
+   board->gains[SOUND_GAIN_MUSIC]     = left * front;
+   board->gains[SOUND_GAIN_MUSIC + 1] = right * front;
+   board->gains[SOUND_GAIN_FRONT]     = left * front * (1.0f + balance);
+   board->gains[SOUND_GAIN_FRONT + 1] = right * front * (1.0f + balance);
+   board->gains[SOUND_GAIN_REAR]      = left * rear * (1.0f - balance);
+   board->gains[SOUND_GAIN_REAR + 1]  = right * rear * (1.0f - balance);
 
    bus_init(&board->bus, board);
    board->bus.read8   = sound_read8;
@@ -393,7 +686,8 @@ bool sound_board_init(sound_board_t *board, const UINT8 *sound_rom, const UINT8 
    M68KInit(&board->bus, irq_ack);
    M68KGetContext(&board->m68k);
 
-   SCSP_Init(board->ram1, board->ram2, legacy_dsp);
+   scsp_init(&board->scsp[0], (UINT16 *)board->ram1);
+   scsp_init(&board->scsp[1], (UINT16 *)board->ram2);
 
    return true;
 }

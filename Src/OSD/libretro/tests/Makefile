@@ -24,7 +24,7 @@ PPC_SOURCES := ppc_jit_test.c $(ROOT)/Src/CPU/PowerPC/ppc.c $(ROOT)/Src/CPU/Powe
 PPC_HEADERS := $(ROOT)/Src/CPU/PowerPC/ppc.h $(ROOT)/Src/CPU/PowerPC/ppc_regs.h $(ROOT)/Src/CPU/PowerPC/Jit/Jit.h \
                $(ROOT)/Src/CPU/PowerPC/Jit/JitBlocks.h
 
-all: board_thread_test$(EXE) blockfile_test$(EXE) net_board_test$(EXE) scsp_test$(EXE) dsb_test$(EXE) ppc_jit_test$(EXE) real3d_test$(EXE) new3d_test$(EXE) legacy3d_test$(EXE) inputs_test$(EXE) game_loader_test$(EXE) options_test$(EXE) tilegen_test$(EXE)
+all: board_thread_test$(EXE) blockfile_test$(EXE) net_board_test$(EXE) scsp_test$(EXE) dsb_test$(EXE) ppc_jit_test$(EXE) real3d_test$(EXE) new3d_test$(EXE) legacy3d_test$(EXE) inputs_test$(EXE) game_loader_test$(EXE) options_test$(EXE) tilegen_test$(EXE) sound_board_test$(EXE)
 
 board_thread_test$(EXE): $(SOURCES) ../board_thread.h
 	$(CC) $(CFLAGS) $(SOURCES) $(LDFLAGS) $(LIBS) -o $@
@@ -43,6 +43,14 @@ DSB_SOURCES := dsb_test.c $(ROOT)/Src/Model3/DSB.c $(ROOT)/Src/Sound/MPEG/MpegAu
 
 dsb_test$(EXE): $(DSB_SOURCES) $(ROOT)/Src/Model3/DSB.h $(ROOT)/Src/Sound/MPEG/MpegAudio.h
 	$(CC) $(CFLAGS) $(DSB_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
+
+MUSASHI     := $(ROOT)/Src/CPU/68K/Musashi
+MUSASHI_OPS := $(addprefix $(MUSASHI)/generated/,m68kops.c m68kopac.c m68kopdm.c m68kopnz.c)
+SOUND_SOURCES := sound_board_test.c $(ROOT)/Src/Model3/SoundBoard.c $(ROOT)/Src/Sound/SCSP.c $(ROOT)/Src/CPU/68K/68K.c \
+                 $(MUSASHI)/m68kcpu.c $(MUSASHI_OPS) $(filter-out dsb_test.c,$(DSB_SOURCES))
+
+sound_board_test$(EXE): $(SOUND_SOURCES) $(ROOT)/Src/Model3/SoundBoard.h $(ROOT)/Src/Sound/SCSP.h
+	$(CC) $(CFLAGS) -std=gnu99 -w -I$(MUSASHI) -I$(MUSASHI)/generated $(SOUND_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
 
 # JIT_ABI=win64 has the x86-64 recompiler use the Windows calling convention elsewhere
 ppc_jit_test$(EXE): $(PPC_SOURCES) $(PPC_HEADERS)
@@ -98,6 +106,7 @@ check: all
 	./blockfile_test$(EXE)
 	./net_board_test$(EXE)
 	./scsp_test$(EXE)
+	./sound_board_test$(EXE)
 	./dsb_test$(EXE)
 	./ppc_jit_test$(EXE)
 	./real3d_test$(EXE)
@@ -109,6 +118,6 @@ check: all
 	./tilegen_test$(EXE)
 
 clean:
-	rm -f board_thread_test board_thread_test.exe blockfile_test blockfile_test.exe net_board_test net_board_test.exe scsp_test scsp_test.exe dsb_test dsb_test.exe ppc_jit_test ppc_jit_test.exe real3d_test real3d_test.exe new3d_test new3d_test.exe legacy3d_test legacy3d_test.exe inputs_test inputs_test.exe game_loader_test game_loader_test.exe options_test options_test.exe tilegen_test tilegen_test.exe
+	rm -f board_thread_test board_thread_test.exe blockfile_test blockfile_test.exe net_board_test net_board_test.exe scsp_test scsp_test.exe dsb_test dsb_test.exe ppc_jit_test ppc_jit_test.exe real3d_test real3d_test.exe new3d_test new3d_test.exe legacy3d_test legacy3d_test.exe inputs_test inputs_test.exe game_loader_test game_loader_test.exe options_test options_test.exe tilegen_test tilegen_test.exe sound_board_test sound_board_test.exe
 
 .PHONY: all check clean

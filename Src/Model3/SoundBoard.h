@@ -23,8 +23,11 @@
  * SoundBoard.h
  *
  * Model 3 sound board: a 68K, two SCSPs with 1 MB of RAM each, and the
- * Digital Sound Board if the game has one. There is one sound board: the
- * SCSPs are not objects.
+ * Digital Sound Board if the game has one.
+ *
+ * It runs for a video frame at a time, which has a number of samples that the
+ * caller knows, and has made exactly those afterwards. What the main board
+ * sends comes with the time in the frame that it is sent at.
  */
 
 #ifndef INCLUDED_SOUNDBOARD_H
@@ -45,11 +48,22 @@ extern "C" {
 
 /* The most samples a video frame can have */
 #define SOUND_BOARD_MAX_FRAMES 1024
+#define SOUND_BOARD_QUEUE      1024    /* bytes that are on their way */
+
+/* What the output is mixed from, each with a gain for the left and the right channel */
+enum
+{
+   SOUND_GAIN_FRONT = 0,        /* the first SCSP */
+   SOUND_GAIN_REAR  = 2,        /* the second one */
+   SOUND_GAIN_MUSIC = 4,
+   SOUND_GAINS      = 6
+};
 
 typedef struct sound_board
 {
    M68KCtx m68k;
    bus_t bus;
+   scsp_t scsp[2];              /* the first one has the MIDI port and interrupts the 68K */
    dsb_t *dsb;                  /* NULL if there is none; it gets all MIDI commands, too */
    const UINT8 *sound_rom;      /* 68K program */
    const UINT8 *sample_rom;
@@ -58,7 +72,28 @@ typedef struct sound_board
    UINT8 *ram1;                 /* RAM of the SCSPs */
    UINT8 *ram2;
    float *music;                /* a frame of the DSB's */
-   float gains[SCSP_GAINS];     /* of the mix, before the volume settings */
+   float gains[SOUND_GAINS];    /* of the mix, before the volume settings */
+   INT16 *output[2];            /* a frame of each SCSP */
+
+   /* Within the frame, in samples. The 68K is ahead of the chips, which catch up with it
+    * when it gets to one of them. */
+   int slice_start;             /* where the 68K was given time to run last */
+   int slice_end;
+   int rendered;                /* the chips have been run up to here */
+   int overrun;                 /* cycles the 68K has already run of the next sample */
+   struct
+   {
+      int at;                   /* -1 for none */
+      UINT16 data;
+   } monitor[2];                /* the slot of each chip that is to be watched from then on */
+
+   /* From the main board, in the order they were sent */
+   struct
+   {
+      UINT32 time;              /* in the frame, of 65536. Later ones are in the next. */
+      UINT8  data;
+   } queue[SOUND_BOARD_QUEUE];
+   int queued;
    UINT8 ctrl_reg;              /* ROM banking */
    bool flip_game;              /* the game has its left and right channels swapped */
 } sound_board_t;
@@ -70,11 +105,12 @@ typedef struct sound_board
  * rear ones. Fails if there is no memory.
  */
 bool sound_board_init(sound_board_t *board, const UINT8 *sound_rom, const UINT8 *sample_rom,
-      float balance, float balance_left_right, float balance_front_rear, bool legacy_dsp);
+      float balance, float balance_left_right, float balance_front_rear);
 void sound_board_reset(sound_board_t *board);
 
-/* A byte from the main board, whose thread is the only one to call this */
-void sound_board_write_midi(sound_board_t *board, UINT8 data);
+/* A byte from the main board that arrives at @time of 65536 of the next frame, or after it.
+ * Not while the sound board is running. */
+void sound_board_write_midi(sound_board_t *board, UINT8 data, UINT32 time);
 
 /*
  * Runs the board for the time of @frames samples at 44.1 kHz, which is what a

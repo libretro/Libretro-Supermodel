@@ -113,7 +113,11 @@ bool state_save(model3_t *machine, void *data, size_t size)
 static enum state_layout find_layout(model3_t *machine, const blockfile_t *file)
 {
    /* States from before these were added are complete without them */
-   static const char *const optional[] = { "WheelBoardServo", NET_BOARD_STATE_BLOCK, NULL };
+   static const char *const optional[] =
+   {
+      "WheelBoardServo", NET_BOARD_STATE_BLOCK, "Sound Board UART", "SCSP 1", "SCSP 2", "Sound Link", NULL
+   };
+   static const char *const former[]   = { "SCSP x 2", NULL };
    int layout;
 
    for (layout = LAYOUT_LIBRETRO; layout >= LAYOUT_BARE; layout--)
@@ -122,7 +126,7 @@ static enum state_layout find_layout(model3_t *machine, const blockfile_t *file)
 
       blockfile_measure(&expected);
       write_state(machine, &expected, (enum state_layout)layout);
-      if (blockfile_finish(&expected) && blockfile_matches(file, &expected, optional))
+      if (blockfile_finish(&expected) && blockfile_matches(file, &expected, optional, former))
          return (enum state_layout)layout;
    }
    return LAYOUT_NONE;

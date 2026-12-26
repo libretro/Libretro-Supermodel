@@ -95,7 +95,6 @@ struct CoreOptions {
    int brake_output_range_per_mille;
    int sound_volume;
    int music_volume;
-   bool legacy_sound_dsp;    /* SCSP DSP: false = MAME (default), true = Legacy ElSemi */
    bool service_on_sticks;
    int ppc_frequency;
    int frameskip;

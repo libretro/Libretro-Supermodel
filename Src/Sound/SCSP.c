@@ -22,1929 +22,1934 @@
 /*
  * SCSP.c
  *
- * SCSP (Sega Custom Sound Processor) emulation: 32 slots that play PCM from
- * the sound RAM or modulate each other (FM), with an envelope generator and
- * two low frequency oscillators each, and a DSP for effects. By ElSemi, with
- * the changes of the MAME conversion by Paul Prosser (code by R. Belmont and
- * ElSemi): timers, envelopes, FM and the DSP.
+ * The Sega Custom Sound Processor, YMF292.
  *
- * The chips drive the 68K of the sound board: it runs for the 256 cycles of a
- * sample after each one.
+ * How the chip behaves is from what Mednafen's author has found out with a Saturn, which has
+ * the same one, and is checked against his SCSP bit by bit. All of it is in integers, as in
+ * the chip:
  *
- * The MIDI input buffer is larger than the chip's own, which has 4 bytes: the
- * main board sends what it has for a frame at once.
+ * - Every 512 clocks it makes a sample. The timers count, the DSP runs its 128 steps on what
+ *   the slots sent it a sample ago, and then come the slots, from 0 to 31.
+ * - An envelope is an attenuation of 10 bits, 6 of them for each halving. An attack takes a
+ *   part of what is left each time, so that it is an exponential one; the others add steps
+ *   of the same size.
+ * - A slot's output is written to the sound stack four slots later. Slots that modulate the
+ *   pitch of others do it by way of that.
+ * - The DSP's reads and writes of RAM take their time: a step starts one, the next does it,
+ *   and what was read is there for the one after that.
  *
- * The save state's layout is that of the variables below. It is kept as it is,
- * members that are not used any more included.
+ * It is run in blocks of samples during which nobody writes to a register. Slots do not have
+ * to do with each other in a block unless one modulates another or uses the noise, which they
+ * share. So each does the block by itself, and within that the samples for which neither its
+ * envelope, its LFO nor its loop do anything are a plain loop.
  */
 
-#include <math.h>
 #include <string.h>
 
-#include <retro_atomic.h>
 #include <retro_inline.h>
 
 #include "SCSP.h"
-#include "CPU/68K/68K.h"
 #include "OSD/Logger.h"
 
-#define ICLIP16(x) (((x)<-32768)?-32768:(((x)>32767)?32767:(x)))
-#define ICLIP18(x) (((x)<-131072)?-131072:(((x)>131071)?131071:(x)))
+#define RAM_MASK        (SCSP_RAM_SIZE / 2 - 1)    /* in words */
+#define SILENT          0x3FF
+#define NO_ACCESS       0x3C0       /* attenuated by this much a slot stops reading */
 
-#define MIDI_STACK_SIZE      0x100
-#define MIDI_STACK_SIZE_MASK (MIDI_STACK_SIZE-1)
+#define SIGN(bits, value)  ((INT32)((UINT32)(value) << (32 - (bits))) >> (32 - (bits)))
+#define MIN(a, b)       ((a) < (b) ? (a) : (b))
+#define MAX(a, b)       ((a) > (b) ? (a) : (b))
 
-#define SHIFT     12
-#define FIX(v)    ((UINT32) ((float) (1<<SHIFT)*(v)))
-#define EG_SHIFT  16
-#define LFO_SHIFT 8
-#define LFIX(v)   ((unsigned int) ((float) (1<<LFO_SHIFT)*(v)))
-/* Decibels to amplitude */
-#define DB(v)     LFIX(pow(10.0,(v)*(1.0/20.0)))
-/* Visual Studio has it since 2013 */
-#if defined(_MSC_VER) && _MSC_VER < 1800
-#define exp2(v)   pow(2.0,(v))
+/* Interrupts */
+#define IRQ_MIDI_IN     0x008
+#define IRQ_DMA         0x010
+#define IRQ_CPU         0x020
+#define IRQ_TIMER       0x040       /* and the next two bits */
+#define IRQ_MIDI_OUT    0x200
+#define IRQ_SAMPLE      0x400
+
+/* DMA */
+#define DMA_EXECUTE     0x1000
+#define DMA_TO_RAM      0x2000
+#define DMA_ZERO        0x4000
+
+/*
+ * Interrupts
+ */
+
+/* The level is that of the pending source with the highest one */
+static void update_irq(scsp_t *chip)
+{
+   unsigned pending = chip->sound_pending & chip->sound_enable;
+   unsigned level   = 0;
+   int bit;
+
+   /* the ones past bit 7 have its level */
+   if (pending & ~0xFFu)
+      pending = (pending & 0xFF) | 0x80;
+   for (bit = 2; bit >= 0; bit--)
+   {
+      if (!(pending & chip->levels[bit]))
+         continue;
+      pending &= chip->levels[bit];
+      level   |= 1u << bit;
+   }
+   chip->irq = (int)level;
+}
+
+static void raise(scsp_t *chip, UINT16 which)
+{
+   chip->sound_pending |= which;
+   chip->main_pending  |= which;
+}
+
+int scsp_until_irq(const scsp_t *chip, int count)
+{
+   const unsigned waiting = chip->sound_enable & ~chip->sound_pending;
+   int i;
+
+   if (waiting & IRQ_SAMPLE)
+      return 1;
+   for (i = 0; i < 3; i++)
+   {
+      const unsigned control = chip->timers[i].control;
+      UINT32 ticks, samples;
+
+      if (!(waiting & (IRQ_TIMER << i)))
+         continue;
+      /* To the next tick, which may be now, and the ticks after that */
+      ticks   = chip->timers[i].reload >= 0 ? 1 + (UINT32)(0xFF - chip->timers[i].reload)
+         : (UINT32)(((0xFF - chip->timers[i].count - 1) & 0xFF) + 1);
+      if (chip->timers[i].reload == 0xFF)
+         ticks = 1;
+      samples = ((0u - chip->samples) & ((1u << control) - 1)) + ((ticks - 1) << control) + 1;
+      if (samples < (UINT32)count)
+         count = (int)samples;
+   }
+   return count;
+}
+
+/*
+ * Registers
+ */
+
+/* A level of 3 bits, of which each step is 6 dB, and the panning, of 3 dB for each */
+static void set_volume(INT16 *volume, unsigned level, unsigned pan)
+{
+   const unsigned base = level ? 0x80u << level : 0;
+   unsigned panned     = base >> ((pan & 15) >> 1);
+
+   if (pan & 1)
+      panned -= panned >> 2;
+   if ((pan & 15) == 15)
+      panned = 0;
+   volume[(pan >> 4) & 1]       = (INT16)panned;
+   volume[((pan >> 4) & 1) ^ 1] = (INT16)base;
+}
+
+/* Which entry of the stack a slot's output of sample @sample is in */
+#define STACK_PLACE(sample, slot)  ((((sample) & 1) << 5) | (slot))
+
+/* The slot stops or starts to write to the stack: what is there of it stays there. The last
+ * four outputs of a sample are only written during the next one. */
+static void change_inhibit(scsp_t *chip, int slot, UINT8 inhibit)
+{
+   const unsigned count = slot >= 28 ? 3 : 4;
+   unsigned i;
+
+   for (i = 0; i < count; i++)
+   {
+      const UINT32 sample = chip->samples - 4 + i;
+      INT16 *written      = &chip->history[sample & 3][slot];
+      INT16 *kept         = &chip->stack[STACK_PLACE(sample, slot)];
+
+      if (inhibit)
+         *kept = *written;
+      else
+         *written = *kept;
+   }
+   chip->slots[slot].stack_inhibit = inhibit;
+}
+
+/* What it depends on: KRS and the octave */
+static void set_key_scale(scsp_slot_t *slot)
+{
+   const int krs = (slot->regs[5] >> 10) & 15;
+   int scale     = krs + slot->octave - 8;
+
+   slot->key_scale = (UINT8)(krs == 15 ? 0 : MAX(0, MIN(15, scale)));
+}
+
+/* A wave as short as a power of two goes round in itself when it is modulated */
+static void set_wave_mask(scsp_slot_t *slot)
+{
+   unsigned length = slot->loop_end & 0x780;
+
+   slot->wave_mask = 0xFFFFFFFF;
+   if ((slot->regs[8] & 0x8000) && length)
+      slot->wave_mask = (length & (0u - length)) - 1;
+}
+
+static void write_slot(scsp_t *chip, int number, unsigned reg, UINT16 data, UINT16 mask)
+{
+   static const UINT16 inverts[4] = { 0x0000, 0x7FFF, 0x8000, 0xFFFF };
+   scsp_slot_t *slot = &chip->slots[number];
+   UINT16 value      = (UINT16)((slot->regs[reg] & ~mask) | (data & mask));
+
+   switch (reg)
+   {
+      case 0:
+         if (value & 0x1000)
+            chip->key_execute = 1;
+         value           &= 0x0FFF;
+         slot->key        = (value >> 11) & 1;
+         slot->invert     = inverts[(value >> 9) & 3];
+         slot->source     = (value >> 7) & 3;
+         slot->loop_mode  = (value >> 5) & 3;
+         slot->is_8bit    = (value >> 4) & 1;
+         slot->start      = (slot->start & 0xFFFF) | (UINT32)(value & 15) << 16;
+         break;
+      case 1:
+         slot->start      = (slot->start & 0xF0000) | value;
+         break;
+      case 2:
+         slot->loop_start = value;
+         break;
+      case 3:
+         slot->loop_end   = value;
+         set_wave_mask(slot);
+         break;
+      case 4:
+         slot->rates[SCSP_ATTACK] = value & 31;
+         slot->attack_hold        = (value >> 5) & 1;
+         slot->rates[SCSP_DECAY1] = (value >> 6) & 31;
+         slot->rates[SCSP_DECAY2] = (value >> 11) & 31;
+         break;
+      case 5:
+         slot->rates[SCSP_RELEASE] = value & 31;
+         slot->decay_level         = (value >> 5) & 31;
+         slot->loop_link           = (value >> 14) & 1;
+         slot->bypass              = (value >> 15) & 1;
+         break;
+      case 6:
+         value            &= 0x0FFF;
+         slot->total_level = (value & 0xFF) << 2;
+         slot->direct      = (value >> 8) & 1;
+         if (((value >> 9) & 1) != slot->stack_inhibit)
+            change_inhibit(chip, number, (value >> 9) & 1);
+         break;
+      case 7:
+         slot->mod_y      = value & 63;
+         slot->mod_x      = (value >> 6) & 63;
+         slot->mod_level  = (value >> 12) & 15;
+         break;
+      case 8:
+         slot->frequency  = value & 0x7FF;
+         slot->octave     = ((value >> 11) & 15) ^ 8;
+         break;
+      case 9:
+         slot->alfo_level = value & 7;
+         slot->alfo_wave  = (value >> 3) & 3;
+         slot->plfo_level = (value >> 5) & 7;
+         slot->plfo_wave  = (value >> 8) & 3;
+         slot->lfo_rate   = (value >> 10) & 31;
+         slot->lfo_reset  = (value >> 15) & 1;
+         break;
+      case 10:
+         value            &= 0x00FF;
+         slot->input_level = value & 7;
+         slot->input       = (value >> 3) & 15;
+         break;
+      case 11:
+         set_volume(slot->volume, (value >> 13) & 7, (value >> 8) & 31);
+         set_volume(slot->effect_volume, (value >> 5) & 7, value & 31);
+         break;
+      default:
+         value = 0;
+         break;
+   }
+   slot->regs[reg] = value;
+   if (reg == 5 || reg == 8)
+      set_key_scale(slot);
+   if (reg == 8)
+      set_wave_mask(slot);
+}
+
+static void run_dma(scsp_t *chip, UINT16 control)
+{
+   UINT32 ram      = chip->dma_ram;
+   UINT32 reg      = chip->dma_reg;
+   unsigned length = chip->dma_length;
+
+   for (; length; length--)
+   {
+      if (control & DMA_TO_RAM)
+      {
+         const UINT16 data = scsp_read(chip, reg << 1, 0xFFFF);
+         chip->ram[ram & RAM_MASK] = control & DMA_ZERO ? 0 : data;
+      }
+      else
+         scsp_write(chip, reg << 1, control & DMA_ZERO ? 0 : chip->ram[ram & RAM_MASK], 0xFFFF);
+      reg = (reg + 1) & 0x7FF;
+      ram++;
+   }
+   raise(chip, IRQ_DMA);
+}
+
+#define MERGE(old, bits)   (UINT16)(((old) & ~mask) | (data & mask & (bits)))
+
+static void write_common(scsp_t *chip, unsigned reg, UINT16 data, UINT16 mask)
+{
+   UINT16 value;
+
+   switch (reg)
+   {
+      case 0x00:     /* MVOL, DAC18B, MEM4MB */
+      {
+         unsigned volume;
+
+         value       = MERGE(chip->mvol | chip->dac18 << 8 | chip->mem4 << 9, 0xFFFF);
+         chip->mvol  = value & 15;
+         chip->dac18 = (value >> 8) & 1;
+         chip->mem4  = (value >> 9) & 1;
+         volume      = 2u << (chip->mvol >> 1);
+         if (!(chip->mvol & 1))
+            volume  -= volume >> 2;
+         chip->volume = (UINT16)(chip->mvol ? volume : 0);
+         break;
+      }
+      case 0x01:     /* RBP, RBL */
+         value             = MERGE(chip->ring_base | chip->ring_length << 7, 0xFFFF);
+         chip->ring_base   = value & 0x7F;
+         chip->ring_length = (value >> 7) & 3;
+         break;
+      case 0x04:     /* MSLC */
+         chip->monitor_slot = (UINT8)(MERGE(chip->monitor_slot << 11, 0xFFFF) >> 11);
+         break;
+      case 0x09:     /* DMEA */
+         value         = MERGE(chip->dma_ram << 1, 0xFFFF);
+         chip->dma_ram = (chip->dma_ram & 0x78000) | value >> 1;
+         break;
+      case 0x0A:     /* DMEA, DRGA */
+         value         = MERGE(((chip->dma_ram >> 3) & 0xF000) | chip->dma_reg << 1, 0xFFFF);
+         chip->dma_ram = (chip->dma_ram & 0x7FFF) | (UINT32)(value & 0xF000) << 3;
+         chip->dma_reg = (value >> 1) & 0x7FF;
+         break;
+      case 0x0B:     /* DTLG and what to do */
+         value             = MERGE(chip->dma_length << 1 | chip->dma_control << 8, 0xFFFF);
+         chip->dma_length  = (value >> 1) & 0x7FF;
+         chip->dma_control = (UINT8)((value & (DMA_TO_RAM | DMA_ZERO)) >> 8);
+         if (value & DMA_EXECUTE)
+            run_dma(chip, value);
+         break;
+      case 0x0C:     /* timers */
+      case 0x0D:
+      case 0x0E:
+         reg -= 0x0C;
+         if (mask & 0xFF00)
+            chip->timers[reg].control = (data >> 8) & 7;
+         if (mask & 0x00FF)
+            chip->timers[reg].reload  = data & 0xFF;
+         break;
+      case 0x0F:     /* SCIEB */
+         chip->sound_enable   = MERGE(chip->sound_enable, 0x7FF);
+         break;
+      case 0x10:     /* SCIPD: only this bit can be written */
+         chip->sound_pending |= data & mask & IRQ_CPU;
+         break;
+      case 0x11:     /* SCIRE */
+         chip->sound_pending &= ~(data & mask);
+         break;
+      case 0x12:     /* SCILV */
+      case 0x13:
+      case 0x14:
+         chip->levels[reg - 0x12] = (UINT8)MERGE(chip->levels[reg - 0x12], 0xFF);
+         break;
+      case 0x15:     /* MCIEB */
+         chip->main_enable    = MERGE(chip->main_enable, 0x7FF);
+         break;
+      case 0x16:     /* MCIPD */
+         chip->main_pending  |= data & mask & IRQ_CPU;
+         break;
+      case 0x17:     /* MCIRE */
+         chip->main_pending  &= ~(data & mask);
+         break;
+      default:
+         break;
+   }
+   update_irq(chip);
+}
+
+static UINT16 read_common(scsp_t *chip, unsigned reg, UINT16 mask)
+{
+   UINT16 value = 0;
+
+   switch (reg)
+   {
+      case 0x02:     /* MIBUF. There is no output, so that is always empty. */
+         value = (UINT16)(chip->midi[chip->midi_read] | 0x0800 | (chip->midi_overflow ? 0x0400 : 0)
+               | (chip->midi_count == 4 ? 0x0200 : 0) | (chip->midi_count ? 0 : 0x0100));
+         if ((mask & 0xFF) && chip->midi_count)
+         {
+            chip->midi_read     = (chip->midi_read + 1) & 3;
+            chip->midi_overflow = 0;
+            if (!--chip->midi_count)
+            {
+               chip->sound_pending &= ~IRQ_MIDI_IN;
+               chip->main_pending  &= ~IRQ_MIDI_IN;
+               update_irq(chip);
+            }
+         }
+         break;
+      case 0x04:
+         value = chip->monitor;
+         break;
+      case 0x0B:
+         value = (UINT16)(chip->dma_control << 8);
+         break;
+      case 0x0F:
+         value = chip->sound_enable;
+         break;
+      case 0x10:
+         value = chip->sound_pending;
+         break;
+      case 0x16:
+         value = chip->main_pending;
+         break;
+      default:       /* the others can not be read */
+         break;
+   }
+   return value;
+}
+
+bool scsp_midi_in(scsp_t *chip, UINT8 data)
+{
+   if (chip->midi_count == 4)
+      return false;
+   chip->midi[(chip->midi_read + chip->midi_count++) & 3] = data;
+   raise(chip, IRQ_MIDI_IN);
+   update_irq(chip);
+   return true;
+}
+
+/* An entry of the stack is of one of the last three samples */
+static INT16 *stack_entry(scsp_t *chip, unsigned place)
+{
+   const int slot = place & 31;
+
+   if (chip->slots[slot].stack_inhibit)
+      return &chip->stack[place];
+   /* The last four outputs are not there yet */
+   {
+      UINT32 sample = chip->samples - 1;
+      if (slot >= 28)
+         sample--;
+      if ((sample ^ (place >> 5)) & 1)
+         sample--;
+      return &chip->history[sample & 3][slot];
+   }
+}
+
+/* A number of 24 or 20 bits in two words, the high one first and with the rest of it */
+static UINT16 read_long(INT32 value, UINT32 addr, unsigned low_bits, unsigned high_mask)
+{
+   return (UINT16)(addr & 2 ? value >> low_bits : value & (INT32)high_mask);
+}
+
+static INT32 write_long(INT32 value, UINT32 addr, unsigned low_bits, unsigned high_mask, UINT16 data, UINT16 mask)
+{
+   if (addr & 2)
+      return (INT32)(((UINT32)value & ~((UINT32)mask << low_bits)) | (UINT32)(data & mask) << low_bits);
+   mask &= high_mask;
+   return (INT32)(((UINT32)value & ~(UINT32)mask) | (data & mask));
+}
+
+UINT16 scsp_read(scsp_t *chip, UINT32 addr, UINT16 mask)
+{
+   addr &= 0xFFE;
+   if (addr < 0x400)
+      return chip->slots[addr >> 5].regs[(addr >> 1) & 15];
+   if (addr < 0x430)
+      return read_common(chip, (addr >> 1) & 31, mask);
+   if (addr < 0x600)
+      return 0;
+   if (addr < 0x680)
+      return (UINT16)*stack_entry(chip, (addr >> 1) & 63);
+   if (addr < 0x700)
+      return 0;
+   if (addr < 0x780)
+      return (UINT16)(chip->dsp.coef[(addr >> 1) & 63] << 3);
+   if (addr < 0x7C0)
+      return chip->dsp.madrs[(addr >> 1) & 31];
+   if (addr < 0x800)
+      return 0;
+   if (addr < 0xC00)
+      return chip->dsp.program[(addr >> 1) & 511];
+   if (addr < 0xE00)
+      return read_long(chip->dsp.temp[(addr >> 2) & 127], addr, 8, 0xFF);
+   if (addr < 0xE80)
+      return read_long(chip->dsp.mems[(addr >> 2) & 31], addr, 8, 0xFF);
+   if (addr < 0xEC0)
+      return read_long(chip->dsp.mixs[(addr >> 2) & 15], addr, 4, 0x0F);
+   if (addr < 0xEE0)
+      return (UINT16)chip->dsp.efreg[(addr >> 1) & 15];
+   if (addr < 0xEE4)
+      return (UINT16)chip->dsp.exts[(addr >> 1) & 1];
+   return 0;
+}
+
+void scsp_write(scsp_t *chip, UINT32 addr, UINT16 data, UINT16 mask)
+{
+   UINT16 *word;
+   INT32 *number;
+
+   addr &= 0xFFE;
+   if (addr < 0x400)
+   {
+      write_slot(chip, (int)(addr >> 5), (addr >> 1) & 15, data, mask);
+      return;
+   }
+   if (addr < 0x430)
+   {
+      write_common(chip, (addr >> 1) & 31, data, mask);
+      return;
+   }
+   if (addr < 0x600)
+      return;
+   if (addr < 0x680)
+   {
+      INT16 *entry = stack_entry(chip, (addr >> 1) & 63);
+      *entry       = (INT16)MERGE((UINT16)*entry, 0xFFFF);
+      return;
+   }
+   if (addr < 0x700)
+      return;
+   if (addr < 0x780)
+   {
+      word  = &chip->dsp.coef[(addr >> 1) & 63];
+      *word = MERGE(*word << 3, 0xFFFF) >> 3;
+      chip->dsp.factors[(addr >> 1) & 63] = (INT16)SIGN(13, *word);
+      return;
+   }
+   if (addr < 0x7C0)
+   {
+      word  = &chip->dsp.madrs[(addr >> 1) & 31];
+      *word = MERGE(*word, 0xFFFF);
+      return;
+   }
+   if (addr < 0x800)
+      return;
+   if (addr < 0xC00)
+   {
+      word              = &chip->dsp.program[(addr >> 1) & 511];
+      *word             = MERGE(*word, 0xFFFF);
+      chip->dsp.changed = 1;
+      return;
+   }
+   if (addr < 0xE00)
+   {
+      number  = &chip->dsp.temp[(addr >> 2) & 127];
+      *number = SIGN(24, write_long(*number, addr, 8, 0xFF, data, mask));
+   }
+   else if (addr < 0xE80)
+   {
+      number  = &chip->dsp.mems[(addr >> 2) & 31];
+      *number = SIGN(24, write_long(*number, addr, 8, 0xFF, data, mask));
+   }
+   else if (addr < 0xEC0)
+   {
+      number  = &chip->dsp.mixs[(addr >> 2) & 15];
+      *number = SIGN(20, write_long(*number, addr, 4, 0x0F, data, mask));
+   }
+   else if (addr < 0xEE0)
+   {
+      INT16 *effect = &chip->dsp.efreg[(addr >> 1) & 15];
+      *effect       = (INT16)MERGE((UINT16)*effect, 0xFFFF);
+   }
+}
+
+/*
+ * The DSP
+ */
+
+/* Bits of a step, in the two words in the middle and the last one */
+enum
+{
+   DSP_NXADR = 0x0001,     /* the address after that one */
+   DSP_ADREB = 0x0002,     /* and ADRS_REG */
+   DSP_NOFL  = 0x0004,     /* RAM has integers, not floating point numbers */
+   DSP_BSEL  = 0x0008,     /* adds the last sum, not TEMP */
+   DSP_ZERO  = 0x0010,     /* adds nothing */
+   DSP_NEGB  = 0x0020,     /* subtracts it */
+   DSP_YRL   = 0x0040,
+   DSP_SHFT0 = 0x0080,
+   DSP_SHFT1 = 0x0100,
+   DSP_FRCL  = 0x0200,
+   DSP_ADRL  = 0x0400,
+   DSP_EWT   = 0x0800,
+   DSP_MRT   = 0x1000,
+   DSP_MWT   = 0x2000,
+   DSP_TABLE = 0x4000,     /* not in the ring buffer */
+   DSP_IWT   = 0x8000,
+   DSP_XSEL  = 0x10000,    /* multiplies the input, not TEMP */
+   DSP_TWT   = 0x20000,
+   DSP_INPUT = 0x40000     /* has an input of its own: the others keep the last one */
+};
+
+#define DSP_USES_SUM    (DSP_EWT | DSP_TWT | DSP_FRCL | DSP_ADRL | DSP_MWT | DSP_BSEL)
+#define DSP_HAS_EFFECT  (DSP_FRCL | DSP_YRL | DSP_ADRL | DSP_TWT | DSP_IWT | DSP_EWT | DSP_MRT | DSP_MWT)
+
+static void decode_step(const UINT16 *word, scsp_step_t *step)
+{
+   UINT32 flags = 0;
+
+   step->tra  = (word[0] >> 8) & 127;
+   step->twa  = word[0] & 127;
+   step->ysel = (word[1] >> 13) & 3;
+   step->ira  = (word[1] >> 6) & 63;
+   step->iwa  = word[1] & 31;
+   step->ewa  = (word[2] >> 8) & 15;
+   step->cra  = (word[3] >> 9) & 63;
+   step->masa = (word[3] >> 2) & 31;
+   if (word[0] & 0x0080) flags |= DSP_TWT;
+   if (word[1] & 0x8000) flags |= DSP_XSEL;
+   if (word[1] & 0x0020) flags |= DSP_IWT;
+   if (word[2] & 0x8000) flags |= DSP_TABLE;
+   if (word[2] & 0x4000) flags |= DSP_MWT;
+   if (word[2] & 0x2000) flags |= DSP_MRT;
+   if (word[2] & 0x1000) flags |= DSP_EWT;
+   if (word[2] & 0x0080) flags |= DSP_ADRL;
+   if (word[2] & 0x0040) flags |= DSP_FRCL;
+   if (word[2] & 0x0020) flags |= DSP_SHFT1;
+   if (word[2] & 0x0010) flags |= DSP_SHFT0;
+   if (word[2] & 0x0008) flags |= DSP_YRL;
+   if (word[2] & 0x0004) flags |= DSP_NEGB;
+   if (word[2] & 0x0002) flags |= DSP_ZERO;
+   if (word[2] & 0x0001) flags |= DSP_BSEL;
+   if (word[3] & 0x0100) flags |= DSP_NOFL;
+   if (word[3] & 0x0002) flags |= DSP_ADREB;
+   if (word[3] & 0x0001) flags |= DSP_NXADR;
+   if (step->ira < 0x32)
+      flags |= DSP_INPUT;
+   step->flags = flags;
+}
+
+/*
+ * Programs are mostly sums of products with coefficients, and moves between RAM and
+ * registers. These are translated to simple operations: a step has to do one of several
+ * things in each of its parts, of which most are the same every time or make something that
+ * is not used. Programs that change what they multiply with or address (FRCL, YRL, ADRL)
+ * and other rare ones are left to run_steps().
+ */
+enum
+{
+   OP_END,
+   OP_CLEAR,                                    /* sum = 0 */
+   OP_LOAD,                                     /* sum = temp[a] */
+   OP_MUL_TEMP, OP_MUL_MEMS, OP_MUL_MIXS, OP_MUL_EXTS,   /* sum = y * x[a] */
+   OP_MAC_TEMP, OP_MAC_MEMS, OP_MAC_MIXS, OP_MAC_EXTS,   /* sum += y * x[a] */
+   OP_MAT_TEMP, OP_MAT_MEMS, OP_MAT_MIXS, OP_MAT_EXTS,   /* sum = y * x[a] + temp[b] */
+   OP_MACS_TEMP,                                /* sum = y * temp[a], and of the next @b operations */
+   OP_STORE, OP_STORE_DOUBLE,                   /* temp[a] = sum, held within 24 bits */
+   OP_SHIFT,                                    /* shifted = sum, by SHFT0 and SHFT1 */
+   OP_TEMP = OP_SHIFT + 4,                      /* temp[a] = shifted */
+   OP_EFFECT,                                   /* efreg[a] = shifted */
+   OP_MEMS,                                     /* mems[a] = read_value */
+   OP_READ_FLOAT, OP_READ_INT,                  /* read_value = ram[b] */
+   OP_READ_FLOAT_MEMS, OP_READ_INT_MEMS,        /* mems[a] = read_value = ram[b] */
+   OP_WRITE_FLOAT, OP_WRITE_INT,                /* ram[b] = shifted */
+   OP_INPUT_MEMS, OP_INPUT_MIXS, OP_INPUT_EXTS  /* inputs = x[a] */
+};
+
+/* Of the RAM operations' y */
+#define OP_NEXT_ADDRESS   1
+#define OP_TABLE          2
+
+static scsp_op_t *add_op(scsp_op_t *op, int code, int a, int b, int y)
+{
+   op->code = (UINT8)code;
+   op->a    = (UINT8)a;
+   op->b    = (UINT8)b;
+   op->y    = (UINT8)y;
+   return op + 1;
+}
+
+#define ADDS(flags)          (!((flags) & DSP_ZERO))
+#define ADDS_SUM(flags)      (((flags) & (DSP_ZERO | DSP_BSEL)) == DSP_BSEL)
+#define ADDS_TEMP(flags)     (!((flags) & (DSP_ZERO | DSP_BSEL)))
+#define USES_SHIFTED(flags)  ((flags) & (DSP_EWT | DSP_TWT | DSP_MWT))
+
+/* False if the program has something that there is no operation for */
+static bool translate_program(scsp_t *chip, const scsp_step_t *all)
+{
+   scsp_op_t *op = chip->dsp.ops;
+   bool used[128];
+   int i;
+
+   for (i = 0; i < 64; i++)
+      chip->dsp.factors[i] = (INT16)SIGN(13, chip->dsp.coef[i]);
+   /* These stay the same without FRCL and YRL */
+   chip->dsp.factors[64] = (INT16)SIGN(13, chip->dsp.frc);
+   chip->dsp.factors[65] = 0;
+   chip->dsp.factors[66] = (INT16)SIGN(13, chip->dsp.y >> 11);
+   chip->dsp.factors[67] = (INT16)((chip->dsp.y >> 4) & 0x0FFF);
+
+   /* The last sum is there for the first step of the next sample */
+   used[127] = true;
+   for (i = 126; i >= 0; i--)
+      used[i] = USES_SHIFTED(all[i + 1].flags) || (ADDS_SUM(all[i + 1].flags) && used[i + 1]);
+
+   for (i = 0; i < 128; i++)
+   {
+      const scsp_step_t *step = &all[i];
+      const UINT32 flags      = step->flags;
+      const int y             = step->ysel == 1 ? step->cra : 64 + step->ysel;
+      const bool multiplies   = y < 64 || chip->dsp.factors[y] != 0;
+      const int input         = step->ira < 0x20 ? 1 : (step->ira < 0x30 ? 2 : 3);
+      const int number        = input == 1 ? step->ira : (input == 2 ? step->ira & 15 : step->ira & 1);
+      /* Whether TEMP is written before the step has read it */
+      const bool collides     = used[i] && (flags & DSP_TWT) && step->twa == step->tra
+            && (ADDS_TEMP(flags) || (multiplies && !(flags & DSP_XSEL)));
+
+      if (     (flags & (DSP_FRCL | DSP_YRL | DSP_ADRL))
+            || ((flags & (DSP_MRT | DSP_MWT)) && (flags & DSP_ADREB))
+            || (flags & (DSP_MRT | DSP_MWT)) == (DSP_MRT | DSP_MWT)
+            || (i == 127 && (flags & (DSP_MRT | DSP_MWT)))
+            || (used[i] && ADDS(flags) && (flags & DSP_NEGB))
+            || (used[i] && multiplies && (flags & (DSP_XSEL | DSP_INPUT)) == DSP_XSEL))
+         return false;
+
+      /* The last sum goes to where it is wanted */
+      if (USES_SHIFTED(flags) == DSP_TWT && !collides && !(flags & DSP_SHFT1))
+         op = add_op(op, flags & DSP_SHFT0 ? OP_STORE_DOUBLE : OP_STORE, step->twa, 0, 0);
+      else if (USES_SHIFTED(flags))
+      {
+         op = add_op(op, OP_SHIFT + (int)((flags >> 7) & 3), 0, 0, 0);
+         if (flags & DSP_EWT)
+            op = add_op(op, OP_EFFECT, step->ewa, 0, 0);
+         if ((flags & DSP_TWT) && !collides)
+            op = add_op(op, OP_TEMP, step->twa, 0, 0);
+      }
+
+      if (used[i])
+      {
+         const int from = flags & DSP_XSEL ? input : 0;
+         const int a    = flags & DSP_XSEL ? number : step->tra;
+
+         if (!multiplies)
+         {
+            if (!ADDS(flags))
+               op = add_op(op, OP_CLEAR, 0, 0, 0);
+            else if (ADDS_TEMP(flags))
+               op = add_op(op, OP_LOAD, step->tra, 0, 0);
+         }
+         else
+            op = add_op(op, (!ADDS(flags) ? OP_MUL_TEMP : (ADDS_SUM(flags) ? OP_MAC_TEMP : OP_MAT_TEMP)) + from,
+                  a, step->tra, y);
+      }
+      if (collides)
+         op = add_op(op, OP_TEMP, step->twa, 0, 0);
+      if (flags & DSP_INPUT)
+      {
+         int next = i + 1;
+         while (next < 128 && !(all[next].flags & DSP_INPUT))
+            next++;
+         if (next == 128)     /* what is left of it after the program */
+            op = add_op(op, OP_INPUT_MEMS + input - 1, number, 0, 0);
+      }
+
+      if (flags & DSP_IWT)
+      {
+         if (op > chip->dsp.ops && (op[-1].code == OP_READ_FLOAT || op[-1].code == OP_READ_INT))
+         {
+            op[-1].code += OP_READ_FLOAT_MEMS - OP_READ_FLOAT;
+            op[-1].a     = step->iwa;
+         }
+         else
+            op = add_op(op, OP_MEMS, step->iwa, 0, 0);
+      }
+      /* The RAM is read a step later, and what is written may as well be there already */
+      if (i > 0 && (all[i - 1].flags & DSP_MRT))
+         op = add_op(op, all[i - 1].flags & DSP_NOFL ? OP_READ_INT : OP_READ_FLOAT, 0, all[i - 1].masa,
+               (all[i - 1].flags & DSP_NXADR ? OP_NEXT_ADDRESS : 0) | (all[i - 1].flags & DSP_TABLE ? OP_TABLE : 0));
+      if (flags & DSP_MWT)
+         op = add_op(op, flags & DSP_NOFL ? OP_WRITE_INT : OP_WRITE_FLOAT, 0, step->masa,
+               (flags & DSP_NXADR ? OP_NEXT_ADDRESS : 0) | (flags & DSP_TABLE ? OP_TABLE : 0));
+   }
+   add_op(op, OP_END, 0, 0, 0);
+
+   /* Filters: a first product, whose operation says how many follow */
+   for (op = chip->dsp.ops; op->code != OP_END; op++)
+   {
+      int count = 0;
+      while (op[1 + count].code == OP_MAC_TEMP)
+         count++;
+      if (op->code == OP_MUL_TEMP && count)
+      {
+         op->code = OP_MACS_TEMP;
+         op->b    = (UINT8)count;
+         op      += count;
+      }
+   }
+   return true;
+}
+
+/* Leaves out the steps of which nothing is left after the next: the sum they make is not
+ * used, nor the input that they select. An access to RAM takes place in the step after it, a
+ * write after the reads. */
+static void decode_program(scsp_t *chip)
+{
+   scsp_step_t all[128];
+   unsigned pending = DSP_MRT | DSP_MWT;     /* what a program before may have left */
+   int i, count = 0;
+
+   for (i = 0; i < 128; i++)
+      decode_step(&chip->dsp.program[i * 4], &all[i]);
+   for (i = 0; i < 128; i++)
+   {
+      const UINT32 next = all[(i + 1) & 127].flags;
+
+      if (     (all[i].flags & DSP_HAS_EFFECT)
+            || (next & DSP_USES_SUM)
+            || ((all[i].flags & DSP_INPUT) && !(next & DSP_INPUT))
+            || pending || i == 127)     /* the next program may use that sum */
+         chip->dsp.steps[count++] = all[i];
+      pending  = pending & DSP_MRT ? pending & DSP_MWT : 0;
+      pending |= all[i].flags & (DSP_MRT | DSP_MWT);
+   }
+   chip->dsp.num_steps    = count;
+   chip->dsp.changed      = 0;
+   chip->dsp.writes_ram   = chip->dsp.write_pending;
+   chip->dsp.writes_table = chip->dsp.write_pending;
+   for (i = 0; i < 128; i++)
+   {
+      if (all[i].flags & DSP_MWT)
+      {
+         chip->dsp.writes_ram    = 1;
+         chip->dsp.writes_table |= (all[i].flags & DSP_TABLE) != 0;
+      }
+   }
+   chip->dsp.translated = translate_program(chip, all);
+}
+
+/* Its floating point numbers have a sign, 4 bits of exponent and 11 of mantissa */
+static INLINE INT32 unpack(UINT16 value)
+{
+   const int exponent = (value >> 11) & 15;
+   UINT32 number      = value & 0x7FF;
+
+   if (exponent < 12)
+      number |= 0x800;
+   number <<= 19;
+   if (value & 0x8000)
+      number ^= 0xC0000000u;
+   return (INT32)number >> (8 + MIN(exponent, 11));
+}
+
+static INLINE UINT16 pack(INT32 value)
+{
+   const UINT32 top = (UINT32)value << 8;
+   UINT32 bits      = ((top ^ (UINT32)((INT32)top >> 31)) << 1) | 1u << 19;
+   int exponent     = 0;
+
+#if defined(__GNUC__) || defined(__clang__)
+   exponent = __builtin_clz(bits);
+#else
+   for (; !(bits & 0x80000000u); bits <<= 1)
+      exponent++;
 #endif
-/* Cents to step increment */
-#define CENTS(v)  LFIX(exp2((v)*(1.0/1200.0)))
-
-/* 68K clocked at 11.2896MHz (45.1584MHz OSC / 4), which is 256 cycles/sample */
-#define CYCLES_PER_SAMPLE (11289600 / 44100)
-
-/* Slot registers */
-#define KEYONEX(slot)   ((slot->data[0x0] >> 0x0) & 0x1000)
-#define KEYONB(slot)    ((slot->data[0x0] >> 0x0) & 0x0800)
-#define SBCTL(slot)     ((slot->data[0x0] >> 0x9) & 0x0003)
-#define SSCTL(slot)     ((slot->data[0x0] >> 0x7) & 0x0003)
-#define LPCTL(slot)     ((slot->data[0x0] >> 0x5) & 0x0003)
-#define PCM8B(slot)     ((slot->data[0x0] >> 0x0) & 0x0010)
-#define SA(slot)        (((slot->data[0x0] & 0xF) << 16) | (slot->data[0x1]))
-#define LSA(slot)       (slot->data[0x2])
-#define LEA(slot)       (slot->data[0x3])
-#define D2R(slot)       ((slot->data[0x4] >> 0xB) & 0x001F)
-#define D1R(slot)       ((slot->data[0x4] >> 0x6) & 0x001F)
-#define EGHOLD(slot)    ((slot->data[0x4] >> 0x0) & 0x0020)
-#define AR(slot)        ((slot->data[0x4] >> 0x0) & 0x001F)
-#define LPSLNK(slot)    ((slot->data[0x5] >> 0x0) & 0x4000)
-#define KRS(slot)       ((slot->data[0x5] >> 0xA) & 0x000F)
-#define DL(slot)        ((slot->data[0x5] >> 0x5) & 0x001F)
-#define RR(slot)        ((slot->data[0x5] >> 0x0) & 0x001F)
-#define STWINH(slot)    ((slot->data[0x6] >> 0x0) & 0x0200)
-#define SDIR(slot)      ((slot->data[0x6] >> 0x0) & 0x0100)
-#define TL(slot)        ((slot->data[0x6] >> 0x0) & 0x00FF)
-/* The lowest bit of MDL is left out: the modulation is too deep with it */
-#define MDL(slot)       ((slot->data[0x7] >> 0xC) & 0x001E)
-#define MDXSL(slot)     ((slot->data[0x7] >> 0x6) & 0x003F)
-#define MDYSL(slot)     ((slot->data[0x7] >> 0x0) & 0x003F)
-#define OCT(slot)       ((slot->data[0x8] >> 0xB) & 0x000F)
-#define FNS(slot)       ((slot->data[0x8] >> 0x0) & 0x03FF)
-#define LFORE(slot)     ((slot->data[0x9] >> 0x0) & 0x8000)
-#define LFOF(slot)      ((slot->data[0x9] >> 0xA) & 0x001F)
-#define PLFOWS(slot)    ((slot->data[0x9] >> 0x8) & 0x0003)
-#define PLFOS(slot)     ((slot->data[0x9] >> 0x5) & 0x0007)
-#define ALFOWS(slot)    ((slot->data[0x9] >> 0x3) & 0x0003)
-#define ALFOS(slot)     ((slot->data[0x9] >> 0x0) & 0x0007)
-#define ISEL(slot)      ((slot->data[0xA] >> 0x3) & 0x000F)
-#define IMXL(slot)      ((slot->data[0xA] >> 0x0) & 0x0007)
-#define DISDL(slot)     ((slot->data[0xB] >> 0xD) & 0x0007)
-#define DIPAN(slot)     ((slot->data[0xB] >> 0x8) & 0x001F)
-#define EFSDL(slot)     ((slot->data[0xB] >> 0x5) & 0x0007)
-#define EFPAN(slot)     ((slot->data[0xB] >> 0x0) & 0x001F)
-
-/* Common registers */
-#define DAC18B(scsp)    ((scsp->data[0]>>0x0)&0x0100)
-#define RBL(scsp)       ((scsp->data[1]>>0x7)&0x0003)
-#define RBP(scsp)       ((scsp->data[1]>>0x0)&0x007F)
-#define SCILV0(scsp)    ((scsp->data[0x24/2]>>0x0)&0xff)
-#define SCILV1(scsp)    ((scsp->data[0x26/2]>>0x0)&0xff)
-#define SCILV2(scsp)    ((scsp->data[0x28/2]>>0x0)&0xff)
-
-/* Interrupt sources */
-#define SCIMID 3
-#define SCITMA 6
-#define SCITMB 7
-
-/* What a step of the DSP program does */
-enum
-{
-	DSP_IN_MEMS		= 1 << 0,	/* input is read and comes from MEMS, MIXS or EXTS */
-	DSP_IN_MIXS		= 1 << 1,
-	DSP_IN_EXTS		= 1 << 2,
-	DSP_IN_MEMVAL	= 1 << 3,	/* input is the value written by IWT in this step */
-	DSP_IWT			= 1 << 4,
-	DSP_B_ACC		= 1 << 5,
-	DSP_B_TEMP		= 1 << 6,
-	DSP_B_NEG		= 1 << 7,
-	DSP_X_INPUTS	= 1 << 8,
-	DSP_Y_COEF		= 1 << 9,
-	DSP_Y_HI		= 1 << 10,
-	DSP_Y_LO		= 1 << 11,
-	DSP_YRL			= 1 << 12,
-	DSP_SHIFTED		= 1 << 13,	/* shifter output is used */
-	DSP_TWT			= 1 << 14,
-	DSP_FRCL		= 1 << 15,
-	DSP_MRD			= 1 << 16,
-	DSP_MWT			= 1 << 17,
-	DSP_TABLE		= 1 << 18,
-	DSP_ADREB		= 1 << 19,
-	DSP_NXADR		= 1 << 20,
-	DSP_NOFL		= 1 << 21,
-	DSP_ADRL		= 1 << 22,
-	DSP_EWT			= 1 << 23
-};
-
-/* One microprogram step (MPRO), decoded */
-struct _SCSPDSP_STEP
-{
-	UINT32 Flags;
-	UINT8 TRA;
-	UINT8 TWA;
-	UINT8 IRA;	/* index in the input array selected by Flags */
-	UINT8 IWA;
-	UINT8 COEF;
-	UINT8 MASA;
-	UINT8 EWA;
-	UINT8 SFT;
-};
-
-struct _SCSPDSP
-{
-	UINT16 *SCSPRAM;
-	unsigned int RBP;	/* ring buffer pointer */
-	unsigned int RBL;	/* delay RAM (ring buffer) size in words */
-	unsigned int DEC;
-	int LastStep;
-	int NumSteps;		/* steps to run */
-
-	INT32 TEMP[128];	/* 24 bit signed */
-	INT32 MEMS[32];		/* 24 bit signed */
-	INT32 MIXS[16];		/* input from the slots, 20 bit signed */
-
-	/* MPRO up to LastStep, rebuilt by the next SCSPDSP_Step() when not valid */
-	struct _SCSPDSP_STEP Steps[128];
-
-	INT16 COEF[64];		/* 16 bit signed */
-	UINT16 MADRS[32];	/* offsets (in words), 16 bit */
-	UINT16 MPRO[128*4];	/* 128 steps of 64 bits */
-	INT16 EXTS[2];		/* external inputs, 16 bit signed */
-	INT16 EFREG[16];	/* output, 16 bit signed */
-
-	bool Stopped;
-	bool StepsAbort;	/* an invalid input selection follows, it ends the sample early */
-	bool StepsValid;	/* has to be cleared when MPRO or LastStep change */
-};
-
-struct _LFO
-{
-	int *table;
-	int *scale;
-	UINT32 phase_step;
-	unsigned short phase;
-};
-
-typedef enum {ATTACK,DECAY1,DECAY2,RELEASE} _STATE;
-
-struct _EG
-{
-	int volume;
-	_STATE state;
-	int step;
-	/* steps of the phases */
-	int AR;		/* attack */
-	int D1R;	/* decay 1 */
-	int D2R;	/* decay 2 */
-	int RR;		/* release */
-
-	int DL;		/* decay level */
-	UINT8 EGHOLD;
-	UINT8 LPLINK;
-};
-
-struct _SLOT
-{
-	struct _LFO PLFO;	/* pitch LFO */
-	struct _LFO ALFO;	/* amplitude LFO */
-	struct _EG EG;
-	UINT32 start;		/* of the samples in the sound RAM */
-	UINT32 cur_addr;
-	UINT32 nxt_addr;	/* current play address (20.12) */
-	UINT32 step;		/* pitch step (20.12) */
-	int slot;
-	union
-	{
-		UINT16 data[0x10];	/* only 0x1a bytes used */
-		UINT8 datab[0x20];
-	};
-	signed short Prev;
-	UINT8 active;		/* this slot is currently playing */
-	UINT8 Back;
-
-	/* What the registers come down to for every sample, see SCSP_DecodeSlot() */
-	UINT8 Flags;
-	UINT8 Input;		/* of the DSP that it is sent to */
-	UINT16 Left, Right;	/* levels */
-	UINT16 Send;
-	UINT16 Stack;
-};
-
-/* Flags of a slot */
-enum
-{
-	SLOT_SILENT		= 1 << 0,	/* not a source of samples that there is here */
-	SLOT_PLFO		= 1 << 1,
-	SLOT_ALFO		= 1 << 2,
-	SLOT_MODULATED	= 1 << 3,
-	SLOT_8BIT		= 1 << 4,
-	SLOT_DIRECT		= 1 << 5,	/* without envelope and level */
-	SLOT_STACK		= 1 << 6,	/* goes to the sound stack */
-	SLOT_INVERTED	= 1 << 7	/* in one way or both */
-};
-
-/* An output of the DSP that is heard */
-struct _RETURN
-{
-	UINT16 Left, Right;	/* levels */
-	int Output;
-};
-
-struct _SCSP
-{
-	unsigned char *SCSPRAM;
-	struct _SCSPDSP DSP;
-	struct _SLOT Slots[32];
-	union
-	{
-		UINT16 data[0x30/2];
-		UINT8 datab[0x30];
-	};
-	signed short RINGBUF[64];
-	unsigned char BUFPTR;
-	char Master;
-
-	UINT32 Playing;		/* a bit for each active slot */
-	UINT32 Changed;		/* and for those with a register written since they were decoded */
-	struct _RETURN Returns[16];
-	int NumReturns;
-};
-
-/* Envelope times in ms */
-static const double ARTimes[64] = {100000/*infinity*/,100000/*infinity*/,8100.0,6900.0,6000.0,4800.0,4000.0,3400.0,3000.0,2400.0,2000.0,1700.0,1500.0,
-					1200.0,1000.0,860.0,760.0,600.0,500.0,430.0,380.0,300.0,250.0,220.0,190.0,150.0,130.0,110.0,95.0,
-					76.0,63.0,55.0,47.0,38.0,31.0,27.0,24.0,19.0,15.0,13.0,12.0,9.4,7.9,6.8,6.0,4.7,3.8,3.4,3.0,2.4,
-					2.0,1.8,1.6,1.3,1.1,0.93,0.85,0.65,0.53,0.44,0.40,0.35,0.0,0.0};
-static const double DRTimes[64] = {100000/*infinity*/,100000/*infinity*/,118200.0,101300.0,88600.0,70900.0,59100.0,50700.0,44300.0,35500.0,29600.0,25300.0,22200.0,17700.0,
-					14800.0,12700.0,11100.0,8900.0,7400.0,6300.0,5500.0,4400.0,3700.0,3200.0,2800.0,2200.0,1800.0,1600.0,1400.0,1100.0,
-					920.0,790.0,690.0,550.0,460.0,390.0,340.0,270.0,230.0,200.0,170.0,140.0,110.0,98.0,85.0,68.0,57.0,49.0,43.0,34.0,
-					28.0,25.0,22.0,18.0,14.0,12.0,11.0,8.5,7.1,6.1,5.4,4.3,3.6,3.1};
-static const float SDLT[8] = { -1000000.0f,-36.0f,-30.0f,-24.0f,-18.0f,-12.0f,-6.0f,0.0f };
-static const float LFOFreq[32] =
-{
-	0.17f,0.19f,0.23f,0.27f,0.34f,0.39f,0.45f,0.55f,0.68f,0.78f,0.92f,1.10f,1.39f,1.60f,1.87f,2.27f,
-	2.87f,3.31f,3.92f,4.79f,6.15f,7.18f,8.60f,10.8f,14.4f,17.2f,21.5f,28.7f,43.1f,57.4f,86.1f,172.3f
-};
-static const float ASCALE[8] = {0.0f,0.4f,0.8f,1.5f,3.0f,6.0f,12.0f,24.0f};
-static const float PSCALE[8] = {0.0f,7.0f,13.5f,27.0f,55.0f,112.0f,230.0f,494.0f};
-
-static struct _SCSP SCSPs[MAX_SCSP];
-static struct _SCSP *SCSP = SCSPs;	/* the chip of the last register access */
-
-static UINT32 IrqTimA;
-static UINT32 IrqTimBC;
-static UINT32 IrqMidi;
-static unsigned short MCIEB;
-static unsigned short MCIPD;
-
-static UINT8 MidiOutStack[16];
-static UINT8 MidiOutW, MidiOutR;
-static retro_atomic_int_t MidiStack[MIDI_STACK_SIZE];
-static UINT8 MidiOutFill;
-static UINT8 MidiR;					/* read position, belongs to the sound board's thread */
-static UINT8 MidiInUnderruns;		/* reads while the input FIFO was empty, they count against its fill level */
-static retro_atomic_int_t MidiW;	/* write position, belongs to the main board's thread */
-
-static int TimPris[3];
-static int TimCnt[3];
-static int LastDiff;				/* cycles the 68K ran beyond its last sample */
-
-static bool LegacySound;
-
-static INT32 EG_TABLE[0x400];
-/* Gain of the left channel by level, pan and send level (TL, PAN << 8, SDL << 13).
- * The right channel's is that of the opposite pan. */
-static UINT16 LPANTABLE[0x10000];
-#define RPANTABLE(enc) LPANTABLE[(enc) ^ 0x1000]
-static int ARTABLE[64], DRTABLE[64];	/* envelope steps (fixed point) */
-static int PLFO_TRI[256], PLFO_SQR[256], PLFO_SAW[256], PLFO_NOI[256];
-static int ALFO_TRI[256], ALFO_SQR[256], ALFO_SAW[256], ALFO_NOI[256];
-static int PSCALES[8][256];
-static int ASCALES[8][256];
-
-
-/******************************************************************************
- DSP
-******************************************************************************/
-
-/* 24 bit to the 16 bit floating point format of the delay RAM */
-static UINT16 PACK(INT32 val)
-{
-	int sign = (val >> 23) & 0x1;
-	UINT32 temp = ((UINT32)val ^ ((UINT32)val << 1)) & 0xFFFFFF;
-	int exponent = 12;
-
-	/* leading zeros of the 24-bit value, up to 12 */
-	if (temp & 0xFFF000)
-	{
-		exponent = 0;
-		if (!(temp & 0xFF0000)) { exponent += 8; temp <<= 8; }
-		if (!(temp & 0xF00000)) { exponent += 4; temp <<= 4; }
-		if (!(temp & 0xC00000)) { exponent += 2; temp <<= 2; }
-		if (!(temp & 0x800000)) exponent++;
-		val = (INT32)(((UINT32)val << exponent) & 0x3FFFFF);
-	}
-	else
-		val = (INT32)((UINT32)val << 11);
-	val >>= 11;
-	val &= 0x7FF;
-	val |= sign << 15;
-	val |= exponent << 11;
-
-	return (UINT16)val;
+   return (UINT16)((((INT32)top >> (19 - MIN(exponent, 11))) & 0x87FF) | exponent << 11);
 }
 
-static INT32 UNPACK(UINT16 val)
-{
-	int sign = (val >> 15) & 0x1;
-	int exponent = (val >> 11) & 0xF;
-	int mantissa = val & 0x7FF;
-	INT32 uval = mantissa << 11;
-	if (exponent > 11)
-	{
-		exponent = 11;
-		uval |= sign << 22;
-	}
-	else
-	{
-		uval |= (sign ^ 1) << 22;
-	}
-	uval |= sign << 23;
-	uval = (INT32)((UINT32)uval << 8) >> 8;
-	uval >>= exponent;
+/* The product with a 13 bit factor, and a sum held within 24 bits */
+#define PRODUCT(y, x)   ((UINT32)(INT32)(((INT64)(y) * (x)) >> 12))
+#define HOLD(value)     ((value) > 0x7FFFFF ? 0x7FFFFF : ((value) < -0x800000 ? -0x800000 : (value)))
 
-	return uval;
+static void run_ops(scsp_t *chip)
+{
+   const scsp_op_t *op    = chip->dsp.ops;
+   const INT16 *factors   = chip->dsp.factors;
+   const UINT32 ring_mask = (0x2000u << chip->ring_length) - 1;
+   const UINT32 ring_base = (UINT32)chip->ring_base << 12;
+   const UINT32 dec       = chip->dsp.dec;
+   INT32 *temp            = chip->dsp.temp;
+   INT32 *mems            = chip->dsp.mems;
+   UINT32 sum             = (UINT32)chip->dsp.shifted;   /* its low 26 bits */
+   INT32 read_value       = chip->dsp.read_value;
+   INT32 shifted          = 0;
+
+#define TEMP(n)     temp[((n) + dec) & 127]
+#define MIXS(n)     (chip->dsp.mixs[n] * 16)
+#define EXTS(n)     (chip->dsp.exts[n] * 256)
+#define ADDRESS \
+   (((((op->y & OP_TABLE ? 0 : dec) + chip->dsp.madrs[op->b] + (op->y & OP_NEXT_ADDRESS)) \
+      & (op->y & OP_TABLE ? 0xFFFF : ring_mask)) + ring_base) & RAM_MASK)
+
+   for (;; op++)
+   {
+      switch (op->code)
+      {
+         case OP_CLEAR:     sum = 0;                                       break;
+         case OP_LOAD:      sum = (UINT32)TEMP(op->a);                     break;
+         case OP_MUL_TEMP:  sum = PRODUCT(factors[op->y], TEMP(op->a));    break;
+         case OP_MUL_MEMS:  sum = PRODUCT(factors[op->y], mems[op->a]);    break;
+         case OP_MUL_MIXS:  sum = PRODUCT(factors[op->y], MIXS(op->a));    break;
+         case OP_MUL_EXTS:  sum = PRODUCT(factors[op->y], EXTS(op->a));    break;
+         case OP_MAC_TEMP:  sum += PRODUCT(factors[op->y], TEMP(op->a));   break;
+         case OP_MAC_MEMS:  sum += PRODUCT(factors[op->y], mems[op->a]);   break;
+         case OP_MAC_MIXS:  sum += PRODUCT(factors[op->y], MIXS(op->a));   break;
+         case OP_MAC_EXTS:  sum += PRODUCT(factors[op->y], EXTS(op->a));   break;
+         case OP_MAT_TEMP:  sum = PRODUCT(factors[op->y], TEMP(op->a)) + (UINT32)TEMP(op->b);   break;
+         case OP_MAT_MEMS:  sum = PRODUCT(factors[op->y], mems[op->a]) + (UINT32)TEMP(op->b);   break;
+         case OP_MAT_MIXS:  sum = PRODUCT(factors[op->y], MIXS(op->a)) + (UINT32)TEMP(op->b);   break;
+         case OP_MAT_EXTS:  sum = PRODUCT(factors[op->y], EXTS(op->a)) + (UINT32)TEMP(op->b);   break;
+         case OP_MACS_TEMP:
+         {
+            const scsp_op_t *last = op + op->b;
+            sum = PRODUCT(factors[op->y], TEMP(op->a));
+            do
+            {
+               op++;
+               sum += PRODUCT(factors[op->y], TEMP(op->a));
+            } while (op < last);
+            break;
+         }
+         case OP_STORE:
+            shifted      = SIGN(26, sum);
+            TEMP(op->a)  = HOLD(shifted);
+            break;
+         case OP_STORE_DOUBLE:
+            shifted      = SIGN(26, sum) * 2;
+            TEMP(op->a)  = HOLD(shifted);
+            break;
+         case OP_SHIFT:
+            shifted      = SIGN(26, sum);
+            shifted      = HOLD(shifted);
+            break;
+         case OP_SHIFT + 1:
+            shifted      = SIGN(26, sum) * 2;
+            shifted      = HOLD(shifted);
+            break;
+         case OP_SHIFT + 2:     shifted = SIGN(24, sum << 1);                 break;
+         case OP_SHIFT + 3:     shifted = SIGN(24, sum);                      break;
+         case OP_TEMP:          TEMP(op->a) = shifted;                        break;
+         case OP_EFFECT:        chip->dsp.efreg[op->a] = (INT16)(shifted >> 8);   break;
+         case OP_MEMS:          mems[op->a] = read_value;                     break;
+         case OP_READ_FLOAT:    read_value = unpack(chip->ram[ADDRESS]);      break;
+         case OP_READ_INT:      read_value = (INT16)chip->ram[ADDRESS] * 256; break;
+         case OP_READ_FLOAT_MEMS:
+            read_value   = unpack(chip->ram[ADDRESS]);
+            mems[op->a]  = read_value;
+            break;
+         case OP_READ_INT_MEMS:
+            read_value   = (INT16)chip->ram[ADDRESS] * 256;
+            mems[op->a]  = read_value;
+            break;
+         case OP_WRITE_FLOAT:   chip->ram[ADDRESS] = pack(shifted);           break;
+         case OP_WRITE_INT:     chip->ram[ADDRESS] = (UINT16)(shifted >> 8);  break;
+         case OP_INPUT_MEMS:    chip->dsp.inputs = mems[op->a];               break;
+         case OP_INPUT_MIXS:    chip->dsp.inputs = MIXS(op->a);               break;
+         case OP_INPUT_EXTS:    chip->dsp.inputs = EXTS(op->a);               break;
+         default:
+            chip->dsp.shifted    = SIGN(26, sum);
+            chip->dsp.read_value = read_value;
+            return;
+      }
+   }
+#undef TEMP
+#undef MIXS
+#undef EXTS
+#undef ADDRESS
 }
 
-static void SCSPDSP_Init(struct _SCSPDSP *DSP)
+/* Any program, a step after the other */
+static void run_steps(scsp_t *chip)
 {
-	memset(DSP, 0, sizeof(struct _SCSPDSP));
-	DSP->RBL = (8 * 1024);	/* initial RBL is 0 */
-	DSP->Stopped = true;
+   const scsp_step_t *step = chip->dsp.steps;
+   const scsp_step_t *end  = step + chip->dsp.num_steps;
+   const UINT32 ring_mask  = (0x2000u << chip->ring_length) - 1;
+   const UINT32 ring_base  = (UINT32)chip->ring_base << 12;
+   const UINT32 dec        = chip->dsp.dec;
+   INT32 *temp             = chip->dsp.temp;
+   INT32 inputs            = chip->dsp.inputs;
+   INT32 sum               = chip->dsp.shifted;    /* 26 bits */
+   INT32 y_reg             = chip->dsp.y;
+   INT32 read_value        = chip->dsp.read_value;
+   UINT32 frc              = chip->dsp.frc;
+   UINT32 adrs             = chip->dsp.adrs;
+   UINT32 address          = chip->dsp.address;
+   UINT32 write_value      = chip->dsp.write_value;
+   unsigned pending        = chip->dsp.read_pending | chip->dsp.write_pending << 2;
+
+   for (; step < end; step++)
+   {
+      const UINT32 flags = step->flags;
+      const INT32 delayed = temp[(step->tra + dec) & 127];
+      INT32 shifted, y, add;
+
+      if (flags & DSP_INPUT)
+      {
+         if (step->ira < 0x20)
+            inputs = chip->dsp.mems[step->ira];
+         else if (step->ira < 0x30)
+            inputs = chip->dsp.mixs[step->ira & 15] * 16;
+         else
+            inputs = chip->dsp.exts[step->ira & 1] * 256;
+      }
+      switch (step->ysel)
+      {
+         case 0:  y = (INT32)frc;                   break;
+         case 1:  y = chip->dsp.coef[step->cra];    break;
+         case 2:  y = (y_reg >> 11) & 0x1FFF;       break;
+         default: y = (y_reg >> 4) & 0x0FFF;        break;
+      }
+      if (flags & DSP_YRL)
+         y_reg = inputs;
+
+      /* The last sum, once or twice, held within 24 bits or cut off */
+      shifted = sum;
+      if (((flags >> 7) ^ (flags >> 8)) & 1)
+         shifted *= 2;
+      if (flags & DSP_SHFT1)
+         shifted = SIGN(24, shifted);
+      else if (shifted > 0x7FFFFF)
+         shifted = 0x7FFFFF;
+      else if (shifted < -0x800000)
+         shifted = -0x800000;
+
+      if (flags & DSP_FRCL)
+         frc = (flags & (DSP_SHFT0 | DSP_SHFT1)) == (DSP_SHFT0 | DSP_SHFT1) ? (UINT32)shifted & 0xFFF
+            : ((UINT32)shifted >> 11) & 0x1FFF;
+
+      add = 0;
+      if (!(flags & DSP_ZERO))
+      {
+         add = flags & DSP_BSEL ? sum : delayed;
+         if (flags & DSP_NEGB)
+            add = -add;
+      }
+      sum = SIGN(26, (INT32)(((INT64)SIGN(13, y) * (flags & DSP_XSEL ? inputs : delayed)) >> 12) + add);
+
+      if (flags & DSP_EWT)
+         chip->dsp.efreg[step->ewa] = (INT16)(shifted >> 8);
+      if (flags & DSP_TWT)
+         temp[(step->twa + dec) & 127] = shifted;
+      if (flags & DSP_IWT)
+         chip->dsp.mems[step->iwa] = read_value;
+
+      if (pending)
+      {
+         if (pending & 3)
+         {
+            const UINT16 data = chip->ram[address];
+            read_value = pending & 2 ? (INT16)data * 256 : unpack(data);
+            pending   &= 4;
+         }
+         else
+         {
+            chip->ram[address] = (UINT16)write_value;
+            pending            = 0;
+         }
+      }
+      /* The address is latched with every step, but only matters if something is to happen */
+      if ((flags & (DSP_MRT | DSP_MWT)) || pending)
+      {
+         UINT32 at = chip->dsp.madrs[step->masa] + (flags & DSP_NXADR);
+         if (flags & DSP_ADREB)
+            at += (UINT32)SIGN(12, adrs);
+         if (!(flags & DSP_TABLE))
+            at = (at + dec) & ring_mask;
+         address = ((at & 0xFFFF) + ring_base) & RAM_MASK;
+         if (flags & DSP_MRT)
+            pending = (pending & 4) | (flags & DSP_NOFL ? 2 : 1);
+         if (flags & DSP_MWT)
+         {
+            pending    |= 4;
+            write_value = flags & DSP_NOFL ? (UINT32)(shifted >> 8) & 0xFFFF : pack(shifted);
+         }
+      }
+      if (flags & DSP_ADRL)
+         adrs = (UINT32)((flags & (DSP_SHFT0 | DSP_SHFT1)) == (DSP_SHFT0 | DSP_SHFT1) ? shifted >> 12
+               : inputs >> 16) & 0xFFF;
+   }
+
+   chip->dsp.inputs        = inputs;
+   chip->dsp.shifted       = sum;
+   chip->dsp.y             = y_reg;
+   chip->dsp.read_value    = read_value;
+   chip->dsp.frc           = (UINT16)frc;
+   chip->dsp.adrs          = (UINT16)adrs;
+   chip->dsp.address       = address;
+   chip->dsp.write_value   = (UINT16)write_value;
+   chip->dsp.read_pending  = (UINT8)(pending & 3);
+   chip->dsp.write_pending = (UINT8)(pending >> 2);
 }
 
-static void SCSPDSP_Decode(struct _SCSPDSP *DSP)
+static void run_dsp(scsp_t *chip)
 {
-	int step;
-
-	DSP->StepsAbort = false;
-	DSP->StepsValid = true;
-
-	for (step = 0; step < DSP->LastStep; ++step)
-	{
-		const UINT16 *IPtr = DSP->MPRO + step * 4;
-		struct _SCSPDSP_STEP *s = &DSP->Steps[step];
-		UINT32 flags = 0;
-		UINT32 IRA = (IPtr[1] >> 6) & 0x3F;
-
-		if (IRA > 0x31)
-		{
-			DSP->StepsAbort = true;
-			break;
-		}
-
-		s->TRA = (IPtr[0] >> 8) & 0x7F;
-		s->TWA = (IPtr[0] >> 0) & 0x7F;
-		s->IWA = (IPtr[1] >> 0) & 0x1F;
-		s->EWA = (IPtr[2] >> 8) & 0x0F;
-		s->SFT = (IPtr[2] >> 4) & 0x03;
-		s->COEF = (IPtr[3] >> 9) & 0x3f;
-		s->MASA = (IPtr[3] >> 2) & 0x1f;
-
-		if (IPtr[0] & 0x0080) flags |= DSP_TWT;
-		if (IPtr[1] & 0x8000) flags |= DSP_X_INPUTS;
-		if (IPtr[1] & 0x0020) flags |= DSP_IWT;
-		if (IPtr[2] & 0x8000) flags |= DSP_TABLE;
-		if (IPtr[2] & 0x1000) flags |= DSP_EWT;
-		if (IPtr[2] & 0x0080) flags |= DSP_ADRL;
-		if (IPtr[2] & 0x0040) flags |= DSP_FRCL;
-		if (IPtr[2] & 0x0008) flags |= DSP_YRL;
-		if (IPtr[3] & 0x8000) flags |= DSP_NOFL;
-		if (IPtr[3] & 0x0002) flags |= DSP_ADREB;
-		if (IPtr[3] & 0x0001) flags |= DSP_NXADR;
-
-		if (step & 1)	/* memory is only accessed on odd steps */
-		{
-			if (IPtr[2] & 0x4000) flags |= DSP_MWT;
-			if (IPtr[2] & 0x2000) flags |= DSP_MRD;
-		}
-
-		if (!(IPtr[2] & 0x0002))	/* ZERO */
-		{
-			flags |= (IPtr[2] & 0x0001) ? DSP_B_ACC : DSP_B_TEMP;
-			if (IPtr[2] & 0x0004) flags |= DSP_B_NEG;
-		}
-
-		switch ((IPtr[1] >> 13) & 0x03)		/* YSEL */
-		{
-		case 1: flags |= DSP_Y_COEF; break;
-		case 2: flags |= DSP_Y_HI; break;
-		case 3: flags |= DSP_Y_LO; break;
-		}
-
-		if ((flags & (DSP_X_INPUTS | DSP_YRL)) || ((flags & DSP_ADRL) && s->SFT != 3))
-		{
-			if ((flags & DSP_IWT) && IRA == s->IWA)
-				flags |= DSP_IN_MEMVAL;
-			else if (IRA <= 0x1f)
-				flags |= DSP_IN_MEMS;
-			else if (IRA <= 0x2F)
-				flags |= DSP_IN_MIXS;
-			else
-				flags |= DSP_IN_EXTS;
-		}
-		s->IRA = IRA & ((IRA & 0x20) ? 0x0F : 0x1F);
-
-		if ((flags & (DSP_TWT | DSP_FRCL | DSP_MWT | DSP_EWT)) || ((flags & DSP_ADRL) && s->SFT == 3))
-			flags |= DSP_SHIFTED;
-
-		s->Flags = flags;
-	}
-
-	DSP->NumSteps = step;
+   /* An access may be left of another program */
+   if (chip->dsp.translated && !(chip->dsp.read_pending | chip->dsp.write_pending))
+      run_ops(chip);
+   else
+      run_steps(chip);
+   chip->dsp.dec = (UINT16)((chip->dsp.dec ? chip->dsp.dec : 0x2000u << chip->ring_length) - 1);
 }
 
-/* Runs the program for a sample */
-static void SCSPDSP_Step(struct _SCSPDSP *DSP)
+/*
+ * Slots
+ */
+
+#define STEP_NOISE(noise)  (((noise) >> 1) | ((((noise) >> 5) ^ (noise)) & 1) << 16)
+
+/* As many steps of the noise at once as there are bits for */
+static UINT32 skip_noise(UINT32 noise, unsigned steps)
 {
-	INT32 ACC = 0;			/* 26 bit */
-	INT32 SHIFTED = 0;		/* 24 bit */
-	INT32 INPUTS = 0;		/* 24 bit */
-	INT32 MEMVAL = 0;
-	INT32 FRC_REG = 0;		/* 13 bit */
-	INT32 Y_REG = 0;		/* 24 bit */
-	UINT32 ADRS_REG = 0;	/* 13 bit */
-	const struct _SCSPDSP_STEP *s, *end;
-	UINT16 *RAM;
-	UINT32 DEC, ringMask, ringBase;
-
-	if (DSP->Stopped)
-		return;
-
-	if (!DSP->StepsValid)
-		SCSPDSP_Decode(DSP);
-
-	/* None of these change while the program runs */
-	RAM = DSP->SCSPRAM;
-	DEC = DSP->DEC;
-	ringMask = DSP->RBL - 1;
-	ringBase = DSP->RBP << 12;
-
-	memset(DSP->EFREG, 0, 2 * 16);
-
-	/* operations are done at 24 bit precision */
-	for (s = DSP->Steps, end = s + DSP->NumSteps; s != end; ++s)
-	{
-		const UINT32 flags = s->Flags;
-		INT32 B, X, Y;
-
-		if (flags & DSP_IN_MEMS)
-			INPUTS = (INT32)((UINT32)DSP->MEMS[s->IRA] << 8) >> 8;
-		else if (flags & DSP_IN_MIXS)
-			INPUTS = (INT32)((UINT32)DSP->MIXS[s->IRA] << 12) >> 8;	/* MIXS is 20 bit */
-		else if (flags & DSP_IN_EXTS)
-			INPUTS = DSP->EXTS[s->IRA] * 256;	/* EXTS is 16 bit */
-		else if (flags & DSP_IN_MEMVAL)
-			INPUTS = MEMVAL;
-
-		if (flags & DSP_IWT)
-			DSP->MEMS[s->IWA] = MEMVAL;	/* MEMVAL was selected in previous MRD */
-
-		X = (INT32)((UINT32)DSP->TEMP[(s->TRA + DEC) & 0x7F] << 8) >> 8;
-
-		B = (flags & DSP_B_ACC) ? ACC : (flags & DSP_B_TEMP) ? X : 0;
-		if (flags & DSP_B_NEG)
-			B = 0 - B;
-
-		if (flags & DSP_X_INPUTS)
-			X = INPUTS;
-
-		if (flags & DSP_Y_COEF)
-			Y = DSP->COEF[s->COEF] >> 3;	/* COEF is 16 bits */
-		else if (flags & DSP_Y_HI)
-			Y = (Y_REG >> 11) & 0x1FFF;
-		else if (flags & DSP_Y_LO)
-			Y = (Y_REG >> 4) & 0x0FFF;
-		else
-			Y = FRC_REG;
-		Y = (INT32)((UINT32)Y << 19) >> 19;
-
-		if (flags & DSP_YRL)
-			Y_REG = INPUTS;
-
-		if (flags & DSP_SHIFTED)
-		{
-			SHIFTED = (s->SFT == 1 || s->SFT == 2) ? (INT32)((UINT32)ACC << 1) : ACC;
-			if (s->SFT & 2)
-				SHIFTED = (INT32)((UINT32)SHIFTED << 8) >> 8;
-			else if (SHIFTED > 0x007FFFFF)
-				SHIFTED = 0x007FFFFF;
-			else if (SHIFTED < -0x00800000)
-				SHIFTED = -0x00800000;
-		}
-
-		ACC = (INT32)(((INT64)X * (INT64)Y) >> 12) + B;
-
-		if (flags & DSP_TWT)
-			DSP->TEMP[(s->TWA + DEC) & 0x7F] = SHIFTED;
-
-		if (flags & DSP_FRCL)
-			FRC_REG = (s->SFT == 3) ? SHIFTED & 0x0FFF : (SHIFTED >> 11) & 0x1FFF;
-
-		if (flags & (DSP_MRD | DSP_MWT))
-		{
-			UINT32 ADDR = DSP->MADRS[s->MASA];
-
-			if (flags & DSP_ADREB)
-				ADDR += ADRS_REG & 0x0FFF;
-			if (flags & DSP_NXADR)
-				ADDR++;
-			if (flags & DSP_TABLE)
-				ADDR &= 0xFFFF;
-			else
-				ADDR = (ADDR + DEC) & ringMask;
-			ADDR += ringBase;
-			if (ADDR > 0x7ffff) ADDR = 0;
-
-			if (flags & DSP_MRD)
-				MEMVAL = (flags & DSP_NOFL) ? RAM[ADDR] << 8 : UNPACK(RAM[ADDR]);
-			if (flags & DSP_MWT)
-				RAM[ADDR] = (flags & DSP_NOFL) ? SHIFTED >> 8 : PACK(SHIFTED);
-		}
-
-		if (flags & DSP_ADRL)
-			ADRS_REG = (s->SFT == 3) ? (SHIFTED >> 12) & 0xFFF : (INPUTS >> 16);
-
-		if (flags & DSP_EWT)
-			DSP->EFREG[s->EWA] += SHIFTED >> 8;
-	}
-
-	if (DSP->StepsAbort)
-		return;
-
-	--DSP->DEC;
-	memset(DSP->MIXS, 0, 4 * 16);
+   while (steps)
+   {
+      const unsigned n = MIN(steps, 12);
+      noise  = (noise >> n) | (((noise >> 5) ^ noise) & ((1u << n) - 1)) << (17 - n);
+      steps -= n;
+   }
+   return noise;
 }
 
-static void SCSPDSP_Start(struct _SCSPDSP *DSP)
-{
-	int i;
-	DSP->Stopped = false;
-	for (i = 127; i >= 0; --i)
-	{
-		UINT16 *IPtr = DSP->MPRO + i * 4;
+#define LFO_PERIOD(slot)   ((((8 - ((slot)->lfo_rate & 3)) << 7) >> ((slot)->lfo_rate >> 2)) - 4)
 
-		if (IPtr[0] != 0 || IPtr[1] != 0 || IPtr[2] != 0 || IPtr[3] != 0)
-			break;
-	}
-	DSP->LastStep = i + 1;
-	DSP->StepsValid = false;
+static INLINE void run_lfo(scsp_slot_t *slot)
+{
+   if (!--slot->lfo_count)
+   {
+      slot->lfo++;
+      slot->lfo_count = (UINT16)LFO_PERIOD(slot);
+   }
+   if (slot->lfo_reset)
+      slot->lfo = 0;
 }
 
-
-/******************************************************************************
- Low Frequency Oscillators
-******************************************************************************/
-
-static void LFO_Init(void)
+static void skip_lfo(scsp_slot_t *slot, unsigned count)
 {
-	UINT32 lfsr = 1;	/* the noise is the same wherever and whenever it is made */
-	int i, s, n;
-	for (i = 0; i < 256; ++i)
-	{
-		int a, p;
+   const unsigned period = LFO_PERIOD(slot);
 
-		/* saw */
-		a = 255 - i;
-		if (i < 128)
-			p = i;
-		else
-			p = i - 256;
-		ALFO_SAW[i] = a;
-		PLFO_SAW[i] = p;
-
-		/* square */
-		if (i < 128)
-		{
-			a = 255;
-			p = 127;
-		}
-		else
-		{
-			a = 0;
-			p = -128;
-		}
-		ALFO_SQR[i] = a;
-		PLFO_SQR[i] = p;
-
-		/* triangle */
-		if (i < 128)
-			a = 255 - (i * 2);
-		else
-			a = (i * 2) - 256;
-		if (i < 64)
-			p = i * 2;
-		else if (i < 128)
-			p = 255 - i * 2;
-		else if (i < 192)
-			p = 256 - i * 2;
-		else
-			p = i * 2 - 511;
-		ALFO_TRI[i] = a;
-		PLFO_TRI[i] = p;
-
-		/* noise */
-		for (n = 0; n < 8; ++n)
-			lfsr = (lfsr >> 1) | ((((lfsr >> 5) ^ lfsr) & 1) << 16);
-		a = lfsr & 0xff;
-		p = a ? 128 - a : 127;
-		ALFO_NOI[i] = a;
-		PLFO_NOI[i] = p;
-	}
-
-	for (s = 0; s < 8; ++s)
-	{
-		float limit = PSCALE[s];
-		for (i = -128; i < 128; ++i)
-		{
-			PSCALES[s][i + 128] = CENTS(((limit*(double)i) / 128.0));
-		}
-		limit = -ASCALE[s];
-		for (i = 0; i < 256; ++i)
-		{
-			ASCALES[s][i] = DB(((limit*(double)i) / 256.0));
-		}
-	}
+   if (count < slot->lfo_count)
+      slot->lfo_count = (UINT16)(slot->lfo_count - count);
+   else
+   {
+      count          -= slot->lfo_count;
+      slot->lfo       = (UINT8)(slot->lfo + 1 + count / period);
+      slot->lfo_count = (UINT16)(period - count % period);
+   }
+   if (slot->lfo_reset)
+      slot->lfo = 0;
 }
 
-static INLINE signed int PLFO_Step(struct _LFO *LFO)
+/* Attenuation by the LFO */
+static INLINE unsigned get_alfo(const scsp_slot_t *slot, UINT32 noise)
 {
-	int p;
-	LFO->phase += LFO->phase_step;
-	p = LFO->table[LFO->phase >> LFO_SHIFT];
-	p = LFO->scale[p + 128];
-	return p << (SHIFT - LFO_SHIFT);
+   const unsigned lfo = slot->lfo;
+   unsigned value;
+
+   if (!slot->alfo_level)
+      return 0;
+   switch (slot->alfo_wave)
+   {
+      case 0:  value = lfo;                                     break;     /* saw */
+      case 1:  value = lfo & 0x80 ? 0xFF : 0;                   break;     /* square */
+      case 2:  value = (lfo ^ (lfo & 0x80 ? 0xFF : 0)) << 1;    break;     /* triangle */
+      default: value = noise;                                   break;
+   }
+   return (value & 0xFE) >> (7 - slot->alfo_level);
 }
 
-static INLINE signed int ALFO_Step(struct _LFO *LFO)
+/* What the LFO adds to the frequency */
+static INLINE int get_plfo(const scsp_slot_t *slot, UINT32 noise)
 {
-	int p;
-	LFO->phase += LFO->phase_step;
-	p = LFO->table[LFO->phase >> LFO_SHIFT];
-	p = LFO->scale[p];
-	return p << (SHIFT - LFO_SHIFT);
+   const unsigned lfo = slot->lfo;
+   int value;
+
+   if (!slot->plfo_level)
+      return 0;
+   switch (slot->plfo_wave)
+   {
+      case 0:  value = (int)lfo;                                break;
+      case 1:  value = lfo & 0x80 ? 0x80 : 0x7E;                break;
+      case 2:  value = (int)((lfo & 0x3F) ^ (lfo & 0x40 ? 0x3F : 0) ^ (lfo & 0x80 ? 0x7F : 0)) << 1; break;
+      default: value = (int)noise;                              break;
+   }
+   value = SIGN(8, value & 0xFE) >> (7 - slot->plfo_level);
+   return ((int)(0x40 ^ (slot->frequency >> 4)) * value) >> 6;
 }
 
-static void LFO_ComputeStep(struct _LFO *LFO, UINT32 LFOF, UINT32 LFOWS, UINT32 LFOS, int ALFO)
+/* An envelope that is at its end */
+#define IS_SILENT(slot) ((slot)->state == SCSP_RELEASE && (slot)->level == SILENT && !(slot)->bypass)
+
+/* The envelope for sample number @sample. Gives for how many samples it stays as it is from
+ * then on, including this one. */
+static INLINE int run_envelope(scsp_slot_t *slot, UINT32 sample)
 {
-	float step = (float)LFOFreq[LFOF] * 256.0f / 44100.0f;
-	LFO->phase_step = (unsigned int)((float)(1 << LFO_SHIFT)*step);
-	if (ALFO)
-	{
-		switch (LFOWS)
-		{
-		case 0: LFO->table = ALFO_SAW; break;
-		case 1: LFO->table = ALFO_SQR; break;
-		case 2: LFO->table = ALFO_TRI; break;
-		case 3: LFO->table = ALFO_NOI; break;
-		}
-		LFO->scale = ASCALES[LFOS];
-	}
-	else
-	{
-		switch (LFOWS)
-		{
-		case 0: LFO->table = PLFO_SAW; break;
-		case 1: LFO->table = PLFO_SQR; break;
-		case 2: LFO->table = PLFO_TRI; break;
-		case 3: LFO->table = PLFO_NOI; break;
-		}
-		LFO->scale = PSCALES[LFOS];
-	}
+   const unsigned level = slot->level;
+   const unsigned base  = slot->rates[slot->state];
+   int stays            = SCSP_MAX_BLOCK;
+
+   if (base && !(slot->state == SCSP_ATTACK && base + slot->key_scale >= 0x20))
+   {
+      const unsigned rate  = MIN(base + slot->key_scale, 0x1F);
+      const unsigned wait  = rate < 0x18 ? (0x18 - rate) >> 1 : 0;
+      const unsigned odd   = rate < 0x18 && (rate & 1);
+      /* the lowest bit that is set, and all below it, but bit 0 the other way around */
+      const UINT32 clock   = (sample ^ (sample - 1)) & (sample ^ 1);
+      const UINT32 period  = MAX(1u << (wait + odd), 2u);
+
+      if (((clock | clock >> odd) >> (wait + odd)) & 1)
+      {
+         const unsigned fast = MAX(0x18, MIN(0x1E, rate));
+         const unsigned by   = ((0x20 - fast) >> 1) + (fast & 1 & (sample >> (wait + 1)));
+         int next            = (int)level + ((slot->state == SCSP_ATTACK ? ~(int)level : 16) >> by);
+
+         slot->level = (UINT16)MAX(0, MIN(SILENT, next));
+      }
+      stays = (int)MIN(period - (sample & (period - 1)), SCSP_MAX_BLOCK);
+   }
+
+   /* This is by the level there was before */
+   if (slot->state == SCSP_DECAY1)
+   {
+      if ((level >> 5) == slot->decay_level)
+      {
+         slot->state = SCSP_DECAY2;
+         stays       = 1;     /* the next one has a rate of its own */
+      }
+   }
+   else if (slot->state == SCSP_ATTACK)
+   {
+      if (slot->loop_link ? slot->in_loop : level == 0)
+      {
+         slot->state = SCSP_DECAY1;
+         stays       = 1;
+      }
+   }
+   return stays;
 }
 
-
-/******************************************************************************
- Interrupts and Timers
-******************************************************************************/
-
-/* The level of an interrupt source: its bit in each of the three SCILV registers */
-static unsigned char DecodeSCI(unsigned char irq)
+static void key_slot(scsp_slot_t *slot)
 {
-	unsigned char SCI=0;
-	unsigned char v;
-	v=(SCILV0((SCSP))&(1<<irq))?1:0;
-	SCI|=v;
-	v=(SCILV1((SCSP))&(1<<irq))?1:0;
-	SCI|=v<<1;
-	v=(SCILV2((SCSP))&(1<<irq))?1:0;
-	SCI|=v<<2;
-	return SCI;
+   if ((slot->state == SCSP_RELEASE) != slot->key)
+      return;
+   if (!slot->key)
+   {
+      slot->state = SCSP_RELEASE;
+      return;
+   }
+   slot->phase    = 0;
+   slot->address  = 0;
+   slot->in_loop  = 0;
+   slot->backward = 0;
+   slot->playing  = 1;
+   slot->state    = SCSP_ATTACK;
+   slot->level    = slot->rates[SCSP_ATTACK] + slot->key_scale >= 0x20 ? 0 : 0x280;
 }
 
-static void CheckPendingIRQ(void)
+/* While it plays backward the address counts up all the same, to be turned around */
+static INLINE void run_loop(scsp_slot_t *slot)
 {
-	UINT32 pend=SCSPs->data[0x20/2];
-	UINT32 en=SCSPs->data[0x1e/2];
-	unsigned int irqLevel = 0;
+   if (!slot->in_loop)
+   {
+      if ((UINT16)(slot->address + 1) > slot->loop_start)
+      {
+         if (slot->loop_mode == 2)
+         {
+            slot->address  = (UINT16)(slot->address - (slot->loop_start + slot->loop_end));
+            slot->backward = 1;
+         }
+         slot->in_loop = 1;
+      }
+   }
+   else
+   {
+      const UINT16 at  = (UINT16)(1 + (slot->backward ? ~slot->address : slot->address));
+      const UINT16 end = slot->backward && (slot->loop_mode & 2) ? slot->loop_start : slot->loop_end;
 
-	if(MidiR != retro_atomic_load_acquire_int(&MidiW))
-	{
-		SCSPs->data[0x20 / 2] |= 8;
-		pend |= 8;
-	}
-
-	if (pend & en & 0x40)
-		irqLevel = IrqTimA;
-	if (pend & en & 0x80)
-		irqLevel = (IrqTimBC > irqLevel) ? IrqTimBC : irqLevel;
-	if (pend & en & 0x100)
-		irqLevel = (IrqTimBC > irqLevel) ? IrqTimBC : irqLevel;
-	if (pend & en & 0x8)
-	{
-		irqLevel = (IrqMidi > irqLevel) ? IrqMidi : irqLevel;
-		SCSPs->data[0x20 / 2] &= ~8;
-	}
-
-	/* The SCSP arbitrates between its interrupts */
-	M68KSetIRQ(irqLevel);
+      if (slot->backward == (at > end))
+         return;
+      if (slot->loop_mode == 0)
+         slot->playing = 0;
+      if (slot->loop_mode == 3)
+      {
+         slot->backward ^= 1;
+         slot->address   = (UINT16)(slot->backward ? slot->address - slot->loop_end * 2 : slot->address + slot->loop_start * 2);
+      }
+      else if (slot->backward && !(slot->loop_mode & 2))
+         slot->address   = (UINT16)(slot->address + slot->loop_end - slot->loop_start);
+      else
+         slot->address   = (UINT16)(slot->address + slot->loop_start - slot->loop_end);
+   }
 }
 
-static void SCSP_TimersAddTicks(int ticks)
+/* Sample @at of a slot's wave, before any level */
+static INLINE INT32 read_wave(const scsp_t *chip, const scsp_slot_t *slot, UINT32 at)
 {
-	if (TimCnt[0] <= 0xff00)
-	{
-		TimCnt[0] += ticks << (8 - ((SCSPs->data[0x18 / 2] >> 8) & 0x7));
-		if (TimCnt[0] > 0xFF00)
-		{
-			TimCnt[0] = 0xFFFF;
-			SCSPs->data[0x20 / 2] |= 0x40;
-		}
-		SCSPs->data[0x18 / 2] &= 0xff00;
-		SCSPs->data[0x18 / 2] |= TimCnt[0] >> 8;
-	}
+   UINT32 sample;
 
-	if (TimCnt[1] <= 0xff00)
-	{
-		TimCnt[1] += ticks << (8 - ((SCSPs->data[0x1a / 2] >> 8) & 0x7));
-		if (TimCnt[1] > 0xFF00)
-		{
-			TimCnt[1] = 0xFFFF;
-			SCSPs->data[0x20 / 2] |= 0x80;
-		}
-		SCSPs->data[0x1a / 2] &= 0xff00;
-		SCSPs->data[0x1a / 2] |= TimCnt[1] >> 8;
-	}
-
-	if (TimCnt[2] <= 0xff00)
-	{
-		TimCnt[2] += ticks << (8 - ((SCSPs->data[0x1c / 2] >> 8) & 0x7));
-		if (TimCnt[2] > 0xFF00)
-		{
-			TimCnt[2] = 0xFFFF;
-			SCSPs->data[0x20 / 2] |= 0x100;
-		}
-		SCSPs->data[0x1c / 2] &= 0xff00;
-		SCSPs->data[0x1c / 2] |= TimCnt[2] >> 8;
-	}
+   at &= slot->wave_mask;
+   if (slot->is_8bit)
+   {
+      const UINT32 addr = slot->start + at;
+      const UINT16 word = chip->ram[(addr >> 1) & RAM_MASK];
+      sample = addr & 1 ? (UINT32)word << 8 : word & 0xFF00;
+   }
+   else
+      sample = chip->ram[((slot->start >> 1) + at) & RAM_MASK];
+   return (INT16)(sample ^ slot->invert);
 }
 
-
-/******************************************************************************
- Slots
-******************************************************************************/
-
-static int Get_AR(int base,int R)
+/* What is above the point of a slot's phase goes to its address */
+static INLINE void advance(scsp_slot_t *slot, UINT32 by)
 {
-	int Rate=base+(R<<1);
-	if(Rate>63)	Rate=63;
-	if(Rate<0) Rate=0;
-	return ARTABLE[Rate];
+   slot->phase  += by;
+   slot->address = (UINT16)(slot->address + (slot->phase >> 14));
+   slot->phase  &= 0x3FFF;
 }
 
-static int Get_DR(int base,int R)
+#define FREQUENCY(slot, plfo)    ((((UINT32)(0x400 ^ (slot)->frequency) + (UINT32)(plfo)) << (slot)->octave) >> 4)
+#define ENVELOPE(slot) \
+   ((slot)->bypass || ((slot)->state == SCSP_ATTACK && (slot)->attack_hold) ? 0 : (slot)->level)
+
+/* 6 bits of the attenuation are for less than a half */
+static INLINE INT32 attenuate(INT32 sample, unsigned by)
 {
-	int Rate=base+(R<<1);
-	if(Rate>63)	Rate=63;
-	if(Rate<0) Rate=0;
-	return DRTABLE[Rate];
+   if (by > SILENT)
+      by = SILENT;
+   return (sample * (INT32)((by & 0x3F) ^ 0x7F)) >> ((by >> 6) + 7);
 }
 
-static void Compute_EG(struct _SLOT *slot)
+/* The sound the slots make in a block */
+typedef struct
 {
-	int octave = (OCT(slot) ^ 8) - 8;
-	int rate;
-	if (KRS(slot) != 0xf)
-		rate = octave + 2 * KRS(slot) + ((FNS(slot) >> 9) & 1);
-	else
-		rate = 0;
+   INT32 left[SCSP_MAX_BLOCK];
+   INT32 right[SCSP_MAX_BLOCK];
+   INT32 inputs[SCSP_MAX_BLOCK][16];      /* of the DSP */
+   UINT16 used_inputs;                    /* of these, the ones a slot is sent to */
+} mix_t;
 
-	slot->EG.volume = 0x17F << EG_SHIFT;
-	slot->EG.AR = Get_AR(rate, AR(slot));
-	slot->EG.D1R = Get_DR(rate, D1R(slot));
-	slot->EG.D2R = Get_DR(rate, D2R(slot));
-	slot->EG.RR = Get_DR(rate, RR(slot));
-	slot->EG.DL = 0x1f - DL(slot);
-	slot->EG.EGHOLD = EGHOLD(slot);
+static void clear_mix(mix_t *mix, int count)
+{
+   memset(mix->left, 0, (size_t)count * sizeof(INT32));
+   memset(mix->right, 0, (size_t)count * sizeof(INT32));
+   memset(mix->inputs, 0, (size_t)count * sizeof(mix->inputs[0]));
+   mix->used_inputs = 0;
 }
 
-/* SCSP_UpdateChip() takes a slot that is not active any more out of those that play */
-static void SCSP_StopSlot(struct _SLOT *slot,int keyoff)
+static INLINE void mix_slot(scsp_t *chip, int number, const INT16 *samples, int count, mix_t *mix, int first)
 {
-	if(keyoff)
-		slot->EG.state=RELEASE;
-	else
-		slot->active=0;
-	slot->data[0]&=~0x800;
+   const scsp_slot_t *slot = &chip->slots[number];
+   const INT32 left        = slot->volume[0];
+   const INT32 right       = slot->volume[1];
+   INT32 *to;
+   int i;
+
+   if (left | right)
+   {
+      to = mix->left + first;
+      for (i = 0; i < count; i++)
+         to[i] += (samples[i] * left) >> 14;
+      to = mix->right + first;
+      for (i = 0; i < count; i++)
+         to[i] += (samples[i] * right) >> 14;
+   }
+   if (slot->input_level)
+   {
+      const int input = slot->input;
+      const int shift = 7 - slot->input_level;
+      for (i = 0; i < count; i++)
+         mix->inputs[first + i][input] += (samples[i] * 16) >> shift;
+      mix->used_inputs |= (UINT16)(1u << input);
+   }
 }
 
-static int EG_Update(struct _SLOT *slot)
+/* A block of a slot that has nothing to do with the others. Samples go by one after the
+ * other where something is about to happen, and else all up to there. */
+static void run_slot(scsp_t *chip, int number, int count, mix_t *mix)
 {
-	switch (slot->EG.state)
-	{
-	case ATTACK:
-		slot->EG.volume += slot->EG.AR;
-		if (slot->EG.volume >= (0x3ff << EG_SHIFT))
-		{
-			if (!LPSLNK(slot))
-			{
-				slot->EG.state = DECAY1;
-				if (slot->EG.D1R >= (1024 << EG_SHIFT))	/* skip decay 1, go directly to decay 2 */
-					slot->EG.state = DECAY2;
-			}
-			slot->EG.volume = 0x3ff << EG_SHIFT;
-		}
-		if (slot->EG.EGHOLD)
-			return 0x3ff << (SHIFT - 10);
-		break;
-	case DECAY1:
-		slot->EG.volume -= slot->EG.D1R;
-		if (slot->EG.volume <= 0)
-			slot->EG.volume = 0;
-		if (slot->EG.volume >> (EG_SHIFT + 5) <= slot->EG.DL)
-			slot->EG.state = DECAY2;
-		break;
-	case DECAY2:
-		if (D2R(slot) == 0)
-			return (slot->EG.volume >> EG_SHIFT) << (SHIFT - 10);
-		slot->EG.volume -= slot->EG.D2R;
-		if (slot->EG.volume <= 0)
-			slot->EG.volume = 0;
-		break;
-	case RELEASE:
-		slot->EG.volume -= slot->EG.RR;
-		if (slot->EG.volume <= 0)
-		{
-			slot->EG.volume = 0;
-			SCSP_StopSlot(slot, 0);
-		}
-		break;
-	default:
-		return 1 << SHIFT;
-	}
-	return (slot->EG.volume >> EG_SHIFT) << (SHIFT - 10);
+   scsp_slot_t *slot = &chip->slots[number];
+   INT16 samples[SCSP_MAX_BLOCK];
+   UINT16 shown      = 0;     /* the last address that was played */
+   int done          = 0;
+   bool heard        = false;
+
+   while (done < count)
+   {
+      const int start = done;
+      int stays       = count - done;
+      unsigned by;
+      UINT32 step;
+
+      slot->playing &= slot->level < NO_ACCESS || slot->bypass;
+      if (!IS_SILENT(slot) || (done == 0 && chip->key_execute && slot->key))
+      {
+         const int same = run_envelope(slot, chip->samples + (UINT32)done);
+         stays = MIN(stays, same);
+         if (done == 0 && chip->key_execute)
+         {
+            key_slot(slot);
+            stays = 1;
+         }
+      }
+      else if (!slot->invert)
+      {
+         /* Nothing to hear until it is keyed on. Its loop comes to rest at once. */
+         do
+         {
+            const UINT16 before = slot->address;
+            const UINT8 was_in  = slot->in_loop;
+            run_loop(slot);
+            done++;
+            if (before == slot->address && was_in == slot->in_loop)
+               done = count;
+         } while (done < count);
+         memset(samples + start, 0, (size_t)(count - start) * sizeof(INT16));
+         skip_lfo(slot, (unsigned)(count - start));
+         break;
+      }
+      run_loop(slot);
+
+      /* What may change with the next sample? */
+      if (stays > 1)
+      {
+         const UINT16 end = slot->in_loop ? slot->loop_end : slot->loop_start;
+
+         if (     slot->backward || slot->address >= end
+               || (slot->state == SCSP_DECAY1 && (slot->level >> 5) == slot->decay_level)
+               || (slot->state == SCSP_ATTACK && (slot->loop_link ? slot->in_loop : slot->level == 0))
+               || (slot->playing && slot->level >= NO_ACCESS && !slot->bypass)
+               || IS_SILENT(slot))
+            stays = 1;
+         else if (slot->plfo_level | slot->alfo_level)
+         {
+            if (slot->lfo_reset ? slot->lfo != 0 : slot->lfo_count == 1)
+               stays = 1;
+            else if (!slot->lfo_reset)
+               stays = MIN(stays, slot->lfo_count - 1);
+         }
+      }
+
+      step = slot->playing ? FREQUENCY(slot, get_plfo(slot, 0)) : 0;
+      if (stays > 1 && step)
+      {
+         const UINT32 room = ((UINT32)((slot->in_loop ? slot->loop_end : slot->loop_start) - slot->address) << 14) - 1
+            - slot->phase;
+         /* The one after the last still has to be before the end */
+         if ((UINT32)(stays - 1) * step > room)
+            stays = (int)(room / step) + 1;
+      }
+
+      if (stays == 1)
+      {
+         INT32 sample = slot->source == 0 && slot->playing ? 0 : slot->invert ? (INT16)slot->invert : 0;
+
+         if (slot->playing)
+         {
+            const UINT32 turn = slot->backward ? 0xFFFFFFFF : 0;
+            const UINT32 at   = (UINT16)(slot->address ^ turn);
+            shown = (UINT16)at;
+            if (slot->source == 0)
+            {
+               const INT32 part = (INT32)(((slot->phase ^ turn) >> 8) & 0x3F);
+               sample = (read_wave(chip, slot, at) * (0x40 - part) + read_wave(chip, slot, (at + 1) & 0xFFFF) * part) >> 6;
+            }
+            advance(slot, step);
+         }
+         else
+            shown = 0;
+         run_lfo(slot);
+         if (!slot->direct)
+            sample = attenuate(sample, ENVELOPE(slot) + slot->total_level + get_alfo(slot, 0));
+         samples[done++] = (INT16)sample;
+         heard          |= sample != 0;
+         continue;
+      }
+
+      by = slot->direct ? 0 : ENVELOPE(slot) + slot->total_level + get_alfo(slot, 0);
+      if (!slot->playing || slot->source != 0)
+      {
+         const INT32 sample = (slot->source == 0 && slot->playing) || !slot->invert ? 0 : (INT16)slot->invert;
+         const INT16 level  = (INT16)(slot->direct ? sample : attenuate(sample, by));
+         int i;
+         for (i = 0; i < stays; i++)
+            samples[done + i] = level;
+         heard |= level != 0;
+         shown  = slot->playing ? (UINT16)(slot->address + ((slot->phase + (UINT32)(stays - 1) * step) >> 14)) : 0;
+      }
+      else
+      {
+         const UINT32 from    = slot->address;
+         const UINT32 mask    = slot->wave_mask;
+         const UINT32 invert  = slot->invert;
+         const UINT16 *ram    = chip->ram;
+         const INT32 factor   = by > SILENT ? 0x40 : (INT32)((by & 0x3F) ^ 0x7F);
+         const int shift      = by > SILENT ? 22 : (int)(by >> 6) + 7;
+         INT16 *to            = samples + done;
+         UINT32 phase         = slot->phase;
+         int i;
+
+         if (slot->is_8bit)
+         {
+            for (i = 0; i < stays; i++, phase += step)
+            {
+               const UINT32 at    = from + (phase >> 14);
+               const INT32 part   = (INT32)((phase >> 8) & 0x3F);
+               const UINT32 addr0 = slot->start + (at & mask);
+               const UINT32 addr1 = slot->start + ((at + 1) & mask);
+               const INT32 a      = (INT16)(((UINT32)ram[(addr0 >> 1) & RAM_MASK] << ((addr0 & 1) * 8) & 0xFF00) ^ invert);
+               const INT32 b      = (INT16)(((UINT32)ram[(addr1 >> 1) & RAM_MASK] << ((addr1 & 1) * 8) & 0xFF00) ^ invert);
+               to[i] = (INT16)((a * (0x40 - part) + b * part) >> 6);
+            }
+         }
+         else
+         {
+            const UINT32 base = slot->start >> 1;
+            for (i = 0; i < stays; i++, phase += step)
+            {
+               const UINT32 at  = from + (phase >> 14);
+               const INT32 part = (INT32)((phase >> 8) & 0x3F);
+               const INT32 a    = (INT16)(ram[(base + (at & mask)) & RAM_MASK] ^ invert);
+               const INT32 b    = (INT16)(ram[(base + ((at + 1) & mask)) & RAM_MASK] ^ invert);
+               to[i] = (INT16)((a * (0x40 - part) + b * part) >> 6);
+            }
+         }
+         if (!slot->direct)
+         {
+            for (i = 0; i < stays; i++)
+               to[i] = (INT16)((to[i] * factor) >> shift);
+         }
+         heard = true;
+         shown = (UINT16)(from + ((phase - step) >> 14));
+      }
+      advance(slot, (UINT32)stays * step);
+      skip_lfo(slot, (unsigned)stays);
+      done += stays;
+   }
+
+   if (heard)
+      mix_slot(chip, number, samples, count, mix, 0);
+   for (done = MAX(0, count - 4); done < count; done++)
+      chip->history[(chip->samples + (UINT32)done) & 3][number] = samples[done];
+   if (chip->monitor_slot == number)
+      chip->monitor = (UINT16)((shown >> 12) << 7 | slot->state << 5 | ENVELOPE(slot) >> 5);
 }
 
-static UINT32 SCSP_Step(struct _SLOT *slot)
+/* What the stack has for slot @number of sample @sample at place @place */
+static INLINE INT32 read_stack(const scsp_t *chip, UINT32 sample, int number, unsigned place)
 {
-	int octave = (OCT(slot) ^ 8) - 8 + SHIFT - 10;
-	UINT32 Fn = FNS(slot) + (1 << 10);
-	if (octave >= 0)
-		Fn <<= octave;
-	else
-		Fn >>= -octave;
-	return Fn;
+   /* Output number @last is the newest one that is there */
+   const UINT32 last = sample * SCSP_SLOTS + (UINT32)number - 5;
+   const UINT32 from = last - ((last - (last + 5 + place)) & 63);
+   const int slot    = from & 31;
+
+   if (chip->slots[slot].stack_inhibit)
+      return chip->stack[from & 63];
+   return chip->history[(from >> 5) & 3][slot];
 }
 
-static void Compute_LFO(struct _SLOT *slot)
+/* All slots, one sample after the other: for slots that modulate each other, and the noise */
+static void run_slots_together(scsp_t *chip, int count, mix_t *mix)
 {
-	if(PLFOS(slot)!=0)
-		LFO_ComputeStep(&(slot->PLFO),LFOF(slot),PLFOWS(slot),PLFOS(slot),0);
-	if(ALFOS(slot)!=0)
-		LFO_ComputeStep(&(slot->ALFO),LFOF(slot),ALFOWS(slot),ALFOS(slot),1);
+   UINT32 noise = chip->noise;
+   int done, i;
+
+   for (done = 0; done < count; done++)
+   {
+      const UINT32 now   = chip->samples + (UINT32)done;
+      const bool execute = done == 0 && chip->key_execute;
+
+      for (i = 0; i < SCSP_SLOTS; i++)
+      {
+         scsp_slot_t *slot = &chip->slots[i];
+
+         slot->playing &= slot->level < NO_ACCESS || slot->bypass;
+         if (!IS_SILENT(slot) || (execute && slot->key))
+         {
+            run_envelope(slot, now);
+            if (execute)
+               key_slot(slot);
+         }
+         run_loop(slot);
+      }
+      for (i = 0; i < SCSP_SLOTS; i++)
+      {
+         scsp_slot_t *slot = &chip->slots[i];
+         UINT32 shown      = 0;
+         INT32 sample      = (INT16)((slot->source == 1 ? noise << 8 : 0) ^ slot->invert);
+         INT16 output;
+
+         if (slot->playing)
+         {
+            const UINT32 turn       = slot->backward ? 0xFFFFFFFF : 0;
+            const UINT32 at         = (UINT16)(slot->address ^ turn);
+            const scsp_slot_t *next = &chip->slots[(i + 1) & 31];
+            UINT32 part             = ((slot->phase ^ turn) >> 8) & 0x3F;
+            UINT32 other            = ((next->phase >> 8) ^ (next->backward ? 0x3F : 0)) & 0x3F;
+            UINT32 modulation       = 0;
+
+            shown = at;
+            if (slot->mod_level > 4)
+            {
+               modulation  = (UINT32)(read_stack(chip, now, i, slot->mod_x) + read_stack(chip, now, i, slot->mod_y));
+               modulation  = ((modulation << 6) >> (16 - slot->mod_level)) & ~1u;
+            }
+            /* The second sample goes by where the next slot is */
+            part  += modulation;
+            other += modulation;
+            if (slot->source == 0)
+            {
+               const INT32 a = read_wave(chip, slot, (UINT32)SIGN(11, part >> 6) + at);
+               const INT32 b = read_wave(chip, slot, (UINT32)SIGN(11, other >> 6) + ((at + 1) & 0xFFFF));
+               sample = (a * (INT32)(0x40 - (part & 0x3F)) + b * (INT32)(part & 0x3F)) >> 6;
+            }
+            advance(slot, FREQUENCY(slot, get_plfo(slot, noise)));
+         }
+         run_lfo(slot);
+         noise = STEP_NOISE(noise);
+         if (!slot->direct)
+            sample = attenuate(sample, ENVELOPE(slot) + slot->total_level + get_alfo(slot, noise));
+         output = (INT16)sample;
+         chip->history[now & 3][i] = output;
+         if (output)
+            mix_slot(chip, i, &output, 1, mix, done);
+         if (chip->monitor_slot == i)
+            chip->monitor = (UINT16)((shown >> 12) << 7 | slot->state << 5 | ENVELOPE(slot) >> 5);
+      }
+   }
+   chip->noise = noise;
 }
 
-static void SCSP_StartSlot(struct _SCSP *chip, struct _SLOT *slot)
+/* Whether a slot has to do with others during this block */
+static bool is_alone(const scsp_t *chip, const scsp_slot_t *slot)
 {
-	UINT32 start_offset;
-
-	chip->Playing |= (UINT32)1 << (slot - chip->Slots);
-	slot->active = 1;
-	slot->Back = 0;
-	slot->nxt_addr = 1 << SHIFT;
-	slot->cur_addr = 0;
-	start_offset = PCM8B(slot) ? SA(slot) : SA(slot) & 0xFFFFE;	/* 16 bit samples are word aligned */
-	slot->step = SCSP_Step(slot);
-	slot->start = start_offset;
-	Compute_EG(slot);
-	slot->EG.state = ATTACK;
-	slot->EG.volume = 0x17F << EG_SHIFT;
-	slot->Prev = 0;
-	Compute_LFO(slot);
+   if (IS_SILENT(slot) && !(chip->key_execute && slot->key))
+      return slot->source != 1;
+   return slot->mod_level <= 4 && slot->source != 1
+      && !(slot->alfo_level && slot->alfo_wave == 3) && !(slot->plfo_level && slot->plfo_wave == 3);
 }
 
-/* Where a play address goes on when it has reached the loop's end or start. @pos: its whole part */
-static INLINE UINT32 SCSP_LoopAddress(struct _SLOT *slot, UINT32 pos, UINT32 addr)
-{
-	UINT32 rem_addr;
+/*
+ * The chip
+ */
 
-	switch (LPCTL(slot))
-	{
-	case 0:	/* no loop */
-		if (pos >= LSA(slot) && pos >= LEA(slot))
-			SCSP_StopSlot(slot, 0);
-		break;
-	case 1:	/* normal loop */
-		if (pos >= LEA(slot))
-		{
-			rem_addr = addr - (LEA(slot) << SHIFT);
-			addr = (LSA(slot) << SHIFT) + rem_addr;
-		}
-		break;
-	case 2:	/* reverse loop */
-		if ((pos >= LSA(slot)) && !(slot->Back))
-		{
-			rem_addr = addr - (LSA(slot) << SHIFT);
-			addr = (LEA(slot) << SHIFT) - rem_addr;
-			slot->Back = 1;
-		}
-		else if ((pos < LSA(slot) || (addr & 0x80000000)) && slot->Back)
-		{
-			rem_addr = (LSA(slot) << SHIFT) - addr;
-			addr = (LEA(slot) << SHIFT) - rem_addr;
-		}
-		break;
-	case 3:	/* ping-pong */
-		if (pos >= LEA(slot))	/* reached end, reverse till start */
-		{
-			rem_addr = addr - (LEA(slot) << SHIFT);
-			addr = (LEA(slot) << SHIFT) - rem_addr;
-			slot->Back = 1;
-		}
-		else if ((pos < LSA(slot) || (addr & 0x80000000)) && slot->Back)	/* reached start or negative */
-		{
-			rem_addr = (LSA(slot) << SHIFT) - addr;
-			addr = (LSA(slot) << SHIFT) + rem_addr;
-			slot->Back = 0;
-		}
-		break;
-	}
-	return addr;
+static void run_timers(scsp_t *chip, int count)
+{
+   int i;
+
+   for (i = 0; i < 3; i++)
+   {
+      const UINT32 mask = (1u << chip->timers[i].control) - 1;
+      UINT32 next       = (0u - chip->samples) & mask;
+
+      for (; next < (UINT32)count; next += mask + 1)
+      {
+         if (chip->timers[i].reload >= 0)
+         {
+            chip->timers[i].count  = (UINT8)chip->timers[i].reload;
+            chip->timers[i].reload = -1;
+         }
+         else
+            chip->timers[i].count++;
+         if (chip->timers[i].count == 0xFF)
+            raise(chip, (UINT16)(IRQ_TIMER << i));
+      }
+   }
+   raise(chip, IRQ_SAMPLE);
+   update_irq(chip);
 }
 
-/* Everything about a slot that only changes with its registers */
-static void SCSP_DecodeSlot(struct _SLOT *slot)
+/* The DSP's outputs go to where slots 0 to 15 say */
+typedef struct
 {
-	const unsigned level = TL(slot);
-	const unsigned out   = level | (DIPAN(slot) << 0x8) | (DISDL(slot) << 0xd);
+   int count;
+   int from[16];
+   INT32 volume[16][2];
+} effects_t;
 
-	slot->Flags = (UINT8)((SSCTL(slot) ? SLOT_SILENT : 0)
-		| (PLFOS(slot) ? SLOT_PLFO : 0)
-		| (ALFOS(slot) ? SLOT_ALFO : 0)
-		| (MDL(slot) || MDXSL(slot) || MDYSL(slot) ? SLOT_MODULATED : 0)
-		| (PCM8B(slot) ? SLOT_8BIT : 0)
-		| (SDIR(slot) ? SLOT_DIRECT : 0)
-		| (STWINH(slot) ? 0 : SLOT_STACK)
-		| (SBCTL(slot) ? SLOT_INVERTED : 0));
-	slot->Input = (UINT8)ISEL(slot);
-	slot->Left  = LPANTABLE[out];
-	slot->Right = RPANTABLE(out);
-	slot->Send  = LPANTABLE[level | (IMXL(slot) << 0xd)];
-	slot->Stack = LPANTABLE[(SDIR(slot) ? 0 : level) | (0x7 << 0xd)];
+static void find_effects(const scsp_t *chip, effects_t *effects)
+{
+   int i, n = 0;
+
+   for (i = 0; i < 16; i++)
+   {
+      if (!(chip->slots[i].effect_volume[0] | chip->slots[i].effect_volume[1]))
+         continue;
+      effects->from[n]      = i;
+      effects->volume[n][0] = chip->slots[i].effect_volume[0];
+      effects->volume[n][1] = chip->slots[i].effect_volume[1];
+      n++;
+   }
+   effects->count = n;
 }
 
-/* For the slots of a chip that were written to, and with them the levels of the DSP's outputs */
-static void SCSP_DecodeSlots(struct _SCSP *chip)
+static INLINE void run_effects(scsp_t *chip, const effects_t *effects, mix_t *mix, int sample)
 {
-	/* The send level has a mapping of its own with the legacy DSP */
-	const int sdlShift = LegacySound ? 0xe : 0xd;
-	int sl;
+   int i;
 
-	for (sl = 0; sl < 32; ++sl)
-		if ((chip->Changed >> sl) & 1)
-			SCSP_DecodeSlot(&chip->Slots[sl]);
-
-	chip->NumReturns = 0;
-	for (sl = 0; sl < 16; ++sl)
-	{
-		struct _SLOT *slot = chip->Slots + sl;
-
-		if (EFSDL(slot))
-		{
-			UINT16 Enc = ((EFPAN(slot)) << 0x8) | ((EFSDL(slot)) << sdlShift);
-			struct _RETURN *ret = &chip->Returns[chip->NumReturns++];
-
-			ret->Left   = LPANTABLE[Enc];
-			ret->Right  = RPANTABLE(Enc);
-			ret->Output = sl;
-		}
-	}
-	chip->Changed = 0;
+   run_dsp(chip);
+   for (i = 0; i < effects->count; i++)
+   {
+      const INT32 effect  = chip->dsp.efreg[effects->from[i]];
+      mix->left[sample]  += (effect * effects->volume[i][0]) >> 14;
+      mix->right[sample] += (effect * effects->volume[i][1]) >> 14;
+   }
 }
 
-/* A sample of a slot, before its level and panning. It goes to the chip's sound stack, too. */
-/* @stack: where that is for this slot */
-static INLINE signed int SCSP_UpdateSlot(struct _SCSP *chip, struct _SLOT *slot, unsigned stack)
+static void run_block(scsp_t *chip, INT16 *out, int count)
 {
-	const unsigned flags = slot->Flags;
-	signed int sample;
-	int step = slot->step;
-	UINT32 addr1, addr2;
-	UINT32 cur_addr = slot->cur_addr;
-	UINT32 nxt_addr = slot->nxt_addr;
+   effects_t effects;
+   mix_t mix;
+   INT32 external[2];
+   int i, n;
+   bool alone = true;
 
-	if (flags & SLOT_SILENT)
-		return 0;
+   run_timers(chip, count);
 
-	if (flags & SLOT_PLFO)
-	{
-		step = (int)(((INT64)step * PLFO_Step(&(slot->PLFO))) >> SHIFT);
-	}
+   /* The DSP has what the slots made of the last sample. It is ahead of them in each. */
+   clear_mix(&mix, count);
+   find_effects(chip, &effects);
+   run_effects(chip, &effects, &mix, 0);
 
-	if (flags & SLOT_8BIT) {
-		addr1 = cur_addr >> SHIFT;
-		addr2 = nxt_addr >> SHIFT;
-	}
-	else {
-		addr1 = (cur_addr >> (SHIFT - 1)) & 0x7fffe;
-		addr2 = (nxt_addr >> (SHIFT - 1)) & 0x7fffe;
-	}
+   for (i = 0; i < SCSP_SLOTS && alone; i++)
+      alone = is_alone(chip, &chip->slots[i]);
+   if (alone)
+   {
+      for (i = 0; i < SCSP_SLOTS; i++)
+         run_slot(chip, i, count, &mix);
+      chip->noise = skip_noise(chip->noise, (unsigned)count * SCSP_SLOTS);
+   }
+   else
+      run_slots_together(chip, count, &mix);
+   chip->key_execute = 0;
 
-	if (flags & SLOT_MODULATED)
-	{
-		/* The slots of a chip modulate each other through its own sound stack */
-		signed int smp = (chip->RINGBUF[(stack + MDXSL(slot)) & 63] + chip->RINGBUF[(stack + MDYSL(slot)) & 63]) / 2;
-		smp *= 1 << 0xA;	/* associate cycle with 1024 */
-		/* for MDL=0xF the sample range corresponds to +/- 64 pi (32=2^5 cycles) */
-		smp >>= 0x18 - MDL(slot);
-		if (!(flags & SLOT_8BIT)) smp *= 2;
-		addr1 += smp; addr2 += smp;
-		if (!(flags & SLOT_8BIT))
-		{
-			addr1 &= 0x7fffe; addr2 &= 0x7fffe;
-		}
-		else
-		{
-			addr1 &= 0x7ffff; addr2 &= 0x7ffff;
-		}
-	}
+   for (n = 1; n <= count; n++)
+   {
+      for (i = 0; i < 16; i++)
+         chip->dsp.mixs[i] = SIGN(20, mix.inputs[n - 1][i]);
+      if (n < count)
+         run_effects(chip, &effects, &mix, n);
+   }
 
-	if (flags & SLOT_8BIT)	/* 8 bit signed */
-	{
-		/* The address wraps around in the 1 MB of sound RAM */
-		signed char p1 = (signed char) chip->SCSPRAM[((slot->start + addr1) & 0xFFFFF) ^ 1];
-		signed char p2 = (signed char) chip->SCSPRAM[((slot->start + addr2) & 0xFFFFF) ^ 1];
-		int s;
-		signed int fpart = cur_addr&((1 << SHIFT) - 1);
-		s = (int)(p1 * 256)*((1 << SHIFT) - fpart) + (int)(p2 * 256)*fpart;
-		sample = (s >> SHIFT);
-	}
-	else	/* 16 bit signed */
-	{
-		signed short p1, p2;
-		int s;
-		signed int fpart = cur_addr&((1 << SHIFT) - 1);
-		memcpy(&p1, &chip->SCSPRAM[(slot->start + addr1) & 0xFFFFE], sizeof(p1));
-		memcpy(&p2, &chip->SCSPRAM[(slot->start + addr2) & 0xFFFFE], sizeof(p2));
-		s = (int)(p1)*((1 << (SHIFT)) - fpart) + (int)(p2)*fpart;
-		sample = (s >> (SHIFT));
-	}
+   /* The external inputs go by the two slots after that */
+   for (i = 0; i < 2; i++)
+      external[i] = ((chip->dsp.exts[0] * chip->slots[16].effect_volume[i]) >> 14)
+                  + ((chip->dsp.exts[1] * chip->slots[17].effect_volume[i]) >> 14);
+   for (n = 0; n < count; n++)
+   {
+      const INT32 left  = ((mix.left[n] + external[0]) * chip->volume) >> 8;
+      const INT32 right = ((mix.right[n] + external[1]) * chip->volume) >> 8;
 
-	if (flags & SLOT_INVERTED)
-	{
-		if (SBCTL(slot) & 0x1)
-			sample ^= 0x7FFF;
-		if (SBCTL(slot) & 0x2)
-			sample = (INT16)(sample ^ 0x8000);
-	}
-
-	if (slot->Back)
-		cur_addr -= step;
-	else
-		cur_addr += step;
-	nxt_addr = cur_addr + (1 << SHIFT);
-
-	addr1 = cur_addr >> SHIFT;
-	addr2 = nxt_addr >> SHIFT;
-
-	if (addr1 >= LSA(slot) && !(slot->Back))
-	{
-		if (LPSLNK(slot) && slot->EG.state == ATTACK)
-			slot->EG.state = DECAY1;
-	}
-
-	slot->cur_addr = SCSP_LoopAddress(slot, addr1, cur_addr);
-	slot->nxt_addr = SCSP_LoopAddress(slot, addr2, nxt_addr);
-
-	if (!(flags & SLOT_DIRECT))
-	{
-		if (flags & SLOT_ALFO)
-		{
-			sample = sample * ALFO_Step(&(slot->ALFO));
-			sample >>= (SHIFT);
-		}
-
-		if (slot->EG.state == ATTACK)
-			sample = (sample * EG_Update(slot)) >> SHIFT;
-		else
-			sample = (sample * EG_TABLE[EG_Update(slot) >> (SHIFT - 10)]) >> SHIFT;
-	}
-
-	if (flags & SLOT_STACK)
-		chip->RINGBUF[stack] = (sample * slot->Stack) >> (SHIFT + 1);
-
-	return sample;
+      out[2 * n]     = (INT16)MAX(-32768, MIN(32767, left));
+      out[2 * n + 1] = (INT16)MAX(-32768, MIN(32767, right));
+   }
+   chip->samples += (UINT32)count;
 }
 
-
-/******************************************************************************
- Registers
-******************************************************************************/
-
-/* Nothing is connected to the MIDI output, only its state is kept */
-static void SCSP_MidiOutW(UINT8 val)
+/* Whether the DSP writes to where a slot may be playing from. Then they have to take turns. */
+static bool shares_ram(const scsp_t *chip)
 {
-	MidiOutStack[MidiOutW & 15]=val;
-	MidiOutW=(MidiOutW + 1) & 31;
-	++MidiOutFill;
+   const UINT32 base = (UINT32)chip->ring_base << 12;
+   const UINT32 size = chip->dsp.writes_table ? 0x10000 : 0x2000u << chip->ring_length;
+   int i;
+
+   if (!chip->dsp.writes_ram)
+      return false;
+   for (i = 0; i < SCSP_SLOTS; i++)
+   {
+      const scsp_slot_t *slot = &chip->slots[i];
+      const UINT32 start      = slot->start >> 1;
+      const UINT32 around     = slot->mod_level > 4 ? 0x401 : 0;
+      /* The most that a sample takes it further. It gets past the end of a loop that is shorter,
+       * or that it plays the other way around, or if the end is behind it already. */
+      const UINT32 step       = ((0x1000u << slot->octave) >> 18) + 1;
+      const bool escapes      = slot->loop_mode >= 2 || slot->backward
+            || slot->loop_end < slot->loop_start + step || slot->address >= slot->loop_end + (slot->in_loop ? step : 0);
+      /* The last sample is between the end and the one before */
+      const UINT32 last       = escapes ? 0x10000 : slot->loop_end;
+      const UINT32 length     = ((slot->start + (slot->is_8bit ? last : last * 2)) >> 1) - start + 1 + 2 * around;
+
+      if (slot->source != 0 || !(slot->playing || slot->key))
+         continue;
+      /* Both can go around the end of the RAM */
+      if (     ((start - around - base) & RAM_MASK) < size
+            || ((base - (start - around)) & RAM_MASK) < length)
+         return true;
+   }
+   return false;
 }
 
-static void SCSP_UpdateSlotReg(int s,int r)
+void scsp_run(scsp_t *chip, INT16 *out, int count)
 {
-	struct _SLOT *slot = SCSP->Slots + s;
-	int sl;
-	switch (r & 0x3f)
-	{
-	case 0:
-	case 1:
-		if (KEYONEX(slot))
-		{
-			for (sl = 0; sl < 32; ++sl)
-			{
-				struct _SLOT *s2 = SCSP->Slots + sl;
-				if (KEYONB(s2) && s2->EG.state == RELEASE)
-					SCSP_StartSlot(SCSP, s2);
-				if (!KEYONB(s2))
-					SCSP_StopSlot(s2, 1);
-			}
-			slot->data[0] &= ~0x1000;
-		}
-		break;
-	case 0x10:
-	case 0x11:
-		slot->step = SCSP_Step(slot);
-		break;
-	case 0xA:
-	case 0xB:
-		slot->EG.RR = Get_DR(0, RR(slot));
-		slot->EG.DL = 0x1f - DL(slot);
-		break;
-	case 0x12:
-	case 0x13:
-		Compute_LFO(slot);
-		break;
-	}
+   if (chip->dsp.changed)
+      decode_program(chip);
+   while (count > 0)
+   {
+      int block = MIN(count, SCSP_MAX_BLOCK);
+
+      if (block > 1 && shares_ram(chip))
+         block = 1;
+      run_block(chip, out, block);
+      out   += 2 * block;
+      count -= block;
+   }
 }
 
-static void SCSP_UpdateReg(int reg)
+void scsp_init(scsp_t *chip, UINT16 *ram)
 {
-	switch(reg&0x3f)
-	{
-		case 0x0:
-		case 0x2:
-		case 0x3:
-			SCSP->DSP.RBL = (8 * 1024) << RBL(SCSP);	/* 8 / 16 / 32 / 64 kwords */
-			SCSP->DSP.RBP = RBP(SCSP);
-			break;
-		case 0x6:
-		case 0x7:
-			SCSP_MidiOutW(SCSP->data[0x6/2]&0xff);
-			break;
-		case 8:
-		case 9:
-			SCSP->data[0x8 / 2] &= 0xf800;
-			break;
-		case 0x18:
-		case 0x19:
-			if(SCSP->Master)
-			{
-				TimPris[0]=1<<((SCSPs->data[0x18/2]>>8)&0x7);
-				TimCnt[0]=((SCSPs->data[0x18/2]&0xfe)<<8);
-			}
-			break;
-		case 0x1a:
-		case 0x1b:
-			if(SCSP->Master)
-			{
-				TimPris[1]=1<<((SCSPs->data[0x1A/2]>>8)&0x7);
-				TimCnt[1]=((SCSPs->data[0x1A/2]&0xfe)<<8);
-			}
-			break;
-		case 0x1C:
-		case 0x1D:
-			if(SCSP->Master)
-			{
-				TimPris[2]=1<<((SCSPs->data[0x1C/2]>>8)&0x7);
-				TimCnt[2]=((SCSPs->data[0x1C/2]&0xfe)<<8);
-			}
-			break;
-		case 0x22:	/* SCIRE */
-		case 0x23:
-			if(SCSP->Master)
-			{
-				SCSP->data[0x20 / 2] &= ~SCSP->data[0x22 / 2];
+   int i;
 
-				if (TimCnt[0] == 0xffff)
-					SCSP->data[0x20 / 2] |= 0x40;
-				if (TimCnt[1] == 0xffff)
-					SCSP->data[0x20 / 2] |= 0x80;
-				if (TimCnt[2] == 0xffff)
-					SCSP->data[0x20 / 2] |= 0x100;
-
-				CheckPendingIRQ();
-			}
-			break;
-		case 0x24:
-		case 0x25:
-		case 0x26:
-		case 0x27:
-		case 0x28:
-		case 0x29:
-			if(SCSP->Master)
-			{
-				IrqTimA=DecodeSCI(SCITMA);
-				IrqTimBC=DecodeSCI(SCITMB);
-				IrqMidi=DecodeSCI(SCIMID);
-			}
-			break;
-		case 0x2b:
-			MCIEB = SCSP->data[0x2a / 2];
-			break;
-		case 0x2e:
-		case 0x2f:
-			MCIPD &= ~SCSP->data[0x2e / 2];
-			break;
-	}
+   memset(chip, 0, sizeof(*chip));
+   chip->ram   = ram;
+   chip->noise = 1;
+   for (i = 0; i < SCSP_SLOTS; i++)
+   {
+      scsp_slot_t *slot = &chip->slots[i];
+      slot->level       = SILENT;
+      slot->state       = SCSP_RELEASE;
+      slot->lfo_count   = 1;
+      slot->octave      = 8;
+      set_key_scale(slot);
+      set_wave_mask(slot);
+   }
+   for (i = 0; i < 3; i++)
+      chip->timers[i].reload = -1;
+   chip->dsp.changed = 1;
 }
 
-/* Registers that are made up when they are read */
-static void SCSP_UpdateRegR(int reg)
+/*
+ * Save states
+ */
+
+typedef void (*transfer_t)(blockfile_t *file, void *data, UINT32 size);
+
+static void write_state(blockfile_t *file, void *data, UINT32 size) { blockfile_write(file, data, size); }
+static void read_state(blockfile_t *file, void *data, UINT32 size)  { blockfile_read(file, data, size); }
+
+#define TRANSFER(field)    transfer(file, &(field), sizeof(field))
+
+static void transfer_state(scsp_t *chip, blockfile_t *file, transfer_t transfer)
 {
-	switch (reg & 0x3f)
-	{
-	case 4:
-	case 5:
-	{
-		unsigned short v = SCSP->data[0x4 / 2];
-		v &= 0xff00;
+   int i;
 
-		v |= (unsigned short)retro_atomic_load_relaxed_int(&MidiStack[MidiR]);
-		if (MidiR != retro_atomic_load_acquire_int(&MidiW))
-		{
-			++MidiR;
-			MidiR &= MIDI_STACK_SIZE_MASK;
-		}
-		else
-			++MidiInUnderruns;
-
-		SCSP->data[0x4 / 2] = v;
-
-		CheckPendingIRQ();
-	}
-	break;
-	case 8:
-	case 9:
-	{
-		/*
-		 * MSLC     |  CA   |SGC|EG
-		 * f e d c b a 9 8 7 6 5 4 3 2 1 0
-		 * MSLC is write only, CA, SGC and EG read only.
-		 */
-		UINT8 MSLC = (SCSP->data[0x8 / 2] >> 11) & 0x1f;
-		struct _SLOT *slot = SCSP->Slots + MSLC;
-		unsigned int SGC = (slot->EG.state) & 3;
-		unsigned int CA = (slot->cur_addr >> (SHIFT + 12)) & 0xf;
-		unsigned int EG = (0x1f - (slot->EG.volume >> (EG_SHIFT + 5))) & 0x1f;
-		SCSP->data[0x8 / 2] = (CA << 7) | (SGC << 5) | EG;
-	}
-	break;
-	case 0x2a:
-	case 0x2b:
-		SCSP->data[0x2a / 2] = MCIEB;
-		break;
-	case 0x2c:
-	case 0x2d:
-		SCSP->data[0x2c / 2] = MCIPD;
-		break;
-	}
+   for (i = 0; i < SCSP_SLOTS; i++)
+   {
+      scsp_slot_t *slot = &chip->slots[i];
+      TRANSFER(slot->regs);
+      TRANSFER(slot->phase);
+      TRANSFER(slot->address);
+      TRANSFER(slot->in_loop);
+      TRANSFER(slot->backward);
+      TRANSFER(slot->playing);
+      TRANSFER(slot->state);
+      TRANSFER(slot->level);
+      TRANSFER(slot->lfo);
+      TRANSFER(slot->lfo_count);
+   }
+   TRANSFER(chip->samples);
+   TRANSFER(chip->noise);
+   TRANSFER(chip->key_execute);
+   TRANSFER(chip->mvol);
+   TRANSFER(chip->dac18);
+   TRANSFER(chip->mem4);
+   TRANSFER(chip->monitor_slot);
+   TRANSFER(chip->monitor);
+   TRANSFER(chip->ring_base);
+   TRANSFER(chip->ring_length);
+   TRANSFER(chip->history);
+   TRANSFER(chip->stack);
+   for (i = 0; i < 3; i++)
+   {
+      TRANSFER(chip->timers[i].control);
+      TRANSFER(chip->timers[i].count);
+      TRANSFER(chip->timers[i].reload);
+      TRANSFER(chip->levels[i]);
+   }
+   TRANSFER(chip->sound_enable);
+   TRANSFER(chip->sound_pending);
+   TRANSFER(chip->main_enable);
+   TRANSFER(chip->main_pending);
+   TRANSFER(chip->midi);
+   TRANSFER(chip->midi_read);
+   TRANSFER(chip->midi_count);
+   TRANSFER(chip->midi_overflow);
+   TRANSFER(chip->dma_ram);
+   TRANSFER(chip->dma_reg);
+   TRANSFER(chip->dma_length);
+   TRANSFER(chip->dma_control);
+   TRANSFER(chip->dsp.program);
+   TRANSFER(chip->dsp.temp);
+   TRANSFER(chip->dsp.mems);
+   TRANSFER(chip->dsp.mixs);
+   TRANSFER(chip->dsp.coef);
+   TRANSFER(chip->dsp.madrs);
+   TRANSFER(chip->dsp.efreg);
+   TRANSFER(chip->dsp.exts);
+   TRANSFER(chip->dsp.inputs);
+   TRANSFER(chip->dsp.shifted);
+   TRANSFER(chip->dsp.y);
+   TRANSFER(chip->dsp.read_value);
+   TRANSFER(chip->dsp.frc);
+   TRANSFER(chip->dsp.adrs);
+   TRANSFER(chip->dsp.dec);
+   TRANSFER(chip->dsp.write_value);
+   TRANSFER(chip->dsp.address);
+   TRANSFER(chip->dsp.read_pending);
+   TRANSFER(chip->dsp.write_pending);
 }
 
-void SCSP_w8(int chip, UINT32 addr, UINT8 val)
+void scsp_save_state(const scsp_t *chip, blockfile_t *file, const char *name)
 {
-	SCSP=SCSPs+chip;
-	addr&=0xffff;
-	if(addr<0x400)
-	{
-		int slot=addr/0x20;
-		addr&=0x1f;
-		SCSP->Slots[slot].datab[addr^1] = val;
-		SCSP->Changed |= (UINT32)1 << slot;
-		SCSP_UpdateSlotReg(slot,(addr^1)&0x1f);
-	}
-	else if(addr<0x430)
-	{
-		SCSP->datab[(addr&0x3f)^1] = val;
-		SCSP_UpdateReg((addr^1)&0x3f);
-	}
-	else if(addr<0x600)
-		;	/* nothing there */
-	else if(addr<0x680)
-		SCSP->RINGBUF[(addr-0x600)/2]=val;
-	else if(addr>=0x700)
-	{
-		SCSP->DSP.StepsValid = false;	/* the program may be written */
-		if (addr < 0x780)
-			((unsigned char *)SCSP->DSP.COEF)[(addr - 0x700) ^ 1] = val;
-		else if (addr < 0x7C0)
-			((unsigned char *)SCSP->DSP.MADRS)[(addr - 0x780) ^ 1] = val;
-		else if (addr < 0x800)
-			;	/* nothing there: MADRS has 32 words */
-		else if (addr < 0xC00)
-			((unsigned char *)SCSP->DSP.MPRO)[(addr - 0x800) ^ 1] = val;
-		if (addr == 0xBF0)
-			SCSPDSP_Start(&SCSP->DSP);
-	}
+   blockfile_new_block(file, name, "Src/Sound/SCSP.c");
+   transfer_state((scsp_t *)chip, file, write_state);
 }
 
-/* Puts a word into the registers, which do not know of it yet */
-static void SCSP_StoreWord(UINT32 addr, UINT16 val)
+bool scsp_load_state(scsp_t *chip, blockfile_t *file, const char *name)
 {
-	if(addr<0x400)
-	{
-		SCSP->Slots[addr/0x20].data[(addr&0x1f)/2] = val;
-		SCSP->Changed |= (UINT32)1 << (addr/0x20);
-	}
-	else if(addr<0x430)
-		SCSP->data[(addr&0x3f)/2] = val;
-	else if(addr<0x600)
-		;	/* nothing there */
-	else if(addr<0x680)
-		SCSP->RINGBUF[(addr - 0x600) / 2] = val;
-	else if(addr<0x700)
-		;
-	else if (addr < 0x780)
-		SCSP->DSP.COEF[(addr - 0x700) / 2] = val;
-	else if (addr < 0x7c0)
-		SCSP->DSP.MADRS[(addr - 0x780) / 2] = val;
-	else if (addr < 0x800)
-		;	/* nothing there: MADRS has 32 words */
-	else if (addr < 0xC00)
-		SCSP->DSP.MPRO[(addr - 0x800) / 2] = val;
-}
-
-/* Makes the chip follow a word that has been stored */
-static void SCSP_WordWritten(UINT32 addr)
-{
-	if(addr<0x400)
-		SCSP_UpdateSlotReg(addr/0x20,addr&0x1f);
-	else if(addr<0x430)
-		SCSP_UpdateReg(addr&0x3f);
-	else if(addr>=0x700)
-		SCSP->DSP.StepsValid = false;	/* the program may be written */
-}
-
-void SCSP_w16(int chip, UINT32 addr, UINT16 val)
-{
-	SCSP=SCSPs+chip;
-	addr&=0xfffe;
-	SCSP_StoreWord(addr, val);
-	SCSP_WordWritten(addr);
-	if (addr == 0xBF0)
-		SCSPDSP_Start(&SCSP->DSP);
-}
-
-void SCSP_w32(int chip, UINT32 addr, UINT32 val)
-{
-	SCSP=SCSPs+chip;
-	addr&=0xfffe;
-	/* Both words are in before the chip acts on either */
-	SCSP_StoreWord(addr, (UINT16)(val>>16));
-	SCSP_StoreWord(addr+2, (UINT16)val);
-	SCSP_WordWritten(addr);
-	SCSP_WordWritten(addr+2);
-	if (addr == 0xBF0)
-		SCSPDSP_Start(&SCSP->DSP);
-}
-
-UINT8 SCSP_r8(int chip, UINT32 addr)
-{
-	unsigned char v=0;
-	SCSP=SCSPs+chip;
-	addr&=0xffff;
-	if(addr<0x400)
-	{
-		int slot=addr/0x20;
-		addr&=0x1f;
-		v=SCSP->Slots[slot].datab[addr^1];
-	}
-	else if(addr<0x430)
-	{
-		SCSP_UpdateRegR(addr&0x3f);
-		v=SCSP->datab[(addr&0x3f)^1];
-	}
-	return v;
-}
-
-UINT16 SCSP_r16(int chip, UINT32 addr)
-{
-	unsigned short v=0;
-	SCSP=SCSPs+chip;
-	addr&=0xfffe;
-	if(addr<0x400)
-		v=SCSP->Slots[addr/0x20].data[(addr&0x1f)/2];
-	else if(addr<0x430)
-	{
-		SCSP_UpdateRegR(addr & 0x3f);
-		v=SCSP->data[(addr&0x3f)/2];
-	}
-	else if(addr<0x600)
-		;	/* nothing there */
-	else if (addr < 0x680)
-		v = SCSP->RINGBUF[(addr - 0x600) / 2];
-	else if (addr >= 0x700)
-	{
-		if (addr < 0x780)
-			v = SCSP->DSP.COEF[(addr - 0x700) / 2];
-		else if (addr < 0x7c0)
-			v = SCSP->DSP.MADRS[(addr - 0x780) / 2];
-		else if (addr < 0x800)
-			;
-		else if (addr < 0xC00)
-			v = SCSP->DSP.MPRO[(addr - 0x800) / 2];
-		else if (addr < 0xE00)
-		{
-			if (addr & 2)
-				v = SCSP->DSP.TEMP[(addr >> 2) & 0x7f] & 0xffff;
-			else
-				v = SCSP->DSP.TEMP[(addr >> 2) & 0x7f] >> 16;
-		}
-		else if (addr < 0xE80)
-		{
-			if (addr & 2)
-				v = SCSP->DSP.MEMS[(addr >> 2) & 0x1f] & 0xffff;
-			else
-				v = SCSP->DSP.MEMS[(addr >> 2) & 0x1f] >> 16;
-		}
-		else if (addr < 0xEC0)
-		{
-			if (addr & 2)
-				v = SCSP->DSP.MIXS[(addr >> 2) & 0xf] & 0xffff;
-			else
-				v = SCSP->DSP.MIXS[(addr >> 2) & 0xf] >> 16;
-		}
-		else if (addr < 0xEE0)
-			v = SCSP->DSP.EFREG[(addr - 0xec0) / 2];
-		else if (addr < 0xEE4)
-			v = SCSP->DSP.EXTS[(addr - 0xee0) / 2];
-	}
-	return v;
-}
-
-void SCSP_MidiIn(UINT8 val)
-{
-	const int idxW = retro_atomic_load_relaxed_int(&MidiW);
-
-	retro_atomic_store_relaxed_int(&MidiStack[idxW], val);
-	retro_atomic_store_release_int(&MidiW, (idxW + 1) & MIDI_STACK_SIZE_MASK);
-}
-
-
-/******************************************************************************
- Output
-******************************************************************************/
-
-/* A sample of a chip: its slots, then its DSP with what they sent it. Adds to @left and @right. */
-static INLINE void SCSP_UpdateChip(struct _SCSP *chip, signed int *left, signed int *right)
-{
-	signed int smpl = 0, smpr = 0;
-	UINT32 playing = chip->Playing;
-	int i;
-
-	if (chip->Changed)
-		SCSP_DecodeSlots(chip);
-
-	/* The sound stack has a place for each slot of the last two samples */
-	for (i = 0; playing; ++i, playing >>= 1)
-	{
-		struct _SLOT *slot;
-		signed int sample;
-
-		if (!(playing & 0xff))
-		{
-			i += 7;
-			playing >>= 7;
-			continue;
-		}
-		if (!(playing & 1))
-			continue;
-		slot   = chip->Slots + i;
-		sample = SCSP_UpdateSlot(chip, slot, (chip->BUFPTR + i) & 63);
-		chip->DSP.MIXS[slot->Input] += (sample * slot->Send) >> (SHIFT - 2);
-		smpl += (sample * slot->Left) >> SHIFT;
-		smpr += (sample * slot->Right) >> SHIFT;
-		if (!slot->active)
-			chip->Playing &= ~((UINT32)1 << i);
-	}
-	chip->BUFPTR = (chip->BUFPTR + 32) & 63;
-
-	SCSPDSP_Step(&chip->DSP);
-
-	for (i = 0; i < chip->NumReturns; ++i)
-	{
-		const struct _RETURN *ret = &chip->Returns[i];
-		const signed int sample   = chip->DSP.EFREG[ret->Output];
-
-		smpl += (sample * ret->Left) >> SHIFT;
-		smpr += (sample * ret->Right) >> SHIFT;
-	}
-
-	*left  += smpl;
-	*right += smpr;
-}
-
-/* A sample of the mix, rounded to the 16 bits of the output */
-#define OUTPUT16(x) ((x) >= 32767.0f ? 32767 : ((x) <= -32768.0f ? -32768 : (INT16)((x) < 0.0f ? (x) - 0.5f : (x) + 0.5f)))
-
-void SCSP_Update(INT16 *out, const float *music, int nsamples, const float *gains, bool flip_stereo)
-{
-	const int leftOut = flip_stereo ? 1 : 0;
-	INT32 s;
-
-	for (s = 0; s < nsamples; ++s)
-	{
-		signed int smpfl = 0, smpfr = 0;
-		signed int smprl = 0, smprr = 0;
-
-		SCSP_UpdateChip(&SCSPs[0], &smpfl, &smpfr);
-		SCSP_UpdateChip(&SCSPs[1], &smprl, &smprr);
-
-		if (DAC18B((&SCSPs[0])))
-		{
-			smpfl = ICLIP18(smpfl);
-			smpfr = ICLIP18(smpfr);
-		}
-		else
-		{
-			smpfl = ICLIP16(smpfl >> 2);
-			smpfr = ICLIP16(smpfr >> 2);
-		}
-
-		if (DAC18B((&SCSPs[1])))
-		{
-			smprl = ICLIP18(smprl);
-			smprr = ICLIP18(smprr);
-		}
-		else
-		{
-			smprl = ICLIP16(smprl >> 2);
-			smprr = ICLIP16(smprr >> 2);
-		}
-
-		/* The four channels and the music become the stereo output */
-		{
-			float left  = (float)smpfl * gains[SCSP_GAIN_FRONT]     + (float)smprl * gains[SCSP_GAIN_REAR];
-			float right = (float)smpfr * gains[SCSP_GAIN_FRONT + 1] + (float)smprr * gains[SCSP_GAIN_REAR + 1];
-
-			if (music)
-			{
-				left  += music[0] * gains[SCSP_GAIN_MUSIC];
-				right += music[1] * gains[SCSP_GAIN_MUSIC + 1];
-				music += 2;
-			}
-			out[leftOut]     = OUTPUT16(left);
-			out[leftOut ^ 1] = OUTPUT16(right);
-			out += 2;
-		}
-
-		SCSP_TimersAddTicks(1);
-		CheckPendingIRQ();
-		LastDiff = M68KRun(CYCLES_PER_SAMPLE - LastDiff) - (CYCLES_PER_SAMPLE - LastDiff);
-	}
-}
-
-
-/******************************************************************************
- Initialization and Save States
-******************************************************************************/
-
-void SCSP_Init(UINT8 *ram1, UINT8 *ram2, bool legacy_dsp)
-{
-	int i;
-
-	LegacySound = legacy_dsp;
-
-	SCSP=SCSPs+1;
-	memset(SCSP,0,sizeof(struct _SCSP));
-	SCSP->Master=0;
-	SCSPDSP_Init(&SCSP->DSP);
-	SCSP=SCSPs+0;
-	memset(SCSP,0,sizeof(struct _SCSP));
-	SCSPDSP_Init(&SCSP->DSP);
-	SCSP->Master=1;
-	MidiR=0;
-	retro_atomic_int_init(&MidiW, 0);
-	MidiOutR=MidiOutW=0;
-	MidiOutFill=0;
-	MidiInUnderruns=0;
-
-	for (i = 0; i < 0x400; ++i) {
-		float envDB = ((float)(3 * (i - 0x3ff))) / 32.0f;
-		float scale = (float)(1 << SHIFT);
-		EG_TABLE[i] = (INT32)(pow(10.0, envDB / 20.0)*scale);
-	}
-
-	for(i=0;i<0x10000;++i)
-	{
-		int iTL =(i>>0x0)&0xff;
-		int iPAN=(i>>0x8)&0x1f;
-		int iSDL=(i>>0xd)&0x07;
-		float TL=1.0;
-		float SegaDB=0;
-		float PAN=1.0;
-		float LPAN;
-		float SDL=1.0;
-
-		if(iTL&0x01) SegaDB-=0.4f;
-		if(iTL&0x02) SegaDB-=0.8f;
-		if(iTL&0x04) SegaDB-=1.5f;
-		if(iTL&0x08) SegaDB-=3.0f;
-		if(iTL&0x10) SegaDB-=6.0f;
-		if(iTL&0x20) SegaDB-=12.0f;
-		if(iTL&0x40) SegaDB-=24.0f;
-		if(iTL&0x80) SegaDB-=48.0f;
-
-		TL=powf(10.0f,SegaDB/20.0f);
-
-		SegaDB=0;
-		if(iPAN&0x1) SegaDB-=3.0f;
-		if(iPAN&0x2) SegaDB-=6.0f;
-		if(iPAN&0x4) SegaDB-=12.0f;
-		if(iPAN&0x8) SegaDB-=24.0f;
-
-		if(iPAN==0xf) PAN=0.0;
-		else if(iPAN==0x1f) PAN=0.0;
-		else PAN=powf(10.0f,SegaDB/20.0f);
-
-		LPAN=(iPAN<0x10)?PAN:1.0f;
-
-		if(iSDL)
-			SDL=powf(10.0f,(SDLT[iSDL])/20.0f);
-		else
-			SDL=0.0;
-
-		LPANTABLE[i]=(UINT16)FIX((4.0*LPAN*TL*SDL));
-	}
-
-	ARTABLE[0]=DRTABLE[0]=0;	/* infinite time */
-	ARTABLE[1]=DRTABLE[1]=0;
-	for(i=2;i<64;++i)
-	{
-		double t,step,scale;
-		t=ARTimes[i];	/* in ms */
-		if(t!=0.0)
-		{
-			step=(1023*1000.0)/(44100.0*t);
-			scale=(double) (1<<EG_SHIFT);
-			ARTABLE[i]=(int) (step*scale);
-		}
-		else
-			ARTABLE[i]=1024<<EG_SHIFT;
-
-		t=DRTimes[i];	/* in ms */
-		step=(1023*1000.0)/(44100.0*t);
-		scale=(double) (1<<EG_SHIFT);
-		DRTABLE[i]=(int) (step*scale);
-	}
-
-	for(i=0;i<32;++i)
-	{
-		SCSPs[0].Slots[i].slot=i;
-		/* Idle slots are in their release phase, from which a key on starts them */
-		SCSPs[0].Slots[i].EG.state=RELEASE;
-		SCSPs[1].Slots[i].EG.state=RELEASE;
-	}
-
-	LFO_Init();
-	SCSPs[0].Changed = 0xffffffff;
-	SCSPs[1].Changed = 0xffffffff;
-
-	SCSPs->data[0x20 / 2] = 0;
-	TimCnt[0] = 0xffff;
-	TimCnt[1] = 0xffff;
-	TimCnt[2] = 0xffff;
-
-	SCSPs[0].SCSPRAM=ram1;
-	SCSPs[0].DSP.SCSPRAM=(unsigned short*) ram1;
-	SCSPs[1].SCSPRAM=ram2;
-	SCSPs[1].DSP.SCSPRAM=(unsigned short*) ram2;
-}
-
-void SCSP_SaveState(blockfile_t *StateFile)
-{
-	UINT8 midiStack[MIDI_STACK_SIZE];
-	UINT8 midiW, midiInFill;
-	int i, j;
-
-	blockfile_new_block(StateFile, "SCSP x 2", "Src/Sound/SCSP.cpp");
-
-	blockfile_write(StateFile, &IrqTimA, sizeof(IrqTimA));
-	blockfile_write(StateFile, &IrqTimBC, sizeof(IrqTimBC));
-	blockfile_write(StateFile, &IrqMidi, sizeof(IrqMidi));
-	blockfile_write(StateFile, MidiOutStack, sizeof(MidiOutStack));
-	blockfile_write(StateFile, &MidiOutW, sizeof(MidiOutW));
-	blockfile_write(StateFile, &MidiOutR, sizeof(MidiOutR));
-	for (i = 0; i < MIDI_STACK_SIZE; ++i)
-		midiStack[i] = (UINT8)retro_atomic_load_relaxed_int(&MidiStack[i]);
-	blockfile_write(StateFile, midiStack, sizeof(midiStack));
-	blockfile_write(StateFile, &MidiOutFill, sizeof(MidiOutFill));
-	midiW = (UINT8)retro_atomic_load_acquire_int(&MidiW);
-	midiInFill = (UINT8)(midiW - MidiR - MidiInUnderruns);
-	blockfile_write(StateFile, &midiInFill, sizeof(midiInFill));
-	blockfile_write(StateFile, &midiW, sizeof(midiW));
-	blockfile_write(StateFile, &MidiR, sizeof(MidiR));
-	blockfile_write(StateFile, TimPris, sizeof(TimPris));
-	blockfile_write(StateFile, TimCnt, sizeof(TimCnt));
-
-	for (i = 0; i < 2; i++)
-	{
-		blockfile_write(StateFile, SCSPs[i].datab, sizeof(SCSPs[i].datab));
-		blockfile_write(StateFile, &(SCSPs[i].BUFPTR), sizeof(SCSPs[i].BUFPTR));
-		blockfile_write(StateFile, &(SCSPs[i].Master), sizeof(SCSPs[i].Master));
-
-		for (j = 0; j < 32; j++)
-		{
-			struct _SLOT *slot = &SCSPs[i].Slots[j];
-			UINT64	baseOffset;
-			UINT8	egState;
-
-			blockfile_write(StateFile, slot->datab, sizeof(slot->datab));
-			blockfile_write(StateFile, &(slot->active), sizeof(slot->active));
-			baseOffset = slot->start;
-			blockfile_write(StateFile, &baseOffset, sizeof(baseOffset));
-			blockfile_write(StateFile, &(slot->cur_addr), sizeof(slot->cur_addr));
-			blockfile_write(StateFile, &(slot->nxt_addr), sizeof(slot->nxt_addr));
-			blockfile_write(StateFile, &(slot->step), sizeof(slot->step));
-			blockfile_write(StateFile, &(slot->Back), sizeof(slot->Back));
-			blockfile_write(StateFile, &(slot->slot), sizeof(slot->slot));
-			blockfile_write(StateFile, &(slot->Prev), sizeof(slot->Prev));
-
-			blockfile_write(StateFile, &(slot->EG.volume), sizeof(slot->EG.volume));
-			egState = slot->EG.state;
-			blockfile_write(StateFile, &egState, sizeof(egState));
-			blockfile_write(StateFile, &(slot->EG.step), sizeof(slot->EG.step));
-			blockfile_write(StateFile, &(slot->EG.AR), sizeof(slot->EG.AR));
-			blockfile_write(StateFile, &(slot->EG.D1R), sizeof(slot->EG.D1R));
-			blockfile_write(StateFile, &(slot->EG.D2R), sizeof(slot->EG.D2R));
-			blockfile_write(StateFile, &(slot->EG.RR), sizeof(slot->EG.RR));
-			blockfile_write(StateFile, &(slot->EG.DL), sizeof(slot->EG.DL));
-			blockfile_write(StateFile, &(slot->EG.EGHOLD), sizeof(slot->EG.EGHOLD));
-			blockfile_write(StateFile, &(slot->EG.LPLINK), sizeof(slot->EG.LPLINK));
-
-			blockfile_write(StateFile, &(slot->PLFO.phase), sizeof(slot->PLFO.phase));
-			blockfile_write(StateFile, &(slot->PLFO.phase_step), sizeof(slot->PLFO.phase_step));
-
-			blockfile_write(StateFile, &(slot->ALFO.phase), sizeof(slot->ALFO.phase));
-			blockfile_write(StateFile, &(slot->ALFO.phase_step), sizeof(slot->ALFO.phase_step));
-		}
-
-		blockfile_write(StateFile, &(SCSPs[i].DSP.RBP), sizeof(SCSPs[i].DSP.RBP));
-		blockfile_write(StateFile, &(SCSPs[i].DSP.RBL), sizeof(SCSPs[i].DSP.RBL));
-		blockfile_write(StateFile, SCSPs[i].DSP.COEF, sizeof(SCSPs[i].DSP.COEF));
-		blockfile_write(StateFile, SCSPs[i].DSP.MADRS, sizeof(SCSPs[i].DSP.MADRS));
-		blockfile_write(StateFile, SCSPs[i].DSP.MPRO, sizeof(SCSPs[i].DSP.MPRO));
-		blockfile_write(StateFile, SCSPs[i].DSP.TEMP, sizeof(SCSPs[i].DSP.TEMP));
-		blockfile_write(StateFile, SCSPs[i].DSP.MEMS, sizeof(SCSPs[i].DSP.MEMS));
-		blockfile_write(StateFile, &(SCSPs[i].DSP.DEC), sizeof(SCSPs[i].DSP.DEC));
-		blockfile_write(StateFile, SCSPs[i].DSP.MIXS, sizeof(SCSPs[i].DSP.MIXS));
-		blockfile_write(StateFile, SCSPs[i].DSP.EXTS, sizeof(SCSPs[i].DSP.EXTS));
-		blockfile_write(StateFile, SCSPs[i].DSP.EFREG, sizeof(SCSPs[i].DSP.EFREG));
-		blockfile_write(StateFile, &(SCSPs[i].DSP.Stopped), sizeof(SCSPs[i].DSP.Stopped));
-		blockfile_write(StateFile, &(SCSPs[i].DSP.LastStep), sizeof(SCSPs[i].DSP.LastStep));
-	}
-}
-
-void SCSP_LoadState(blockfile_t *StateFile)
-{
-	UINT8 midiStack[MIDI_STACK_SIZE];
-	UINT8 midiW = 0, midiInFill = 0;
-	int i, j;
-
-	if (!blockfile_find_block(StateFile, "SCSP x 2"))
-	{
-		ErrorLog("Unable to load SCSP state. Save state file is corrupt.");
-		return;
-	}
-
-	blockfile_read(StateFile, &IrqTimA, sizeof(IrqTimA));
-	blockfile_read(StateFile, &IrqTimBC, sizeof(IrqTimBC));
-	blockfile_read(StateFile, &IrqMidi, sizeof(IrqMidi));
-	blockfile_read(StateFile, MidiOutStack, sizeof(MidiOutStack));
-	blockfile_read(StateFile, &MidiOutW, sizeof(MidiOutW));
-	blockfile_read(StateFile, &MidiOutR, sizeof(MidiOutR));
-	memset(midiStack, 0, sizeof(midiStack));
-	blockfile_read(StateFile, midiStack, sizeof(midiStack));
-	for (i = 0; i < MIDI_STACK_SIZE; ++i)
-		retro_atomic_store_relaxed_int(&MidiStack[i], midiStack[i]);
-	blockfile_read(StateFile, &MidiOutFill, sizeof(MidiOutFill));
-	blockfile_read(StateFile, &midiInFill, sizeof(midiInFill));
-	blockfile_read(StateFile, &midiW, sizeof(midiW));
-	blockfile_read(StateFile, &MidiR, sizeof(MidiR));
-	MidiInUnderruns = (UINT8)(midiW - MidiR - midiInFill);
-	retro_atomic_store_release_int(&MidiW, midiW);
-	blockfile_read(StateFile, TimPris, sizeof(TimPris));
-	blockfile_read(StateFile, TimCnt, sizeof(TimCnt));
-
-	for (i = 0; i < 2; i++)
-	{
-		blockfile_read(StateFile, SCSPs[i].datab, sizeof(SCSPs[i].datab));
-		blockfile_read(StateFile, &(SCSPs[i].BUFPTR), sizeof(SCSPs[i].BUFPTR));
-		blockfile_read(StateFile, &(SCSPs[i].Master), sizeof(SCSPs[i].Master));
-
-		for (j = 0; j < 32; j++)
-		{
-			struct _SLOT *slot = &SCSPs[i].Slots[j];
-			UINT64	baseOffset;
-			UINT8	egState;
-
-			blockfile_read(StateFile, slot->datab, sizeof(slot->datab));
-			blockfile_read(StateFile, &(slot->active), sizeof(slot->active));
-			blockfile_read(StateFile, &baseOffset, sizeof(baseOffset));
-			slot->start = (UINT32)(baseOffset&0xFFFFF);
-			blockfile_read(StateFile, &(slot->cur_addr), sizeof(slot->cur_addr));
-			blockfile_read(StateFile, &(slot->nxt_addr), sizeof(slot->nxt_addr));
-			blockfile_read(StateFile, &(slot->step), sizeof(slot->step));
-			blockfile_read(StateFile, &(slot->Back), sizeof(slot->Back));
-			blockfile_read(StateFile, &(slot->slot), sizeof(slot->slot));
-			blockfile_read(StateFile, &(slot->Prev), sizeof(slot->Prev));
-
-			blockfile_read(StateFile, &(slot->EG.volume), sizeof(slot->EG.volume));
-			blockfile_read(StateFile, &egState, sizeof(egState));
-			slot->EG.state = (_STATE) egState;
-			blockfile_read(StateFile, &(slot->EG.step), sizeof(slot->EG.step));
-			blockfile_read(StateFile, &(slot->EG.AR), sizeof(slot->EG.AR));
-			blockfile_read(StateFile, &(slot->EG.D1R), sizeof(slot->EG.D1R));
-			blockfile_read(StateFile, &(slot->EG.D2R), sizeof(slot->EG.D2R));
-			blockfile_read(StateFile, &(slot->EG.RR), sizeof(slot->EG.RR));
-			blockfile_read(StateFile, &(slot->EG.DL), sizeof(slot->EG.DL));
-			blockfile_read(StateFile, &(slot->EG.EGHOLD), sizeof(slot->EG.EGHOLD));
-			blockfile_read(StateFile, &(slot->EG.LPLINK), sizeof(slot->EG.LPLINK));
-
-			blockfile_read(StateFile, &(slot->PLFO.phase), sizeof(slot->PLFO.phase));
-			blockfile_read(StateFile, &(slot->PLFO.phase_step), sizeof(slot->PLFO.phase_step));
-
-			blockfile_read(StateFile, &(slot->ALFO.phase), sizeof(slot->ALFO.phase));
-			blockfile_read(StateFile, &(slot->ALFO.phase_step), sizeof(slot->ALFO.phase_step));
-
-			/* The tables of the LFOs follow from the registers */
-			Compute_LFO(slot);
-		}
-
-		blockfile_read(StateFile, &(SCSPs[i].DSP.RBP), sizeof(SCSPs[i].DSP.RBP));
-		blockfile_read(StateFile, &(SCSPs[i].DSP.RBL), sizeof(SCSPs[i].DSP.RBL));
-		blockfile_read(StateFile, SCSPs[i].DSP.COEF, sizeof(SCSPs[i].DSP.COEF));
-		blockfile_read(StateFile, SCSPs[i].DSP.MADRS, sizeof(SCSPs[i].DSP.MADRS));
-		blockfile_read(StateFile, SCSPs[i].DSP.MPRO, sizeof(SCSPs[i].DSP.MPRO));
-		blockfile_read(StateFile, SCSPs[i].DSP.TEMP, sizeof(SCSPs[i].DSP.TEMP));
-		blockfile_read(StateFile, SCSPs[i].DSP.MEMS, sizeof(SCSPs[i].DSP.MEMS));
-		blockfile_read(StateFile, &(SCSPs[i].DSP.DEC), sizeof(SCSPs[i].DSP.DEC));
-		blockfile_read(StateFile, SCSPs[i].DSP.MIXS, sizeof(SCSPs[i].DSP.MIXS));
-		blockfile_read(StateFile, SCSPs[i].DSP.EXTS, sizeof(SCSPs[i].DSP.EXTS));
-		blockfile_read(StateFile, SCSPs[i].DSP.EFREG, sizeof(SCSPs[i].DSP.EFREG));
-		blockfile_read(StateFile, &(SCSPs[i].DSP.Stopped), sizeof(SCSPs[i].DSP.Stopped));
-		blockfile_read(StateFile, &(SCSPs[i].DSP.LastStep), sizeof(SCSPs[i].DSP.LastStep));
-		SCSPs[i].DSP.StepsValid = false;
-
-		SCSPs[i].Changed = 0xffffffff;
-		SCSPs[i].Playing = 0;
-		for (j = 0; j < 32; j++)
-			if (SCSPs[i].Slots[j].active)
-				SCSPs[i].Playing |= (UINT32)1 << j;
-	}
+   int i, reg;
+
+   if (!blockfile_find_block(file, name))
+      return false;
+   transfer_state(chip, file, read_state);
+
+   /* A state can come from anywhere: nothing that is an index is taken as it is */
+   for (i = 0; i < SCSP_SLOTS; i++)
+   {
+      scsp_slot_t *slot = &chip->slots[i];
+      const UINT8 execute = chip->key_execute;
+
+      slot->state    &= 3;
+      slot->level    &= SILENT;
+      slot->phase    &= 0x3FFF;
+      slot->in_loop   = slot->in_loop != 0;
+      slot->backward  = slot->backward != 0;
+      slot->playing   = slot->playing != 0;
+      if (!slot->lfo_count)
+         slot->lfo_count = 1;
+      slot->stack_inhibit = (slot->regs[6] >> 9) & 1;
+      for (reg = 0; reg < 16; reg++)
+         write_slot(chip, i, (unsigned)reg, slot->regs[reg], 0xFFFF);
+      chip->key_execute = execute;
+   }
+   chip->noise        &= 0x1FFFF;
+   chip->monitor_slot &= 31;
+   chip->midi_read    &= 3;
+   chip->midi_count    = MIN(chip->midi_count, 4);
+   chip->dma_ram      &= 0x7FFFF;
+   chip->ring_length  &= 3;
+   chip->ring_base    &= 0x7F;
+   for (i = 0; i < 3; i++)
+      chip->timers[i].control &= 7;
+   for (i = 0; i < 128; i++)
+      chip->dsp.temp[i] = SIGN(24, chip->dsp.temp[i]);
+   for (i = 0; i < 32; i++)
+      chip->dsp.mems[i] = SIGN(24, chip->dsp.mems[i]);
+   for (i = 0; i < 16; i++)
+      chip->dsp.mixs[i] = SIGN(20, chip->dsp.mixs[i]);
+   chip->dsp.address       &= RAM_MASK;
+   chip->dsp.read_pending  &= 3;
+   chip->dsp.write_pending &= 1;
+   chip->dsp.changed        = 1;
+   write_common(chip, 0, (UINT16)(chip->mvol | chip->dac18 << 8 | chip->mem4 << 9), 0xFFFF);
+   return true;
 }

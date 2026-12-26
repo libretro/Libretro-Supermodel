@@ -831,6 +831,12 @@ static void ppc603_check_interrupts(void)
 	}
 }
 
+/* Within a slice, too */
+UINT64 ppc_get_total_cycles(void)
+{
+	return ppc.total_cycles + (UINT64)(INT64)(ppc.cur_cycles - ppc.icount);
+}
+
 void ppc_shutdown(void)
 {
 #ifdef PPC_JIT
