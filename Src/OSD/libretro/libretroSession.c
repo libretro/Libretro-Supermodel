@@ -185,6 +185,7 @@ static void load_config(void)
    config_apply_layouts(&config, session.game.inputs);
    config_set_int(&config,  "UpscaleMode",      g_options.upscale_mode);
    config_set_bool(&config, "QuadRendering",    g_options.quad_rendering);
+   config_set_bool(&config, "EdgeAntiAliasing", g_options.edge_antialiasing);
    config_set_int(&config,  "Supersampling",    g_options.supersampling);
    config_set_bool(&config, "NoWhiteFlash",     g_options.no_white_flash);
    config_set_bool(&config, "EmulateSound",     g_options.sound_enable);
@@ -322,6 +323,7 @@ static bool configure_rhi(int crt_colors, int upscale_mode)
 {
    const unsigned aa = (unsigned)MAX(1, session.aa);
    const bool quads  = config_get_bool(&config, "QuadRendering", false);
+   const bool edges  = config_get_bool(&config, "EdgeAntiAliasing", false);
    /* At the resolution of the Model 3 there is nothing to filter */
    const bool native = session.view_width * aa == 496 && session.view_height * aa == 384;
    rhi_config_t rhi;
@@ -332,6 +334,9 @@ static bool configure_rhi(int crt_colors, int upscale_mode)
    rhi.tile_filter   = native ? 0 : upscale_mode;
    rhi.resolve       = aa > 1 || crt_colors != 0;
    rhi.quads         = quads && (g_rhi->caps() & RHI_CAP_QUADS);
+   rhi.edges         = edges && (g_rhi->caps() & RHI_CAP_EDGES);
+   if (edges && !rhi.edges)
+      InfoLog("%s: no edge anti-aliasing here.", g_rhi->label);
    if (quads && !rhi.quads)
       InfoLog("%s: no quad rendering here, quads are drawn as triangles.", g_rhi->label);
    if (!g_rhi->configure(&rhi))
@@ -348,6 +353,7 @@ static bool create_render3d(void)
 
    new3d.rhi            = g_rhi;
    new3d.quads          = config_get_bool(&config, "QuadRendering", false);
+   new3d.edges          = config_get_bool(&config, "EdgeAntiAliasing", false);
    new3d.wide_screen    = config_get_bool(&config, "WideScreen", false);
    new3d.no_white_flash = config_get_bool(&config, "NoWhiteFlash", false);
    return new3d_create(&render3d, &new3d);

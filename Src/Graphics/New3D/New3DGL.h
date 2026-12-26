@@ -130,9 +130,10 @@ typedef struct new3d_gl
    int width, height;
 
    GLuint composite_program;
-   GLint  composite_loc;
+   GLint  composite_loc[2];
    GLuint fog_program;
    GLint  fog_loc[5];
+   bool   edges;                 /* anti-aliased */
    GLuint mesh_program;
    GLint  mesh_loc[48];
    GLenum primitive;
@@ -147,7 +148,7 @@ typedef struct new3d_gl
    bool los_pending[4];
 } new3d_gl_t;
 
-bool new3d_gl_init(new3d_gl_t *gl, bool quads);
+bool new3d_gl_init(new3d_gl_t *gl, bool quads, bool edges);
 void new3d_gl_free(new3d_gl_t *gl);
 bool new3d_gl_resize(new3d_gl_t *gl, int width, int height);
 
@@ -165,7 +166,7 @@ void new3d_gl_upload_vertices(new3d_gl_t *gl, int first, int count, const rhi_ve
  * viewports, models and meshes, scene_end */
 void new3d_gl_white(GLuint target);
 void new3d_gl_scene_begin(new3d_gl_t *gl);
-void new3d_gl_fog(new3d_gl_t *gl, const rhi_rect_t *rect, const float *rgba, float attenuation, float ambient,
+void new3d_gl_fog(new3d_gl_t *gl, const rhi_rect_t *rect, const float *rgba, float alpha, float attenuation, float ambient,
       const float *spot_rgb, const float *spot_ellipse);
 void new3d_gl_pass(new3d_gl_t *gl);
 void new3d_gl_viewport(new3d_gl_t *gl, const new3d_viewport_t *vp);

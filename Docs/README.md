@@ -26,7 +26,7 @@ Raspberry Pi and other ARM64 Linux systems.
 - **One 3D engine for all APIs:** old and integrated GPUs without OpenGL 4.1
   get the same picture from the ARB2 and Direct3D 9 renderers.
 - **Video options:** internal resolution from half to 4x native, supersampling,
-  CRT colour profiles, a widescreen hack (optionally with a wide background
+  edge anti-aliasing, CRT colour profiles, a widescreen hack (optionally with a wide background
   layer), 2D upscaling filters and crosshairs.
 - **Input:** RetroPad, keyboard, mouse and lightgun mappings for every Model 3
   control type, with dedicated layouts for driving, gun and Star Wars Trilogy
@@ -107,9 +107,15 @@ otherwise. 4:3 keeps the original image whatever the hack says; 16:9 with the
 hack off stretches the 4:3 image to fill a wide screen. It applies immediately,
 provided RetroArch's aspect ratio setting is Core Provided.
 
-`Quad Rendering` (desktop OpenGL only) renders the Model 3's quadrilaterals as
-quads through a geometry shader instead of splitting them into two triangles,
-which removes the texture-warping seams some games show on large polygons. It is
+`Edge Anti-Aliasing` smooths the edges of polygons by how much of a pixel they
+cover, as the arcade hardware's own filter did, at a fraction of the cost of
+`Supersampling`. Only ARB2 and Direct3D 9 below shader model 3 cannot. It is off
+by default and takes effect after restarting the content.
+
+`Quad Rendering` (desktop OpenGL, Vulkan, Direct3D 11 and 12, deko3d) renders
+the Model 3's quadrilaterals as quads instead of splitting them into two
+triangles, which removes the texture-warping seams some games show on large
+polygons. It is
 off by default, takes effect after restarting the content and can be noticeably
 slower, in particular on macOS.
 

@@ -54,7 +54,7 @@ TABLES = {
         # none, RGB5 and nibbles, each without and with a microtexture
         ('scene', [full('scene_ps', 'ps_3_0')]
             + [full('scene_ps', 'ps_3_0', FORMAT=f, MICRO=m) for f in (1, 2) for m in (0, 1)]),
-        ('post', [full(e, 'ps_3_0') for e in ('fog_ps', 'composite_ps', 'los_ps', 'ui_ps')]),
+        ('post', [full(e, 'ps_3_0') for e in ('fog_ps', 'composite_ps', 'los_ps', 'ui_ps', 'composite_edges_ps')]),
         ('tile', [full('tile_ps', 'ps_3_0', FILTER=f) for f in (0, 1, 0, 3)]),
         ('resolve', [full('resolve_ps', 'ps_3_0', SAMPLES=s) for s in range(1, 9)]),
     ],

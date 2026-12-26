@@ -50,6 +50,7 @@ static const config_default_t defaults[] = {
 
    /* Video */
    { "QuadRendering", "0" },
+   { "EdgeAntiAliasing", "0" },
    { "XResolution", "496" },
    { "YResolution", "384" },
    { "Supersampling", "1" },

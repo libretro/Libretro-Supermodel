@@ -6,6 +6,7 @@ layout(location = 0) in vec4 v_view;
 layout(location = 1) in vec4 v_normal;
 layout(location = 2) in vec4 v_colour;
 layout(location = 3) in vec4 v_tex;
+layout(location = 4) in vec3 v_edge;
 
 void main()
 {
@@ -16,6 +17,16 @@ void main()
 #else
    float w = gl_FragCoord.w;
 #endif
+   vec3 at = v_edge * w;
+   vec3 dx = dFdx(at);
+   vec3 dy = dFdy(at);
+
+   if (view.viewMisc.w > 0.0)
+   {
+      NearEdge(at.x, vec2(dx.x, dy.x));
+      NearEdge(at.y, vec2(dx.y, dy.y));
+      NearEdge(at.z, vec2(dx.z, dy.z));
+   }
    if (v_view.w > 0.0)
       discard;                            /* back faces */
 #ifndef METAL

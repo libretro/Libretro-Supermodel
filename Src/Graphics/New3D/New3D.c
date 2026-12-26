@@ -410,6 +410,7 @@ typedef struct new3d
    retro_atomic_int_t sun_clamp;
    retro_atomic_int_t block_culling;
    bool quads;
+   bool edges;                   /* anti-aliased */
    bool wide_screen;
    bool no_white_flash;
    bool rom_overflow;            /* no room for more ROM vertices, start again next frame */
@@ -815,31 +816,36 @@ static rhi_vertex_t *put_polygon(const new3d_t *r, rhi_vertex_t *out, const vert
    static const UINT8 orders[5][4] =
       { { 2, 3, 0, 0 }, { 3, 0, 1, 1 }, { 0, 1, 2, 2 }, { 1, 2, 3, 3 }, { 0, 1, 2, 3 } };
    static const UINT8 triangles[6] = { 0, 1, 2, 0, 2, 3 };
-   const UINT8 *order = triangles;
-   int i, count       = num_vertices == 4 ? 6 : 3;
+   /* RHI_VERTEX_CORNER: the side the triangles of a quad share is none of its edges */
+   static const float corners[2][6] = { { 0, 1, 2, 0, 1, 2 }, { 4, 5, 6, 8, 9, 10 } };
+   const UINT8 *order  = triangles;
+   const float *corner = corners[0];
+   int same, i, count  = 3;
 
+   for (same = 0; num_vertices == 4 && same < 4; same++)
+   {
+      const float *a = vertices[same].position;
+      const float *b = vertices[(same + 1) & 3].position;
+
+      if (a[0] == b[0] && a[1] == b[1] && a[2] == b[2])
+         break;
+   }
    if (r->quads)
    {
       count = 4;
-      order = orders[2];
-      if (num_vertices == 4)
-      {
-         for (i = 0; i < 4; i++)
-         {
-            const float *a = vertices[i].position;
-            const float *b = vertices[(i + 1) & 3].position;
-
-            if (a[0] == b[0] && a[1] == b[1] && a[2] == b[2])
-               break;
-         }
-         order = orders[i];
-      }
+      order = num_vertices == 4 ? orders[same] : orders[2];
+   }
+   else if (num_vertices == 4)
+   {
+      count  = 6;
+      corner = corners[same == 4];
    }
 
    for (i = 0; i < count; i++, out++)
    {
       memcpy(out, &vertices[order[i]], sizeof(*vertices));
       memcpy((UINT8 *)out + sizeof(*vertices), face, sizeof(*face));
+      out->position[3] = r->quads ? 1.0f : corner[i];
    }
    return out;
 }
@@ -1882,12 +1888,14 @@ static void build_scene(new3d_t *r)
 static void draw_fog(new3d_t *r, const new3d_viewport_t *vp, const float *rgba, float attenuation, float ambient,
       const float *spot_colour, const float *spot_ellipse)
 {
+   /* The alpha of what is behind the polygons: scene_light.inc */
+   const float alpha = (128.0f + (r->edges ? 63.0f : 127.0f) * (rgba[3] < 0.0f ? 0.0f : rgba[3] > 1.0f ? 1.0f : rgba[3])) / 255.0f;
    rhi_post_t post;
    int i;
 
    if (!r->rhi)
    {
-      new3d_gl_fog(&r->gl, &vp->rect, rgba, attenuation, ambient, spot_colour, spot_ellipse);
+      new3d_gl_fog(&r->gl, &vp->rect, rgba, alpha, attenuation, ambient, spot_colour, spot_ellipse);
       return;
    }
 
@@ -1900,7 +1908,7 @@ static void draw_fog(new3d_t *r, const new3d_viewport_t *vp, const float *rgba, 
       post.c[i]  = spot_colour[i];
    }
    post.uv[3]    = 0.0f;
-   post.a[3]     = rgba[3];
+   post.a[3]     = alpha;
    post.c[3]     = attenuation;
    memcpy(post.b, spot_ellipse, sizeof(post.b));
    r->rhi->scene_fog(&post, &vp->rect);
@@ -2055,7 +2063,8 @@ static void rhi_viewport(new3d_t *r, const new3d_viewport_t *vp)
    memcpy(view.sun_vector, vp->sun_vector, sizeof(vp->sun_vector));
    view.sun_vector[3]      = vp->sun_intensity;
    view.misc[0]            = vp->ambient_intensity;
-   view.misc[1] = view.misc[2] = view.misc[3] = 0.0f;
+   view.misc[1] = view.misc[2] = 0.0f;
+   view.misc[3] = r->edges ? 1.0f : 0.0f;
    r->rhi->scene_view(&view, &vp->rect);
 }
 
@@ -2547,14 +2556,18 @@ bool new3d_create(render3d_t *render, const new3d_config_t *config)
    new3d_set_stepping(r, 0x10);
 
    if (r->rhi)
+   {
       r->quads = config->quads && (r->rhi->caps() & RHI_CAP_QUADS);
+      r->edges = config->edges && (r->rhi->caps() & RHI_CAP_EDGES);
+   }
    else
    {
+      r->edges = config->edges;
 #if !defined(ANDROID) && !defined(CORE_GLES)
       r->quads = config->quads;
 #endif
       /* What is wrong with a shader has been logged */
-      new3d_gl_init(&r->gl, r->quads);
+      new3d_gl_init(&r->gl, r->quads, r->edges);
    }
 
    render->real3d.object            = r;

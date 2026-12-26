@@ -258,11 +258,12 @@ static const char vp_scene_arb[] =
 
 /* m3: 1 / model scale, node alpha, colour factor, -cota */
 static const char vp_scene_body[] =
+   "PARAM one = { 1, 1, 1, 1 };\n"
    "TEMP view, face, turned, clip, colour;\n"
-   "DP4 view.x, m0, vertex.attrib[0];\n"
-   "DP4 view.y, m1, vertex.attrib[0];\n"
-   "DP4 view.z, m2, vertex.attrib[0];\n"
-   "MOV view.w, vertex.attrib[0].w;\n"
+   "DPH view.x, vertex.attrib[0], m0;\n"       /* w is RHI_VERTEX_CORNER */
+   "DPH view.y, vertex.attrib[0], m1;\n"
+   "DPH view.z, vertex.attrib[0], m2;\n"
+   "MOV view.w, one.w;\n"
    "DP3 face.x, m0, vertex.attrib[4];\n"
    "DP3 face.y, m1, vertex.attrib[4];\n"
    "DP3 face.z, m2, vertex.attrib[4];\n"
@@ -657,7 +658,6 @@ static const char fp_fog[] =
    "PARAM pb = program.env[2];\n"
    "PARAM pc = program.env[3];\n"
    "PARAM k = { 0, 1, -1, 0.5 };\n"
-   "PARAM code = { 0.49803921569, 0.50196078431, 0, 0 };\n"
    "TEMP a, c;\n"
    "SUB a.xy, fragment.position, pb;\n"
    "MUL a.xy, a, pb.zwzw;\n"
@@ -668,7 +668,7 @@ static const char fp_fog[] =
    "MUL a.x, a.x, pc.w;\n"
    "MUL c, pc, uv;\n"
    "MAD c.xyz, c, a.x, pa;\n"
-   "MAD c.w, pa.w, code.x, code.y;\n"  /* see shaders/glsl/scene_light.inc */
+   "MOV c.w, pa.w;\n"
    "MOV result.color, c;\n"
    "END\n";
 

@@ -193,6 +193,14 @@ def define_air(name, result, args):
             "  %y = extractelement <2 x i32> %a1, i32 1\n"
             "  call void @mtlsim_read(ptr %a0, i32 %x, i32 %y, i32 %a2, ptr %o)\n"
             "  %r = load <4 x float>, ptr %o, align 4\n  ret <4 x float> %r\n}\n")
+    m = re.match(r"air\.dfd([xy])\.(?:v(\d))?f32$", name)
+    if m:
+        n = int(m.group(2) or 1)
+        return head + (
+            "  %%o = alloca %s, align 16\n  store %s %%a0, ptr %%o, align 16\n"
+            "  call void @mtlsim_derivative(i32 %d, i32 %d, ptr %%o)\n"
+            "  %%r = load %s, ptr %%o, align 16\n  ret %s %%r\n}\n"
+            % (result, result, 1 if m.group(1) == "x" else 2, n, result, result))
     if name == "air.discard_fragment":
         return head + "  call void @mtlsim_discard()\n  ret void\n}\n"
     fail("the shaders call %s, which mtlsim does not have" % name)
@@ -311,6 +319,7 @@ def native(name, function, stage, bitcode, out):
         body.append(line)
     body.append("declare void @mtlsim_sample(ptr, ptr, float, float, ptr)\n"
                 "declare void @mtlsim_read(ptr, i32, i32, i32, ptr)\n"
+                "declare void @mtlsim_derivative(i32, i32, ptr)\n"
                 "declare void @mtlsim_discard()\n")
     body.append("define void @sim_%s(ptr %%in, ptr %%res, ptr %%out) {\n%s"
                 "  %%r = call %s @%s(%s)\n%s  ret void\n}\n"
@@ -318,7 +327,7 @@ def native(name, function, stage, bitcode, out):
                    "".join(store)))
     with open(os.path.join(out, name + ".ll"), "w") as f:
         f.write("\n".join(body))
-    return table_args, table_outs
+    return table_args, table_outs, len(re.findall(r"= (?:tail )?call .*@air\.dfd[xy]\.", text))
 
 
 def main():
@@ -330,7 +339,7 @@ def main():
     for name, lib in libraries(sys.argv[2]):
         name = name[4:] if name.startswith("air_") else name
         function, stage, bitcode = take_apart(lib, name)
-        args, outs = native(name, function, stage, bitcode, out)
+        args, outs, derivatives = native(name, function, stage, bitcode, out)
         fnv = 2166136261
         for b in lib:
             fnv = ((fnv ^ b) * 16777619) & 0xffffffff
@@ -339,8 +348,8 @@ def main():
         table += ["void sim_%s(const float *in, void *const *res, float *out);" % name,
                   "static const mtlsim_arg_t %s_args[] = {\n%s\n};" % (name, rows_of(args)),
                   "static const mtlsim_arg_t %s_outs[] = {\n%s\n};" % (name, rows_of(outs))]
-        rows.append('   { "%s", "%s", %d, %du, 0x%08xu, sim_%s, %s_args, %s_outs, %d, %d }'
-                    % (function, name, stage, len(lib), fnv, name, name, name, len(args), len(outs)))
+        rows.append('   { "%s", "%s", %d, %du, 0x%08xu, sim_%s, %s_args, %s_outs, %d, %d, %d }'
+                    % (function, name, stage, len(lib), fnv, name, name, name, len(args), len(outs), derivatives))
     table += ["const mtlsim_function_t mtlsim_functions[] = {\n%s\n};" % ",\n".join(rows),
               "const unsigned mtlsim_num_functions = %d;" % len(rows), ""]
     with open(os.path.join(out, "air_native.c"), "w") as f:

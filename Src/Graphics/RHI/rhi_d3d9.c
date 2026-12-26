@@ -105,7 +105,8 @@ enum
    PS_COMPOSITE,
    PS_LOS,                      /* shader model 2: writes nothing but zero */
    PS_UI,
-   PS_LOS_SCENE,                /* shader model 2 */
+   PS_LOS_SCENE,                /* shader model 2. 3: PS_COMPOSITE_EDGES. */
+   PS_COMPOSITE_EDGES = PS_LOS_SCENE,
    PS_LOS_LITE,
    PS_TILE,                     /* by rhi_config_t.tile_filter */
    PS_RESOLVE  = PS_TILE + 4,   /* by samples; shader model 2: for each of three conversions */
@@ -1485,6 +1486,7 @@ static void d3d9_scene_end(void)
    d3d9_whole(&rect, dx.config.main_size);
    d3d9_post_init(&post);
    post.a[0] = (float)(rect.height - 1);
+   post.a[2] = dx.config.edges ? 1.0f : 0.0f;
    post.b[0] = 1.5f / (float)rect.width;
    post.b[1] = 1.5f / (float)rect.height;
    post.b[2] = 0.5f / (float)rect.width;
@@ -1494,7 +1496,7 @@ static void d3d9_scene_end(void)
    post.c[2] = 1.0f - post.b[2];
    post.c[3] = 1.0f - post.b[3];
    d3d9_texture(0, dx.colour.texture, false, false);
-   d3d9_post(PS_COMPOSITE, BLEND_PREMULTIPLIED, &post, uv, NULL, &rect, dx.config.main_size);
+   d3d9_post(dx.config.edges ? PS_COMPOSITE_EDGES : PS_COMPOSITE, BLEND_PREMULTIPLIED, &post, uv, NULL, &rect, dx.config.main_size);
 }
 
 static void d3d9_resolve(const rhi_post_t *post)
@@ -1665,7 +1667,7 @@ static bool d3d9_configure(const rhi_config_t *config)
 
 static unsigned d3d9_caps(void)
 {
-   return RHI_CAP_CLIP_Y_UP;
+   return RHI_CAP_CLIP_Y_UP | (dx.level == DEVICE_3 ? RHI_CAP_EDGES : 0);
 }
 
 static void d3d9_destroy(void)

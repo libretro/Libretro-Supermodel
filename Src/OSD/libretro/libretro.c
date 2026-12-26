@@ -604,6 +604,7 @@ static void apply_options(void)
    /* And these are only looked at when content is loaded */
    if (  o->upscale_mode         != old.upscale_mode
       || o->quad_rendering       != old.quad_rendering
+      || o->edge_antialiasing    != old.edge_antialiasing
       || o->crt_colors           != old.crt_colors
       || o->supersampling        != old.supersampling
       || o->no_white_flash       != old.no_white_flash

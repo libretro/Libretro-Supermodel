@@ -154,6 +154,7 @@ struct CoreOptions g_options =
    STAR_WARS_INPUT_HYBRID,
    true,                         /* star_wars_upright_x_inversion */
    false,                        /* quad_rendering */
+   false,                        /* edge_antialiasing */
    0,                            /* crt_colors */
    1,                            /* supersampling */
    true,                         /* link_cable */
@@ -516,6 +517,7 @@ void options_read(void)
    o->wide_background = o->widescreen && !strcmp(value, "wide_background");
 
    strlcpy(o->renderer, option_get("supermodel_renderer", "auto"), sizeof(o->renderer));
+   o->edge_antialiasing = option_is("supermodel_edge_antialiasing", "disabled", "enabled");
 #ifdef HAVE_QUAD_RENDERING
    o->quad_rendering = option_is("supermodel_quad_rendering", "disabled", "enabled");
 #endif

@@ -81,6 +81,7 @@ enum mesh_uniform
    U_PROJECTION,
    U_MODEL_MATRIX,
    U_STEP15_LUMINOUS,
+   U_EDGE_AA,
    U_TRANS_EDGE,
    U_COTA,
    NUM_MESH_UNIFORMS
@@ -127,6 +128,7 @@ static const char *const mesh_uniform_names[] = {
    "projMat",
    "modelMat",
    "step15Luminous",
+   "edgeAA",
    "transEdge",
    "cota"
 };
@@ -187,6 +189,7 @@ static const char *const mesh_vertex_shader[] = {
    "out float	fsFixedShade;\n",
    "out float	fsDiscardPoly;		// can't have varying bool (glsl spec)\n",
    "out float	fsLODBase;\n",
+   "out vec3	fsEdge;\n",
    "\n",
    "vec4 GetColour(vec4 colour)\n",
    "{\n",
@@ -212,14 +215,27 @@ static const char *const mesh_vertex_shader[] = {
    "\n",
    "void main(void)\n",
    "{\n",
-   "	fsViewVertex	= (modelMat * inVertex).xyz;\n",
+   "	vec4 position	= vec4(inVertex.xyz, 1.0);\n",
+   "	int corner		= int(inVertex.w);		// see RHI_VERTEX_CORNER\n",
+   "\n",
+   "	fsViewVertex	= (modelMat * position).xyz;\n",
    "	fsViewNormal	= (mat3(modelMat) / modelScale) * inNormal;\n",
    "	fsDiscardPoly	= CalcBackFace(fsViewVertex);\n",
    "	fsColor			= GetColour(inColour);\n",
    "	fsTexCoord		= inTexCoord;\n",
    "	fsFixedShade	= inFixedShade;\n",
    "	fsLODBase		= fsDiscardPoly * -cota * inTextureNP;\n",
-   "	gl_Position		= (projMat * modelMat) * inVertex;\n",
+   "	gl_Position		= (projMat * modelMat) * position;\n",
+   "\n",
+   "	// 1 at one of the corners each, 0 on the side opposite. Linear on the screen when divided by w again\n",
+   "	fsEdge			= vec3((corner & 3) == 0 ? 1.0 : 0.0, (corner & 3) == 1 ? 1.0 : 0.0, (corner & 3) == 2 ? 1.0 : 0.0);\n",
+   "	if(corner >= 8) {\n",
+   "		fsEdge.z = 4.0;\n",
+   "	}\n",
+   "	else if(corner >= 4) {\n",
+   "		fsEdge.y = 4.0;\n",
+   "	}\n",
+   "	fsEdge			*= gl_Position.w;\n",
    "}\n",
 };
 
@@ -267,6 +283,7 @@ static const char *const mesh_fragment_shader[] = {
    "uniform bool	smoothShading;\n",
    "uniform float	layerDepthBias;		// PRO-1000: >1.0 pulls layered polys towards the viewer (reverse z)\n",
    "uniform bool	step15Luminous;\n",
+   "uniform bool	edgeAA;\n",
    "\n",
    "// matrices (shared with vertex shader - must be highp in both to match vertex precision)\n",
    "uniform highp mat4	projMat;\n",
@@ -279,6 +296,7 @@ static const char *const mesh_fragment_shader[] = {
    "in highp float	fsFixedShade;\n",
    "in highp float	fsDiscardPoly;\n",
    "in highp float	fsLODBase;\n",
+   "in highp vec3	fsEdge;\n",
    "\n",
    "//outputs\n",
    "layout(location = 0) out vec4 out0;\n",
@@ -289,9 +307,18 @@ static const char *const mesh_fragment_shader[] = {
    "void Step15Luminous(inout vec4 colour);\n",
    "vec4 GetTextureValue();\n",
    "void WriteOutputs(vec4 colour);\n",
+   "void NearEdge(float at, vec2 slope);\n",
    "float Sqr(float a);\n",
    "float SqrLength(vec2 a);\n",
    "void ComputeSpotlight(vec4 spotEllipse, vec2 spotRange, float viewZ, out float lobeEffect, out float lobeFogEffect);\n",
+   "\n",
+   "// @at: 0 on the sides of the triangle\n",
+   "void FindEdges(vec3 at, vec3 dx, vec3 dy)\n",
+   "{\n",
+   "	for(int i=0; i<3; i++) {\n",
+   "		NearEdge(at[i], vec2(dx[i], dy[i]));\n",
+   "	}\n",
+   "}\n",
    "\n",
    "void main()\n",
    "{\n",
@@ -299,6 +326,11 @@ static const char *const mesh_fragment_shader[] = {
    "	vec4 colData;\n",
    "	vec4 finalData;\n",
    "	vec4 fogData;\n",
+   "\n",
+   "	if(edgeAA) {\n",
+   "		vec3 at	= fsEdge * gl_FragCoord.w;\n",
+   "		FindEdges(at, dFdx(at), dFdy(at));\n",
+   "	}\n",
    "\n",
    "	if(fsDiscardPoly > 0.0) {\n",
    "		discard;		//emulate back face culling here\n",
@@ -768,15 +800,37 @@ static const char *const mesh_fragment_common[] = {
    "// As the Real3D: a translucent pixel is only drawn on the half of a checkerboard that its\n",
    "// translucency pattern has. The composite shader mixes it with its neighbours, which have\n",
    "// what is behind it. All alphas are halved: up to 126 of 255 is a translucent pixel's, 127 is\n",
-   "// opaque, and from 128 on is that of the fog behind everything.\n",
+   "// opaque, and from 128 on is that of the fog behind everything. With anti-aliased edges that\n",
+   "// is up to 191, and from 192 on are opaque pixels less than one from an edge.\n",
+   "// The nearest edge of the polygon, within a pixel along x (a steep one) or y (a shallow one)\n",
+   "float	nearest = 1.0;\n",
+   "bool	nearestX;\n",
+   "\n",
+   "// @at: a linear function that is 0 on the edge, and its slope from one pixel to the next\n",
+   "void NearEdge(float at, vec2 slope)\n",
+   "{\n",
+   "	bool x		= abs(slope.x) >= abs(slope.y);\n",
+   "	float along	= x ? slope.x : slope.y;\n",
+   "	float off	= abs(along) > 1e-20 ? -at / along : 1.0;\n",
+   "	if(abs(off) < abs(nearest)) {\n",
+   "		nearest		= off;\n",
+   "		nearestX	= x;\n",
+   "	}\n",
+   "}\n",
+   "\n",
    "void WriteOutputs(vec4 colour)\n",
    "{\n",
+   "	float code = min(colour.a, 1.0) * 127.0;\n",
    "	if(colour.a < 0.999) {\n",
    "		if(((int(gl_FragCoord.x) + int(gl_FragCoord.y)) & 1) != (transLayer ? 1 : 0)) {\n",
    "			discard;\n",
    "		}\n",
    "	}\n",
-   "	out0 = vec4(colour.rgb, min(colour.a, 1.0) * (127.0/255.0));\n",
+   "	else if(edgeAA && abs(nearest) < 1.0) {\n",
+   "		// which way, which side and how far in 16 steps\n",
+   "		code = 192.0 + (nearestX ? 32.0 : 0.0) + (nearest > 0.0 ? 16.0 : 0.0) + floor(abs(nearest) * 16.0);\n",
+   "	}\n",
+   "	out0 = vec4(colour.rgb, code / 255.0);\n",
    "}\n",
 };
 
@@ -873,8 +927,8 @@ static const char *const quad_geometry_shader[] = {
    "\n",
    "out GS_OUT\n",
    "{\n",
-   "	noperspective vec2 v[4];\n",
-   "	noperspective float area[4];\n",
+   "	vec2 v[4];					// these two are times w, for which they are linear however a polygon is clipped\n",
+   "	float area[4];\n",
    "	flat float oneOverW[4];\n",
    "\n",
    "	//our regular attributes\n",
@@ -928,10 +982,14 @@ static const char *const quad_geometry_shader[] = {
    "	gs_out.LODBase = gs_in[0].LODBase;\n",
    "\n",
    "	if (triangle) {\n",
+   "		vec2 at[4];\n",
    "		for (int i=0; i<4; i++) {\n",
-   "			SetVertexAttribs(i);\n",
+   "			at[i] = SetVertexAttribs(i);\n",
    "		}\n",
    "		for (int i=0; i<3; i++) {\n",
+   "			for (int j=0; j<4; j++) {\n",
+   "				gs_out.v[j] = at[j] * gl_in[i].gl_Position.w - gl_in[i].gl_Position.xy;\n",
+   "			}\n",
    "			gs_out.barycentricCoords = vec4(i==0, i==1, i==2, 1.0);\n",
    "			gl_Position = gl_in[i].gl_Position;\n",
    "			EmitVertex();\n",
@@ -973,11 +1031,11 @@ static const char *const quad_geometry_shader[] = {
    "		int ii = reorder[i];\n",
    "\n",
    "		for (int j=0; j<4; j++) {\n",
-   "			gs_out.v[j] = v[j] - v[ii];\n",
+   "			gs_out.v[j] = v[j] * gl_in[ii].gl_Position.w - gl_in[ii].gl_Position.xy;\n",
    "			int j_next = (j+1) % 4;\n",
    "			// compute area via shoelace algorithm BUT divided by w afterwards to improve precision!\n",
    "			// in addition also use Kahans algorithm to further improve precision of the 2D crossproducts\n",
-   "			gs_out.area[j] = cross[j*4+j_next] + cross[j_next*4+ii] + cross[ii*4+j];\n",
+   "			gs_out.area[j] = (cross[j*4+j_next] + cross[j_next*4+ii] + cross[ii*4+j]) * gl_in[ii].gl_Position.w;\n",
    "		}\n",
    "\n",
    "		const vec3 bary[4] = vec3[](\n",
@@ -1041,6 +1099,7 @@ static const char *const quad_fragment_shader[] = {
    "uniform bool	smoothShading;\n",
    "uniform float	layerDepthBias;		// PRO-1000: >1.0 pulls layered polys towards the viewer (reverse z)\n",
    "uniform bool	step15Luminous;\n",
+   "uniform bool	edgeAA;\n",
    "\n",
    "// matrices (shared with vertex shader)\n",
    "uniform mat4	projMat;\n",
@@ -1049,8 +1108,8 @@ static const char *const quad_fragment_shader[] = {
    "\n",
    "in GS_OUT\n",
    "{\n",
-   "	noperspective vec2 v[4];\n",
-   "	noperspective float area[4];\n",
+   "	vec2 v[4];					// these two are times w, for which they are linear however a polygon is clipped\n",
+   "	float area[4];\n",
    "	flat float oneOverW[4];\n",
    "\n",
    "	//our regular attributes\n",
@@ -1080,11 +1139,12 @@ static const char *const quad_fragment_shader[] = {
    "void Step15Luminous(inout vec4 colour);\n",
    "vec4 GetTextureValue();\n",
    "void WriteOutputs(vec4 colour);\n",
+   "void NearEdge(float at, vec2 slope);\n",
    "float Sqr(float a);\n",
    "float SqrLength(vec2 a);\n",
    "void ComputeSpotlight(vec4 spotEllipse, vec2 spotRange, float viewZ, out float lobeEffect, out float lobeFogEffect);\n",
    "\n",
-   "void QuadraticInterpolation()\n",
+   "void QuadraticInterpolation(vec2 v[4])\n",
    "{\n",
    "	// init interpolated vertex attributes\n",
    "	fsViewVertex	= vec3(0.0);\n",
@@ -1121,13 +1181,14 @@ static const char *const quad_fragment_shader[] = {
    "	else\n",
    "	{\n",
    "		for (int i=0; i<4; i++)\n",
-   "			u[i] = length(fs_in.v[i]) * sign(fs_in.oneOverW[i]); // is w[i] negative?\n",
+   "			u[i] = length(v[i]) * sign(fs_in.oneOverW[i]); // is w[i] negative?\n",
    "\n",
    "		precise float t[4];\n",
    "		for (int i=0; i<4; i++) {\n",
    "			int i_next = (i+1)%4;\n",
-   "			if(fs_in.area[i]==0.0) t[i] = 0.0; // check for zero area to avoid div by zero\n",
-   "			else                   t[i] = fma(u[i],u[i_next], -dot(fs_in.v[i],fs_in.v[i_next])) / fs_in.area[i];\n",
+   "			float area = fs_in.area[i] * gl_FragCoord.w;\n",
+   "			if(area==0.0) t[i] = 0.0; // check for zero area to avoid div by zero\n",
+   "			else                   t[i] = fma(u[i],u[i_next], -dot(v[i],v[i_next])) / area;\n",
    "		}\n",
    "\n",
    "		int lambdaSignCount = 0; // to discard fragments if all the weights are neither all negative nor all positive (=outside the convex/concave/crossed quad).\n",
@@ -1204,7 +1265,21 @@ static const char *const quad_fragment_shader[] = {
    "	vec4 finalData;\n",
    "	vec4 fogData;\n",
    "\n",
-   "	QuadraticInterpolation();	// calculate our vertex attributes\n",
+   "	vec2 v[4];					// the corners, relative to the fragment\n",
+   "	for(int i=0; i<4; i++) {\n",
+   "		v[i] = fs_in.v[i] * gl_FragCoord.w;\n",
+   "	}\n",
+   "	if(edgeAA) {\n",
+   "		// the corners are relative to the fragment: how far they move from one to the next is a pixel\n",
+   "		vec2 pixel = vec2(dFdx(v[0].x), dFdy(v[0].y));\n",
+   "		for(int i=0; i<4; i++) {\n",
+   "			vec2 a = v[i] / pixel;\n",
+   "			vec2 e = v[(i+1)%4] / pixel - a;\n",
+   "			NearEdge(a.x * e.y - a.y * e.x, vec2(e.y, -e.x));\n",
+   "		}\n",
+   "	}\n",
+   "\n",
+   "	QuadraticInterpolation(v);	// calculate our vertex attributes\n",
    "\n",
    "	fogData = vec4(fogColour.rgb * fogAmbient, CalcFog());\n",
    "	tex1Data = vec4(1.0, 1.0, 1.0, 1.0);\n",
@@ -1340,9 +1415,39 @@ static const char *const composite_fragment_shader[] = {
    "//   - but if some are translucent too the other pattern overlaps, and the two are mixed: opaque.\n",
    "//   - What is not translucent and has two or more translucent neighbours is behind them. With\n",
    "//     only one it is beside them.\n",
+   "// With edgeAA a polygon covers a pixel that its edge crosses as far as it reaches into it, as with the\n",
+   "// Real3D: its own pixels let their neighbour through, and it reaches into those that are not its own.\n",
+   "// There is none of that next to what is translucent, or at the borders.\n",
    "uniform sampler2D tex0;\n",
+   "uniform bool edgeAA;\n",
    "\n",
    "out vec4 fragColor;\n",
+   "\n",
+   "// What is not translucent, premultiplied\n",
+   "vec4 Solid(vec4 c)\n",
+   "{\n",
+   "	float a = c.a * 255.0 - 128.0;\n",
+   "	if(edgeAA) {\n",
+   "		a = a > 63.5 ? 1.0 : a / 63.0;\n",
+   "	}\n",
+   "	else {\n",
+   "		a /= 127.0;\n",
+   "	}\n",
+   "	a = c.a < 0.5 ? 1.0 : a;\n",
+   "	return vec4(c.rgb * a, a);\n",
+   "}\n",
+   "\n",
+   "// The neighbour an edge is towards, and how far it is\n",
+   "ivec2 Edge(float alpha, out float far)\n",
+   "{\n",
+   "	int code	= int(alpha * 255.0 + 0.5) - 192;\n",
+   "	int side	= (code & 16) != 0 ? 1 : -1;\n",
+   "	far			= (float(code & 15) + 0.5) / 16.0;\n",
+   "	if(code < 0) {\n",
+   "		return ivec2(0);\n",
+   "	}\n",
+   "	return (code & 32) != 0 ? ivec2(side, 0) : ivec2(0, side);\n",
+   "}\n",
    "\n",
    "void main()\n",
    "{\n",
@@ -1355,19 +1460,18 @@ static const char *const composite_fragment_shader[] = {
    "	vec4 behind	= vec4(0.0);		// and that of the others, premultiplied\n",
    "	float num	= 0.0;\n",
    "	vec4 front;\n",
+   "	vec4 next[4];\n",
    "	int i;\n",
    "\n",
    "	for(i=0; i<4; i++) {\n",
    "		// at the borders there is the one opposite, which is on the same half\n",
-   "		ivec2 at	= last - abs(last - abs(p + offsets[i]));\n",
-   "		vec4 c		= texelFetch(tex0, at, 0);\n",
-   "		if(c.a < 0.496) {\n",
-   "			there	+= vec4(c.rgb, c.a * (255.0/127.0));\n",
+   "		next[i]		= texelFetch(tex0, last - abs(last - abs(p + offsets[i])), 0);\n",
+   "		if(next[i].a < 0.496) {\n",
+   "			there	+= vec4(next[i].rgb, next[i].a * (255.0/127.0));\n",
    "			num		+= 1.0;\n",
    "		}\n",
    "		else {\n",
-   "			float a	= c.a < 0.5 ? 1.0 : c.a * (255.0/127.0) - (128.0/127.0);\n",
-   "			behind	+= vec4(c.rgb * a, a);\n",
+   "			behind	+= Solid(next[i]);\n",
    "		}\n",
    "	}\n",
    "\n",
@@ -1382,10 +1486,30 @@ static const char *const composite_fragment_shader[] = {
    "		behind	*= 0.25;\n",
    "	}\n",
    "	else {\n",
-   "		float a	= centre.a < 0.5 ? 1.0 : centre.a * (255.0/127.0) - (128.0/127.0);\n",
-   "		behind	= vec4(centre.rgb * a, a);\n",
+   "		behind	= Solid(centre);\n",
    "		if(num < 1.5) {\n",
    "			front = vec4(0.0);\n",
+   "		}\n",
+   "		if(edgeAA && num < 0.5 && p.x > 0 && p.y > 0 && p.x < last.x && p.y < last.y) {\n",
+   "			// the pixels on the diagonals are on the same half\n",
+   "			float least = min(min(texelFetch(tex0, p + ivec2(-1, -1), 0).a, texelFetch(tex0, p + ivec2(1, 1), 0).a),\n",
+   "				min(texelFetch(tex0, p + ivec2(-1, 1), 0).a, texelFetch(tex0, p + ivec2(1, -1), 0).a));\n",
+   "			if(least > 0.496) {\n",
+   "				float far, reach;\n",
+   "				ivec2 to	= Edge(centre.a, far);\n",
+   "				vec4 mixed	= behind;\n",
+   "				for(i=0; i<4; i++) {\n",
+   "					if(far < 0.5 && to == offsets[i]) {\n",
+   "						mixed = mix(mixed, Solid(next[i]), 0.5 - far);\n",
+   "					}\n",
+   "				}\n",
+   "				for(i=0; i<4; i++) {\n",
+   "					if(Edge(next[i].a, reach) == -offsets[i] && reach > 0.5) {\n",
+   "						mixed = mix(mixed, Solid(next[i]), reach - 0.5);\n",
+   "					}\n",
+   "				}\n",
+   "				behind = mixed;\n",
+   "			}\n",
    "		}\n",
    "	}\n",
    "	fragColor = vec4(front.rgb * front.a, front.a) + behind * (1.0 - front.a);	// premultiplied\n",
@@ -1435,7 +1559,7 @@ static const char *const fog_fragment_shader[] = {
    "	scrollFog = vec4(lFogColor + lSpotFogColor, fogColour.a);\n",
    "\n",
    "	// Final Color\n",
-   "	out0 = vec4(scrollFog.rgb, (128.0 + 127.0 * scrollFog.a) / 255.0);	// not translucent, see WriteOutputs()\n",
+   "	out0 = scrollFog;		// its alpha is that of what is not translucent, see WriteOutputs()\n",
    "}\n",
    "\n",
 };
@@ -1681,7 +1805,7 @@ bool new3d_gl_resize(new3d_gl_t *gl, int width, int height)
  Set-up
 ******************************************************************************/
 
-bool new3d_gl_init(new3d_gl_t *gl, bool quads)
+bool new3d_gl_init(new3d_gl_t *gl, bool quads, bool edges)
 {
    static const char *const fog_names[] =
       { "fogColour", "fogAttenuation", "fogAmbient", "spotFogColor", "spotEllipse" };
@@ -1690,6 +1814,7 @@ bool new3d_gl_init(new3d_gl_t *gl, bool quads)
 
    memset(gl, 0, sizeof(*gl));
 
+   gl->edges = edges;
    ok = load_mesh_program(gl, quads);
    create_vertices(gl);
    gl->banks[0] = create_bank();
@@ -1702,7 +1827,8 @@ bool new3d_gl_init(new3d_gl_t *gl, bool quads)
 
    gl->composite_program = gl_program_load(cover_vertex_shader, COUNT(cover_vertex_shader),
          composite_fragment_shader, COUNT(composite_fragment_shader));
-   gl->composite_loc = glGetUniformLocation(gl->composite_program, "tex0");
+   gl->composite_loc[0] = glGetUniformLocation(gl->composite_program, "tex0");
+   gl->composite_loc[1] = glGetUniformLocation(gl->composite_program, "edgeAA");
 
    /* One for the line of sight of each priority layer */
    glGenBuffers(4, gl->los_buffers);
@@ -1750,7 +1876,7 @@ void new3d_gl_scene_begin(new3d_gl_t *gl)
    glClear(GL_COLOR_BUFFER_BIT);
 }
 
-void new3d_gl_fog(new3d_gl_t *gl, const rhi_rect_t *rect, const float *rgba, float attenuation, float ambient,
+void new3d_gl_fog(new3d_gl_t *gl, const rhi_rect_t *rect, const float *rgba, float alpha, float attenuation, float ambient,
       const float *spot_rgb, const float *spot_ellipse)
 {
    glViewport(rect->x, rect->y, rect->width, rect->height);
@@ -1759,7 +1885,7 @@ void new3d_gl_fog(new3d_gl_t *gl, const rhi_rect_t *rect, const float *rgba, flo
 
    glBindVertexArray(gl->empty_vao);
    glUseProgram(gl->fog_program);
-   glUniform4fv(gl->fog_loc[0], 1, rgba);
+   glUniform4f(gl->fog_loc[0], rgba[0], rgba[1], rgba[2], alpha);
    glUniform1f(gl->fog_loc[1], attenuation);
    glUniform1f(gl->fog_loc[2], ambient);
    glUniform3fv(gl->fog_loc[3], 1, spot_rgb);
@@ -1824,6 +1950,7 @@ void new3d_gl_viewport(new3d_gl_t *gl, const new3d_viewport_t *vp)
    glUniform3fv(loc[U_SPOT_FOG_COLOUR], 1, vp->spot_fog_colour);
    glUniformMatrix4fv(loc[U_PROJECTION], 1, GL_FALSE, vp->projection);
    glUniform1i(loc[U_STEP15_LUMINOUS], vp->step == 0x15);
+   glUniform1i(loc[U_EDGE_AA], gl->edges);
    glUniform1f(loc[U_COTA], vp->cota);
 }
 
@@ -1955,7 +2082,8 @@ void new3d_gl_scene_end(new3d_gl_t *gl, GLuint target)
 
    glBindVertexArray(gl->empty_vao);
    glUseProgram(gl->composite_program);
-   glUniform1i(gl->composite_loc, 0);
+   glUniform1i(gl->composite_loc[0], 0);
+   glUniform1i(gl->composite_loc[1], gl->edges);
    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
    glUseProgram(0);
    glBindVertexArray(0);

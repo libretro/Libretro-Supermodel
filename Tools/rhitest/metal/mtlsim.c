@@ -1,5 +1,6 @@
 /* mtlsim.c: see mtlsim.h. */
 #include <math.h>
+#include <setjmp.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1662,6 +1663,44 @@ static __thread int probing;              /* 1, 2: the neighbours; 0: the pixel 
 static __thread unsigned sample_no, probe_samples[3];
 static __thread float probe_uv[3][MAX_SAMPLES][2];
 
+/* The same for derivatives. Once a neighbour has given them all it is left, if
+ * nothing that it samples is needed. */
+#define MAX_DERIVATIVES 8
+static __thread unsigned derivative_no, derivatives_wanted;
+static __thread float probe_values[3][MAX_DERIVATIVES][4];
+static __thread jmp_buf probed;
+
+void mtlsim_derivative(int axis, int count, float *values)
+{
+   const unsigned no = derivative_no++;
+   int i;
+
+   if (no >= MAX_DERIVATIVES)
+   {
+      mtlsim_error("mtlsim has room for %d derivatives", MAX_DERIVATIVES);
+      return;
+   }
+   for (i = 0; i < count; i++)
+   {
+      if (probing)
+      {
+         probe_values[probing][no][i] = values[i];
+         values[i]                    = 0.0f;
+      }
+      else
+         values[i] = probe_values[axis][no][i] - values[i];
+   }
+   if (probing && derivative_no == derivatives_wanted)
+      longjmp(probed, 1);
+}
+
+/* The function up to the last of its derivatives */
+static void run_for_derivatives(const mtlsim_function_t *f, const float *in, void *const *res, float *out)
+{
+   if (!setjmp(probed))
+      f->run(in, res, out);
+}
+
 static void sample_level(const sim_texture_t *t, const sim_sampler_t *sm, unsigned level,
       float u, float v, float *out)
 {
@@ -1928,6 +1967,9 @@ static void draw_triangle(const sim_op_t *op, const sim_vertex_t *tri[3], int nv
    for (i = 0; i < 4; i++)
       if (op->st.ftex[i] && op->st.fsamp[i] && op->st.ftex[i]->levels > 1 && op->st.fsamp[i]->mips)
          probes = 2;
+   derivatives_wanted = probes ? 0 : f->derivatives;
+   if (f->derivatives)
+      probes = 2;
    mtlsim_triangles++;
 
    for (y = miny; y <= maxy; y++)
@@ -2015,11 +2057,15 @@ static void draw_triangle(const sim_op_t *op, const sim_vertex_t *tri[3], int nv
                else if (arg->kind == MTLSIM_SAMPLER)
                   ptr[nptr++] = op->st.fsamp[arg->index];
             }
-            probing   = probe;
-            sample_no = 0;
-            discarded = 0;
+            probing       = probe;
+            sample_no     = 0;
+            derivative_no = 0;
+            discarded     = 0;
             memset(outs, 0, sizeof(outs));
-            f->run(&in[0][0], ptr, &outs[0][0]);
+            if (probe && derivatives_wanted)
+               run_for_derivatives(f, &in[0][0], ptr, &outs[0][0]);
+            else
+               f->run(&in[0][0], ptr, &outs[0][0]);
             probe_samples[probe] = sample_no;
          }
          (void)nvar;

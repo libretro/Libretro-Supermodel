@@ -103,7 +103,7 @@ extern "C" {
 /* The vertex New3D builds (New3D::FVertex) */
 typedef struct rhi_vertex
 {
-   float position[4];
+   float position[4];           /* the last one is no coordinate: see RHI_VERTEX_CORNER */
    float normal[3];
    float tex_coord[2];
    float fixed_shade;
@@ -111,6 +111,10 @@ typedef struct rhi_vertex
    uint8_t colour[4];
    float texture_np;
 } rhi_vertex_t;
+
+/* RHI_VERTEX_CORNER: the last component of the position is which corner of its
+ * triangle the vertex is, 0 to 2, and 4 or 8 more where the side opposite corner
+ * 1 or 2 is none of the polygon's edges. Of quads it is 1. */
 
 /* A vertex of the timing overlay or a crosshair. Positions are 0 to 1 over the
  * output's viewport after rhi_ui_t's scale and offset, y down. */
@@ -133,7 +137,7 @@ typedef struct rhi_view
    float spot_fog_colour[4];
    float sun_vector[4];         /* w: sun intensity */
    float misc[4];               /* x: ambient intensity. The rest is the backend's:
-                                   y: logarithmic depth, z: clip space y sign */
+                                   y: logarithmic depth, z: clip space y sign, w: > 0 writes edges */
 } rhi_view_t;
 
 typedef struct rhi_draw
@@ -168,6 +172,7 @@ typedef struct rhi_config
    int tile_filter;             /* UpscaleMode: nearest, biquintic, bilinear, bicubic */
    bool resolve;                /* main is not the output */
    bool quads;                  /* geometry comes as quads */
+   bool edges;                  /* the scene has the edges of polygons in its alpha */
 } rhi_config_t;
 
 typedef struct rhi_ui
@@ -186,6 +191,7 @@ typedef struct rhi_ui
 /* rhi_backend_t.caps */
 #define RHI_CAP_CLIP_Y_UP (1u << 0)     /* clip space +1 is the top row */
 #define RHI_CAP_QUADS     (1u << 1)     /* draws quads by their true surface */
+#define RHI_CAP_EDGES     (1u << 2)     /* can write the edges of polygons */
 
 typedef struct rhi_backend
 {

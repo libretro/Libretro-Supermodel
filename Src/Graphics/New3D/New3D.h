@@ -41,6 +41,7 @@ typedef struct new3d_config
 {
    const rhi_backend_t *rhi;     /* what to draw with, NULL for OpenGL */
    bool quads;                   /* draw quads as such, where that is possible */
+   bool edges;                   /* anti-alias the edges of polygons, where that is possible */
    bool wide_screen;             /* widen viewports that cover the screen */
    bool no_white_flash;          /* keep drawing when the game turns the 3D off */
 } new3d_config_t;

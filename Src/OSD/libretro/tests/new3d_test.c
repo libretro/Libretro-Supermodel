@@ -13,7 +13,7 @@
 #include "Graphics/New3D/New3DGL.h"
 
 /* No OpenGL here */
-bool new3d_gl_init(new3d_gl_t *gl, bool quads) { (void)gl; (void)quads; return false; }
+bool new3d_gl_init(new3d_gl_t *gl, bool quads, bool edges) { (void)gl; (void)quads; (void)edges; return false; }
 void new3d_gl_free(new3d_gl_t *gl) { (void)gl; }
 bool new3d_gl_resize(new3d_gl_t *gl, int width, int height) { (void)gl; (void)width; (void)height; return false; }
 void new3d_gl_bank_upload(new3d_gl_t *gl, int bank, int level, const rhi_rect_t *rect, const UINT16 *texels)
@@ -24,9 +24,10 @@ void new3d_gl_upload_vertices(new3d_gl_t *gl, int first, int count, const rhi_ve
 { (void)gl; (void)first; (void)count; (void)vertices; (void)unused; }
 void new3d_gl_white(GLuint target) { (void)target; }
 void new3d_gl_scene_begin(new3d_gl_t *gl) { (void)gl; }
-void new3d_gl_fog(new3d_gl_t *gl, const rhi_rect_t *rect, const float *rgba, float attenuation, float ambient,
+void new3d_gl_fog(new3d_gl_t *gl, const rhi_rect_t *rect, const float *rgba, float alpha, float attenuation,
+      float ambient,
       const float *spot_rgb, const float *spot_ellipse)
-{ (void)gl; (void)rect; (void)rgba; (void)attenuation; (void)ambient; (void)spot_rgb; (void)spot_ellipse; }
+{ (void)gl; (void)rect; (void)rgba; (void)alpha; (void)attenuation; (void)ambient; (void)spot_rgb; (void)spot_ellipse; }
 void new3d_gl_pass(new3d_gl_t *gl) { (void)gl; }
 void new3d_gl_viewport(new3d_gl_t *gl, const new3d_viewport_t *vp) { (void)gl; (void)vp; }
 void new3d_gl_model(new3d_gl_t *gl, const new3d_model_t *model) { (void)gl; (void)model; }
@@ -462,6 +463,40 @@ static void test_passes(void)
    renderer.free(renderer.real3d.object);
 }
 
+/* The side that the triangles of a quad share is none of its edges, but for a quad with two corners
+ * in one place there is only one triangle. */
+static void test_corners(void)
+{
+   static const float square[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+   static const float whole[6]     = { 4, 5, 6, 8, 9, 10 };
+   static const float folded[6]    = { 0, 1, 2, 0, 1, 2 };
+   unsigned same, i;
+
+   CHECK(create(&renderer, false));
+   start(0x1000);
+   for (same = 0; same < 5; same++)
+   {
+      UINT32 *model = poly + 0x3000 + same * 0x100;
+
+      put_triangle(model, 0.0f, 0, true);
+      model[0] |= 0x40;
+      for (i = 0; i < 4; i++)
+      {
+         const float *at = square[same < 4 && i == ((same + 1) & 3) ? same : i];
+
+         model[7 + i * 4] = (UINT32)(INT32)(at[0] * 2048.0f) << 8;
+         model[8 + i * 4] = (UINT32)(INT32)(at[1] * 2048.0f) << 8;
+         model[9 + i * 4] = model[10 + i * 4] = 0;
+      }
+      put_node(0x1000, 0.0f, -10.0f, 0x01003000 + same * 0x100, 0);
+      frame();
+      CHECK(num_draws == 1 && draws[0].count == 6);
+      for (i = 0; i < 6 && num_draws == 1; i++)
+         CHECK(vertices_of(0)[i].position[3] == (same < 4 ? folded : whole)[i]);
+   }
+   renderer.free(renderer.real3d.object);
+}
+
 int main(void)
 {
    unsigned vertices, size;
@@ -503,7 +538,8 @@ int main(void)
    {
       const rhi_vertex_t *v = vertices_of(0);
 
-      CHECK(v[1].position[0] == 1.0f && v[2].position[1] == 1.0f && v[2].position[3] == 1.0f);
+      CHECK(v[1].position[0] == 1.0f && v[2].position[1] == 1.0f);
+      CHECK(v[0].position[3] == 0.0f && v[1].position[3] == 1.0f && v[2].position[3] == 2.0f);
       CHECK(v[0].colour[0] == 0x10 && v[0].colour[1] == 0x20 && v[0].colour[2] == 0x30 && v[0].colour[3] == 255);
       CHECK(fabs(v[0].normal[2]) == 1.0 && v[0].normal[2] == v[0].face_normal[2]);
    }
@@ -605,6 +641,7 @@ int main(void)
    renderer.free(renderer.real3d.object);
 
    test_passes();
+   test_corners();
    test_changing_scenes(false);
    capabilities = RHI_CAP_QUADS;
    test_changing_scenes(true);

@@ -88,7 +88,7 @@ void rhi_float_view(float (*c)[4], const rhi_view_t *view)
    c[7][0] = view->misc[0];
    c[7][1] = view->projection[14];
    c[7][2] = view->spot_range[3] > 0.0f ? 1.0f : 1e9f;
-   c[7][3] = 0.0f;
+   c[7][3] = view->misc[3];
 }
 
 void rhi_float_draw(float (*c)[4], const rhi_draw_t *draw, const rhi_view_t *view)

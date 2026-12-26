@@ -81,6 +81,7 @@ typedef struct mtlsim_function
    void (*run)(const float *in, void *const *res, float *out);
    const mtlsim_arg_t *args, *outs;
    unsigned num_args, num_outs;
+   unsigned derivatives;        /* how many calls of dfdx and dfdy there are */
 } mtlsim_function_t;
 
 extern const mtlsim_function_t mtlsim_functions[];
@@ -89,6 +90,7 @@ extern const unsigned mtlsim_num_functions;
 /* called by the shaders */
 void mtlsim_sample(const void *texture, const void *sampler, float u, float v, float *out);
 void mtlsim_read(const void *texture, int x, int y, int level, float *out);
+void mtlsim_derivative(int axis, int count, float *values);
 void mtlsim_discard(void);
 
 #endif

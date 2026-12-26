@@ -179,6 +179,20 @@ static const struct retro_core_option_v2_definition option_defs[] = {
       "auto"
    },
 #endif
+   {
+      "supermodel_edge_antialiasing",
+      "Edge Anti-Aliasing",
+      NULL,
+      "Smooth the edges of polygons by how much of a pixel they cover, as the arcade hardware's own filter did. Far cheaper than supersampling, which can be used with it. The OpenGL (ARB2) renderer and Direct3D 9 below shader model 3 cannot. Requires restarting the content.",
+      NULL,
+      "video",
+      {
+         { "disabled", NULL },
+         { "enabled",  NULL },
+         { NULL, NULL },
+      },
+      "disabled"
+   },
 #ifdef HAVE_QUAD_RENDERING
    {
       "supermodel_quad_rendering",

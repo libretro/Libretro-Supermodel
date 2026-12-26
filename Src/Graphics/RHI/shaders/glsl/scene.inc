@@ -9,7 +9,7 @@ layout(std140, set = 0, binding = 0) uniform View
    vec4 spotColour;     /* w: > 0 clamps the sun */
    vec4 spotFogColour;
    vec4 sunVector;      /* w: sun intensity */
-   vec4 viewMisc;       /* x: ambient, y: > 0 stores depth as a logarithm, z: clip space y sign */
+   vec4 viewMisc;       /* x: ambient, y: > 0 stores depth as a logarithm, z: clip space y sign, w: > 0 writes edges */
 } view;
 
 layout(push_constant) uniform Draw

@@ -1150,6 +1150,7 @@ static void metal_scene_end(void)
    mtl_whole(&rect, mt.config.main_size);
    mtl_post_init(&post);
    post.a[0] = (float)(rect.height - 1);
+   post.a[2] = mt.config.edges ? 1.0f : 0.0f;
    post.a[1] = (float)(rect.width - 1);
    mtl_texture(1, mt.colour.texture, mt.nearest);
    mtl_post(MTL_PIPE_COMPOSITE, &post, &rect, mt.config.main_size);
@@ -1271,7 +1272,7 @@ static bool metal_configure(const rhi_config_t *config)
 
 static unsigned metal_caps(void)
 {
-   return RHI_CAP_CLIP_Y_UP;
+   return RHI_CAP_CLIP_Y_UP | RHI_CAP_EDGES;
 }
 
 /* Nothing is waited for: the command buffers under way keep what they use

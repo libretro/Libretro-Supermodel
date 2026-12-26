@@ -804,6 +804,7 @@ static void d3d11_scene_end(void)
    d3d11_whole(&rect, dx.config.main_size);
    d3d11_post_init(&post);
    post.a[0] = (float)(rect.height - 1);
+   post.a[2] = dx.config.edges ? 1.0f : 0.0f;
    post.a[1] = (float)(rect.width - 1);
    d3d11_textures(dx.colour.srv, NULL, NULL, dx.nearest);
    d3d11_post(PS_COMPOSITE, BLEND_PREMULTIPLIED, &post, &rect);
@@ -938,7 +939,7 @@ static bool d3d11_configure(const rhi_config_t *config)
 
 static unsigned d3d11_caps(void)
 {
-   return RHI_CAP_CLIP_Y_UP | (dx.quads ? RHI_CAP_QUADS : 0);
+   return RHI_CAP_CLIP_Y_UP | RHI_CAP_EDGES | (dx.quads ? RHI_CAP_QUADS : 0);
 }
 
 static void d3d11_destroy(void)

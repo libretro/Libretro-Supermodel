@@ -1779,6 +1779,7 @@ static void vulkan_scene_end(void)
    vk_viewport(&rect);
    vk_post_init(&post);
    post.a[0] = (float)(rect.height - 1);
+   post.a[2] = vk.config.edges ? 1.0f : 0.0f;
    post.a[1] = (float)(rect.width - 1);
    vk_post(PIPE_COMPOSITE, SET_COMPOSITE, &post);
 }
@@ -1907,7 +1908,7 @@ static bool vulkan_configure(const rhi_config_t *config)
 
 static unsigned vulkan_caps(void)
 {
-   return vk.quads ? RHI_CAP_QUADS : 0;
+   return RHI_CAP_EDGES | (vk.quads ? RHI_CAP_QUADS : 0);
 }
 
 static void vulkan_destroy(void)

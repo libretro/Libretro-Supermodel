@@ -47,7 +47,7 @@ float4 to_viewport(float4 position)
 }
 
 void scene_vs(
-      float4 position      : POSITION,
+      float4 position      : POSITION,    /* w: RHI_VERTEX_CORNER */
       float3 normal        : NORMAL,
       float2 tex_coord     : TEXCOORD0,
       float  fixed_shade   : TEXCOORD1,
@@ -62,6 +62,8 @@ void scene_vs(
 #if SM2
       , out float4 o_spot   : TEXCOORD4   /* where in the ellipse, times clip space w. w: what the depth is made of */
       , out float4 o_checker : TEXCOORD5
+#else
+      , out float3 o_edge   : TEXCOORD4   /* 0 on the side opposite each corner, times clip space w */
 #endif
       )
 {
@@ -69,7 +71,12 @@ void scene_vs(
    float4 clip_position;
    float3 rotated;
    float back;
+#if !SM2
+   float inner  = floor(position.w * 0.25);
+   float corner = position.w - inner * 4.0;
+#endif
 
+   position.w = 1.0;
    view.x    = dot(vs_model[0], position);
    view.y    = dot(vs_model[1], position);
    view.z    = dot(vs_model[2], position);
@@ -93,6 +100,11 @@ void scene_vs(
 #if SM2
    o_spot     = float4(o_position.xy * vs_spot.xy + clip_position.w * vs_spot.zw, 0.0, clip_position.w * vs_depth.x);
    o_checker  = float4(o_position.xy * vs_checker.xy + clip_position.w * vs_checker.zw, 0.0, clip_position.w);
+#else
+   /* a side that is none of the polygon's is far away everywhere */
+   o_edge     = saturate(1.0 - abs(corner - float3(0.0, 1.0, 2.0)));
+   o_edge.yz  = abs(inner - float2(1.0, 2.0)) < 0.5 ? 4.0 : o_edge.yz;
+   o_edge    *= clip_position.w;
 #endif
 }
 
@@ -348,12 +360,32 @@ float4 sample_level(float2 uv, float level, float small)
 #endif
 }
 
+#if !SM2
+/* The alpha of an opaque pixel: 127, or from 192 on where an edge of the polygon
+ * is near, as in shaders/glsl/scene_light.inc. @at: 0 on the sides of the triangle */
+float edge_alpha(float3 at)
+{
+   float3 dx    = ddx(at);
+   float3 dy    = ddy(at);
+   float3 is_x  = abs(dx) >= abs(dy) ? 1.0 : 0.0;
+   float3 slope = is_x > 0.5 ? dx : dy;
+   float3 off   = abs(slope) > 1e-20 ? -at / slope : 1.0;
+   float2 near  = float2(off.x, is_x.x);
+
+   near = abs(off.y) < abs(near.x) ? float2(off.y, is_x.y) : near;
+   near = abs(off.z) < abs(near.x) ? float2(off.z, is_x.z) : near;
+   return (abs(near.x) < 1.0 && view_misc.w > 0.0
+         ? 192.0 + near.y * 32.0 + (near.x > 0.0 ? 16.0 : 0.0) + floor(abs(near.x) * 16.0) : 127.0) / 255.0;
+}
+#endif
+
 void scene_ps(
 #if SM2
       float4 spot    : TEXCOORD4,
       float4 board   : TEXCOORD5,
 #else
       float2 pixel   : VPOS,
+      float3 edge    : TEXCOORD4,
 #endif
       float4 view    : TEXCOORD0,
       float4 normal  : TEXCOORD1,
@@ -438,6 +470,9 @@ void scene_ps(
 #endif
    clip(keep);                            /* one texkill, with all of its register in use */
    o_layer  = float4(c.rgb, c.a * (127.0 / 255.0));
+#if !SM2
+   o_layer.a = c.a >= OPAQUE ? edge_alpha(edge * w) : o_layer.a;
+#endif
 #if SM2
    /* los_scene_ps makes the same of it, to the bit */
    o_depth  = saturate(1.0 - log2(spot.w) * (1.0 / 40.0));
@@ -492,7 +527,7 @@ float4 fog_ps(float2 pixel : VPOS) : COLOR0
 #endif
    float ellipse = max(0.0, 1.0 - dot(e, e));
    /* the alpha: shaders/glsl/scene_light.inc */
-   return float4(post_a.rgb + post_c.rgb * post_uv.rgb * (ellipse * post_c.w), post_a.w * (127.0 / 255.0) + 128.0 / 255.0);
+   return float4(post_a.rgb + post_c.rgb * post_uv.rgb * (ellipse * post_c.w), post_a.w);
 }
 
 /* shaders/glsl/composite.frag. The scene is stored bottom row first; a.x is the
@@ -535,6 +570,77 @@ float4 composite_ps(float2 pixel : VPOS) : COLOR0
    behind     = centre.a < 0.496 ? behind : float4(centre.rgb * solid, solid);
    return float4(front.rgb * front.a, front.a) + behind * (1.0 - front.a);    /* premultiplied */
 }
+
+#if !SM2
+/* The same with anti-aliased edges, which have their own alphas */
+float4 solid_edges(float4 c)
+{
+   float a = c.a * 255.0 - 128.0;
+
+   a = c.a < 0.5 || a > 63.5 ? 1.0 : a / 63.0;
+   return float4(c.rgb * a, a);
+}
+
+/* How far a pixel's edge is, if it is towards @side: along x (32) or y (0), and
+ * after it (16) or before. 0.5 if not. */
+float edge_away(float alpha, float side)
+{
+   float code = alpha * 255.0 - 192.0 - side;
+
+   return code > -0.5 && code < 15.5 ? (floor(code + 0.5) + 0.5) / 16.0 : 0.5;
+}
+
+float4 composite_edges_ps(float2 pixel : VPOS) : COLOR0
+{
+   float2 at     = (float2(pixel.x, post_a.x - pixel.y) + 0.5) * post_size.xy;
+   float2 before = abs(at - post_b.xy) + post_b.zw;
+   float2 after  = post_c.zw - abs(post_c.xy - at);
+   float4 centre = SAMPLE_2(tex0, at);
+   float4 n0     = SAMPLE_2(tex0, float2(before.x, at.y));
+   float4 n1     = SAMPLE_2(tex0, float2(after.x, at.y));
+   float4 n2     = SAMPLE_2(tex0, float2(at.x, before.y));
+   float4 n3     = SAMPLE_2(tex0, float2(at.x, after.y));
+   float4 alpha  = float4(n0.a, n1.a, n2.a, n3.a);
+   float4 marked = alpha < 0.496 ? 1.0 : 0.0;
+   float  num    = dot(marked, 1.0);
+   float  part   = 1.0 / max(num, 1.0);
+   float  trans  = centre.a * (255.0 / 127.0);
+   float4 s0     = solid_edges(n0);
+   float4 s1     = solid_edges(n1);
+   float4 s2     = solid_edges(n2);
+   float4 s3     = solid_edges(n3);
+   float4 there, behind, front, over, own, mixed;
+
+   there      = (n0 * marked.x + n1 * marked.y + n2 * marked.z + n3 * marked.w) * part;
+   there.a   *= 255.0 / 127.0;
+   behind     = (s0 * (1.0 - marked.x) + s1 * (1.0 - marked.y) + s2 * (1.0 - marked.z) + s3 * (1.0 - marked.w)) * 0.25;
+   over       = float4(lerp(there.rgb, centre.rgb, (trans + 1.0 - there.a) * 0.5), 1.0);
+   over       = num > 0.5 ? over : float4(centre.rgb, trans);
+   front      = num > 1.5 ? there : 0.0;
+   front      = centre.a < 0.496 ? over : front;
+   own        = solid_edges(centre);
+   mixed      = own;
+   {
+      /* its own pixels let their neighbour through, */
+      float4 diagonal = float4(SAMPLE_2(tex0, before).a, SAMPLE_2(tex0, after).a,
+            SAMPLE_2(tex0, float2(before.x, after.y)).a, SAMPLE_2(tex0, float2(after.x, before.y)).a);
+      float2 border   = min(at, 1.0 - at) - post_size.xy;
+
+      mixed = lerp(mixed, s0, max(0.0, 0.5 - edge_away(centre.a, 32.0)));
+      mixed = lerp(mixed, s1, max(0.0, 0.5 - edge_away(centre.a, 48.0)));
+      mixed = lerp(mixed, s2, max(0.0, 0.5 - edge_away(centre.a, 0.0)));
+      mixed = lerp(mixed, s3, max(0.0, 0.5 - edge_away(centre.a, 16.0)));
+      /* and it reaches into those that are not its own */
+      mixed = lerp(mixed, s0, max(0.0, edge_away(n0.a, 48.0) - 0.5));
+      mixed = lerp(mixed, s1, max(0.0, edge_away(n1.a, 32.0) - 0.5));
+      mixed = lerp(mixed, s2, max(0.0, edge_away(n2.a, 16.0) - 0.5));
+      mixed = lerp(mixed, s3, max(0.0, edge_away(n3.a, 0.0) - 0.5));
+      own   = num < 0.5 && min(border.x, border.y) > 0.0 && dot(diagonal < 0.496 ? 1.0 : 0.0, 1.0) < 0.5 ? mixed : own;
+   }
+   behind     = centre.a < 0.496 ? behind : own;
+   return float4(front.rgb * front.a, front.a) + behind * (1.0 - front.a);    /* premultiplied */
+}
+#endif
 
 /* The stencil test let the pixel through */
 float4 los_ps() : COLOR0

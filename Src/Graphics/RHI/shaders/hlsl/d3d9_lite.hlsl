@@ -66,6 +66,7 @@ void scene_lite_vs(
    float3 rotated;
    float back, cosine, factor;
 
+   position.w = 1.0;                      /* RHI_VERTEX_CORNER */
    view.x    = dot(vs_model[0], position);
    view.y    = dot(vs_model[1], position);
    view.z    = dot(vs_model[2], position);

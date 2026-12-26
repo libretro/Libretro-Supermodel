@@ -58,6 +58,7 @@ failed=0
 # Metal uses the C library's pow(), which agrees with the exact conversion to a
 # step, and so differs from the reference in those pixels.
 METAL_CRT_LIMIT=${METAL_CRT_LIMIT:-0.5}
+QUAD_LIMIT=${QUAD_LIMIT:-0.25}
 # unquoted: WINE may have arguments, and is nothing on Windows and Linux
 host() {
    ${WINE:-} "$HOST" "$@"
@@ -109,15 +110,24 @@ lane "$LIMIT" emulation_threading=single
 lane "$LIMIT" frameskip=2
 # the numbers it shows differ from run to run
 lane 0.5 timing_overlay=enabled
-# true quads, where there are any: the triangles they are made of differ, and so
-# do polygons that the near plane cuts
+# anti-aliased edges and true quads, where there are any: the triangles those are
+# made of differ. Some polygons are cut by the near plane.
 QUADS=
+EDGES=
 for api in $APIS; do
    case $api in vulkan|d3d11|d3d12) QUADS="$QUADS $api" ;; esac
+   case "$api ${RHITEST_D3D9_SM2:-}" in "gl "*|"d3d9 2"*) ;; *) EDGES="$EDGES $api" ;; esac
 done
+if [ -n "$EDGES" ]; then
+   APIS=$EDGES
+   lane "$LIMIT" edge_antialiasing=enabled
+   lane "$LIMIT" edge_antialiasing=enabled supersampling=2
+   APIS=$*
+fi
 if [ -n "$QUADS" ]; then
    APIS=$QUADS
-   lane 0.8 quad_rendering=enabled
+   lane "$QUAD_LIMIT" quad_rendering=enabled
+   lane "$QUAD_LIMIT" quad_rendering=enabled edge_antialiasing=enabled
    APIS=$*
 fi
 case " $APIS " in

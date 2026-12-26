@@ -1122,6 +1122,7 @@ static void deko3d_scene_end(void)
    deko3d_whole(&rect, dk.config.main_size);
    deko3d_post_init(&post);
    post.a[0] = (float)(rect.height - 1);
+   post.a[2] = dk.config.edges ? 1.0f : 0.0f;
    post.a[1] = (float)(rect.width - 1);
    deko3d_textures(IMAGE_COLOUR, IMAGE_COLOUR, IMAGE_COLOUR, SAMPLER_NEAREST);
    deko3d_post(PS_COMPOSITE, BLEND_PREMULTIPLIED, &post, &rect);
@@ -1223,7 +1224,7 @@ static bool deko3d_configure(const rhi_config_t *config)
 
 static unsigned deko3d_caps(void)
 {
-   return RHI_CAP_QUADS;
+   return RHI_CAP_EDGES | RHI_CAP_QUADS;
 }
 
 static void deko3d_destroy(void)

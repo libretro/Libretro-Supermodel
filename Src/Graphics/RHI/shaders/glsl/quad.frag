@@ -5,6 +5,20 @@
 #define X in
 #include "quad_io.inc"
 
+/* @v: the corners relative to the fragment. How far they move from one
+ * fragment to the next, @pixel, is a pixel. */
+void FindEdges(vec2 v[4], vec2 pixel)
+{
+   int i;
+
+   for (i = 0; i < 4; i++)
+   {
+      vec2 a = v[i] / pixel;
+      vec2 e = v[(i + 1) & 3] / pixel - a;
+      NearEdge(a.x * e.y - a.y * e.x, vec2(e.y, -e.x));
+   }
+}
+
 void main()
 {
    const float tiny  = 0.00006103515625;     /* the least normal half float */
@@ -17,10 +31,22 @@ void main()
    float depth, stored;
    float u[4];
    vec2 v[4];
-   vec4 a            = q_area;
+#ifdef DIRECTX
+   float screen      = 1.0 / q_bary.w;       /* see scene.frag */
+#else
+   float screen      = gl_FragCoord.w;
+#endif
+   vec4 a            = q_area * screen;
    vec4 w4           = q_oneOverW;
-   bool edge         = q_bary.w > 0.5 || q_bary.x <= tiny || q_bary.z <= tiny;
+   bool edge         = q_lodBase.y > 0.5 || q_bary.x <= tiny || q_bary.z <= tiny;
    int i;
+
+   v[0] = q_v01.xy * screen;
+   v[1] = q_v01.zw * screen;
+   v[2] = q_v23.xy * screen;
+   v[3] = q_v23.zw * screen;
+   if (view.viewMisc.w > 0.0)
+      FindEdges(v, vec2(dFdx(v[0].x), dFdy(v[0].y)));
 
    if (edge)
    {
@@ -37,10 +63,6 @@ void main()
    {
       precise float t[4];
       int count = 0;
-      v[0] = q_v01.xy;
-      v[1] = q_v01.zw;
-      v[2] = q_v23.xy;
-      v[3] = q_v23.zw;
       for (i = 0; i < 4; i++)
          u[i] = length(v[i]) * sign(w4[i]);
       for (i = 0; i < 4; i++)
@@ -91,8 +113,8 @@ void main()
    stored       = StoredDepth(depth);
    gl_FragDepth = stored;
 #ifdef DIRECTX
-   ShadeFragment(viewVertex, viewNormal, texCoord, q_colour, fixedShade, q_lodBase, gl_FragCoord.xy, oneOverW / sum);
+   ShadeFragment(viewVertex, viewNormal, texCoord, q_colour, fixedShade, q_lodBase.x, gl_FragCoord.xy, oneOverW / sum);
 #else
-   ShadeFragment(viewVertex, viewNormal, texCoord, q_colour, fixedShade, q_lodBase, gl_FragCoord.xy, gl_FragCoord.w);
+   ShadeFragment(viewVertex, viewNormal, texCoord, q_colour, fixedShade, q_lodBase.x, gl_FragCoord.xy, gl_FragCoord.w);
 #endif
 }

@@ -103,6 +103,7 @@ struct CoreOptions {
    enum StarWarsInput star_wars_input;
    bool star_wars_upright_x_inversion;
    bool quad_rendering;      /* Supermodel QuadRendering: New3D's geometry-shader quad path */
+   bool edge_antialiasing;   /* the edges of polygons, as the Real3D's filter smooths them */
    int crt_colors;           /* Supermodel CRTcolors: 0 = none, 1-5 = monitor profiles */
    int supersampling;        /* Supermodel Supersampling: 1 = off, 2-8 = N x N samples */
    bool link_cable;          /* Connects the network board to the other cabinets of a session */

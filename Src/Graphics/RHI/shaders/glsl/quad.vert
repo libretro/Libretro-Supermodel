@@ -49,7 +49,7 @@ void main()
    for (i = 0; i < 4; i++)
    {
       int at         = first + i * VERTEX_FLOATS;
-      vec4 p         = vec4(Read3(at), vertices.data[at + 3]);
+      vec4 p         = vec4(Read3(at), 1.0);
       vec3 viewPos   = (modelMat * p).xyz;
       float w;
       if (i == 0)
@@ -66,7 +66,6 @@ void main()
    if (HAS(BIT_TRANSLATOR))
       colour.rgb *= 16.0;
    colour.a  *= draw.params.y;
-   q_lodBase  = back * -view.fogParams.w * vertices.data[first + 14];
    q_colour   = colour;
    q_oneOverW = oneOverW;
    q_tex23    = vec4(tex[2], tex[3]);
@@ -82,11 +81,12 @@ void main()
    /* A triangle has corner 2 twice. The surface is not defined there: it is drawn
     * by its plain barycentric coordinates, without the second triangle. */
    triangle = pos[3].x == pos[2].x && pos[3].y == pos[2].y && pos[3].w == pos[2].w;
-   q_v01    = vec4(0.0);
-   q_v23    = vec4(0.0);
+   q_lodBase = vec2(back * -view.fogParams.w * vertices.data[first + 14], triangle ? 1.0 : 0.0);
+   q_v01    = vec4(v[0] * pos[ii].w - pos[ii].xy, v[1] * pos[ii].w - pos[ii].xy);
+   q_v23    = vec4(v[2] * pos[ii].w - pos[ii].xy, v[3] * pos[ii].w - pos[ii].xy);
    q_area   = vec4(0.0);
    q_bary   = vec4((ii == 0) ? 1.0 : 0.0, (ii == 1) ? 1.0 : ((ii == 3) ? -1.0 : 0.0), (ii == 2) ? 1.0 : 0.0,
-         triangle ? 1.0 : 0.0);
+         pos[ii].w);
    if (!triangle)
    {
       precise float cross[16];
@@ -105,9 +105,7 @@ void main()
          int next = (j + 1) % 4;
          area[j]  = cross[j * 4 + next] + cross[next * 4 + ii] + cross[ii * 4 + j];
       }
-      q_v01  = vec4(v[0] - v[ii], v[1] - v[ii]);
-      q_v23  = vec4(v[2] - v[ii], v[3] - v[ii]);
-      q_area = area;
+      q_area = area * pos[ii].w;
    }
    /* back faces, and the second half of a triangle, become a point */
    if (back > 0.0 || (triangle && gl_VertexIndex % 6 >= 3))
