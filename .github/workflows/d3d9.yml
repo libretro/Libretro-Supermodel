@@ -1,0 +1,57 @@
+---
+name: Direct3D 9
+
+# The Direct3D 9 renderer (Src/Graphics/RHI/rhi_d3d9.c) under Wine, on Mesa's
+# software rasterizer. Its pictures of a synthetic machine are compared with the
+# OpenGL renderer's: with shader model 3, and on a device that the test frontend
+# holds to shader model 2 (Tools/rhitest/host_d3d9.c).
+
+on:
+  push:
+    paths:
+      - 'Src/Graphics/**'
+      - 'Src/OSD/libretro/**'
+      - 'Tools/rhitest/**'
+      - 'Tools/shaders/**'
+      - 'Makefile'
+      - '.github/workflows/d3d9.yml'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: d3d9-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  wine:
+    name: Under Wine, against OpenGL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: The bytecode is of the shaders' text and within its models' limits
+        run: python3 Tools/shaders/d3d9.py --check Src/Graphics/RHI/shaders
+
+      - name: Install MinGW, Wine and a display
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 wine wine64 xvfb \
+            libgl1-mesa-dri python3-numpy
+
+      - name: Build the core
+        run: make platform=win CC=x86_64-w64-mingw32-gcc CXX=x86_64-w64-mingw32-g++ -j"$(nproc)"
+
+      - name: Compare with the OpenGL renderer
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          WINEDEBUG: '-all'
+        run: |
+          FRAMES=12 WINE=wine xvfb-run -a -s '-screen 0 1280x1024x24 +extension GLX' \
+            sh Tools/rhitest/run.sh supermodel_libretro.dll d3d9

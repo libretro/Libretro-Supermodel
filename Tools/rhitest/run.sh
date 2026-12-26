@@ -12,6 +12,13 @@
 # two; rounding on polygon edges and in the noise the textures are made of gives a
 # few such pixels in each picture, up to LIMIT percent of it.
 #
+# d3d9 is run three times: as the device is, and as devices of shader model 2 with
+# 512 and with 64 instructions to a pixel (host_d3d9.c). The last one filters by
+# the sampler and may differ in LITE_LIMIT percent of the noise.
+#
+# WINE names a command that runs Windows programs: <core> is a DLL then, and gl
+# d3d9 are run off Windows. CC is the MinGW compiler of rhitest.exe.
+#
 # RHITEST_VALIDATION=1 runs Vulkan and Direct3D with their validation layers.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -19,14 +26,19 @@ CORE=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 shift
 FRAMES=${FRAMES:-26}
 LIMIT=${LIMIT:-0.06}
-case "$(uname -s)" in
+LITE_LIMIT=${LITE_LIMIT:-10}
+[ -z "${WINE:-}" ] || CORE=Z:$CORE
+case "${WINE:+MINGW}$(uname -s)" in
    MINGW*|MSYS*) HOST=$HERE/rhitest.exe; ALL="gl vulkan d3d9 d3d11 d3d12" ;;
    *)            HOST=$HERE/rhitest;     ALL="gl vulkan" ;;
 esac
+if [ -n "${WINE:-}" ]; then
+   ALL="gl d3d9"
+fi
 [ $# -gt 0 ] || set -- $ALL
 case " $* " in
    *" metal "*) make -s -C "$HERE" METAL=1 || exit 2 ;;
-   *)           make -s -C "$HERE" || exit 2 ;;
+   *)           make -s -C "$HERE" ${WINE:+WINDOWS=1 CC="${CC:-x86_64-w64-mingw32-gcc}"} || exit 2 ;;
 esac
 if [ -z "${WORK:-}" ]; then
    WORK=$(mktemp -d)
@@ -43,17 +55,28 @@ failed=0
 # Metal uses the C library's pow(), which agrees with the exact conversion to a
 # step, and so differs from the reference in those pixels.
 METAL_CRT_LIMIT=${METAL_CRT_LIMIT:-0.5}
+# unquoted: WINE may have arguments, and is nothing on Windows and Linux
+host() {
+   ${WINE:-} "$HOST" "$@"
+}
 lane() { # lane <limit> <options>...
    limit=$1
    shift
-   "$HOST" "$CORE" glcore "$FRAMES" reference.ppm "$@" > reference.log 2>&1 || { cat reference.log; failed=1; return; }
+   host "$CORE" glcore "$FRAMES" reference.ppm "$@" > reference.log 2>&1 || { cat reference.log; failed=1; return; }
    for api in $APIS; do
       own=$limit
       case "$api $*" in
          metal*crt_colors=[125]*) own=$METAL_CRT_LIMIT ;;
+         # the sampler averages the supersampled picture to 1 / 255, which the
+         # curve of a CRT makes more of in dark tones
+         d3d9*)
+            case "${RHITEST_D3D9_SM2:-} $*" in
+               "2x "*crt_colors*) own=$METAL_CRT_LIMIT ;;
+               "2 "*)             own=$LITE_LIMIT ;;
+            esac ;;
       esac
       printf '%-8s %-56s ' "$api" "$*"
-      if "$HOST" "$CORE" "$api" "$FRAMES" "$api.ppm" "$@" > "$api.log" 2>&1; then
+      if host "$CORE" "$api" "$FRAMES" "$api.ppm" "$@" > "$api.log" 2>&1; then
          python3 "$HERE/compare.py" reference.ppm "$api.ppm" 2 "$own" || failed=1
       else
          echo FAILED
@@ -112,6 +135,30 @@ case " $APIS " in
       ;;
 esac
 case " $APIS " in
+   *" d3d9 "*)
+      APIS=d3d9
+      for model in 2x 2; do
+         echo "Direct3D 9, shader model $model:"
+         RHITEST_D3D9_SM2=$model
+         export RHITEST_D3D9_SM2
+         lane "$LIMIT"
+         lane "$LIMIT" upscale_mode=3 resolution=2x
+         lane "$LIMIT" upscale_mode=1 crosshairs=3 wide_screen=enabled
+         lane "$LIMIT" supersampling=3 crt_colors=1
+         lane "$LIMIT" supersampling=4
+         # past the 2048 of the smaller one
+         [ $model = 2 ] || lane "$LIMIT" supersampling=7 crt_colors=1
+         lane "$LIMIT" supersampling=2 crt_colors=2
+         RHITEST_RESETS=2
+         export RHITEST_RESETS
+         lane "$LIMIT" crosshairs=3
+         unset RHITEST_RESETS
+      done
+      unset RHITEST_D3D9_SM2
+      APIS=$*
+      ;;
+esac
+case " $APIS " in
    *" metal "*)
       # The GPU behind by so many command buffers: the frames the renderer
       # records with are still in use, it must not wait for them, and what it
@@ -141,7 +188,7 @@ case " $APIS " in
       # with: the run is held to Metal's rules, and must not wait.
       echo "Metal, the GPU 12 command buffers behind:"
       printf '%-8s %-56s ' metal "supersampling=2 crosshairs=3"
-      if RHITEST_METAL_LAG=12 "$HOST" "$CORE" metal "$FRAMES" - supersampling=2 crosshairs=3 > metal.log 2>&1; then
+      if RHITEST_METAL_LAG=12 host "$CORE" metal "$FRAMES" - supersampling=2 crosshairs=3 > metal.log 2>&1; then
          tail -n 2 metal.log | tr '\n' ' '
          echo
       else
