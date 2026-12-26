@@ -14,7 +14,9 @@
 #
 # d3d9 is run three times: as the device is, and as devices of shader model 2 with
 # 512 and with 64 instructions to a pixel (host_d3d9.c). The last one filters by
-# the sampler and may differ in LITE_LIMIT percent of the noise.
+# the sampler and may differ in LITE_LIMIT percent of the noise. It also leaves the
+# textures black that go past the end of a page. After a reset, which uploads all of
+# the texture memory, the others have noise there: LITE_RESET_LIMIT.
 #
 # WINE names a command that runs Windows programs: <core> is a DLL then, and gl
 # d3d9 are run off Windows. CC is the MinGW compiler of rhitest.exe.
@@ -27,6 +29,7 @@ shift
 FRAMES=${FRAMES:-26}
 LIMIT=${LIMIT:-0.06}
 LITE_LIMIT=${LITE_LIMIT:-10}
+LITE_RESET_LIMIT=${LITE_RESET_LIMIT:-35}
 [ -z "${WINE:-}" ] || CORE=Z:$CORE
 case "${WINE:+MINGW}$(uname -s)" in
    MINGW*|MSYS*) HOST=$HERE/rhitest.exe; ALL="gl vulkan d3d9 d3d11 d3d12" ;;
@@ -72,7 +75,9 @@ lane() { # lane <limit> <options>...
          d3d9*)
             case "${RHITEST_D3D9_SM2:-} $*" in
                "2x "*crt_colors*) own=$METAL_CRT_LIMIT ;;
-               "2 "*)             own=$LITE_LIMIT ;;
+               "2 "*)
+                  own=$LITE_LIMIT
+                  [ -z "${RHITEST_RESETS:-}" ] || own=$LITE_RESET_LIMIT ;;
             esac ;;
       esac
       printf '%-8s %-56s ' "$api" "$*"

@@ -29,7 +29,10 @@
  *  - DEVICE_2X for shader model 2 with 512 instructions to a pixel (ps_2_a and
  *    ps_2_b: GeForce FX, Radeon X700 and later). It draws what shader model 3 draws.
  *  - DEVICE_2 for shader model 2 with the 64 that all of them have. What there is
- *    no room for comes in a second pass (d3d9_more), see d3d9_lite.hlsl.
+ *    no room for comes in a second pass (d3d9_more), see d3d9_lite.hlsl. A texture
+ *    that goes past the last row of its page should go on at the first one. It
+ *    does not here: what is below a page is empty, and that part is black or, with
+ *    an alpha test, not drawn.
  *
  * Shader model 2 devices may have no more than one target, no texture level of
  * the shader's choosing and no floats to draw to:
