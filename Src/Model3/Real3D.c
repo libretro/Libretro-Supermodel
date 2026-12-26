@@ -100,6 +100,9 @@
 #define TEXTURE_LINES        2048
 #define MIP_LEVELS           11
 
+#define MIN(a, b)            ((a) < (b) ? (a) : (b))
+#define MAX(a, b)            ((a) > (b) ? (a) : (b))
+
 #define POLL_PING_PONG(gpu) ((gpu)->ping_pong != (gpu)->ping_pong_copy)
 
 /* Mipmap coordinates for each reduction level (within a single 2048x1024 page) */
@@ -611,6 +614,25 @@ static void tell_renderer(real3d_t *gpu, unsigned level, unsigned x, unsigned y,
       gpu->renderer.upload_textures(gpu->renderer.object, level, x, y, width, height);
 }
 
+/* It keeps the levels apart, but in the texture RAM the smaller ones are where larger ones
+ * have texels as well. Those are the same, too. */
+static void tell_other_levels(real3d_t *gpu, unsigned level, unsigned x, unsigned y, unsigned width, unsigned height)
+{
+   const unsigned page = y & ~1023u;
+   unsigned other;
+
+   for (other = 0; other < MIP_LEVELS; other++)
+   {
+      const unsigned left   = MAX(x, (unsigned)mip_x_base[other]);
+      const unsigned right  = MIN(x + width, 2048);
+      const unsigned top    = MAX(y, page + (unsigned)mip_y_base[other]);
+      const unsigned bottom = MIN(y + height, page + (unsigned)mip_y_base[other] + (1024u >> other));
+
+      if (other != level && left < right && top < bottom)
+         tell_renderer(gpu, other, left, top, right - left, bottom - top);
+   }
+}
+
 /* Decodes a texture into the texture RAM and tells the renderer. Gives the
  * number of 16-bit words of @tex_data that it was. There are @available of
  * them: a texture that would be more is decoded as far as they go. */
@@ -692,6 +714,8 @@ done:
    }
 
    tell_renderer(gpu, level, x_pos, y_pos, width, height);
+   if (x_pos + width > 1024 && (y_pos & 1023) + height > 512)
+      tell_other_levels(gpu, level, x_pos, y_pos, width, height);
    return used;
 }
 

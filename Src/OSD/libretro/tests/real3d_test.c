@@ -225,6 +225,20 @@ static bool has_textures(void)
    return true;
 }
 
+/* The smaller levels are where the largest one has texels, too */
+static void test_levels(void)
+{
+   start(false);
+   gpu.renderer.upload_textures = copy_textures;
+   memset(sheets, 0, sizeof(sheets));
+   CHECK(has_textures());
+   send_texture(HEADER(2, 2, 8, 6) & ~0x01000000u, 128 * 128 * 2);
+   CHECK(gpu.texture_ram[(512 + 96) * 2048 + 1024 + 128] != 0);
+   CHECK(has_textures());
+   send_texture(HEADER(2, 2, 40, 20), 128 * 128);
+   CHECK(has_textures());
+}
+
 #define STATE_SIZE 0x1300000
 static UINT8 state[STATE_SIZE], again[STATE_SIZE];
 
@@ -344,6 +358,7 @@ int main(void)
    test_short_texture();
    test_snapshot();
    test_buffered_writes();
+   test_levels();
    test_state(false);
    test_state(true);
    real3d_free(&gpu);
