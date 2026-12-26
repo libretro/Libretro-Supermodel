@@ -24,7 +24,7 @@ PPC_SOURCES := ppc_jit_test.c $(ROOT)/Src/CPU/PowerPC/ppc.c $(ROOT)/Src/CPU/Powe
 PPC_HEADERS := $(ROOT)/Src/CPU/PowerPC/ppc.h $(ROOT)/Src/CPU/PowerPC/ppc_regs.h $(ROOT)/Src/CPU/PowerPC/Jit/Jit.h \
                $(ROOT)/Src/CPU/PowerPC/Jit/JitBlocks.h
 
-all: board_thread_test$(EXE) blockfile_test$(EXE) net_board_test$(EXE) scsp_test$(EXE) dsb_test$(EXE) ppc_jit_test$(EXE) real3d_test$(EXE) new3d_test$(EXE) inputs_test$(EXE) game_loader_test$(EXE) options_test$(EXE) tilegen_test$(EXE) sound_board_test$(EXE) devices_test$(EXE) state_test$(EXE)
+all: board_thread_test$(EXE) blockfile_test$(EXE) net_board_test$(EXE) scsp_test$(EXE) dsb_test$(EXE) ppc_jit_test$(EXE) real3d_test$(EXE) new3d_test$(EXE) inputs_test$(EXE) game_loader_test$(EXE) options_test$(EXE) tilegen_test$(EXE) sound_board_test$(EXE) devices_test$(EXE) state_test$(EXE) model2_cpu_test$(EXE)
 
 board_thread_test$(EXE): $(SOURCES) ../board_thread.h
 	$(CC) $(CFLAGS) $(SOURCES) $(LDFLAGS) $(LIBS) -o $@
@@ -88,6 +88,12 @@ STATE_SOURCES := state_test.c ../libretroState.c $(ROOT)/Src/BlockFile.c $(COMMO
 state_test$(EXE): $(STATE_SOURCES) ../libretroState.h ../libretroSession.h
 	$(CC) $(CFLAGS) $(STATE_SOURCES) $(LDFLAGS) $(LIBS) -o $@
 
+MODEL2_CPU_SOURCES := model2_cpu_test.c $(ROOT)/Src/CPU/I960/I960.c $(ROOT)/Src/CPU/MB86233/MB86233.c \
+                      $(ROOT)/Src/CPU/Bus.c $(ROOT)/Src/BlockFile.c
+
+model2_cpu_test$(EXE): $(MODEL2_CPU_SOURCES) $(ROOT)/Src/CPU/I960/I960.h $(ROOT)/Src/CPU/MB86233/MB86233.h
+	$(CC) $(CFLAGS) $(MODEL2_CPU_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
+
 INPUTS_SOURCES := inputs_test.c $(ROOT)/Src/Inputs/Inputs.c $(ROOT)/Src/BlockFile.c $(ROOT)/Src/Util/Config.c $(ROOT)/Src/OSD/Logger.c \
                   ../libretroInput.c ../libretroConfig.c $(COMMON)/string/rstrtod.c
 
@@ -127,8 +133,9 @@ check: all
 	./tilegen_test$(EXE)
 	./devices_test$(EXE)
 	./state_test$(EXE)
+	./model2_cpu_test$(EXE)
 
 clean:
-	rm -f board_thread_test board_thread_test.exe blockfile_test blockfile_test.exe net_board_test net_board_test.exe scsp_test scsp_test.exe dsb_test dsb_test.exe ppc_jit_test ppc_jit_test.exe real3d_test real3d_test.exe new3d_test new3d_test.exe inputs_test inputs_test.exe game_loader_test game_loader_test.exe options_test options_test.exe tilegen_test tilegen_test.exe sound_board_test sound_board_test.exe devices_test devices_test.exe state_test state_test.exe
+	rm -f board_thread_test board_thread_test.exe blockfile_test blockfile_test.exe net_board_test net_board_test.exe scsp_test scsp_test.exe dsb_test dsb_test.exe ppc_jit_test ppc_jit_test.exe real3d_test real3d_test.exe new3d_test new3d_test.exe inputs_test inputs_test.exe game_loader_test game_loader_test.exe options_test options_test.exe tilegen_test tilegen_test.exe sound_board_test sound_board_test.exe devices_test devices_test.exe state_test state_test.exe model2_cpu_test model2_cpu_test.exe
 
 .PHONY: all check clean

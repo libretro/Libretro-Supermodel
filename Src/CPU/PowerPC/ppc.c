@@ -40,27 +40,13 @@
 #include "OSD/Logger.h"
 
 /* Visual Studio has these since 2013 */
+#include "Util/OldMath.h"
 #if defined(_MSC_VER) && _MSC_VER < 1800
-#include <float.h>
 #define FE_TONEAREST      _RC_NEAR
 #define FE_TOWARDZERO     _RC_CHOP
 #define FE_UPWARD         _RC_UP
 #define FE_DOWNWARD       _RC_DOWN
 #define fesetround(mode)  _controlfp((mode), _MCW_RC)
-
-static double trunc(double x)
-{
-	return x < 0.0 ? ceil(x) : floor(x);
-}
-
-/* To the even one of two that are as near */
-static double nearbyint(double x)
-{
-	const double below = floor(x);
-	const double part  = x - below;
-
-	return part > 0.5 || (part == 0.5 && fmod(below, 2.0) != 0.0) ? below + 1.0 : below;
-}
 #else
 #include <fenv.h>
 #endif
