@@ -247,9 +247,11 @@ typedef struct rhi_backend
    /* @viewport: scene pixels, y up */
    void (*scene_fog)(const rhi_post_t *fog, const rhi_rect_t *viewport);
    /* RHI_PASS_COLOUR clears depth and stencil. The transparent passes test
-    * against, and write over, a depth and stencil of their own that starts as
-    * the colour pass left it: trans1 follows it, trans2 follows trans1. */
-   void (*scene_pass)(enum rhi_pass pass);
+    * against, and write over, a depth and stencil that starts as the colour
+    * pass left it. @both: trans1 follows that pass and trans2 follows trans1, so
+    * that each needs one of its own. Else there is only one of them, which goes
+    * on with that of the colour pass. */
+   void (*scene_pass)(enum rhi_pass pass, bool both);
    void (*scene_view)(const rhi_view_t *view, const rhi_rect_t *viewport);
    void (*scene_draw)(const rhi_draw_t *draw, unsigned first, unsigned count);
    /* Reads depth and stencil of the last pass at a scene pixel, y up */

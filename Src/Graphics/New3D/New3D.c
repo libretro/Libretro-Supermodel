@@ -2084,8 +2084,7 @@ static void rhi_draw(new3d_t *r, const new3d_mesh_t *mesh)
 /* What there is to draw of a priority layer */
 #define HAS_MODELS       1
 #define HAS_OVERLAY      2       /* high priority polygons */
-#define HAS_TRANS        4       /* translucent ones */
-#define HAS_TRANS_OVERLAY 8      /* that are both */
+#define HAS_TRANS(i, overlay) (4u << ((i) + (overlay) * 2))  /* those of a translucent layer */
 
 static unsigned survey_layer(const new3d_t *r, int priority)
 {
@@ -2110,7 +2109,7 @@ static unsigned survey_layer(const new3d_t *r, int priority)
             if (mesh->high_priority)
                what |= HAS_OVERLAY;
             if (mesh->texture_alpha || mesh->poly_alpha || model->alpha < 1.0f)
-               what |= mesh->high_priority ? HAS_TRANS_OVERLAY : HAS_TRANS;
+               what |= HAS_TRANS(mesh->second_layer ? 1 : 0, mesh->high_priority ? 1 : 0);
          }
       }
    }
@@ -2126,15 +2125,15 @@ static bool in_pass(const new3d_mesh_t *mesh, enum new3d_layer layer, float alph
       && mesh->second_layer == (layer == NEW3D_LAYER_TRANS2);
 }
 
-static void draw_pass(new3d_t *r, int priority, bool overlay, enum new3d_layer layer)
+static void draw_pass(new3d_t *r, int priority, bool overlay, enum new3d_layer layer, bool both)
 {
    unsigned i, j, k;
    int layered;
 
    if (r->rhi)
-      r->rhi->scene_pass((enum rhi_pass)layer);
+      r->rhi->scene_pass((enum rhi_pass)layer, both);
    else
-      new3d_gl_pass(&r->gl, layer);
+      new3d_gl_pass(&r->gl, layer, both);
 
    for (i = 0; i < r->num_nodes; i++)
    {
@@ -2378,13 +2377,19 @@ static void new3d_render_frame(void *object)
          continue;
       for (i = 0; i < ((what & HAS_OVERLAY) ? 2 : 1); i++)
       {
-         draw_pass(r, priority, i == 1, NEW3D_LAYER_COLOUR);
-         if (what & (i ? HAS_TRANS_OVERLAY : HAS_TRANS))
-         {
-            draw_pass(r, priority, i == 1, NEW3D_LAYER_TRANS1);
-            draw_pass(r, priority, i == 1, NEW3D_LAYER_TRANS2);
-         }
-         if (i == 0)
+         const bool first  = (what & HAS_TRANS(0, i)) != 0;
+         const bool second = (what & HAS_TRANS(1, i)) != 0;
+
+         draw_pass(r, priority, i == 1, NEW3D_LAYER_COLOUR, false);
+         /* The line of sight does not see the first translucent layer. Alone it goes over the
+          * depth that is read, and comes after this. */
+         if (i == 0 && !second)
+            request_los(r, priority);
+         if (first)
+            draw_pass(r, priority, i == 1, NEW3D_LAYER_TRANS1, second);
+         if (second)
+            draw_pass(r, priority, i == 1, NEW3D_LAYER_TRANS2, first);
+         if (i == 0 && second)
             request_los(r, priority);
       }
    }

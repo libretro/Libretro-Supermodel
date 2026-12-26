@@ -161,6 +161,7 @@ enum
    FBO_SCENE = 0,               /* all layers and the first depth buffer */
    FBO_TRANS1,
    FBO_TRANS2,                  /* with the second one */
+   FBO_TRANS2_ALONE,            /* with the first one */
    FBO_MAIN,
    FBO_COUNT
 };
@@ -1522,10 +1523,10 @@ static void arb2_scene_fog(const rhi_post_t *fog, const rhi_rect_t *viewport)
    arb2_post(FP_FOG, &p, viewport, 0);
 }
 
-static void arb2_scene_pass(enum rhi_pass pass)
+static void arb2_scene_pass(enum rhi_pass pass, bool both)
 {
    arb2_flush();
-   if (pass == RHI_PASS_TRANS1)
+   if (pass == RHI_PASS_TRANS1 && both)
    {
       /* the last pass starts from what the opaque polygons left */
       GLint width = (GLint)RHI_X(gl.config.main_size), height = (GLint)RHI_Y(gl.config.main_size);
@@ -1537,7 +1538,7 @@ static void arb2_scene_pass(enum rhi_pass pass)
       gl.bound_ds = 0;
    }
    gl.pass = pass;
-   arb2_target(gl.fbo[FBO_SCENE + pass], gl.config.main_size);
+   arb2_target(gl.fbo[pass == RHI_PASS_TRANS2 && !both ? FBO_TRANS2_ALONE : FBO_SCENE + pass], gl.config.main_size);
    if (pass == RHI_PASS_COLOUR)
    {
       glClearDepth(0.0);
@@ -1818,11 +1819,12 @@ static bool arb2_configure(const rhi_config_t *config)
    }
    gl.BindRenderbuffer(GL_RENDERBUFFER, 0);
    gl.GenFramebuffers(FBO_COUNT, gl.fbo);
-   for (i = 0; i < 3; i++)
+   for (i = 0; i <= FBO_TRANS2_ALONE; i++)
    {
       gl.BindFramebuffer(GL_FRAMEBUFFER, gl.fbo[i]);
       for (j = 0; j < (i ? 1u : 3u); j++)
-         gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + j, GL_TEXTURE_2D, gl.colour[i + j], 0);
+         gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + j, GL_TEXTURE_2D,
+               gl.colour[i == FBO_TRANS2_ALONE ? 2 : i + j], 0);
       gl.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, gl.depth[i == FBO_TRANS2]);
       gl.FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, gl.depth[i == FBO_TRANS2]);
       gl.DrawBuffers(i ? 1 : 3, buffers);

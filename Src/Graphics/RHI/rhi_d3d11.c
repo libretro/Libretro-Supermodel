@@ -707,16 +707,16 @@ static void d3d11_scene_fog(const rhi_post_t *fog, const rhi_rect_t *viewport)
       d3d11_post(PS_FOG, BLEND_NONE, fog, viewport);
 }
 
-static void d3d11_scene_pass(enum rhi_pass pass)
+static void d3d11_scene_pass(enum rhi_pass pass, bool both)
 {
    ID3D11RenderTargetView *targets[3];
    unsigned i;
 
    /* the transparent passes start from what the opaque polygons left */
-   if (pass == RHI_PASS_TRANS1)
+   if (pass == RHI_PASS_TRANS1 && both)
       ID3D11DeviceContext_CopyResource(dx.context, (ID3D11Resource *)dx.depth[1], (ID3D11Resource *)dx.depth[0]);
    dx.pass        = pass;
-   dx.scene_depth = pass == RHI_PASS_TRANS2;
+   dx.scene_depth = pass == RHI_PASS_TRANS2 && both;
    if (pass == RHI_PASS_COLOUR)
       ID3D11DeviceContext_ClearDepthStencilView(dx.context, dx.dsv[0], D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 0.0f, 0);
    /* a layer keeps its own output location */

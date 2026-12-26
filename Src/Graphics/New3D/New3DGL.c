@@ -1728,7 +1728,7 @@ bool new3d_gl_resize(new3d_gl_t *gl, int width, int height)
 }
 
 /* Draws to a layer. The colour pass writes all three. */
-static void bind_layer(new3d_gl_t *gl, enum new3d_layer layer)
+static void bind_layer(new3d_gl_t *gl, enum new3d_layer layer, GLuint fbo)
 {
    static const GLenum buffers[3][3] = {
       { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2 },
@@ -1736,9 +1736,10 @@ static void bind_layer(new3d_gl_t *gl, enum new3d_layer layer)
       { GL_NONE,              GL_NONE,              GL_COLOR_ATTACHMENT2 }
    };
 
-   if (gl->bound_layer == layer)
+   if (gl->bound_layer == layer && gl->bound_fbo == fbo)
       return;
    gl->bound_layer = layer;
+   gl->bound_fbo   = fbo;
 
    if (layer == NEW3D_LAYER_NONE)
    {
@@ -1746,7 +1747,7 @@ static void bind_layer(new3d_gl_t *gl, enum new3d_layer layer)
       glDrawBuffer(GL_BACK);
       return;
    }
-   glBindFramebuffer(GL_FRAMEBUFFER, layer == NEW3D_LAYER_TRANS2 ? gl->trans2_fbo : gl->colour_fbo);
+   glBindFramebuffer(GL_FRAMEBUFFER, fbo);
    glDrawBuffers(3, buffers[layer]);
 }
 
@@ -1822,7 +1823,7 @@ void new3d_gl_white(GLuint target)
 void new3d_gl_scene_begin(new3d_gl_t *gl)
 {
    /* Opaque pixels mask the translucent layers this way */
-   bind_layer(gl, NEW3D_LAYER_COLOUR);
+   bind_layer(gl, NEW3D_LAYER_COLOUR, gl->colour_fbo);
    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
    glClear(GL_COLOR_BUFFER_BIT);
 }
@@ -1849,7 +1850,8 @@ void new3d_gl_fog(new3d_gl_t *gl, const rhi_rect_t *rect, const float *rgba, flo
    glDepthMask(GL_TRUE);
 }
 
-void new3d_gl_pass(new3d_gl_t *gl, enum new3d_layer layer)
+/* @both: as rhi_backend_t.scene_pass */
+void new3d_gl_pass(new3d_gl_t *gl, enum new3d_layer layer, bool both)
 {
    const GLint *loc = gl->mesh_loc;
 
@@ -1869,7 +1871,7 @@ void new3d_gl_pass(new3d_gl_t *gl, enum new3d_layer layer)
       glStencilMask(0xFF);
       glDisable(GL_BLEND);
 
-      bind_layer(gl, NEW3D_LAYER_COLOUR);
+      bind_layer(gl, NEW3D_LAYER_COLOUR, gl->colour_fbo);
       glClearDepth(0.0);
       glClear(GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
 
@@ -1880,16 +1882,19 @@ void new3d_gl_pass(new3d_gl_t *gl, enum new3d_layer layer)
    }
    else
    {
-      if (layer == NEW3D_LAYER_TRANS1)
+      const GLuint fbo = layer == NEW3D_LAYER_TRANS2 && both ? gl->trans2_fbo : gl->colour_fbo;
+
+      if (layer == NEW3D_LAYER_TRANS1 && both)
       {
          /* The second translucent layer has its own copy of the opaque depth */
          glBindFramebuffer(GL_READ_FRAMEBUFFER, gl->colour_fbo);
          glBindFramebuffer(GL_DRAW_FRAMEBUFFER, gl->copy_fbo);
          glBlitFramebuffer(0, 0, gl->width, gl->height, 0, 0, gl->width, gl->height,
                GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, GL_NEAREST);
-         glDepthFunc(GL_GREATER);
+         gl->bound_fbo = 0;
       }
-      bind_layer(gl, layer);
+      glDepthFunc(GL_GREATER);
+      bind_layer(gl, layer, fbo);
    }
 
    /* The colour pass leaves out what is translucent in textures */
@@ -2040,7 +2045,7 @@ void new3d_gl_scene_end(new3d_gl_t *gl, GLuint target)
    glBindBuffer(GL_ARRAY_BUFFER, 0);
    glDisable(GL_STENCIL_TEST);
 
-   bind_layer(gl, NEW3D_LAYER_NONE);
+   bind_layer(gl, NEW3D_LAYER_NONE, 0);
    if (target)
       glBindFramebuffer(GL_FRAMEBUFFER, target);
 

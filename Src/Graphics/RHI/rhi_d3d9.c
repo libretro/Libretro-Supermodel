@@ -987,7 +987,7 @@ static void d3d9_layers_clear(void)
    }
 }
 
-static void d3d9_scene_pass(enum rhi_pass pass)
+static void d3d9_scene_pass(enum rhi_pass pass, bool both)
 {
    d3d9_target_t *targets[4];
    unsigned count = 0;
@@ -1007,7 +1007,7 @@ static void d3d9_scene_pass(enum rhi_pass pass)
       dx.los_drawn = dx.los_frames && dx.distance[1].surface;
    los = dx.los_drawn && dx.level == DEVICE_3;
    /* the last pass starts from what the opaque polygons left */
-   if (pass == RHI_PASS_TRANS1)
+   if (pass == RHI_PASS_TRANS1 && both)
    {
       d3d9_textures_none();
       IDirect3DDevice9_SetDepthStencilSurface(dx.device, NULL);
@@ -1016,7 +1016,7 @@ static void d3d9_scene_pass(enum rhi_pass pass)
          d3d9_copy(dx.distance[0].surface, dx.distance[1].surface);
    }
    dx.pass        = pass;
-   dx.scene_depth = pass == RHI_PASS_TRANS2;
+   dx.scene_depth = pass == RHI_PASS_TRANS2 && both;
    if (pass == RHI_PASS_COLOUR)
    {
       static const float none[4] = { 0.0f, 0.0f, 0.0f, 0.0f };

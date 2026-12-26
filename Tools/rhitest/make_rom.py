@@ -23,6 +23,7 @@ import zlib
 CROM_BASE = 0xFF800000
 CODE = 0x700100            # the reset vector, 0xFFF00100
 SCENES = 6
+LAYERS = None, 0, 1        # translucent polygons of two scenes each: in both layers, or in one
 POLY_RAM = 0x98000000
 CULL_HIGH = 0x8E000000
 TEXTURE_PORT = 0x90000000
@@ -98,8 +99,8 @@ class Program:
         self.emit(0x48000000 | (target - self.here()) * 4 & 0x3FFFFFC)
 
 
-def model(polygons, own_palette, materials, step20=True):
-    """A model's polygon headers and vertices, as words."""
+def model(polygons, own_palette, materials, layer=None):
+    """A model's polygon headers and vertices, as words. layer: the translucent one that all of it is in."""
     heads = []
     for _ in range(materials):
         h = [0] * 7
@@ -116,6 +117,8 @@ def model(polygons, own_palette, materials, step20=True):
                 | (0x400 if pick(4) else 0) | pick(8) << 7 | pick(4) << 5
                 | (1 << 4 if pick(12) == 0 else 0) | (1 << 3 if pick(8) == 0 else 0)
                 | (pick(8) if pick(4) == 0 else 0)) or 0x400
+        if layer is not None:
+            h[6] = h[6] & ~0x20000 | layer << 17
         heads.append(h)
     out = []
     previous = 3
@@ -206,7 +209,7 @@ def build(directory):
     rom_models = []
     at = VROM_MODELS
     for m in range(16):
-        words = model(100, m % 4 == 3, 1 + pick(9))
+        words = model(100, m % 4 == 3, 1 + pick(9), LAYERS[m % 3])
         vrom[at:at + len(words)] = words
         rom_models.append(at)
         at += len(words) + 16
@@ -235,7 +238,7 @@ def build(directory):
         ram_models = []
         at = 0x4000 + scene * 0x10000
         for m in range(8):
-            words = model(80, m & 1, 1 + pick(9))
+            words = model(80, m & 1, 1 + pick(9), LAYERS[scene // 2])
             blocks.append((POLY_RAM + at * 4, words))
             ram_models.append(at)
             at += len(words) + 8
@@ -246,7 +249,7 @@ def build(directory):
             views.append(viewport(v, scene, 0x800000 + node, 0x800040 + v * 0x40 if v < 2 else 0x01000000))
             nodes = []
             for k in range(count):
-                target = rom_models[pick(16)] if pick(2) else ram_models[pick(8)]
+                target = rom_models[pick(5) * 3 + scene // 2] if pick(2) else ram_models[pick(8)]
                 nodes += [2, f2u(1) | 3, 0x8000 | pick(0x8000) if pick(2) else 0, 1 + pick(15), 0, 0, 0,
                           0x01000000 | target, 0x800000 + node + (k + 1) * 10 if k < count - 1 else 0x01000000,
                           0x7FFF7FFF]

@@ -1018,14 +1018,14 @@ static void deko3d_scene_fog(const rhi_post_t *fog, const rhi_rect_t *viewport)
       deko3d_post(PS_FOG, BLEND_NONE, fog, viewport);
 }
 
-static void deko3d_scene_pass(enum rhi_pass pass)
+static void deko3d_scene_pass(enum rhi_pass pass, bool both)
 {
    DkCmdBuf cmd;
 
    if (!dk.frame)
       return;
    cmd = dk.frame->cmd;
-   if (pass == RHI_PASS_TRANS1)
+   if (pass == RHI_PASS_TRANS1 && both)
    {
       /* the last pass starts from what the opaque polygons left */
       DkImageView from, to;
@@ -1044,7 +1044,7 @@ static void deko3d_scene_pass(enum rhi_pass pass)
       dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Zcull);
    }
    dk.pass        = pass;
-   dk.scene_depth = pass == RHI_PASS_TRANS2;
+   dk.scene_depth = pass == RHI_PASS_TRANS2 && both;
    deko3d_draw_begin();
    deko3d_scene_targets(&dk.depth[dk.scene_depth]);
    if (pass == RHI_PASS_COLOUR)

@@ -202,7 +202,7 @@ static struct
    vk_image_t depth[2];         /* the second one is trans2's */
    vk_image_t main;             /* only with a resolve pass */
    VkFramebuffer scene_framebuffer;
-   VkFramebuffer trans_framebuffer[2];
+   VkFramebuffer trans_framebuffer[3];  /* the last one is of trans2 with the first depth */
    VkFramebuffer main_framebuffer;
 
    rhi_config_t config;
@@ -1641,7 +1641,7 @@ static void vulkan_scene_fog(const rhi_post_t *fog, const rhi_rect_t *viewport)
    vk_post(PIPE_FOG, SET_COUNT, fog);
 }
 
-static void vulkan_scene_pass(enum rhi_pass pass)
+static void vulkan_scene_pass(enum rhi_pass pass, bool both)
 {
    if (!vk.frame)
       return;
@@ -1672,9 +1672,15 @@ static void vulkan_scene_pass(enum rhi_pass pass)
          break;
       case RHI_PASS_TRANS1:
       {
-         /* trans2 starts from what the opaque polygons left as well */
          VkImageCopy region;
 
+         vk.scene_depth = 0;
+         if (!both)
+         {
+            vk_pass_begin(PASS_TRANS1, vk.trans_framebuffer[0], vk.config.main_size);
+            break;
+         }
+         /* trans2 starts from what the opaque polygons left as well */
          vk_pass_end();
          vk_depth_barrier(vk.depth[0].image, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
          vk_depth_barrier(vk.depth[1].image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
@@ -1695,12 +1701,11 @@ static void vulkan_scene_pass(enum rhi_pass pass)
          vk_depth_barrier(vk.depth[0].image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
          vk_depth_barrier(vk.depth[1].image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
          vk_pass_begin(PASS_TRANS1, vk.trans_framebuffer[0], vk.config.main_size);
-         vk.scene_depth = 0;
          break;
       }
       default:
-         vk_pass_begin(PASS_TRANS2, vk.trans_framebuffer[1], vk.config.main_size);
-         vk.scene_depth = 1;
+         vk_pass_begin(PASS_TRANS2, vk.trans_framebuffer[both ? 1 : 2], vk.config.main_size);
+         vk.scene_depth = both;
          break;
    }
    vk.stencil_reference = ~0u;
@@ -1956,15 +1961,15 @@ static void vk_targets_free(void)
       vk.f.DestroyFramebuffer(vk.device, vk.main_framebuffer, NULL);
    vk.scene_framebuffer = VK_NULL_HANDLE;
    vk.main_framebuffer  = VK_NULL_HANDLE;
-   for (i = 0; i < 2; i++)
+   for (i = 0; i < 3; i++)
    {
       if (vk.trans_framebuffer[i])
          vk.f.DestroyFramebuffer(vk.device, vk.trans_framebuffer[i], NULL);
       vk.trans_framebuffer[i] = VK_NULL_HANDLE;
-      vk_image_free(&vk.depth[i]);
-   }
-   for (i = 0; i < 3; i++)
       vk_image_free(&vk.colour[i]);
+   }
+   vk_image_free(&vk.depth[0]);
+   vk_image_free(&vk.depth[1]);
    vk_image_free(&vk.main);
 }
 
@@ -1995,13 +2000,13 @@ static bool vulkan_configure(const rhi_config_t *config)
    views[3] = vk.depth[0].view;
    if (!vk_framebuffer_make(PASS_SCENE, views, 4, config->main_size, &vk.scene_framebuffer))
       return false;
-   for (i = 0; i < 2; i++)
+   for (i = 0; i < 3; i++)
    {
       VkImageView pair[2];
 
-      pair[0] = vk.colour[i + 1].view;
-      pair[1] = vk.depth[i].view;
-      if (!vk_framebuffer_make(PASS_TRANS1 + (int)i, pair, 2, config->main_size, &vk.trans_framebuffer[i]))
+      pair[0] = vk.colour[i ? 2 : 1].view;
+      pair[1] = vk.depth[i == 1].view;
+      if (!vk_framebuffer_make(i ? PASS_TRANS2 : PASS_TRANS1, pair, 2, config->main_size, &vk.trans_framebuffer[i]))
          return false;
    }
    if (config->resolve)

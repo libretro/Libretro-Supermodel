@@ -1034,7 +1034,7 @@ static void metal_scene_fog(const rhi_post_t *fog, const rhi_rect_t *viewport)
    mt.view_sent = false;        /* the viewport is the fog's now */
 }
 
-static void metal_scene_pass(enum rhi_pass pass)
+static void metal_scene_pass(enum rhi_pass pass, bool both)
 {
    if (!mt.frame)
       return;
@@ -1047,11 +1047,14 @@ static void metal_scene_pass(enum rhi_pass pass)
          break;
       case RHI_PASS_TRANS1:
       {
-         /* trans2 starts from what the opaque polygons left as well */
          mtl_origin_t zero;
          mtl_size_t size;
          id blit;
 
+         mt.scene_depth = 0;
+         if (!both)
+            break;
+         /* trans2 starts from what the opaque polygons left as well */
          if (mt.colour_clear || mt.depth_clear)
             mtl_scene_open(0);
          blit = mtl_blit_open();
@@ -1067,11 +1070,10 @@ static void metal_scene_pass(enum rhi_pass pass)
                      "toTexture:destinationSlice:destinationLevel:destinationOrigin:"),
                   mt.depth[0].texture, 0, 0, zero, size, mt.depth[1].texture, 0, 0, zero);
          }
-         mt.scene_depth = 0;
          break;
       }
       default:
-         mt.scene_depth = 1;
+         mt.scene_depth = both;
          break;
    }
    mt.pass = pass;

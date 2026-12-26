@@ -141,6 +141,7 @@ typedef struct new3d_gl
    GLuint layers[3];
    int width, height;
    enum new3d_layer bound_layer;
+   GLuint bound_fbo;
 
    GLuint composite_program;
    GLint  composite_loc[3];
@@ -180,7 +181,7 @@ void new3d_gl_white(GLuint target);
 void new3d_gl_scene_begin(new3d_gl_t *gl);
 void new3d_gl_fog(new3d_gl_t *gl, const rhi_rect_t *rect, const float *rgba, float attenuation, float ambient,
       const float *spot_rgb, const float *spot_ellipse);
-void new3d_gl_pass(new3d_gl_t *gl, enum new3d_layer layer);
+void new3d_gl_pass(new3d_gl_t *gl, enum new3d_layer layer, bool both);
 void new3d_gl_viewport(new3d_gl_t *gl, const new3d_viewport_t *vp);
 void new3d_gl_model(new3d_gl_t *gl, const new3d_model_t *model);
 void new3d_gl_draw(new3d_gl_t *gl, const new3d_mesh_t *mesh);

@@ -869,13 +869,13 @@ static void d3d12_scene_fog(const rhi_post_t *fog, const rhi_rect_t *viewport)
       d3d12_post(PIPE_FOG, false, TABLE_COUNT, fog, viewport);
 }
 
-static void d3d12_scene_pass(enum rhi_pass pass)
+static void d3d12_scene_pass(enum rhi_pass pass, bool both)
 {
    D3D12_CPU_DESCRIPTOR_HANDLE dsv;
 
    if (!dx.frame)
       return;
-   if (pass == RHI_PASS_TRANS1)
+   if (pass == RHI_PASS_TRANS1 && both)
    {
       /* the transparent passes start from what the opaque polygons left */
       d3d12_barrier(dx.depth[0], D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -885,7 +885,7 @@ static void d3d12_scene_pass(enum rhi_pass pass)
       d3d12_barrier(dx.depth[1], D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_DEPTH_WRITE);
    }
    dx.pass        = pass;
-   dx.scene_depth = pass == RHI_PASS_TRANS2;
+   dx.scene_depth = pass == RHI_PASS_TRANS2 && both;
    dsv            = d3d12_handle(dx.dsv_cpu, dx.dsv_step, dx.scene_depth);
    if (pass == RHI_PASS_COLOUR)
       ID3D12GraphicsCommandList_ClearDepthStencilView(dx.frame->cmd, dsv,

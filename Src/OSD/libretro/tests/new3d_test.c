@@ -27,7 +27,7 @@ void new3d_gl_scene_begin(new3d_gl_t *gl) { (void)gl; }
 void new3d_gl_fog(new3d_gl_t *gl, const rhi_rect_t *rect, const float *rgba, float attenuation, float ambient,
       const float *spot_rgb, const float *spot_ellipse)
 { (void)gl; (void)rect; (void)rgba; (void)attenuation; (void)ambient; (void)spot_rgb; (void)spot_ellipse; }
-void new3d_gl_pass(new3d_gl_t *gl, enum new3d_layer layer) { (void)gl; (void)layer; }
+void new3d_gl_pass(new3d_gl_t *gl, enum new3d_layer layer, bool both) { (void)gl; (void)layer; (void)both; }
 void new3d_gl_viewport(new3d_gl_t *gl, const new3d_viewport_t *vp) { (void)gl; (void)vp; }
 void new3d_gl_model(new3d_gl_t *gl, const new3d_model_t *model) { (void)gl; (void)model; }
 void new3d_gl_draw(new3d_gl_t *gl, const new3d_mesh_t *mesh) { (void)gl; (void)mesh; }
@@ -49,6 +49,8 @@ static struct
 } draws[MAX_DRAWS];
 static unsigned num_draws, num_uploaded, num_drawn;
 static enum rhi_pass current_pass;
+static char steps[64];           /* what a frame did, in order */
+static unsigned num_steps;
 static rhi_vertex_t *rom_vertices, *ram_vertices;
 
 static unsigned capabilities;
@@ -63,7 +65,20 @@ static void ram_unmap(unsigned count) { (void)count; }
 static void nothing(void) { }
 static void main_clear(const float *colour) { (void)colour; }
 static void scene_fog(const rhi_post_t *fog, const rhi_rect_t *viewport) { (void)fog; (void)viewport; }
-static void scene_pass(enum rhi_pass pass) { current_pass = pass; }
+static void scene_pass(enum rhi_pass pass, bool both)
+{
+   const unsigned depth = pass == RHI_PASS_TRANS2 && both ? 1 : 0;
+
+   /* Three characters for each: the pass, whether depth is copied and which one is drawn with */
+   current_pass = pass;
+   if (num_steps < sizeof(steps) - 4)
+   {
+      steps[num_steps++] = (char)('0' + pass);
+      steps[num_steps++] = pass == RHI_PASS_TRANS1 && both ? 'c' : '-';
+      steps[num_steps++] = (char)('0' + depth);
+      steps[num_steps]   = '\0';
+   }
+}
 static void scene_view(const rhi_view_t *view, const rhi_rect_t *viewport) { (void)view; (void)viewport; }
 static void scene_draw(const rhi_draw_t *draw, unsigned first, unsigned count)
 {
@@ -76,7 +91,16 @@ static void scene_draw(const rhi_draw_t *draw, unsigned first, unsigned count)
       num_draws++;
    }
 }
-static void los_request(unsigned slot, uint32_t position) { (void)slot; (void)position; }
+static void los_request(unsigned slot, uint32_t position)
+{
+   (void)slot;
+   (void)position;
+   if (num_steps < sizeof(steps) - 1)
+   {
+      steps[num_steps++] = 'L';
+      steps[num_steps]   = '\0';
+   }
+}
 static bool los_result(unsigned slot, float *depth, unsigned *stencil) { (void)slot; (void)depth; (void)stencil; return false; }
 
 static const rhi_vertex_t *vertices_of(unsigned draw)
@@ -153,7 +177,8 @@ static void start(UINT32 child)
 
 static void frame(void)
 {
-   num_draws = num_uploaded = 0;
+   num_draws = num_uploaded = num_steps = 0;
+   steps[0]  = '\0';
    renderer.real3d.render_frame(renderer.real3d.object);
 }
 
@@ -409,6 +434,41 @@ static void test_big_scenes(void)
    renderer.free(renderer.real3d.object);
 }
 
+/* A pass for each translucent layer there is, and a depth of its own for the second one only when
+ * there are both. The line of sight reads the depth that the first one has not been drawn to. */
+static void test_passes(void)
+{
+   static const struct { bool first, second; const char *steps; } cases[4] = {
+      { false, false, "0-0L" }, { true, false, "0-0L1-0" }, { false, true, "0-02-0L" }, { true, true, "0-01c02-1L" }
+   };
+   unsigned i;
+
+   CHECK(create(&renderer, false));
+   start(0x1000);
+   hi[0x1C] = 100 * 16 << 16 | 100 * 16;        /* the line of sight */
+   for (i = 0; i < 4; i++)
+   {
+      put_triangle(poly + 0x3000, 0.0f, 0, true);
+      put_triangle(poly + 0x3100, 0.0f, 0, true);
+      put_triangle(poly + 0x3200, 0.0f, 0, true);
+      if (cases[i].first)
+         poly[0x3106] = 0x410000;
+      if (cases[i].second)
+         poly[0x3206] = 0x430000;
+      put_node(0x1000, 0.0f, -10.0f, 0x01003000, 0x100A);
+      put_node(0x100A, 0.0f, -10.0f, 0x01003100, 0x1014);
+      put_node(0x1014, 0.0f, -10.0f, 0x01003200, 0);
+      frame();
+      CHECK(num_draws == 3);
+      if (strcmp(steps, cases[i].steps))
+      {
+         printf("passes: %s instead of %s\n", steps, cases[i].steps);
+         failures++;
+      }
+   }
+   renderer.free(renderer.real3d.object);
+}
+
 int main(void)
 {
    unsigned vertices, size;
@@ -551,6 +611,7 @@ int main(void)
 
    renderer.free(renderer.real3d.object);
 
+   test_passes();
    test_changing_scenes(false);
    capabilities = RHI_CAP_QUADS;
    test_changing_scenes(true);
