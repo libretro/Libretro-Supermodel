@@ -2506,8 +2506,12 @@ static bool new3d_configure(void *object, unsigned x_offset, unsigned y_offset, 
    r->total_x_res = total_x_res;
    r->total_y_res = total_y_res;
    r->target      = target;
-   /* rhi_backend_t.configure has the size */
-   return r->rhi || new3d_gl_resize(&r->gl, (int)total_x_res, (int)total_y_res);
+   if (r->rhi)
+      return true;                    /* rhi_backend_t.configure has the size */
+   if (!new3d_gl_resize(&r->gl, (int)total_x_res, (int)total_y_res))
+      return false;
+   new3d_gl_warm_up(&r->gl, target);
+   return true;
 }
 
 static void new3d_set_render_target(void *object, unsigned target)

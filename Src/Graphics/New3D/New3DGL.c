@@ -2100,6 +2100,37 @@ void new3d_gl_scene_end(new3d_gl_t *gl, GLuint target)
       glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
+void new3d_gl_warm_up(new3d_gl_t *gl, GLuint target)
+{
+   static const float none[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+   rhi_vertex_t vertices[12];         /* a quad, or four triangles, of no size */
+   new3d_viewport_t vp;
+   new3d_model_t model;
+   new3d_mesh_t mesh;
+
+   memset(vertices, 0, sizeof(vertices));
+   memset(&vp, 0, sizeof(vp));
+   memset(&model, 0, sizeof(model));
+   memset(&mesh, 0, sizeof(mesh));
+   vp.rect.width     = 1;
+   vp.rect.height    = 1;
+   model.scale       = 1.0f;
+   mesh.first_vertex = 0;             /* what is there is only uploaded later */
+   mesh.num_vertices = COUNT(vertices);
+   new3d_gl_upload_vertices(gl, 0, COUNT(vertices), vertices, false);
+
+   new3d_gl_scene_begin(gl);
+   new3d_gl_fog(gl, &vp.rect, none, 128.0f / 255.0f, 0.0f, 0.0f, none, none);
+   new3d_gl_pass(gl);
+   new3d_gl_viewport(gl, &vp);
+   new3d_gl_model(gl, &model);
+   new3d_gl_draw(gl, &mesh);
+   mesh.layered = true;
+   new3d_gl_draw(gl, &mesh);
+   new3d_gl_scene_end(gl, target);    /* an empty one, which changes nothing there */
+   glFinish();
+}
+
 /******************************************************************************
  Line of sight
 ******************************************************************************/

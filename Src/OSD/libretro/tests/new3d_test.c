@@ -16,6 +16,7 @@
 bool new3d_gl_init(new3d_gl_t *gl, bool *quads, bool edges) { (void)gl; (void)quads; (void)edges; return false; }
 void new3d_gl_free(new3d_gl_t *gl) { (void)gl; }
 bool new3d_gl_resize(new3d_gl_t *gl, int width, int height) { (void)gl; (void)width; (void)height; return false; }
+void new3d_gl_warm_up(new3d_gl_t *gl, GLuint target) { (void)gl; (void)target; }
 void new3d_gl_bank_upload(new3d_gl_t *gl, int bank, int level, const rhi_rect_t *rect, const UINT16 *texels)
 { (void)gl; (void)bank; (void)level; (void)rect; (void)texels; }
 rhi_vertex_t *new3d_gl_map_vertices(new3d_gl_t *gl, int first, int count) { (void)gl; (void)first; (void)count; return NULL; }

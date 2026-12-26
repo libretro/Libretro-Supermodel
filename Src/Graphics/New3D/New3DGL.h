@@ -151,6 +151,10 @@ typedef struct new3d_gl
 bool new3d_gl_init(new3d_gl_t *gl, bool *quads, bool edges);
 void new3d_gl_free(new3d_gl_t *gl);
 bool new3d_gl_resize(new3d_gl_t *gl, int width, int height);
+/* Draws nothing with every program and state there is, before any vertices are
+ * uploaded. Drivers only finish compiling a program when it is first drawn
+ * with, which would hold up a frame of the game for up to half a second. */
+void new3d_gl_warm_up(new3d_gl_t *gl, GLuint target);
 
 /* @texels: the first of the rectangle, in rows of RHI_BANK_WIDTH texels */
 void new3d_gl_bank_upload(new3d_gl_t *gl, int bank, int level, const rhi_rect_t *rect, const UINT16 *texels);
