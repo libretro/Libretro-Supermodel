@@ -66,8 +66,8 @@ host() {
 lane() { # lane <limit> <options>...
    limit=$1
    shift
-   # not all have anti-aliased edges; the first of an option counts
-   set -- "$@" edge_antialiasing=disabled
+   # not all have anti-aliased edges and quads; the first of an option counts
+   set -- "$@" edge_antialiasing=disabled quad_rendering=disabled
    host "$CORE" glcore "$FRAMES" reference.ppm "$@" > reference.log 2>&1 || { cat reference.log; failed=1; return; }
    for api in $APIS; do
       own=$limit

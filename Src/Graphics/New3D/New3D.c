@@ -2567,7 +2567,7 @@ bool new3d_create(render3d_t *render, const new3d_config_t *config)
       r->quads = config->quads;
 #endif
       /* What is wrong with a shader has been logged */
-      new3d_gl_init(&r->gl, r->quads, r->edges);
+      new3d_gl_init(&r->gl, &r->quads, r->edges);
    }
 
    render->real3d.object            = r;

@@ -114,11 +114,12 @@ speed. Only ARB2 and Direct3D 9 below shader model 3 cannot. It takes effect
 after restarting the content.
 
 `Quad Rendering` (desktop OpenGL, Vulkan, Direct3D 11 and 12, deko3d) renders
-the Model 3's quadrilaterals as quads instead of splitting them into two
-triangles, which removes the texture-warping seams some games show on large
-polygons. It is
-off by default, takes effect after restarting the content and can be noticeably
-slower, in particular on macOS.
+the Model 3's quadrilaterals as quads, as the arcade hardware did, and is on by
+default. Disabled, and with the other renderers, each is split into two
+triangles, which is faster but can bend its texture and shading along the
+diagonal, most visibly on large polygons. OpenGL needs a geometry shader for it,
+which can be noticeably slow, in particular on macOS. It takes effect after
+restarting the content.
 
 `2D Layer Upscaling Filter` (Nearest, Biquintic, Bilinear or Bicubic) is
 Supermodel's own filter for the 2D tile layers at internal resolutions above

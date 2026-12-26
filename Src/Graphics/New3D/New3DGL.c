@@ -1805,7 +1805,7 @@ bool new3d_gl_resize(new3d_gl_t *gl, int width, int height)
  Set-up
 ******************************************************************************/
 
-bool new3d_gl_init(new3d_gl_t *gl, bool quads, bool edges)
+bool new3d_gl_init(new3d_gl_t *gl, bool *quads, bool edges)
 {
    static const char *const fog_names[] =
       { "fogColour", "fogAttenuation", "fogAmbient", "spotFogColor", "spotEllipse" };
@@ -1815,7 +1815,14 @@ bool new3d_gl_init(new3d_gl_t *gl, bool quads, bool edges)
    memset(gl, 0, sizeof(*gl));
 
    gl->edges = edges;
-   ok = load_mesh_program(gl, quads);
+   ok = load_mesh_program(gl, *quads);
+   if (!ok && *quads)
+   {
+      InfoLog("New3D: no quad rendering with this driver, quads are drawn as triangles.");
+      glDeleteProgram(gl->mesh_program);
+      *quads = false;
+      ok = load_mesh_program(gl, false);
+   }
    create_vertices(gl);
    gl->banks[0] = create_bank();
    gl->banks[1] = create_bank();

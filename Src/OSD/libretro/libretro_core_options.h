@@ -198,7 +198,7 @@ static const struct retro_core_option_v2_definition option_defs[] = {
       "supermodel_quad_rendering",
       "Quad Rendering",
       NULL,
-      "Render the Model 3's quadrilaterals as quads instead of splitting them into two triangles. The Direct3D 9 and OpenGL (ARB2) renderers cannot and draw triangles. Requires restarting the content.",
+      "Draw the Model 3's four-sided polygons as such, as the arcade hardware did. Disabled, each is split into two triangles, which is faster but can bend its texture and shading along the diagonal. The Direct3D 9 and OpenGL (ARB2) renderers cannot and draw triangles. Requires restarting the content.",
       NULL,
       "video",
       {
@@ -206,7 +206,7 @@ static const struct retro_core_option_v2_definition option_defs[] = {
          { "enabled",  NULL },
          { NULL, NULL },
       },
-      "disabled"
+      "enabled"
    },
 #endif
 #ifdef HAVE_CRT_COLOURS

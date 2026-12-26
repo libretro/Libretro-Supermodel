@@ -148,7 +148,7 @@ typedef struct new3d_gl
    bool los_pending[4];
 } new3d_gl_t;
 
-bool new3d_gl_init(new3d_gl_t *gl, bool quads, bool edges);
+bool new3d_gl_init(new3d_gl_t *gl, bool *quads, bool edges);
 void new3d_gl_free(new3d_gl_t *gl);
 bool new3d_gl_resize(new3d_gl_t *gl, int width, int height);
 

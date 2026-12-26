@@ -13,7 +13,7 @@
 #include "Graphics/New3D/New3DGL.h"
 
 /* No OpenGL here */
-bool new3d_gl_init(new3d_gl_t *gl, bool quads, bool edges) { (void)gl; (void)quads; (void)edges; return false; }
+bool new3d_gl_init(new3d_gl_t *gl, bool *quads, bool edges) { (void)gl; (void)quads; (void)edges; return false; }
 void new3d_gl_free(new3d_gl_t *gl) { (void)gl; }
 bool new3d_gl_resize(new3d_gl_t *gl, int width, int height) { (void)gl; (void)width; (void)height; return false; }
 void new3d_gl_bank_upload(new3d_gl_t *gl, int bank, int level, const rhi_rect_t *rect, const UINT16 *texels)

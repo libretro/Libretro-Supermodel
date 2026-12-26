@@ -153,7 +153,7 @@ struct CoreOptions g_options =
    false,                        /* mouse_edge_offscreen_reload */
    STAR_WARS_INPUT_HYBRID,
    true,                         /* star_wars_upright_x_inversion */
-   false,                        /* quad_rendering */
+   true,                         /* quad_rendering */
    true,                         /* edge_antialiasing */
    0,                            /* crt_colors */
    1,                            /* supersampling */
@@ -521,7 +521,7 @@ void options_read(void)
     * None of the 11 games and versions tried sets it. */
    o->edge_antialiasing = option_is("supermodel_edge_antialiasing", "enabled", "enabled");
 #ifdef HAVE_QUAD_RENDERING
-   o->quad_rendering = option_is("supermodel_quad_rendering", "disabled", "enabled");
+   o->quad_rendering = option_is("supermodel_quad_rendering", "enabled", "enabled");
 #endif
 #ifdef HAVE_CRT_COLOURS
    o->crt_colors     = option_number("supermodel_crt_colors", "0", 0, 5);
