@@ -297,6 +297,9 @@ static void context_reset(void)
       create_gpu_queries();
    }
 
+   /* The configuration has a size of its own, which may be more than the device can do
+    * and is not the one that is drawn */
+   get_size(&session.view_width, &session.view_height, &session.width, &session.height);
    if (!session_create_renderers())
    {
       log_cb(RETRO_LOG_ERROR, "[Supermodel] %s renderer initialization failed.\n", g_rhi ? g_rhi->label : "OpenGL");
