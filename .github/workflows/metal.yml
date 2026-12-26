@@ -158,7 +158,7 @@ jobs:
           rc=0
           for name in '' _ss; do
             venv/bin/python Tools/rhitest/compare.py "reference/reference$name.ppm" "work/metal$name.ppm" 2 0.5 \
-              > near.txt 2>&1 || { rc=1; echo "::error title=metal$name.ppm::$(tr '\n' ' ' < near.txt)"; }
+              > near.txt 2>&1 || { rc=1; echo "::error title=metal$name.ppm::$(sed 's/%/%25/g' near.txt | awk '{ printf "%s%%0A", $0 }')"; }
             cat near.txt
           done
           exit "$rc"

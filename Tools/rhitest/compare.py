@@ -9,6 +9,11 @@ RHITEST_DIFF=<n> writes picture n of both runs, and where they differ, to
 diff.ppm. RHITEST_FRAMES=<file> names the frames the other run has pictures of,
 one number a line, where it did not draw them all: those of the reference are
 compared.
+
+Of the picture that differs most it says by how much and where, and how many of
+the pixels are no colour that is beside them in the reference: another
+rasterizer moves edges by a pixel at most, and what it draws there is between
+the colours on both sides.
 """
 import os
 import sys
@@ -22,6 +27,26 @@ def pictures(path):
             width, height = map(int, f.readline().split())
             f.readline()
             yield np.frombuffer(f.read(width * height * 3), np.uint8).reshape(height, width, 3)
+
+
+def describe(x, y, tolerance):
+    """What a difference looks like, for where only text can be read"""
+    x, y  = x.astype(int), y.astype(int)
+    diff  = np.abs(x - y).max(axis=2)
+    padded = np.pad(x, ((1, 1), (1, 1), (0, 0)), mode='edge')
+    around = [padded[1 + v:1 + v + x.shape[0], 1 + h:1 + h + x.shape[1]] for v in (-1, 0, 1) for h in (-1, 0, 1)]
+    low, high = np.minimum.reduce(around), np.maximum.reduce(around)
+    stray = (diff > tolerance) & ((y < low - tolerance) | (y > high + tolerance)).any(axis=2)
+    rows, columns = np.nonzero(diff > tolerance)
+    print('  off by more than ' + ', '.join('%d: %d' % (n, (diff > n).sum()) for n in (tolerance, 8, 32, 96))
+          + '; %d no colour that is beside them' % stray.sum())
+    print('  in columns %d-%d and rows %d-%d of %dx%d' % (columns.min(), columns.max(), rows.min(), rows.max(),
+                                                          x.shape[1], x.shape[0]))
+    for what, mask in (('any', diff > tolerance), ('no edge', stray)):
+        rows, columns = np.nonzero(mask)
+        for i in np.linspace(0, len(rows) - 1, min(6, len(rows))).astype(int):
+            print('  %s: %d,%d %s against %s' % (what, columns[i], rows[i], x[rows[i], columns[i]].tolist(),
+                                                y[rows[i], columns[i]].tolist()))
 
 
 def main():
@@ -59,6 +84,8 @@ def main():
     failed = failed or worst > limit
     print('%s: %d pictures (%d not black), %d identical, at most %.3f%% of pixels off by more than %d (picture %d)'
           % ('DIFFERENT' if failed else 'ok', len(a), drawn, identical, worst, tolerance, worst_at))
+    if worst > limit:
+        describe(a[worst_at], b[worst_at], tolerance)
     return 1 if failed else 0
 
 
