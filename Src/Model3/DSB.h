@@ -38,6 +38,8 @@
 extern "C" {
 #endif
 
+#define DSB_MPEG_ROM_SIZE 0x1000000
+
 enum dsb_type
 {
    DSB_TYPE_1 = 1,

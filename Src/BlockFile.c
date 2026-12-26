@@ -125,7 +125,7 @@ static bool is_listed(const char *const *list, const char *name)
 }
 
 bool blockfile_matches(const blockfile_t *file, const blockfile_t *expected,
-      const char *const *optional, const char *const *former)
+      const char *const *optional, const char *const *former, const char *const *resized)
 {
    block_info_t info;
    size_t start = 0;
@@ -135,16 +135,17 @@ bool blockfile_matches(const blockfile_t *file, const blockfile_t *expected,
    {
       const blockfile_block_t *block = &expected->blocks[i];
 
-      while (blockfile_parse(file, start, &info) && is_listed(former, info.name))
+      while (blockfile_parse(file, start, &info) && strcmp(info.name, block->name)
+            && is_listed(former, info.name))
          start = info.end;
       if (blockfile_parse(file, start, &info) && !strcmp(info.name, block->name))
       {
-         if (info.end - info.data != block->size)
+         if (info.end - info.data != block->size && !is_listed(resized, block->name))
             return false;
          start = info.end;
          continue;
       }
-      if (!is_listed(optional, block->name))
+      if (!is_listed(optional, block->name) && !is_listed(resized, block->name))
          return false;
    }
    return start == file->capacity;
@@ -221,16 +222,28 @@ bool blockfile_find_block(blockfile_t *file, const char *name)
    return false;
 }
 
-bool blockfile_read(blockfile_t *file, void *data, size_t size)
+const uint8_t *blockfile_borrow(blockfile_t *file, size_t size)
 {
+   const uint8_t *data;
+
    if (     file->error || file->mode == BLOCKFILE_MEASURE
          || file->offset > file->block_end || size > file->block_end - file->offset)
    {
       file->error = true;
-      return false;
+      return NULL;
    }
-   memcpy(data, file->data + file->offset, size);
+   data          = file->data + file->offset;
    file->offset += size;
+   return data;
+}
+
+bool blockfile_read(blockfile_t *file, void *data, size_t size)
+{
+   const uint8_t *from = blockfile_borrow(file, size);
+
+   if (!from)
+      return false;
+   memcpy(data, from, size);
    return true;
 }
 
@@ -242,4 +255,20 @@ bool blockfile_read_bool(blockfile_t *file, bool *value)
       return false;
    *value = byte != 0;
    return true;
+}
+
+void blockfile_transfer(blockfile_t *file, void *data, size_t size)
+{
+   if (file->mode == BLOCKFILE_READ)
+      blockfile_read(file, data, size);
+   else
+      blockfile_write(file, data, size);
+}
+
+void blockfile_transfer_bool(blockfile_t *file, bool *value)
+{
+   uint8_t byte = *value;
+
+   blockfile_transfer(file, &byte, sizeof(byte));
+   *value = byte != 0;
 }

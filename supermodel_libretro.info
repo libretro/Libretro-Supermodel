@@ -19,7 +19,7 @@ database = "Sega - Model 3"
 # Libretro Features
 supports_no_game = "false"
 savestate = "true"
-savestate_features = "serialized"
+savestate_features = "deterministic"
 cheats = "false"
 input_descriptors = "true"
 memory_descriptors = "false"

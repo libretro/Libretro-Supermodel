@@ -603,9 +603,18 @@ void tilegen_begin_vblank(tilegen_t *tilegen)
    tilegen->differs[1] = false;
 }
 
+/* Of all there have been: a renderer can outlive a tile generator */
+static UINT32 next_version(void)
+{
+   static UINT32 last_version;
+
+   if (!++last_version)
+      last_version = 1;
+   return last_version;
+}
+
 void tilegen_sync_snapshots(tilegen_t *tilegen)
 {
-   static UINT32 last_version;      /* of all there have been: a renderer can outlive a tile generator */
    const bool whole = tilegen->in_order && tilegen->next_line == TILEGEN_HEIGHT;
    tilegen_line_t *lines;
    int i;
@@ -630,14 +639,7 @@ void tilegen_sync_snapshots(tilegen_t *tilegen)
    {
       tilegen_buffer_t *drawn = tilegen->draw[i];
 
-      if (whole && !tilegen->differs[i])
-         drawn->version = tilegen->shown[i]->version;
-      else
-      {
-         if (!++last_version)
-            last_version = 1;
-         drawn->version = last_version;
-      }
+      drawn->version    = whole && !tilegen->differs[i] ? tilegen->shown[i]->version : next_version();
       tilegen->draw[i]  = tilegen->shown[i];
       tilegen->shown[i] = drawn;
    }
@@ -661,7 +663,9 @@ void tilegen_save_state(tilegen_t *tilegen, blockfile_t *file)
 
 void tilegen_load_state(tilegen_t *tilegen, blockfile_t *file)
 {
-   int i;
+   UINT32 regs[64];
+   const UINT8 *vram;
+   unsigned at, i;
 
    if (!blockfile_find_block(file, "Tile Generator"))
    {
@@ -669,21 +673,91 @@ void tilegen_load_state(tilegen_t *tilegen, blockfile_t *file)
       return;
    }
 
-   blockfile_read(file, tilegen->vram, VRAM_SIZE);
-   blockfile_read(file, tilegen->regs, sizeof(tilegen->regs));
+   /* Much of it is the same mostly, and so are then the lines that are drawn from it */
+   vram = blockfile_borrow(file, VRAM_SIZE);
+   for (at = 0; vram && at < VRAM_SIZE; at += 128)
+   {
+      if (!memcmp(tilegen->vram + at, vram + at, 128))
+         continue;
+      for (i = at; i < at + 128; i += 4)
+      {
+         UINT32 word;
+         memcpy(&word, vram + i, sizeof(word));
+         tilegen_write_ram32(tilegen, i, word);
+      }
+   }
 
-   /* The palettes with their colour offsets */
-   update_colour_offset(&tilegen->colour_offset[0], tilegen->regs[0x40 / 4]);
-   forget_palette(tilegen, 0);
-   update_colour_offset(&tilegen->colour_offset[1], tilegen->regs[0x44 / 4]);
-   forget_palette(tilegen, 1);
+   memcpy(regs, tilegen->regs, sizeof(regs));
+   blockfile_read(file, regs, sizeof(regs));
+   for (i = 0; i < 2; i++)
+      if (regs[0x40 / 4 + i] != tilegen->regs[0x40 / 4 + i])
+      {
+         update_colour_offset(&tilegen->colour_offset[i], regs[0x40 / 4 + i]);
+         forget_palette(tilegen, (int)i);
+      }
+   memcpy(tilegen->regs, regs, sizeof(regs));
+   tilegen_begin_vblank(tilegen);
+}
 
-   /* And the frame that was on the screen */
-   forget_lines(tilegen);
+void tilegen_redraw_frame(tilegen_t *tilegen)
+{
+   int i;
+
    tilegen_begin_vblank(tilegen);
    for (i = 0; i < TILEGEN_HEIGHT; i++)
       tilegen_draw_line(tilegen, i);
    tilegen_sync_snapshots(tilegen);
+   tilegen_begin_vblank(tilegen);
+}
+
+void tilegen_save_frame(const tilegen_t *tilegen, blockfile_t *file)
+{
+   int i;
+
+   blockfile_new_block(file, TILEGEN_FRAME_BLOCK, "Src/Model3/TileGen.c");
+   for (i = 0; i < 2; i++)
+   {
+      blockfile_write(file, &tilegen->shown[i]->used, 1);
+      blockfile_write(file, tilegen->shown[i]->data, sizeof(tilegen->shown[i]->data));
+   }
+}
+
+void tilegen_load_frame(tilegen_t *tilegen, blockfile_t *file)
+{
+   bool same = true;
+   int i;
+
+   if (!blockfile_find_block(file, TILEGEN_FRAME_BLOCK))
+   {
+      tilegen_redraw_frame(tilegen);
+      return;
+   }
+   for (i = 0; i < 2; i++)
+   {
+      tilegen_buffer_t *shown = tilegen->shown[i];
+      bool used               = false;
+      const UINT8 *data;
+
+      blockfile_read_bool(file, &used);
+      data = blockfile_borrow(file, sizeof(shown->data));
+      if (!data || (!used && !shown->used) || (used && shown->used && !memcmp(shown->data, data, sizeof(shown->data))))
+         continue;
+      if (used)
+      {
+         memcpy(shown->data, data, sizeof(shown->data));
+         shown->used = true;
+      }
+      else
+         clear_surface(shown);
+      shown->version = next_version();
+      same           = false;
+   }
+   for (i = 0; !same && i < TILEGEN_HEIGHT; i++)
+   {
+      tilegen->shown_lines[i].known   = false;
+      tilegen->shown_lines[i].used[0] = true;
+      tilegen->shown_lines[i].used[1] = true;
+   }
 }
 
 /*

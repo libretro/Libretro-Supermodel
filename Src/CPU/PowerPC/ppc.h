@@ -363,6 +363,9 @@ extern void ppc_set_jit_enabled(bool enabled);
 extern void ppc_memory_written(UINT32 address, UINT32 size);	/* by anything other than the PowerPC: a recompiler may have code from there */
 extern UINT32 ppc_get_pc(void);
 extern UINT32 ppc_get_lr(void);
+/* A state without the second block has no interrupts pending once it is loaded: the IRQ
+ * line has to be set again */
+#define PPC_INTERRUPT_BLOCK	"PowerPC Interrupts"
 extern void ppc_save_state(blockfile_t *file);
 extern void ppc_load_state(blockfile_t *file);
 

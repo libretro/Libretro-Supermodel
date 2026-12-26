@@ -126,6 +126,13 @@ void   tilegen_reset(tilegen_t *tilegen);
 
 void   tilegen_save_state(tilegen_t *tilegen, blockfile_t *file);
 void   tilegen_load_state(tilegen_t *tilegen, blockfile_t *file);
+/* The frame that is shown, in a block of its own: for when it is still to be rendered.
+ * Without that block it is made of what the memory has. */
+#define TILEGEN_FRAME_BLOCK "Tile Generator Frame"
+void   tilegen_save_frame(const tilegen_t *tilegen, blockfile_t *file);
+void   tilegen_load_frame(tilegen_t *tilegen, blockfile_t *file);
+/* Draws all lines from the memory as it is and shows them */
+void   tilegen_redraw_frame(tilegen_t *tilegen);
 
 /* Start of the vertical blank: a new frame is drawn from here on */
 void   tilegen_begin_vblank(tilegen_t *tilegen);

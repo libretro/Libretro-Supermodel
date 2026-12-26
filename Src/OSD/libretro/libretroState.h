@@ -39,7 +39,8 @@ RETRO_BEGIN_DECLS
 
 /* Always the same for a game. 0 if there is something wrong. */
 size_t state_size(model3_t *machine);
-bool   state_save(model3_t *machine, void *data, size_t size);
+/* The checksum takes about as long as the rest. Without it a state is loaded unchecked. */
+bool   state_save(model3_t *machine, void *data, size_t size, bool checksum);
 
 /* Checks all of it first. The machine is only changed by a state that is whole and of
  * the same game. */

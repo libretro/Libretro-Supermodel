@@ -85,7 +85,6 @@ static float    output_aspect;
 static bool     context_ready;
 static bool     first_frame;
 static bool     drive_board_forces;    /* it was started with force feedback */
-static unsigned skip_counter;
 static unsigned linked_cabinets;       /* when the machine was last reset */
 static size_t   serialize_size;        /* 0 until it is known */
 
@@ -564,7 +563,7 @@ static void apply_options(void)
    network = o->network_board != old.network_board
           || (net_link_cabinets() >= 2 && o->link_cable != old.link_cable)
           || (o->network_board && o->network_cabinets != old.network_cabinets);
-   nvram   = nvram_apply_options();
+   nvram   = nvram_apply_options(false);
    if ((network || nvram) && !first_frame)
    {
       reset_machine();
@@ -790,6 +789,18 @@ static bool update_geometry(void)
    return true;
 }
 
+/* What the machine only gets once the frontend has its save RAM: before the first frame, or
+ * a state that comes before that */
+static void start_game(void)
+{
+   if (!first_frame)
+      return;
+   first_frame = false;
+   session_set_volumes(g_options.sound_volume, g_options.music_volume);
+   nvram_start(session.machine, save_directory);
+   session_load_first_state();
+}
+
 static void run_frame(void)
 {
    const uint64_t start = timing_now();
@@ -810,19 +821,14 @@ static void run_frame(void)
       options_changed = false;
       apply_options();
    }
-   if (first_frame)
-   {
-      first_frame = false;
-      session_set_volumes(g_options.sound_volume, g_options.music_volume);
-      nvram_start(session.machine, save_directory);
-   }
+   start_game();
 
    /* Who is linked is known since this frame has started. A machine only looks when it
     * is reset. */
    if (net_link_cabinets() > linked_cabinets && !net_link_ready())
    {
       set_up_network();
-      nvram_apply_options();
+      nvram_apply_options(true);
       reset_machine();
    }
    if (net_link_failed())
@@ -839,8 +845,8 @@ static void run_frame(void)
 
    if (g_options.frameskip > 0)
    {
-      skip_counter = (skip_counter + 1) % ((unsigned)g_options.frameskip + 1);
-      skip         = skip_counter != 0;
+      session.skip_counter = (session.skip_counter + 1) % ((unsigned)g_options.frameskip + 1);
+      skip                 = session.skip_counter != 0;
    }
    /* Without anything to draw into the machine goes on */
    if (skip || (g_rhi && !g_rhi->frame_begin()))
@@ -871,7 +877,6 @@ static void reset_state(void)
    output_aspect   = 0.0f;
    context_ready   = false;
    first_frame     = true;
-   skip_counter    = 0;
    serialize_size  = 0;
    options_changed = false;
    raw_valid       = false;
@@ -963,7 +968,7 @@ void retro_reset(void)
    net_link_refresh();
    set_up_network();
    options_update_visibility();
-   nvram_apply_options();
+   nvram_apply_options(true);
    reset_machine();
    options_changed = false;
 }
@@ -973,6 +978,17 @@ size_t retro_serialize_size(void)
    if (!serialize_size && session.machine)
       serialize_size = state_size(session.machine);
    return serialize_size;
+}
+
+/* If the frontend keeps a state to itself, and has this core load it again soon. Then there
+ * is no need for a checksum. */
+static bool is_state_kept(void)
+{
+   int context = RETRO_SAVESTATE_CONTEXT_NORMAL;
+
+   return environ_cb(RETRO_ENVIRONMENT_GET_SAVESTATE_CONTEXT, &context)
+      && (context == RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_INSTANCE
+         || context == RETRO_SAVESTATE_CONTEXT_RUNAHEAD_SAME_BINARY);
 }
 
 bool retro_serialize(void *data, size_t size)
@@ -987,12 +1003,16 @@ bool retro_serialize(void *data, size_t size)
             (unsigned)size, (unsigned)needed);
       return false;
    }
-   return state_save(session.machine, data, needed);
+   start_game();
+   return state_save(session.machine, data, needed, !is_state_kept());
 }
 
 bool retro_unserialize(const void *data, size_t size)
 {
-   if (!data || !size || !session.machine || !state_load(session.machine, data, size))
+   if (!data || !size || !session.machine)
+      return false;
+   start_game();
+   if (!state_load(session.machine, data, size))
       return false;
    nvram_changed();     /* it is in there too */
    return true;
@@ -1037,6 +1057,7 @@ void retro_init(void)
 {
    struct retro_vfs_interface_info vfs;
    struct retro_log_callback log;
+   uint64_t quirks       = RETRO_SERIALIZATION_QUIRK_ENDIAN_DEPENDENT;
    const char *directory = NULL;
 
    log_cb = environ_cb(RETRO_ENVIRONMENT_GET_LOG_INTERFACE, &log) ? log.log : fallback_log;
@@ -1055,6 +1076,7 @@ void retro_init(void)
    log_cb(RETRO_LOG_INFO, "[Supermodel] System Path: %s\n", system_directory);
    log_cb(RETRO_LOG_INFO, "[Supermodel] Frontend Save Path: %s\n", save_directory);
 
+   environ_cb(RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS, &quirks);
    if (net_packet_register(environ_cb))
       log_cb(RETRO_LOG_INFO, "[Supermodel] Libretro netpacket interface available.\n");
    else

@@ -279,6 +279,62 @@ static void draw_frame(UINT32 names)
    }
 }
 
+/* The frame that is shown goes into a state of its own accord: it may have been drawn before
+ * the memory was as it is now */
+static bool test_frame(irq_t *irq)
+{
+   const size_t size = 0x130000 + 2 * SURFACE;
+   UINT8 *state      = (UINT8 *)malloc(size);
+   UINT32 *frame     = (UINT32 *)malloc(2 * SURFACE);
+   blockfile_t file;
+   bool ok           = state && frame;
+   unsigned i;
+
+   ok = tilegen_init(&tested, irq) && ok;
+   for (i = 0; ok && i < 3; i++)
+   {
+      unsigned k;
+
+      for (k = 0; k < 0x120000; k += 4)
+         tilegen_write_ram32(&tested, k, rnd());
+      tilegen_write_register(&tested, 0x60, 0x80000000 | (rnd() & 0x1FF03FF));
+      tilegen_write_register(&tested, 0x20, i ? 0x100 : 0);
+      tilegen_redraw_frame(&tested);
+      if (i == 1)
+         continue;
+      if (i == 0)
+      {
+         /* The game goes on to write the next one */
+         tilegen_write_ram32(&tested, 0, ~tilegen_read_ram32(&tested, 0));
+         tilegen_write_register(&tested, 0x60, 0x80000007);
+         memcpy(frame, tested.shown[0]->data, SURFACE);
+         memcpy(frame + SURFACE / 4, tested.shown[1]->data, SURFACE);
+         blockfile_open_write(&file, state, size);
+         tilegen_save_state(&tested, &file);
+         tilegen_save_frame(&tested, &file);
+         ok = blockfile_finish(&file);
+      }
+      else
+      {
+         const UINT32 version = tested.shown[0]->version;
+
+         blockfile_open_read(&file, state, size);
+         tilegen_load_state(&tested, &file);
+         tilegen_load_frame(&tested, &file);
+         ok = !file.error && tested.shown[0]->version != version
+            && !memcmp(frame, tested.shown[0]->data, SURFACE)
+            && !memcmp(frame + SURFACE / 4, tested.shown[1]->data, SURFACE);
+         /* and is not taken for one of what the memory has */
+         tilegen_redraw_frame(&tested);
+         ok = ok && memcmp(frame, tested.shown[0]->data, SURFACE);
+      }
+   }
+   tilegen_free(&tested);
+   free(frame);
+   free(state);
+   return ok;
+}
+
 int main(int argc, char **argv)
 {
    const unsigned seeds = argc > 1 ? (unsigned)strtoul(argv[1], NULL, 0) : 40;
@@ -341,8 +397,10 @@ int main(int argc, char **argv)
          {
             blockfile_open_read(&file, state, STATE_SIZE);
             tilegen_load_state(&tested, &file);
+            tilegen_redraw_frame(&tested);
             blockfile_open_read(&file, state, STATE_SIZE);
             tilegen_load_state(&reference, &file);
+            tilegen_redraw_frame(&reference);
             memset(plain, 0, sizeof(plain));
             for (i = 0; i < TILEGEN_HEIGHT; i++)
                plain_draw((int)i);
@@ -384,6 +442,11 @@ int main(int argc, char **argv)
    free(texture[0]);
    free(texture[1]);
    free(state);
+   if (!test_frame(&irq))
+   {
+      printf("the frame of a state differs\n");
+      differ++;
+   }
    printf("tile generator: %u of %u differ, %u surfaces of %u were the same as before\n", differ, seeds, kept, kept + sent);
    printf("tile generator: %s\n", differ || !kept ? "FAILED" : "ok");
    return differ || !kept;

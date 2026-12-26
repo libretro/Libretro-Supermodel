@@ -342,6 +342,71 @@ static void test_guns(void)
    config_free(&config);
 }
 
+static uint8_t state[16384];
+
+static void save(const inputs_t *inputs)
+{
+   blockfile_t file;
+   blockfile_open_write(&file, state, sizeof(state));
+   inputs_save_state(inputs, &file);
+   CHECK(blockfile_finish(&file));
+}
+
+static void load(inputs_t *inputs)
+{
+   blockfile_t file;
+   blockfile_open_read(&file, state, sizeof(state));
+   inputs_load_state(inputs, &file);
+   CHECK(!file.error);
+}
+
+/* The next poll goes on from a state: the gear, a wheel that a key turns and a cursor that a
+ * stick moves. A frame can be run any number of times. */
+static void test_state(void)
+{
+   config_t config;
+   inputs_t inputs, other;
+   uint16_t steering, gun;
+
+   config_init(&config);
+   config_set(&config, "InputSteeringLeft", "KEY_LEFT");
+   config_set(&config, "InputGearShiftUp", "KEY_UP");
+   config_set(&config, "InputAnalogGunX", "MOUSE5_XAXIS");
+   inputs_init(&inputs);
+   inputs_init(&other);
+   inputs_load(&inputs, &config);
+   inputs_load(&other, &config);
+   release_all();
+
+   keyboard[RETROK_UP]                      = 1;
+   keyboard[RETROK_LEFT]                    = 1;
+   analog[0][0][RETRO_DEVICE_ID_ANALOG_X]   = 32767;
+   poll(&inputs, 2);
+   CHECK(inputs.gear_shift4.value == 2);
+   save(&inputs);
+   poll(&inputs, 1);
+   steering = inputs.steering.value;
+   gun      = inputs.analog_gun_x[0].value;
+   CHECK(inputs.gear_shift4.value == 2 && steering > 0 && steering < 0x80 && gun > 0x80 && gun < 0xFF);
+   poll(&inputs, 1);
+   CHECK(inputs.steering.value < steering && inputs.analog_gun_x[0].value > gun);
+   load(&inputs);
+   poll(&inputs, 1);
+   CHECK(inputs.steering.value == steering && inputs.analog_gun_x[0].value == gun);
+   CHECK(inputs.gear_shift4.value == 2);
+
+   /* One that has not been polled yet */
+   load(&other);
+   poll(&other, 1);
+   CHECK(other.steering.value == steering && other.analog_gun_x[0].value == gun);
+   CHECK(other.gear_shift4.value == 2);
+
+   inputs_free(&inputs);
+   inputs_free(&other);
+   config_free(&config);
+   release_all();
+}
+
 int main(void)
 {
    SetLogSink(count_error);
@@ -349,6 +414,7 @@ int main(void)
    test_mappings();
    test_layouts();
    test_guns();
+   test_state();
    printf(failures ? "%u failures\n" : "inputs: ok\n", failures);
    return failures != 0;
 }

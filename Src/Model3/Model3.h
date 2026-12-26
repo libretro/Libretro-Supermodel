@@ -142,6 +142,7 @@ typedef struct model3
    bool              security_first_read;
    bool              run_net_board;      /* the network board is where the SCSI controller is */
    bool              gpus_ready;         /* there is a frame to render */
+   bool              tiles_changed;      /* by a state: the tile layers shown are of before it */
    bool              multi_threaded;
    bool              gpu_multi_threaded; /* the PowerPC runs a frame while the last is rendered */
    bool              threads_started;
@@ -170,6 +171,8 @@ bool model3_load(model3_t *m, const game_t *game, rom_set_t *roms);
 /* Before the first frame, and whenever the renderers are others */
 void model3_attach_renderers(model3_t *m, render2d_t *render2d,
       const real3d_renderer_t *render3d, super_aa_t *super_aa);
+/* Before they go away. No frame can be run until there are others. */
+void model3_detach_renderers(model3_t *m);
 
 void model3_reset(model3_t *m);
 

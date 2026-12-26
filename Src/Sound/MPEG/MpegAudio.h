@@ -71,6 +71,9 @@ void mpeg_audio_set_memory(mpeg_audio_t *dec, const uint8_t *data, int offset, i
 /* Moves the start and the end of the stream that is playing, which goes on
  * from where it is */
 void mpeg_audio_update_memory(mpeg_audio_t *dec, const uint8_t *data, int offset, int length, bool loop);
+/* Goes on at @pos of the stream, which plays from the ROM @data of @rom_size bytes or from a
+ * custom track. It ends if that is outside of what it plays from. */
+void mpeg_audio_set_position(mpeg_audio_t *dec, const uint8_t *data, int rom_size, int pos);
 /*
  * Decodes the next frame into pcm, for the caller to take and to count in
  * pcm_pos. False if the stream is stopped or has ended: there is nothing in

@@ -82,11 +82,12 @@ void blockfile_open_read(blockfile_t *file, const void *data, size_t size);
 /* Fills in the size of the last block. False if there was an error. */
 bool blockfile_finish(blockfile_t *file);
 
-/* Whether the file consists of exactly the blocks measured in @expected. Those
- * named in @optional, a NULL-terminated list or NULL, may be missing, and those in
- * @former, which is one, too, may be there although nothing writes them any more. */
+/* Whether the file consists of exactly the blocks measured in @expected. The lists
+ * end with NULL, or are NULL: the blocks named in @optional may be missing, those in
+ * @former may be there although they are not expected, and those in @resized may be
+ * missing or have another size, which is then the reader's to look at. */
 bool blockfile_matches(const blockfile_t *file, const blockfile_t *expected,
-      const char *const *optional, const char *const *former);
+      const char *const *optional, const char *const *former, const char *const *resized);
 
 void blockfile_new_block(blockfile_t *file, const char *name, const char *comment);
 void blockfile_write(blockfile_t *file, const void *data, size_t size);
@@ -99,6 +100,15 @@ bool blockfile_find_block(blockfile_t *file, const char *name);
 bool blockfile_read(blockfile_t *file, void *data, size_t size);
 /* Reads a flag: any byte but 0 is true */
 bool blockfile_read_bool(blockfile_t *file, bool *value);
+/* The next @size bytes of the block where they are, which are then read. NULL if they
+ * are not all there. They have no alignment. */
+const uint8_t *blockfile_borrow(blockfile_t *file, size_t size);
+/* What is left of the block that is read */
+#define blockfile_left(file) ((file)->block_end - (file)->offset)
+
+/* Reads when the file is read, and writes otherwise: for what is the same both ways */
+void blockfile_transfer(blockfile_t *file, void *data, size_t size);
+void blockfile_transfer_bool(blockfile_t *file, bool *value);
 
 #ifdef __cplusplus
 }

@@ -37,11 +37,15 @@
 #include "Version.h"
 
 #include "libretro_cbs.h"
+#include "libretroSession.h"
 #include "libretroState.h"
 
 #define STATE_VERSION     6      /* the standalone emulator's */
 #define STATE_BLOCK       "Supermodel Save State"
 #define INTEGRITY_VERSION 1
+#define UNCHECKED_VERSION 2
+#define UNCHECKED_VALUE   0x4B455054   /* instead of the checksum */
+#define SESSION_BLOCK     "Libretro Session"
 #define INTEGRITY_BLOCK   "Libretro Save State Integrity"
 
 /* What there is around the state of the machine */
@@ -52,6 +56,13 @@ enum state_layout
    LAYOUT_LIBRETRO,        /* and the checksum of all that comes before it, at the end */
    LAYOUT_NONE
 };
+
+/* What the core has besides the machine and the inputs that the next frame depends on */
+static void transfer_session(blockfile_t *file)
+{
+   blockfile_transfer(file, &session.audio_remainder, sizeof(session.audio_remainder));
+   blockfile_transfer(file, &session.skip_counter, sizeof(session.skip_counter));
+}
 
 static void write_state(model3_t *machine, blockfile_t *file, enum state_layout layout)
 {
@@ -68,6 +79,10 @@ static void write_state(model3_t *machine, blockfile_t *file, enum state_layout 
    {
       const uint32_t version  = INTEGRITY_VERSION;
       const uint32_t checksum = 0;
+
+      blockfile_new_block(file, SESSION_BLOCK, "Src/OSD/libretro/libretroSession.c");
+      transfer_session(file);
+      inputs_save_state(session.inputs, file);
 
       blockfile_new_block(file, INTEGRITY_BLOCK, "Libretro state truncation and corruption detection");
       blockfile_write(file, &version, sizeof(version));
@@ -90,10 +105,11 @@ size_t state_size(model3_t *machine)
    return file.error ? 0 : file.offset;
 }
 
-bool state_save(model3_t *machine, void *data, size_t size)
+bool state_save(model3_t *machine, void *data, size_t size, bool checked)
 {
    blockfile_t file;
-   uint32_t checksum;
+   uint32_t checksum = UNCHECKED_VALUE;
+   uint32_t version  = UNCHECKED_VERSION;
    size_t end;
 
    model3_wait(machine);
@@ -105,7 +121,10 @@ bool state_save(model3_t *machine, void *data, size_t size)
       return false;
    }
    end      = file.offset - sizeof(checksum);
-   checksum = state_checksum(data, end);
+   if (checked)
+      checksum = state_checksum(data, end);
+   else
+      memcpy((uint8_t *)data + end - sizeof(version), &version, sizeof(version));
    memcpy((uint8_t *)data + end, &checksum, sizeof(checksum));
    return true;
 }
@@ -116,9 +135,13 @@ static enum state_layout find_layout(model3_t *machine, const blockfile_t *file)
    static const char *const optional[] =
    {
       "WheelBoardServo", NET_BOARD_STATE_BLOCK, "Sound Board UART", "SCSP 1", "SCSP 2", "Sound Link",
-      "DSB Music", NULL
+      "Model 3 Outputs", PPC_INTERRUPT_BLOCK, "53C810 SCRIPTS", TILEGEN_FRAME_BLOCK, "Real3D Frame",
+      "Sega 315-5881 Stream", "DriveBoard Z80", "DriveBoard.3", SESSION_BLOCK, INPUTS_STATE_BLOCK, NULL
    };
-   static const char *const former[]   = { "SCSP x 2", NULL };
+   /* No longer written, or not with these settings */
+   static const char *const former[]   = { "SCSP x 2", TILEGEN_FRAME_BLOCK, NULL };
+   /* These had only a flag while the board was off, and one size for each word size */
+   static const char *const resized[]  = { "DriveBoard.2", "DSB Music", NULL };
    int layout;
 
    for (layout = LAYOUT_LIBRETRO; layout >= LAYOUT_BARE; layout--)
@@ -127,7 +150,7 @@ static enum state_layout find_layout(model3_t *machine, const blockfile_t *file)
 
       blockfile_measure(&expected);
       write_state(machine, &expected, (enum state_layout)layout);
-      if (blockfile_finish(&expected) && blockfile_matches(file, &expected, optional, former))
+      if (blockfile_finish(&expected) && blockfile_matches(file, &expected, optional, former, resized))
          return (enum state_layout)layout;
    }
    return LAYOUT_NONE;
@@ -156,11 +179,14 @@ static bool check_integrity(blockfile_t *file)
    size_t end;
 
    if (  !blockfile_find_block(file, INTEGRITY_BLOCK)
-      || !blockfile_read(file, &version, sizeof(version)) || version != INTEGRITY_VERSION)
+      || !blockfile_read(file, &version, sizeof(version))
+      || (version != INTEGRITY_VERSION && version != UNCHECKED_VERSION))
       return false;
    end = file->offset;
    if (!blockfile_read(file, &checksum, sizeof(checksum)))
       return false;
+   if (version == UNCHECKED_VERSION)
+      return checksum == UNCHECKED_VALUE;
    if (checksum != state_checksum(file->data, end))
    {
       ErrorLog("[Supermodel] Save State checksum mismatch; state is truncated or corrupt");
@@ -195,6 +221,12 @@ bool state_load(model3_t *machine, const void *data, size_t size)
          return false;
    }
    model3_load_state(machine, &file);
+   if (blockfile_find_block(&file, SESSION_BLOCK))
+   {
+      transfer_session(&file);
+      session.audio_remainder %= session.frame_rate;
+   }
+   inputs_load_state(session.inputs, &file);
    if (file.error)
    {
       ErrorLog("[Supermodel] Save State data ended unexpectedly while loading");
@@ -229,10 +261,8 @@ void state_save_file(model3_t *machine, const char *path)
 
 void state_load_file(model3_t *machine, const char *path)
 {
-   int32_t version = 0;
-   int64_t size    = 0;
-   void *data      = NULL;
-   blockfile_t file;
+   int64_t size = 0;
+   void *data   = NULL;
 
    if (!filestream_read_file(path, &data, &size) || size <= 0)
    {
@@ -240,16 +270,9 @@ void state_load_file(model3_t *machine, const char *path)
       free(data);
       return;
    }
-   model3_wait(machine);
-   blockfile_open_read(&file, data, (size_t)size);
-   if (!blockfile_find_block(&file, STATE_BLOCK))
-      ErrorLog("'%s' does not appear to be a valid save state file.", path);
-   else if (!blockfile_read(&file, &version, sizeof(version)) || version != STATE_VERSION)
-      ErrorLog("'%s' is incompatible with this version of Supermodel.", path);
-   else
-   {
-      model3_load_state(machine, &file);
+   if (state_load(machine, data, (size_t)size))
       InfoLog("Loaded state from '%s'.", path);
-   }
+   else
+      ErrorLog("'%s' is not a save state that can be loaded.", path);
    free(data);
 }

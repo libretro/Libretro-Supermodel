@@ -295,6 +295,8 @@ void scsi_init(scsi_t *scsi, const bus_t *bus, irq_t *irq, unsigned irq_bit)
    scsi_reset(scsi);
 }
 
+#define SCSI_SCRIPTS_BLOCK "53C810 SCRIPTS"
+
 void scsi_save_state(const scsi_t *scsi, blockfile_t *file)
 {
    blockfile_new_block(file, "53C810", "Src/Model3/53C810.cpp");
@@ -309,6 +311,9 @@ void scsi_save_state(const scsi_t *scsi, blockfile_t *file)
    blockfile_write(file, &scsi->dstat, sizeof(scsi->dstat));
    blockfile_write(file, &scsi->dien, sizeof(scsi->dien));
    blockfile_write(file, &scsi->istat, sizeof(scsi->istat));
+   blockfile_new_block(file, SCSI_SCRIPTS_BLOCK, "Src/Model3/53C810.c");
+   blockfile_write(file, &scsi->base_address, sizeof(scsi->base_address));
+   blockfile_write(file, &scsi->halt, 1);
 }
 
 void scsi_load_state(scsi_t *scsi, blockfile_t *file)
@@ -329,4 +334,11 @@ void scsi_load_state(scsi_t *scsi, blockfile_t *file)
    blockfile_read(file, &scsi->dstat, sizeof(scsi->dstat));
    blockfile_read(file, &scsi->dien, sizeof(scsi->dien));
    blockfile_read(file, &scsi->istat, sizeof(scsi->istat));
+   if (blockfile_find_block(file, SCSI_SCRIPTS_BLOCK))
+   {
+      blockfile_read(file, &scsi->base_address, sizeof(scsi->base_address));
+      blockfile_read_bool(file, &scsi->halt);
+   }
+   else if (!scsi->base_address)
+      scsi->base_address = 0xC0;    /* where games that put it anywhere have it */
 }

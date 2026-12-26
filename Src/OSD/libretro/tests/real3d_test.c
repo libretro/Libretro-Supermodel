@@ -43,8 +43,16 @@ static void upload_textures(void *object, unsigned level, unsigned x, unsigned y
 
 static void set_stepping(void *object, int stepping) { (void)object; (void)stepping; }
 static void set_flag(void *object, bool enable) { (void)object; (void)enable; }
-static float los_value(void *object, int layer) { (void)object; return (float)layer; }
-static void frame(void *object) { (void)object; }
+/* What it was asked for with the frame before */
+static float seen;
+static float asked;
+static float los_value(void *object, int layer) { (void)object; return layer ? (float)layer : seen; }
+static void frame(void *object)
+{
+   (void)object;
+   seen  = asked;
+   asked = 0.0f;
+}
 
 static void start(bool multi_threaded)
 {
@@ -184,12 +192,160 @@ static void test_buffered_writes(void)
    CHECK(gpu.poly_ram[0] == 0);
 }
 
+/* What the renderer has by now: the levels it was sent of what the texture RAM had then */
+static UINT16 sheets[4][2048 * 2048];
+
+static void copy_textures(void *object, unsigned level, unsigned x, unsigned y, unsigned width, unsigned height)
+{
+   unsigned row, i;
+
+   (void)object;
+   uploads++;
+   for (row = y; row < y + height; row++)
+   {
+      if (level < 4)
+         memcpy(&sheets[level][row * 2048 + x], &renderer_textures[row * 2048 + x], width * 2);
+      for (i = 1; level == 0 && width == 2048 && height == 2048 && i < 4; i++)
+         memcpy(&sheets[i][row * 2048], &renderer_textures[row * 2048], 2048 * 2);
+   }
+}
+
+static bool has_textures(void)
+{
+   unsigned level, page, y;
+
+   for (level = 0; level < 4; level++)
+   {
+      const unsigned at = 2048 - (2048 >> level);
+      for (page = 0; page < 2048; page += 1024)
+         for (y = page + 1024 - (1024 >> level); y < page + 1024; y++)
+            if (memcmp(&sheets[level][y * 2048 + at], &gpu.texture_ram[y * 2048 + at], 2 * (2048 >> level)))
+               return false;
+   }
+   return true;
+}
+
+#define STATE_SIZE 0x1300000
+static UINT8 state[STATE_SIZE], again[STATE_SIZE];
+
+static void save(UINT8 *to)
+{
+   blockfile_t file;
+   blockfile_open_write(&file, to, STATE_SIZE);
+   real3d_save_state(&gpu, &file);
+   CHECK(blockfile_finish(&file));
+}
+
+static void load(void)
+{
+   blockfile_t file;
+   blockfile_open_read(&file, state, STATE_SIZE);
+   real3d_load_state(&gpu, &file);
+   CHECK(!file.error);
+}
+
+/* A frame, whose line of sight comes back as @value. Gives the one that the game sees. */
+static float run(float value)
+{
+   UINT32 bits;
+   float now;
+
+   real3d_begin_run(&gpu);
+   bits = real3d_read_register(&gpu, 20);
+   memcpy(&now, &bits, sizeof(now));
+   real3d_sync_snapshots(&gpu);
+   real3d_begin_frame(&gpu);
+   real3d_render_frame(&gpu);
+   asked = value;
+   return now;
+}
+
+static void test_state(bool multi_threaded)
+{
+   unsigned after;
+
+   start(multi_threaded);
+   gpu.renderer.upload_textures = copy_textures;
+   send_texture(HEADER(1, 0, 3, 2), 64 * 32);
+   real3d_sync_snapshots(&gpu);
+   real3d_begin_frame(&gpu);
+   memset(sheets, 0, sizeof(sheets));
+   copy_textures(NULL, 0, 0, 0, 2048, 2048);
+
+   /* In the middle of a frame, with writes that wait and a frame that is still to be drawn */
+   real3d_flip_ping_pong_bit(&gpu);
+   real3d_write_high_culling_ram(&gpu, 0x40, 5);
+   real3d_tilegen_draw_frame(&gpu, 0);
+   save(state);
+   save(again);
+   CHECK(!memcmp(state, again, STATE_SIZE));
+   CHECK(gpu.tilegen_draw_frame && gpu.ping_pong != gpu.ping_pong_copy);
+
+   /* It goes on the same from another one, */
+   real3d_begin_vblank(&gpu);
+   CHECK(gpu.culling_ram_hi[0x10] == 5);
+   send_texture(HEADER(2, 2, 40, 20), 128 * 128);
+   real3d_write_polygon_ram(&gpu, 0x100, 7);
+   real3d_sync_snapshots(&gpu);
+   real3d_begin_frame(&gpu);
+   load();
+   save(again);
+   CHECK(!memcmp(state, again, STATE_SIZE));
+   CHECK(gpu.culling_ram_hi[0x10] == 0 && gpu.poly_ram[0x40] == 0);
+
+   /* and the renderer only gets the lines that are others */
+   uploads = 0;
+   real3d_begin_frame(&gpu);
+   CHECK(uploads > 0 && uploads < 20);
+   CHECK(has_textures());
+   CHECK(!memcmp(renderer_textures, gpu.texture_ram, 2048 * 2048 * 2));
+   real3d_begin_vblank(&gpu);
+   real3d_flip_ping_pong_bit(&gpu);
+   real3d_write_polygon_ram(&gpu, 0x100, 9);      /* which waits in the culling RAM */
+   load();
+   save(again);
+   CHECK(!memcmp(state, again, STATE_SIZE));
+   uploads = 0;
+   real3d_begin_frame(&gpu);
+   CHECK(uploads == 0);
+
+   /* After a reset it has none of them */
+   real3d_reset(&gpu);
+   load();
+   real3d_begin_frame(&gpu);
+   CHECK(has_textures());
+
+   /* Lines of sight: the same after a state, however many frames that is run again from it */
+   for (after = 1; after < 6; after++)
+   {
+      float first[8];
+      unsigned i;
+
+      real3d_reset(&gpu);
+      asked = seen = 0.0f;
+      for (i = 0; i < 10; i++)
+         run((float)(i + 1));
+      save(state);
+      for (i = 0; i < 8; i++)
+         first[i] = run((float)(i + 11));
+      CHECK(first[0] == 9.0f && first[1] == 10.0f && first[2] == 11.0f);
+      load();
+      for (i = 0; i < after; i++)
+         run((float)(i + 111));
+      load();
+      for (i = 0; i < 8; i++)
+         CHECK(run((float)(i + 11)) == first[i]);
+   }
+}
+
 int main(void)
 {
    test_decoding();
    test_short_texture();
    test_snapshot();
    test_buffered_writes();
+   test_state(false);
+   test_state(true);
    real3d_free(&gpu);
    if (failures)
    {

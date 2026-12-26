@@ -87,8 +87,8 @@ void M68KLoadState(blockfile_t *file, const char *name)
 
 	/* These must be set first, to ensure another contexts' IRQs aren't active when PC is changed */
 	m68k_get_context(&ctx);
-	ctx.int_level = data[0];
-	ctx.int_cycles = data[1];
+	ctx.int_level = data[0] & 0x700;
+	ctx.int_cycles = data[1] & 0xFF;
 	ctx.stopped = data[2];
 	m68k_set_context(&ctx);
 	for (i = 0; i < STATE_REGISTERS; i++)

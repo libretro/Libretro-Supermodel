@@ -7,6 +7,7 @@
 #include <boolean.h>
 #include <retro_common_api.h>
 
+#include "BlockFile.h"
 #include "Inputs/InputDevices.h"
 #include "Util/Config.h"
 
@@ -223,6 +224,14 @@ void inputs_load(inputs_t *inputs, const config_t *config);
  */
 bool inputs_poll(inputs_t *inputs, uint32_t game_inputs, unsigned x, unsigned y,
       unsigned width, unsigned height);
+
+/*
+ * What the next poll goes on from, as a block of a save state: gears, how far keys have moved
+ * something, and cursors. The size does not depend on what the inputs are mapped to.
+ */
+#define INPUTS_STATE_BLOCK "Libretro Inputs"
+void inputs_save_state(const inputs_t *inputs, blockfile_t *file);
+void inputs_load_state(inputs_t *inputs, blockfile_t *file);
 
 /* Has the devices the input is mapped to make an effect of the drive board (enum
  * drive_effect) */

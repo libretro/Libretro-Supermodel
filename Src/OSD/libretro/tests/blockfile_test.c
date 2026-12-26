@@ -57,10 +57,10 @@ int main(void)
 
    /* the size of the last block counts, too */
    blockfile_open_read(&file, data, size);
-   CHECK(blockfile_matches(&file, &layout, NULL, NULL));
-   CHECK(blockfile_matches(&file, &layout, optional, NULL));
+   CHECK(blockfile_matches(&file, &layout, NULL, NULL, NULL));
+   CHECK(blockfile_matches(&file, &layout, optional, NULL, NULL));
    layout.blocks[layout.block_count - 1].size++;
-   CHECK(!blockfile_matches(&file, &layout, NULL, NULL));
+   CHECK(!blockfile_matches(&file, &layout, NULL, NULL, NULL));
    layout.blocks[layout.block_count - 1].size--;
 
    CHECK(blockfile_find_block(&file, "last"));
@@ -80,13 +80,13 @@ int main(void)
    CHECK(blockfile_find_block(&file, "first"));
    blockfile_write(&file, words, sizeof(words));
    blockfile_open_read(&file, data, size);
-   CHECK(!file.error && blockfile_matches(&file, &layout, NULL, NULL));
+   CHECK(!file.error && blockfile_matches(&file, &layout, NULL, NULL, NULL));
 
    /* a state from before a block was there */
    size = make(data, sizeof(data), false);
    blockfile_open_read(&file, data, size);
-   CHECK(!blockfile_matches(&file, &layout, NULL, NULL));
-   CHECK(blockfile_matches(&file, &layout, optional, NULL));
+   CHECK(!blockfile_matches(&file, &layout, NULL, NULL, NULL));
+   CHECK(blockfile_matches(&file, &layout, optional, NULL, NULL));
 
    /* and one with a block that nothing writes any more */
    {
@@ -98,16 +98,16 @@ int main(void)
       CHECK(blockfile_finish(&file));
       i = file.offset;
       blockfile_open_read(&file, copy, i);
-      CHECK(!blockfile_matches(&file, &layout, optional, NULL));
-      CHECK(blockfile_matches(&file, &layout, optional, former));
-      CHECK(!blockfile_matches(&file, &layout, optional, optional));
+      CHECK(!blockfile_matches(&file, &layout, optional, NULL, NULL));
+      CHECK(blockfile_matches(&file, &layout, optional, former, NULL));
+      CHECK(!blockfile_matches(&file, &layout, optional, optional, NULL));
    }
 
    /* cut off anywhere */
    for (i = 0; i < size; i++)
    {
       blockfile_open_read(&file, data, i);
-      CHECK(!blockfile_matches(&file, &layout, optional, NULL));
+      CHECK(!blockfile_matches(&file, &layout, optional, NULL, NULL));
    }
    /* and with any header byte changed it is either refused or stays in bounds */
    for (i = 0; i < size * 256; i++)

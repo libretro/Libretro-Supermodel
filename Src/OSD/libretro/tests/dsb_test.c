@@ -192,6 +192,86 @@ static void test_rate(int rate_index, int rate, int count)
    free(dsb);
 }
 
+/* A program can read where music was stopped, also after a state */
+static void test_stopped_position(void)
+{
+   blockfile_t file;
+   dsb_t *dsb, *other;
+   unsigned i;
+
+   make_program(make_stream(2), false);
+   dsb   = dsb_create(DSB_TYPE_1, prog_rom, mpeg_rom, true);
+   other = dsb_create(DSB_TYPE_1, prog_rom, mpeg_rom, true);
+   CHECK(dsb && other);
+   if (dsb && other)
+   {
+      dsb_reset(dsb);
+      dsb_reset(other);
+      for (i = 0; i < 10; i++)
+         dsb_run_frame(dsb, music, 735, 100);
+      dsb->mpeg.stopped = true;
+      CHECK(dsb->mpeg.pos > 0);
+      blockfile_open_write(&file, state, sizeof(state));
+      dsb_save_state(dsb, &file);
+      CHECK(blockfile_finish(&file));
+      blockfile_open_read(&file, state, file.offset);
+      dsb_load_state(other, &file);
+      CHECK(other->mpeg.stopped);
+      for (i = 0xE2; i <= 0xE4; i++)
+         CHECK(dsb1_io_read8(other, i) == dsb1_io_read8(dsb, i));
+   }
+   free(dsb);
+   free(other);
+}
+
+/* Whatever numbers there are in a state, only the ROM is read */
+static void test_bad_state(void)
+{
+   static const UINT32 bad[] = { 0, 1, 0xFFFFFF, 0x1000000, 0x1000001, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF };
+   UINT8 *rom = (UINT8 *)malloc(DSB_MPEG_ROM_SIZE);
+   dsb_t *dsb, *other;
+   blockfile_t file;
+   unsigned i, k;
+
+   make_program(make_stream(2), false);
+   dsb   = dsb_create(DSB_TYPE_1, prog_rom, rom, true);
+   other = dsb_create(DSB_TYPE_1, prog_rom, rom, true);
+   CHECK(rom && dsb && other);
+   for (i = 0; rom && dsb && other && i < 8 * 8 * 5; i++)
+   {
+      if (i == 0)
+      {
+         /* The program has started the music that it does */
+         for (k = 0; k + 576 <= DSB_MPEG_ROM_SIZE; k += 576)
+            memcpy(rom + k, &mpeg_rom[STREAM_START], 576);
+         memset(rom + k, 0, DSB_MPEG_ROM_SIZE - k);
+         dsb_reset(dsb);
+         dsb_run_frame(dsb, music, 735, 100);
+      }
+      dsb->mpeg.buffer      = rom;
+      dsb->mpeg.stopped     = false;
+      dsb->mpeg.info.hz     = (int)bad[i % 8];
+      dsb->using_mpeg_start = i / 64 == 1 ? bad[i / 8 % 8] : 0;
+      dsb->using_mpeg_end   = i / 64 == 2 ? bad[i / 8 % 8] : 0x1000;
+      dsb->using_loop_start = bad[i / 8 % 8];
+      dsb->using_loop_end   = bad[(i + i / 8) % 8];
+      dsb->mpeg.pos         = (int)bad[i % 8];
+      dsb->mpeg.num_samples = i / 64 == 3 ? (int)bad[i / 8 % 8] : 1;
+      dsb->mpeg.pcm_pos     = i / 64 == 4 ? (int)bad[i / 8 % 8] : 0;
+      dsb->mpeg.info.channels = 1 + (int)(i & 1);
+      blockfile_open_write(&file, state, sizeof(state));
+      dsb_save_state(dsb, &file);
+      CHECK(blockfile_finish(&file));
+      blockfile_open_read(&file, state, file.offset);
+      dsb_load_state(other, &file);
+      for (k = 0; k < 2; k++)
+         dsb_run_frame(other, music, 735, 100);
+   }
+   free(dsb);
+   free(other);
+   free(rom);
+}
+
 /* Music that was stopped is silent and stays where it is when its state is loaded */
 static void test_stopped_state(void)
 {
@@ -472,6 +552,8 @@ int main(void)
    test_rate(2, 32000, 0);
    test_rate(2, 32000, 1);
    test_stopped_state();
+   test_stopped_position();
+   test_bad_state();
    test_command_time();
    test_state();
    test_frame_lengths();

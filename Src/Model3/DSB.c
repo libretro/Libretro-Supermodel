@@ -536,10 +536,21 @@ static void dsb1_save_state(dsb_t *dsb, blockfile_t *StateFile)
    z80_save_state(&dsb->cpu.z80, StateFile, "DSB1 Z80");
 }
 
-/* Restarts MPEG audio at the position of a state */
+/* If a stream of a state ends in the ROM. The registers can give one of less than nothing. */
+static bool is_in_rom(UINT32 start, UINT32 length)
+{
+   return start <= DSB_MPEG_ROM_SIZE && (INT32)length <= (INT32)(DSB_MPEG_ROM_SIZE - start)
+      && (INT32)length >= -DSB_MPEG_ROM_SIZE;
+}
+
+/* Sets up MPEG audio as it was, and where. The position counts when it is stopped, too: it can
+ * be read. */
 static void restore_playback(dsb_t *dsb, UINT8 isPlaying, UINT32 playOffset)
 {
-   if (isPlaying)
+   const bool sound = is_in_rom(dsb->using_mpeg_start, 0) && is_in_rom(dsb->using_mpeg_end, 0)
+         && (!dsb->using_loop_end || is_in_rom(dsb->using_loop_start, dsb->using_loop_end));
+
+   if (sound)
    {
       mpeg_audio_set_memory(&dsb->mpeg, dsb->mpeg_rom, dsb->using_mpeg_start,
             dsb->using_mpeg_end - dsb->using_mpeg_start, false);
@@ -548,10 +559,9 @@ static void restore_playback(dsb_t *dsb, UINT8 isPlaying, UINT32 playOffset)
       if (dsb->using_loop_end != 0)
          mpeg_audio_update_memory(&dsb->mpeg, dsb->mpeg_rom, dsb->using_loop_start, dsb->using_loop_end, true);
 
-      dsb->mpeg.pos = playOffset;
+      mpeg_audio_set_position(&dsb->mpeg, dsb->mpeg_rom, DSB_MPEG_ROM_SIZE, (int)playOffset);
    }
-   else
-      dsb->mpeg.stopped = true;
+   dsb->mpeg.stopped = !isPlaying || !sound;
 }
 
 static void dsb1_load_state(dsb_t *dsb, blockfile_t *StateFile)
@@ -1092,9 +1102,16 @@ static void read_state(blockfile_t *file, void *data, size_t size)  { blockfile_
 
 #define TRANSFER(field)    transfer(file, &(field), sizeof(field))
 
+/* What there is of the decoder between two frames, and the room it has in a state. That is
+ * more, for it to be the same whatever the alignment is of what follows it. */
+#define MP3D_SIZE       (offsetof(rmp3dec, reserv_buf) + sizeof(((rmp3dec *)0)->reserv_buf))
+#define MP3D_STATE_SIZE 6672
+
 /* What makes the music go on as if nothing had happened, and what is on its way to the board */
 static void transfer_music(dsb_t *dsb, blockfile_t *file, transfer_t transfer)
 {
+   UINT8 padding[MP3D_STATE_SIZE - MP3D_SIZE] = { 0 };
+
    TRANSFER(dsb->history);
    TRANSFER(dsb->newest);
    TRANSFER(dsb->phase);
@@ -1105,7 +1122,8 @@ static void transfer_music(dsb_t *dsb, blockfile_t *file, transfer_t transfer)
    TRANSFER(dsb->interrupts);
    TRANSFER(dsb->start_latch);
    TRANSFER(dsb->end_latch);
-   transfer(file, &dsb->mpeg.mp3d, offsetof(rmp3dec, scratch));
+   transfer(file, &dsb->mpeg.mp3d, MP3D_SIZE);
+   transfer(file, padding, sizeof(padding));
    TRANSFER(dsb->mpeg.info);
    TRANSFER(dsb->mpeg.pcm);
    TRANSFER(dsb->mpeg.num_samples);
@@ -1114,15 +1132,29 @@ static void transfer_music(dsb_t *dsb, blockfile_t *file, transfer_t transfer)
 
 static bool is_music_valid(const dsb_t *dsb)
 {
+   static const int rates[] = { 44100, 48000, 32000, 22050, 24000, 16000, 11025, 12000, 8000 };
    const mpeg_audio_t *mpeg = &dsb->mpeg;
+   unsigned i;
 
+   for (i = 0; i < sizeof(rates) / sizeof(rates[0]) && rates[i] != mpeg->info.hz; i++);
+   if (mpeg->num_samples && i == sizeof(rates) / sizeof(rates[0]))
+      return false;
    return (unsigned)dsb->newest < TAPS && dsb->phase < OUTPUT_RATE && (unsigned)dsb->queued <= QUEUE_SIZE
       && (unsigned)dsb->overrun < 0x10000 && (unsigned)dsb->next_timer <= 2 * DSB2_TIMER_PERIOD
       && mpeg->num_samples >= 0 && mpeg->pcm_pos >= 0 && (mpeg->num_samples == 0
-            || ((mpeg->info.channels == 1 || mpeg->info.channels == 2) && mpeg->info.hz >= 8000 && mpeg->info.hz <= 48000
+            || ((mpeg->info.channels == 1 || mpeg->info.channels == 2)
                && mpeg->num_samples <= RMP3_MAX_SAMPLES_PER_FRAME / 2))
       && mpeg->mp3d.reserv >= 0 && mpeg->mp3d.reserv <= (int)sizeof(mpeg->mp3d.reserv_buf)
       && mpeg->mp3d.free_format_bytes >= 0 && mpeg->mp3d.free_format_bytes <= 2304;
+}
+
+static size_t music_size(dsb_t *dsb)
+{
+   blockfile_t file;
+
+   blockfile_measure(&file);
+   transfer_music(dsb, &file, write_state);
+   return file.offset;
 }
 
 static void reset_music(dsb_t *dsb)
@@ -1159,7 +1191,8 @@ void dsb_load_state(dsb_t *dsb, blockfile_t *file)
    /* Older states have none: the music goes on with the next frame of the stream */
    if (blockfile_find_block(file, "DSB Music"))
    {
-      transfer_music(dsb, file, read_state);
+      if (blockfile_left(file) == music_size(dsb))
+         transfer_music(dsb, file, read_state);
       if (!is_music_valid(dsb))
          reset_music(dsb);
    }

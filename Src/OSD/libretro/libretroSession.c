@@ -64,7 +64,7 @@
 #include <android/log.h>
 #endif
 
-session_t session = { NULL, NULL, { 0 }, FRAME_RATE_60_HZ, 0, 0, 0, 0, 1, 0, 0 };
+session_t session = { NULL, NULL, { 0 }, FRAME_RATE_60_HZ, 0, 0, 0, 0, 1, 0, 0, 0, 0 };
 
 static config_t    config;
 static inputs_t    inputs;
@@ -81,7 +81,6 @@ static bool        textures_lost;   /* new ones have to be given the game's text
 static unsigned    crosshairs;      /* a bit for each player */
 static unsigned    state_slot;
 static bool        paused;
-static uint64_t    audio_remainder;
 
 static char ini_path[PATH_MAX_LENGTH];
 static char games_path[PATH_MAX_LENGTH];
@@ -232,10 +231,10 @@ bool session_load(const char *path)
 bool session_start(void)
 {
    struct retro_rumble_interface rumble;
-   const char *state;
 
-   paused          = false;
-   audio_remainder = 0;
+   paused                  = false;
+   session.audio_remainder = 0;
+   session.skip_counter    = 0;
    if (!model3_load(session.machine, &session.game, rom_set))
       return false;
    rom_set_close(rom_set);
@@ -253,14 +252,15 @@ bool session_start(void)
    session.machine->inputs  = &inputs;
    session.machine->outputs = &outputs;
    model3_reset(session.machine);
-
-   state = config_get(&config, "InitStateFile", "");
-   if (*state)
-   {
-      state_load_file(session.machine, state);
-      textures_lost = true;      /* the renderers come later */
-   }
    return true;
+}
+
+void session_load_first_state(void)
+{
+   const char *state = config_get(&config, "InitStateFile", "");
+
+   if (*state)
+      state_load_file(session.machine, state);
 }
 
 void session_end(void)
@@ -293,7 +293,7 @@ void session_reset(void)
    /* The motors do not stop by themselves */
    input_devices_stop_effects(&inputs.devices);
    model3_reset(session.machine);
-   audio_remainder = 0;
+   session.audio_remainder = 0;
    InfoLog("Model 3 reset.");
 }
 
@@ -311,6 +311,8 @@ void session_free_renderers(void)
       return;
    model3_wait(session.machine);
    render2d_free(&render2d);
+   if (session.machine)
+      model3_detach_renderers(session.machine);
    if (render3d.free)
       render3d.free(render3d.real3d.object);
    memset(&render3d, 0, sizeof(render3d));
@@ -571,9 +573,9 @@ static unsigned next_audio_frames(void)
 {
    unsigned frames;
 
-   audio_remainder += (uint64_t)AUDIO_SAMPLE_RATE * 1000000;
-   frames           = (unsigned)(audio_remainder / session.frame_rate);
-   audio_remainder %= session.frame_rate;
+   session.audio_remainder += (uint64_t)AUDIO_SAMPLE_RATE * 1000000;
+   frames                   = (unsigned)(session.audio_remainder / session.frame_rate);
+   session.audio_remainder %= session.frame_rate;
    return MIN(frames, AUDIO_MAX_FRAMES);
 }
 

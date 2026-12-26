@@ -21,6 +21,7 @@
 #define FN2_GAME_BITS   32
 #define BUFFER_SIZE     2
 #define FLAG_COMPRESSED 0x20000
+#define CRYPTO_STREAM_BLOCK "Sega 315-5881 Stream"
 
 typedef struct crypto_sbox
 {
@@ -815,6 +816,11 @@ void crypto_save_state(const crypto_t *crypto, blockfile_t *file)
    blockfile_write(file, &crypto->buffer_pos, sizeof(crypto->buffer_pos));
    blockfile_write(file, &crypto->line_pos, sizeof(crypto->line_pos));
    blockfile_write(file, &crypto->line_size, sizeof(crypto->line_size));
+   blockfile_new_block(file, CRYPTO_STREAM_BLOCK, "Src/Model3/Crypto.c");
+   blockfile_write(file, &crypto->block_pos, sizeof(crypto->block_pos));
+   blockfile_write(file, &crypto->bits_left, sizeof(crypto->bits_left));
+   blockfile_write(file, &crypto->bits, sizeof(crypto->bits));
+   blockfile_write(file, &crypto->lines_done, 1);
 }
 
 void crypto_load_state(crypto_t *crypto, blockfile_t *file)
@@ -843,5 +849,22 @@ void crypto_load_state(crypto_t *crypto, blockfile_t *file)
       crypto->line_pos = crypto->line_size;
    if (crypto->buffer_pos < 0)
       crypto->buffer_pos = 0;
+
+   /* Where it is in the substream, whose size the header has */
+   crypto->block_lines = (int)(crypto->header & 0xFF) + 1;
+   crypto->block_size  = crypto->block_lines * ((int)((crypto->header >> 8) & 0x1FF) + 1);
+   crypto->block_pos   = 0;
+   crypto->bits_left   = 0;
+   crypto->lines_done  = false;
+   if (blockfile_find_block(file, CRYPTO_STREAM_BLOCK))
+   {
+      blockfile_read(file, &crypto->block_pos, sizeof(crypto->block_pos));
+      blockfile_read(file, &crypto->bits_left, sizeof(crypto->bits_left));
+      blockfile_read(file, &crypto->bits, sizeof(crypto->bits));
+      blockfile_read_bool(file, &crypto->lines_done);
+      crypto->bits_left &= 15;
+      if (crypto->block_pos < 0 || crypto->block_pos > crypto->block_size)
+         crypto->block_pos = 0;
+   }
    crypto_schedule_subkey(crypto);
 }

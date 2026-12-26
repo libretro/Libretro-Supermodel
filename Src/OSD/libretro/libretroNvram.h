@@ -55,9 +55,10 @@ void nvram_stop(void);
  * options have. */
 void nvram_start(model3_t *machine, const char *save_directory);
 
-/* Writes the settings that the options have into the NVRAM. True if that changed
- * anything, which the game sees after a reset. */
-bool nvram_apply_options(void);
+/* Writes the settings that the options have into the NVRAM, or only if they are others than
+ * the last ones: a state can have an NVRAM of its own. True if that changed anything, which
+ * the game sees after a reset. */
+bool nvram_apply_options(bool always);
 
 /* To be called whenever something else has written the NVRAM: finds out which way
  * the yoke of Star Wars Trilogy goes (g_star_wars_invert_x), and brings the file up

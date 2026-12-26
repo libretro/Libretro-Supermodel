@@ -215,5 +215,6 @@ void eeprom_load_state(eeprom_t *eeprom, blockfile_t *file)
    blockfile_read(file, &eeprom->addr, sizeof(eeprom->addr));
    blockfile_read(file, &eeprom->busy, sizeof(eeprom->busy));
    blockfile_read_bool(file, &eeprom->locked);
-   eeprom->addr &= 0x3F;
+   eeprom->addr      &= 0x3F;
+   eeprom->out_count &= 15;
 }

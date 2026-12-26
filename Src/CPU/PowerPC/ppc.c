@@ -595,7 +595,7 @@ static INLINE UINT32 ppc_get_msr(void)
 
 static INLINE UINT32 ppc_get_cr(void)
 {
-	return CR(0) << 28 | CR(1) << 24 | CR(2) << 20 | CR(3) << 16 | CR(4) << 12 | CR(5) << 8 | CR(6) << 4 | CR(7);
+	return (UINT32)CR(0) << 28 | CR(1) << 24 | CR(2) << 20 | CR(3) << 16 | CR(4) << 12 | CR(5) << 8 | CR(6) << 4 | CR(7);
 }
 
 /***********************************************************************/
@@ -3950,7 +3950,7 @@ void ppc_init(const PPC_CONFIG *config)
 		/* ErrorLog("PPC: Invalid bus/multiplier combination (bus frequency = %d, multiplier = %1.1f)", config->bus_frequency, multiplier); */
 	}
 
-	ppc.hid1 = pll_config << 28;
+	ppc.hid1 = (UINT32)pll_config << 28;
 }
 
 void ppc_set_irq_line(int irqline)
@@ -4081,6 +4081,13 @@ static const PPC_STATE_FIELD ppc_state_fields[] =
 	STATE_FIELD(sr)
 };
 
+/* The interrupts that wait to be enabled, and whether the CPU has halted */
+static void transfer_interrupts(blockfile_t *file)
+{
+	blockfile_transfer(file, &ppc.interrupt_pending, sizeof(ppc.interrupt_pending));
+	blockfile_transfer_bool(file, &ppc.fatalError);
+}
+
 void ppc_save_state(blockfile_t *file)
 {
 	unsigned i;
@@ -4091,6 +4098,8 @@ void ppc_save_state(blockfile_t *file)
 	blockfile_new_block(file, "PowerPC", "Src/CPU/PowerPC/ppc.cpp");
 	for (i = 0; i < sizeof(ppc_state_fields) / sizeof(ppc_state_fields[0]); i++)
 		blockfile_write(file, (const UINT8 *)&ppc + ppc_state_fields[i].offset, ppc_state_fields[i].size);
+	blockfile_new_block(file, PPC_INTERRUPT_BLOCK, "Src/CPU/PowerPC/ppc.c");
+	transfer_interrupts(file);
 }
 
 void ppc_load_state(blockfile_t *file)
@@ -4105,6 +4114,16 @@ void ppc_load_state(blockfile_t *file)
 	for (i = 0; i < sizeof(ppc_state_fields) / sizeof(ppc_state_fields[0]); i++)
 		blockfile_read(file, (UINT8 *)&ppc + ppc_state_fields[i].offset, ppc_state_fields[i].size);
 	ppc.xer_ca = (ppc.xer >> 29) & 1;
+	ppc.pc    &= ~3u;
+	ppc.npc   &= ~3u;
+	ppc.timer_frac &= 0xFFFF;
+	ppc.interrupt_pending = 0;
+	ppc.fatalError        = false;
+	if (blockfile_find_block(file, PPC_INTERRUPT_BLOCK))
+	{
+		transfer_interrupts(file);
+		ppc.interrupt_pending &= 7;
+	}
 	ppc_change_pc(ppc.npc);
 #ifdef PPC_JIT
 	jit_flush();	/* the memory comes from the file as well */

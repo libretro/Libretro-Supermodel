@@ -61,6 +61,8 @@ typedef struct real3d_renderer
    void  (*render_frame)(void *object);
 } real3d_renderer_t;
 
+#define REAL3D_LOS_RESULTS 16
+
 typedef struct real3d_upload
 {
    unsigned level;   /* mipmap level of the texture, saves calculating this later */
@@ -99,7 +101,8 @@ typedef struct real3d
    UINT8  *poly_ram_dirty;
    UINT8  *texture_ram_dirty;
    real3d_upload_queue_t uploads;      /* texture uploads of the frame being emulated */
-   real3d_upload_queue_t uploads_ro;   /* and of the one to be rendered */
+   real3d_upload_queue_t uploads_ro;   /* and of the one to be rendered: this one also
+                                        * without a thread, for what a state has changed */
 
    /* Writes that came after the ping-pong bit flipped wait in the unused part
     * of the low culling RAM until the vertical blank. Each points at the last
@@ -123,6 +126,22 @@ typedef struct real3d
    UINT32 ping_pong;
    UINT32 ping_pong_copy;        /* taken during the vertical blank, to see if ping_pong has flipped during the frame */
    int    step;                  /* hardware stepping (0x10, 0x15, 0x20, 0x21) */
+
+   /* Lines of sight, which come back from the renderer a frame after they were asked for.
+    * The results are kept by the frame they are of, so that one that is run again from a
+    * state sees the same. */
+   UINT32 los[4];                /* what the CPU sees in this frame, */
+   UINT32 los_next[4];           /* and what it will in the next */
+   UINT32 los_wanted;            /* the frame that is asked for with the next one rendered */
+   UINT32 los_asked;             /* the one the renderer has been asked for last */
+   UINT32 frame;                 /* of the emulated machine, from 1 on */
+   UINT32 shown_frame;           /* the one that is rendered */
+   struct
+   {
+      UINT32 frame;              /* 0 for none */
+      UINT32 values[4];
+   } los_results[REAL3D_LOS_RESULTS];
+
    UINT8  dma_status;
    UINT8  dma_config;
    UINT8  command_port_written;  /* 1 byte in save states */
@@ -151,6 +170,8 @@ void   real3d_flip_ping_pong_bit(real3d_t *gpu);
 /* The tile generator's write that has a frame drawn */
 void   real3d_tilegen_draw_frame(real3d_t *gpu, UINT32 flags);
 
+/* Before a frame is run, and before the last one is rendered at the same time */
+void   real3d_begin_run(real3d_t *gpu);
 /* Brings what the renderer's thread reads up to date; gives the bytes copied */
 UINT32 real3d_sync_snapshots(real3d_t *gpu);
 /* The renderer's side */

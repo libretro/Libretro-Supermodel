@@ -58,6 +58,11 @@ typedef struct session
    unsigned  view_width, view_height;
    int       aa;
 
+   /* Between frames: what is left of a sample, in the units of next_audio_frames(), and how
+    * many frames were skipped since the last one that was shown */
+   uint64_t  audio_remainder;
+   unsigned  skip_counter;
+
    /* What the last frame took, while the timing overlay is on */
    uint64_t  engine_ticks;
    uint64_t  audio_ticks;
@@ -75,6 +80,9 @@ bool session_start(void);
 void session_end(void);
 
 void session_reset(void);
+
+/* The state that Supermodel.ini has a game start with, if there is one. Once it has its NVRAM. */
+void session_load_first_state(void);
 
 /* With a new context, and before it goes away */
 bool session_create_renderers(void);

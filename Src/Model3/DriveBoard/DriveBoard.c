@@ -481,8 +481,8 @@ static UINT8 drive_io_read8(void *object, UINT32 port)
       case 0x25:
       case 0x26:
       case 0x27:
-         if (port == board->adc_port_read && board->adc_port_bit-- > 0)
-            return (read_adc(board, port) >> board->adc_port_bit) & 0x01;
+         if (port == board->adc_port_read && board->adc_port_bit > 0)
+            return (read_adc(board, port) >> --board->adc_port_bit) & 0x01;
          return 0xFF;
       case 0x28:  /* PPC command */
          return board->data_sent;
@@ -730,17 +730,24 @@ void drive_board_run_frame(drive_board_t *board)
  * Save states
  */
 
+#define MORE_BLOCK "DriveBoard.3"
+/* Of the emulated boards' first block, after the two flags */
+#define BASE_SIZE  (RAM_SIZE + 5 + sizeof(int) + sizeof(z80ctc_t))
+
+/* Whether the board is one that runs: without force feedback the ones with motors do not */
+#define can_run(board) ((board)->attached \
+      && ((board)->force_feedback || (board)->type == DRIVE_BOARD_TYPE_BILLBOARD))
+
+/* The size is the same whether the board is running or not */
 static void save_base(drive_board_t *board, blockfile_t *file)
 {
    const UINT8 enabled = !is_disabled(board);
 
    blockfile_new_block(file, "DriveBoard.2", "Src/Model3/DriveBoard/DriveBoard.cpp");
    blockfile_write(file, &enabled, 1);
-   if (!enabled)
-      return;
    blockfile_write(file, &board->simulated, 1);
    if (board->simulated)
-      return;   /* nothing yet */
+      return;   /* the rest is with what the boards have in common */
    blockfile_write(file, board->ram, RAM_SIZE);
    blockfile_write(file, &board->initialized, 1);
    blockfile_write(file, &board->allow_nmi, 1);
@@ -754,9 +761,8 @@ static void save_base(drive_board_t *board, blockfile_t *file)
 
 static void load_base(drive_board_t *board, blockfile_t *file)
 {
-   const bool is_enabled = !is_disabled(board);
-   UINT8 was_enabled     = false;
-   UINT8 was_simulated   = false;
+   UINT8 was_enabled   = false;
+   UINT8 was_simulated = false;
 
    if (!blockfile_find_block(file, "DriveBoard.2"))
    {
@@ -765,36 +771,131 @@ static void load_base(drive_board_t *board, blockfile_t *file)
       return;
    }
 
+   /* The block ends after a flag that says that there is no more */
    blockfile_read(file, &was_enabled, 1);
-   if (was_enabled)
-   {
+   if (blockfile_left(file))
       blockfile_read(file, &was_simulated, 1);
-      if (!was_simulated)
-      {
-         blockfile_read(file, board->ram, RAM_SIZE);
-         blockfile_read(file, &board->initialized, 1);
-         blockfile_read(file, &board->allow_nmi, 1);
-         blockfile_read(file, &board->allow_interrupts, 1);
-         blockfile_read(file, &board->data_sent, 1);
-         blockfile_read(file, &board->data_received, 1);
-         /* The state has the command that was being shown. What was written
-          * and not yet shown is from before the state was loaded */
-         board->commands_read = retro_atomic_load_acquire_int(&board->commands_written);
-         board->last_command  = board->data_sent;
-         blockfile_read(file, &board->nmi_timer, sizeof(board->nmi_timer));
-         z80ctc_load_state(&board->ctc, file);
-         z80_load_state(&board->z80, file, "DriveBoard Z80");
-      }
-   }
-
-   /* If the board was not in the same activity and simulation state when the
-    * save state was generated, it cannot be safely resumed and is disabled
-    * altogether */
-   if ((was_enabled != 0) != is_enabled || (was_simulated != 0) != (board->simulated != 0))
+   if (!was_simulated && !board->simulated && blockfile_left(file) == BASE_SIZE)
    {
-      disable(board);
-      ErrorLog("Halting drive board emulation due to mismatch in active and restored states.");
+      blockfile_read(file, board->ram, RAM_SIZE);
+      blockfile_read(file, &board->initialized, 1);
+      blockfile_read(file, &board->allow_nmi, 1);
+      blockfile_read(file, &board->allow_interrupts, 1);
+      blockfile_read(file, &board->data_sent, 1);
+      blockfile_read(file, &board->data_received, 1);
+      blockfile_read(file, &board->nmi_timer, sizeof(board->nmi_timer));
+      z80ctc_load_state(&board->ctc, file);
+      z80_load_state(&board->z80, file, "DriveBoard Z80");
    }
+   else if (!was_simulated)
+      was_enabled = false;
+
+   /* The state has the command that was being shown. Those written since are of before it
+    * was loaded. */
+   board->commands_read = retro_atomic_load_acquire_int(&board->commands_written);
+   board->last_command  = board->data_sent;
+
+   /* A board goes on if it did when the state was made. Otherwise it stays off until the
+    * next reset or another state. */
+   if (was_enabled && can_run(board) && (was_simulated != 0) == (board->simulated != 0))
+      board->disabled = false;
+   else
+   {
+      if (!is_disabled(board) || (was_enabled && can_run(board)))
+         ErrorLog("Halting drive board emulation due to mismatch in active and restored states.");
+      disable(board);
+   }
+}
+
+#define TRANSFER(field) blockfile_transfer(file, &board->field, 1)
+
+/* What there is besides: the commands that have not been shown to the Z80, the state of a
+ * simulated board, the ports of the motors, and what these were made to do last */
+static void transfer_more(drive_board_t *board, blockfile_t *file, UINT8 *commands, UINT8 *forces)
+{
+   blockfile_transfer(file, commands, 1 + DRIVE_BOARD_MAX_PENDING_COMMANDS);
+   TRANSFER(last_command);
+   TRANSFER(init_state);
+   TRANSFER(initialized);
+   TRANSFER(status_flags);
+   TRANSFER(board_mode);
+   TRANSFER(read_mode);
+   TRANSFER(wheel_center);
+   TRANSFER(echo_val);
+   TRANSFER(seg1_digit1);
+   TRANSFER(seg1_digit2);
+   TRANSFER(seg2_digit1);
+   TRANSFER(seg2_digit2);
+   TRANSFER(port42_out);
+   TRANSFER(port45_out);
+   TRANSFER(port46_out);
+   TRANSFER(prev42_out);
+   TRANSFER(prev45_out);
+   TRANSFER(prev46_out);
+   TRANSFER(const_force);
+   TRANSFER(vibrate);
+   blockfile_transfer(file, forces, 5);
+}
+
+#undef TRANSFER
+
+static void save_more(drive_board_t *board, blockfile_t *file)
+{
+   const unsigned written = (unsigned)retro_atomic_load_acquire_int(&board->commands_written);
+   unsigned count         = written - (unsigned)board->commands_read;
+   UINT8 commands[1 + DRIVE_BOARD_MAX_PENDING_COMMANDS];
+   UINT8 forces[5];
+   unsigned i;
+
+   /* The oldest ones over that are dropped when the board runs */
+   if (count > DRIVE_BOARD_MAX_PENDING_COMMANDS)
+      count = DRIVE_BOARD_MAX_PENDING_COMMANDS;
+   memset(commands, 0, sizeof(commands));
+   commands[0] = (UINT8)count;
+   for (i = 0; i < count; i++)
+      commands[1 + i] = (UINT8)retro_atomic_load_relaxed_int(
+            &board->commands[(written - count + i) % DRIVE_BOARD_COMMAND_RING_SIZE]);
+   forces[0] = (UINT8)board->last_const_force;
+   forces[1] = (UINT8)board->last_const_force_y;
+   forces[2] = board->last_self_center;
+   forces[3] = board->last_friction;
+   forces[4] = board->last_vibrate;
+
+   blockfile_new_block(file, MORE_BLOCK, "Src/Model3/DriveBoard/DriveBoard.c");
+   transfer_more(board, file, commands, forces);
+}
+
+static void load_more(drive_board_t *board, blockfile_t *file)
+{
+   unsigned written = (unsigned)retro_atomic_load_relaxed_int(&board->commands_written);
+   UINT8 commands[1 + DRIVE_BOARD_MAX_PENDING_COMMANDS];
+   UINT8 forces[5];
+   unsigned i;
+
+   if (!blockfile_find_block(file, MORE_BLOCK))
+   {
+      if (!is_disabled(board) && board->type == DRIVE_BOARD_TYPE_SKI)
+         send_vibrate(board, 0);
+      return;
+   }
+   transfer_more(board, file, commands, forces);
+   if (file->error)
+      return;
+   for (i = 0; i < commands[0] && i < DRIVE_BOARD_MAX_PENDING_COMMANDS; i++)
+      retro_atomic_store_relaxed_int(&board->commands[written++ % DRIVE_BOARD_COMMAND_RING_SIZE],
+            commands[1 + i]);
+   retro_atomic_store_release_int(&board->commands_written, (int)written);
+
+   /* The motors do what they did then */
+   if (is_disabled(board) || board->type == DRIVE_BOARD_TYPE_BILLBOARD)
+      return;
+   send_vibrate(board, forces[4]);
+   if (board->type == DRIVE_BOARD_TYPE_SKI)
+      return;
+   send_constant_force(board, (INT8)forces[0]);
+   send_constant_force_y(board, (INT8)forces[1]);
+   send_self_center(board, forces[2]);
+   send_friction(board, forces[3]);
 }
 
 static void save_motor(drive_board_t *board, blockfile_t *file, const char *name, const char *source)
@@ -836,6 +937,8 @@ static bool load_motor(drive_board_t *board, blockfile_t *file, const char *name
    blockfile_read(file, &board->adc_port_bit, 1);
    blockfile_read(file, &board->uncenter_val1, 1);
    blockfile_read(file, &board->uncenter_val2, 1);
+   if (board->adc_port_bit > 8)
+      board->adc_port_bit = 8;
    return true;
 }
 
@@ -863,10 +966,13 @@ void drive_board_save_state(drive_board_t *board, blockfile_t *file)
       default:
          break;
    }
+   if (board->attached)
+      save_more(board, file);
 }
 
 void drive_board_load_state(drive_board_t *board, blockfile_t *file)
 {
+   load_base(board, file);
    switch (board->type)
    {
       case DRIVE_BOARD_TYPE_WHEEL:
@@ -876,19 +982,12 @@ void drive_board_load_state(drive_board_t *board, blockfile_t *file)
             blockfile_read(file, &board->servo_gain, 1);
          else
             board->servo_gain = 0x7F;
-         load_base(board, file);
          break;
       case DRIVE_BOARD_TYPE_JOYSTICK:
-         load_base(board, file);
-         load_motor(board, file, "JoystickBoard", "joystick");
-         break;
-      case DRIVE_BOARD_TYPE_SKI:
-         load_base(board, file);
-         if (!is_disabled(board))
-            send_vibrate(board, 0);
+         if (!load_motor(board, file, "JoystickBoard", "joystick"))
+            return;
          break;
       case DRIVE_BOARD_TYPE_BILLBOARD:
-         load_base(board, file);
          if (!blockfile_find_block(file, "BillBoard"))
          {
             ErrorLog("Unable to load billboard state. Save state file is corrupt.");
@@ -897,9 +996,10 @@ void drive_board_load_state(drive_board_t *board, blockfile_t *file)
          blockfile_read(file, &board->dip1, 1);
          break;
       default:
-         load_base(board, file);
          break;
    }
+   if (board->attached)
+      load_more(board, file);
 }
 
 /*

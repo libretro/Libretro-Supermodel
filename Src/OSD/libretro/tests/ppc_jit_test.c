@@ -916,6 +916,41 @@ static void run(UINT32 seed, int kind, int fp, bool jit, result_t *results, int 
    }
 }
 
+/* An interrupt that waits for the program to enable it does so in a state as well, and so
+ * does one that came in the meantime not */
+static bool test_pending_interrupt(void)
+{
+   blockfile_t file;
+   unsigned i;
+   bool taken[2];
+
+   memset(ram, 0, 0x1000);
+   for (i = 0x100 / 4; i < 0x300 / 4; i++)
+      ram[i]          = 0x60000000;     /* nop */
+   ram[0x300 / 4]     = 0x60038000;     /* ori r3,r0,0x8000 */
+   ram[0x304 / 4]     = 0x7C600124;     /* mtmsr r3: external interrupts on */
+   ram[0x308 / 4]     = 0x48000000;     /* b . */
+   ram[0x500 / 4]     = 0x48000000;     /* the interrupt's vector */
+   for (i = 0; i < 2; i++)
+   {
+      blockfile_open_read(&file, fresh, sizeof(fresh));
+      ppc_load_state(&file);
+      ppc_reset();
+      ppc_set_irq_line(i == 0);
+      ppc_execute(10);
+      save_state(state);
+      ppc_set_irq_line(i != 0);
+      ppc_execute(10);
+      blockfile_open_read(&file, state, sizeof(state));
+      ppc_load_state(&file);
+      ppc_execute(1000);
+      taken[i] = ppc_get_pc() == 0x500;
+   }
+   ppc_set_irq_line(0);
+   printf("pending interrupts: %s\n", taken[0] && !taken[1] ? "ok" : "FAILED");
+   return taken[0] && !taken[1];
+}
+
 int main(int argc, char **argv)
 {
    static result_t a[MAX_SLICES], b[MAX_SLICES];
@@ -971,6 +1006,7 @@ int main(int argc, char **argv)
    ppc_set_fetch(fetch);
    ppc_reset();
    save_state(fresh);
+   failures += !test_pending_interrupt();
 
    for (set = 0; set < sizeof(sets) / sizeof(sets[0]); set++)
    {

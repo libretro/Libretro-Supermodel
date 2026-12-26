@@ -241,7 +241,7 @@
 #define SOUND_ROM_SIZE    0x80000
 #define SAMPLE_ROM_SIZE   (16 * MB)
 #define DSB_ROM_SIZE      0x20000
-#define MPEG_ROM_SIZE     (16 * MB)
+#define MPEG_ROM_SIZE     DSB_MPEG_ROM_SIZE
 #define DRIVE_ROM_SIZE    0x10000
 #define NET_BUFFER_SIZE   0x20000
 #define NET_RAM_SIZE      0x10000
@@ -665,8 +665,8 @@ static UINT8 read_inputs(model3_t *m, unsigned reg)
       }
 
       /* Read out appropriate channel */
-      data = adc[m->adc_channel&7];
-      ++m->adc_channel;
+      data           = adc[m->adc_channel & 7];
+      m->adc_channel = (m->adc_channel + 1) & 7;
       return data;
 
    default:
@@ -1854,6 +1854,14 @@ static void model3_write64(void *object, UINT32 addr, UINT64 data)
 
 /* The text of the blocks is part of what has been saved so far */
 #define BLOCK_COMMENT "Src/Model3/Model3.cpp"
+#define OUTPUT_BLOCK  "Model 3 Outputs"
+#define MIDI_MAX_BUSY 0x1000000  /* two bytes at any frequency there is */
+
+static void transfer_outputs(model3_t *m, blockfile_t *file)
+{
+   blockfile_transfer(file, m->output_register, sizeof(m->output_register));
+   blockfile_transfer_bool(file, &m->gpus_ready);
+}
 
 void model3_save_state(model3_t *m, blockfile_t *file)
 {
@@ -1879,6 +1887,8 @@ void model3_save_state(model3_t *m, blockfile_t *file)
       blockfile_new_block(file, "Sound Board UART", BLOCK_COMMENT);
       blockfile_write(file, &midi_busy, sizeof(midi_busy));
    }
+   blockfile_new_block(file, OUTPUT_BLOCK, BLOCK_COMMENT);
+   transfer_outputs(m, file);
 
    ppc_save_state(file);
    irq_save_state(&m->irq, file);
@@ -1886,6 +1896,8 @@ void model3_save_state(model3_t *m, blockfile_t *file)
    scsi_save_state(&m->scsi, file);
    eeprom_save_state(&m->eeprom, file);
    tilegen_save_state(&m->tilegen, file);
+   if (m->gpu_multi_threaded)
+      tilegen_save_frame(&m->tilegen, file);   /* it is rendered with the next one */
    real3d_save_state(&m->gpu, file);
    sound_board_save_state(&m->sound_board, file);   /* and the DSB */
    drive_board_save_state(&m->drive_board, file);
@@ -1912,7 +1924,8 @@ void model3_load_state(model3_t *m, blockfile_t *file)
    blockfile_read(file, &m->gun_reg, sizeof(m->gun_reg));
    blockfile_read(file, &m->adc_channel, sizeof(m->adc_channel));
    blockfile_read(file, &m->crom_bank_reg, sizeof(m->crom_bank_reg));
-   set_crom_bank(m, m->crom_bank_reg);
+   m->adc_channel &= 7;
+   set_crom_bank(m, m->crom_bank_reg & 0xFF);
    blockfile_read(file, &m->security_ptr, sizeof(m->security_ptr));
    blockfile_read(file, m->ram, RAM_SIZE);
    blockfile_read(file, m->backup_ram, BACKUP_RAM_SIZE);
@@ -1921,21 +1934,35 @@ void model3_load_state(model3_t *m, blockfile_t *file)
    blockfile_read(file, &security_first_read, sizeof(security_first_read));
    m->security_first_read = security_first_read != 0;
 
+   /* Older states are taken to have a frame, and the outputs off */
+   m->output_register[0] = 0;
+   m->output_register[1] = 0;
+   m->gpus_ready         = true;
+   if (blockfile_find_block(file, OUTPUT_BLOCK))
+      transfer_outputs(m, file);
+
    real3d_load_state(&m->gpu, file);
    tilegen_load_state(&m->tilegen, file);
-   if (m->render2d)
-      render2d_attach_draw_buffers(m->render2d, m->tilegen.shown[0], m->tilegen.shown[1]);
+   m->tiles_changed = !m->gpu_multi_threaded;
+   if (m->gpu_multi_threaded)
+   {
+      tilegen_load_frame(&m->tilegen, file);
+      if (m->render2d)
+         render2d_attach_draw_buffers(m->render2d, m->tilegen.shown[0], m->tilegen.shown[1]);
+   }
    eeprom_load_state(&m->eeprom, file);
    scsi_load_state(&m->scsi, file);
    mpc10x_load_state(&m->pci_bridge, file);
    irq_load_state(&m->irq, file);
    ppc_load_state(file);
+   if (!blockfile_find_block(file, PPC_INTERRUPT_BLOCK))
+      irq_assert(&m->irq, 0);    /* the line as the controller has it */
    m->midi_sent = 0;
    if (blockfile_find_block(file, "Sound Board UART"))
    {
       UINT32 midi_busy = 0;
       blockfile_read(file, &midi_busy, sizeof(midi_busy));
-      m->midi_sent     = ppc_get_total_cycles() + midi_busy;
+      m->midi_sent     = ppc_get_total_cycles() + MIN(midi_busy, MIDI_MAX_BUSY);
    }
    sound_board_load_state(&m->sound_board, file);
    drive_board_load_state(&m->drive_board, file);
@@ -2095,6 +2122,7 @@ static void sync_gpus(model3_t *m)
 
    real3d_sync_snapshots(&m->gpu);
    tilegen_sync_snapshots(&m->tilegen);
+   m->tiles_changed = false;
    render2d_attach_draw_buffers(m->render2d, m->tilegen.shown[0], m->tilegen.shown[1]);
    m->gpus_ready = true;
 
@@ -2107,6 +2135,13 @@ void model3_render_frame(model3_t *m)
 
    if (m->gpus_ready)
    {
+      if (m->tiles_changed)
+      {
+         /* Rendered again without having been run */
+         tilegen_redraw_frame(&m->tilegen);
+         render2d_attach_draw_buffers(m->render2d, m->tilegen.shown[0], m->tilegen.shown[1]);
+         m->tiles_changed = false;
+      }
       render2d_set_wide_background(m->render2d, config_get_bool(m->config, "WideBackground", false));
       real3d_begin_frame(&m->gpu);
       render2d_pre_render_frame(m->render2d);
@@ -2195,6 +2230,7 @@ void model3_run_frame(model3_t *m, bool skip_render, INT16 *audio, unsigned audi
 
    m->audio        = audio;
    m->audio_frames = audio_frames;
+   real3d_begin_run(&m->gpu);
 
    if (m->multi_threaded && start_threads(m))
    {
@@ -2328,6 +2364,9 @@ void model3_reset(model3_t *m)
    m->adc_channel         = 0;
    m->midi_control        = 0;
    m->midi_sent           = 0;
+   m->gun_reg             = 0;
+   m->output_register[0]  = 0;
+   m->output_register[1]  = 0;
 
    ppc_reset();
    irq_reset(&m->irq);
@@ -2605,11 +2644,19 @@ bool model3_load(model3_t *m, const game_t *game, rom_set_t *roms)
    return true;
 }
 
+void model3_detach_renderers(model3_t *m)
+{
+   m->render2d = NULL;
+   m->super_aa = NULL;
+   memset(&m->gpu.renderer, 0, sizeof(m->gpu.renderer));
+}
+
 void model3_attach_renderers(model3_t *m, render2d_t *render2d,
       const real3d_renderer_t *render3d, super_aa_t *super_aa)
 {
    m->render2d = render2d;
    m->super_aa = super_aa;
+   render2d_attach_draw_buffers(render2d, m->tilegen.shown[0], m->tilegen.shown[1]);
    real3d_attach_renderer(&m->gpu, render3d);
 }
 

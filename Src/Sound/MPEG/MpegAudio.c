@@ -215,6 +215,15 @@ void mpeg_audio_update_memory(mpeg_audio_t *dec, const uint8_t *data, int offset
    dec->loop = loop;
 }
 
+void mpeg_audio_set_position(mpeg_audio_t *dec, const uint8_t *data, int rom_size, int pos)
+{
+   /* The stream can still be before its new start, so it is the ROM that bounds the position */
+   const int before = dec->custom ? 0 : (int)(dec->buffer - data);
+   const int after  = dec->custom ? dec->size : rom_size - before;
+
+   dec->pos = pos >= -before && pos <= after ? pos : after;
+}
+
 /* Whether the stream goes on with a frame like the last one */
 static bool in_sync(const mpeg_audio_t *dec)
 {

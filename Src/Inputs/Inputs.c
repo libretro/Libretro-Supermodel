@@ -757,6 +757,113 @@ bool inputs_poll(inputs_t *inputs, uint32_t game_inputs, unsigned x, unsigned y,
    return true;
 }
 
+/******************************************************************************
+ Save States
+******************************************************************************/
+
+#define STATE_SOURCES 1024       /* of which there is a ramp */
+
+static void transfer_input(input_t *input, blockfile_t *file)
+{
+   blockfile_transfer(file, &input->value, sizeof(input->value));
+   blockfile_transfer(file, &input->previous, sizeof(input->previous));
+}
+
+/* The cursors, and which of the devices has them. What the devices did last is there for the
+ * next poll to tell whether they have moved. */
+static void transfer_devices(input_devices_t *d, blockfile_t *file)
+{
+   unsigned i;
+
+   blockfile_transfer(file, d->mouse_x, sizeof(d->mouse_x));
+   blockfile_transfer(file, d->mouse_y, sizeof(d->mouse_y));
+   blockfile_transfer(file, d->gun_x, sizeof(d->gun_x));
+   blockfile_transfer(file, d->gun_y, sizeof(d->gun_y));
+   blockfile_transfer(file, &d->yoke_x, sizeof(d->yoke_x));
+   blockfile_transfer(file, &d->yoke_y, sizeof(d->yoke_y));
+   blockfile_transfer(file, &d->yoke_source, sizeof(d->yoke_source));
+   blockfile_transfer(file, d->lightgun_x, sizeof(d->lightgun_x));
+   blockfile_transfer(file, d->lightgun_y, sizeof(d->lightgun_y));
+   for (i = 0; i < 2; i++)
+      blockfile_transfer(file, &d->mouse_axes[INPUT_PORT_MOUSE + i][INPUT_AXIS_Z], sizeof(int16_t));
+   blockfile_transfer_bool(file, &d->centred);
+   blockfile_transfer_bool(file, &d->lightgun_known);
+   blockfile_transfer_bool(file, &d->port2_mouse);
+   blockfile_transfer_bool(file, &d->port2_lightgun);
+}
+
+void inputs_save_state(const inputs_t *inputs, blockfile_t *file)
+{
+   const input_devices_t *d   = &inputs->devices;
+   const uint32_t num_sources = (uint32_t)inputs->num_sources;
+   input_devices_t devices;
+   int32_t picture[4];
+   size_t i;
+
+   blockfile_new_block(file, INPUTS_STATE_BLOCK, "Src/Inputs/Inputs.c");
+   for (i = 0; i < NUM_DEFINITIONS; i++)
+   {
+      input_t input = *INPUT_AT((inputs_t *)inputs, definitions[i].index);
+      if (definitions[i].games != GAME_INPUT_UI)
+         transfer_input(&input, file);
+   }
+   blockfile_write(file, inputs->trigger_offscreen, sizeof(inputs->trigger_offscreen));
+   blockfile_write(file, inputs->offscreen_count, sizeof(inputs->offscreen_count));
+   blockfile_write(file, &num_sources, sizeof(num_sources));
+   for (i = 0; i < STATE_SOURCES; i++)
+   {
+      const uint16_t ramp = (uint16_t)(i < num_sources ? inputs->sources[i].ramp : 0);
+      blockfile_write(file, &ramp, sizeof(ramp));
+   }
+   picture[0] = d->x;
+   picture[1] = d->y;
+   picture[2] = d->width;
+   picture[3] = d->height;
+   blockfile_write(file, picture, sizeof(picture));
+   devices = *d;
+   transfer_devices(&devices, file);
+}
+
+void inputs_load_state(inputs_t *inputs, blockfile_t *file)
+{
+   input_devices_t *d   = &inputs->devices;
+   uint32_t num_sources = 0;
+   input_devices_t devices;
+   int32_t picture[4];
+   size_t i;
+
+   if (!blockfile_find_block(file, INPUTS_STATE_BLOCK))
+      return;
+   for (i = 0; i < NUM_DEFINITIONS; i++)
+      if (definitions[i].games != GAME_INPUT_UI)
+         transfer_input(INPUT_AT(inputs, definitions[i].index), file);
+   blockfile_read(file, inputs->trigger_offscreen, sizeof(inputs->trigger_offscreen));
+   blockfile_read(file, inputs->offscreen_count, sizeof(inputs->offscreen_count));
+   blockfile_read(file, &num_sources, sizeof(num_sources));
+   for (i = 0; i < STATE_SOURCES; i++)
+   {
+      uint16_t ramp = 0;
+      blockfile_read(file, &ramp, sizeof(ramp));
+      /* With another mapping they are of something else */
+      if (num_sources == inputs->num_sources && i < num_sources)
+         inputs->sources[i].ramp = clamp(ramp, 0, RAMP_MAX);
+   }
+
+   /* The cursors are in pixels. In a picture of another size they stay where they are. */
+   if (!blockfile_read(file, picture, sizeof(picture)))
+      return;
+   devices = *d;
+   transfer_devices(&devices, file);
+   if (file->error || (d->centred && (picture[0] != d->x || picture[1] != d->y
+               || picture[2] != d->width || picture[3] != d->height)))
+      return;
+   devices.x      = picture[0];
+   devices.y      = picture[1];
+   devices.width  = picture[2];
+   devices.height = picture[3];
+   *d             = devices;
+}
+
 void inputs_effect(inputs_t *inputs, const input_t *input, int effect, float force)
 {
    unsigned i;

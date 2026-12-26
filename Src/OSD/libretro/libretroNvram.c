@@ -30,6 +30,7 @@
 
 #include <compat/msvc.h>
 #include <compat/strl.h>
+#include <encodings/crc32.h>
 #include <file/file_path.h>
 #include <retro_miscellaneous.h>
 #include <streams/file_stream.h>
@@ -50,6 +51,7 @@
 static uint8_t   nvram_file[NVRAM_FILE_SIZE];
 static model3_t *machine;        /* NULL before the first frame */
 static bool      saved;          /* it has its NVRAM, and the file is what is in it */
+static uint32_t  selected;       /* a checksum of the settings that were written last */
 
 bool g_star_wars_invert_x = false;
 
@@ -220,12 +222,26 @@ static void nvram_create(void)
       InfoLog("[Supermodel] Applied automatic initial NVRAM setup for %s", game->name);
 }
 
+static uint32_t selection_checksum(const nvram_selection_t *selection)
+{
+   uint32_t checksum = 0;
+   unsigned i;
+
+   for (i = 0; i < NVRAM_SETTINGS; i++)
+   {
+      const char *value = selection->values[i] ? selection->values[i] : "";
+      checksum          = encoding_crc32(checksum, (const uint8_t *)value, strlen(value) + 1);
+   }
+   return checksum;
+}
+
 /* The settings and the role that the options have */
-static bool nvram_set_up(void)
+static bool nvram_set_up(bool always)
 {
    const game_t *game = &machine->game;
    const char *role   = options_link_role();
    nvram_selection_t selection;
+   uint32_t checksum;
    unsigned i;
 
    memset(&selection, 0, sizeof(selection));
@@ -235,6 +251,10 @@ static bool nvram_set_up(void)
    /* The role goes before the settings, and does not need them to be on */
    if (role)
       nvram_link_select(game, role, &selection);
+   checksum = selection_checksum(&selection);
+   if (!always && checksum == selected)
+      return false;
+   selected = checksum;
    if (nvram_select(&selection, "game-aware NVRAM settings") != NVRAM_CHANGED)
       return false;
    InfoLog("[Supermodel] Applied configured NVRAM settings for %s", game->name);
@@ -266,18 +286,20 @@ void nvram_start(model3_t *m, const char *save_directory)
       }
       saved = true;
    }
-   nvram_set_up();
+   nvram_set_up(true);
    nvram_changed();
 }
 
-bool nvram_apply_options(void)
+bool nvram_apply_options(bool always)
 {
-   return saved && nvram_set_up();
+   return saved && nvram_set_up(always);
 }
 
 /* The Upright has the horizontal axis wired the other way round */
 void nvram_changed(void)
 {
+   const bool inverted  = g_star_wars_invert_x;
+
    g_star_wars_invert_x = false;
    /* Some frontends only look at the file, without asking for it again */
    if (saved)
@@ -291,6 +313,8 @@ void nvram_changed(void)
       return;
    }
    g_star_wars_invert_x = nvram_star_wars_upright(machine->eeprom.regs);
+   if (g_star_wars_invert_x == inverted)
+      return;      /* states can be loaded in every frame */
    InfoLog("[Supermodel] Star Wars cabinet: %s; analog X %s", g_star_wars_invert_x ? "Upright" : "Deluxe",
          g_star_wars_invert_x && g_options.star_wars_upright_x_inversion ? "inverted" : "normal");
 }

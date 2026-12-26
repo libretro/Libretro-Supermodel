@@ -96,11 +96,34 @@
 #define POLY_RAM_WORDS       (0x400000 / 4)
 #define TEXTURE_FIFO_WORDS   (0x100000 / 4)
 
+/* The lines of the texture RAM, both pages */
+#define TEXTURE_LINES        2048
+#define MIP_LEVELS           11
+
 #define POLL_PING_PONG(gpu) ((gpu)->ping_pong != (gpu)->ping_pong_copy)
+
+/* Mipmap coordinates for each reduction level (within a single 2048x1024 page) */
+static const int mip_x_base[]  = { 0, 1024, 1536, 1792, 1920, 1984, 2016, 2032, 2040, 2044, 2046, 2047 };
+static const int mip_y_base[]  = { 0, 512, 768, 896, 960, 992, 1008, 1016, 1020, 1022, 1023 };
+static const int mip_divisor[] = { 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024 };
 
 /******************************************************************************
  Save States
 ******************************************************************************/
+
+/* The text of the blocks is part of what has been saved so far */
+#define FRAME_BLOCK "Real3D Frame"
+
+/* Where in a frame it is */
+static void transfer_frame(real3d_t *gpu, blockfile_t *file)
+{
+   blockfile_transfer(file, &gpu->ping_pong_copy, sizeof(gpu->ping_pong_copy));
+   blockfile_transfer(file, &gpu->frame, sizeof(gpu->frame));
+   blockfile_transfer(file, &gpu->los_wanted, sizeof(gpu->los_wanted));
+   blockfile_transfer(file, gpu->los_next, sizeof(gpu->los_next));
+   blockfile_transfer_bool(file, &gpu->tilegen_draw_frame);
+   blockfile_transfer_bool(file, &gpu->block_culling_ro);
+}
 
 void real3d_save_state(real3d_t *gpu, blockfile_t *file)
 {
@@ -137,9 +160,100 @@ void real3d_save_state(real3d_t *gpu, blockfile_t *file)
       high_cull_update_offset = (UINT32)(gpu->high_ram_update_block - gpu->culling_ram_lo);
    blockfile_write(file, &poly_update_offset, sizeof(poly_update_offset));
    blockfile_write(file, &high_cull_update_offset, sizeof(high_cull_update_offset));
+
+   blockfile_new_block(file, FRAME_BLOCK, "Src/Model3/Real3D.c");
+   transfer_frame(gpu, file);
 }
 
-static UINT32 update_snapshots(real3d_t *gpu, bool copy_whole);
+static void queue_upload(real3d_upload_queue_t *queue, unsigned level, unsigned x, unsigned y, unsigned width,
+      unsigned height);
+
+/* Has the renderer take the lines @first to @end of the texture RAM at the next frame, for
+ * each of the mipmap levels that have some of them. All is what it has a shorter way for. */
+static void queue_lines(real3d_t *gpu, UINT32 first, UINT32 end)
+{
+   UINT32 page;
+   unsigned level;
+
+   if (first == 0 && end == TEXTURE_LINES)
+   {
+      gpu->uploads_ro.count = 0;
+      queue_upload(&gpu->uploads_ro, 0, 0, 0, 2048, 2048);
+      return;
+   }
+   for (page = 0; page < 2048; page += 1024)
+   {
+      for (level = 0; level < MIP_LEVELS; level++)
+      {
+         const UINT32 start = page + (UINT32)mip_y_base[level];
+         const UINT32 from  = first > start ? first : start;
+         const UINT32 stop  = start + (1024u >> level);
+         const UINT32 to    = end < stop ? end : stop;
+
+         if (from < to)
+            queue_upload(&gpu->uploads_ro, level, (unsigned)mip_x_base[level], from, 2048u >> level, to - from);
+      }
+   }
+}
+
+/* A page of a state, which is the same mostly. The one that a renderer in its own thread reads
+ * is brought up to date as well. True if the renderer sees another one now. */
+static bool load_page(const real3d_t *gpu, const UINT8 *from, UINT8 *to, UINT8 *shown, UINT8 *dirty, unsigned page)
+{
+   const UINT8 bit = (UINT8)(1 << (page & 7));
+   bool differs, same;
+
+   from += page * PAGE_SIZE;
+   to   += page * PAGE_SIZE;
+   if (!gpu->multi_threaded)
+   {
+      if (!memcmp(to, from, PAGE_SIZE))
+         return false;
+      memcpy(to, from, PAGE_SIZE);
+      return true;
+   }
+   /* A texture without a mark is the same in both. Writes that wait in the culling RAM do not
+    * get one. */
+   same    = page >= OFFSET_TEXRAM / PAGE_SIZE && !(dirty[page / 8] & bit);
+   shown  += page * PAGE_SIZE;
+   differs = memcmp(shown, from, PAGE_SIZE) != 0;
+   if (differs)
+      memcpy(shown, from, PAGE_SIZE);
+   if (differs || !same)
+      memcpy(to, from, PAGE_SIZE);
+   dirty[page / 8] &= (UINT8)~bit;
+   return differs;
+}
+
+/* The culling and polygon RAMs, and the textures. The renderer only hears of the lines of those
+ * that are others: a line is a page. */
+static void load_memories(real3d_t *gpu, blockfile_t *file)
+{
+   const UINT8 *from = blockfile_borrow(file, OFFSET_TEXFIFO);
+   UINT8 *to         = gpu->memory_pool;
+   UINT8 *shown      = (UINT8 *)gpu->culling_ram_lo_ro;
+   UINT8 *dirty      = gpu->culling_ram_lo_dirty;
+   UINT32 first      = 0;            /* of the run of lines that is being gone through */
+   bool in_run       = false;
+   UINT32 page, line;
+
+   if (!from)
+      return;
+   for (page = 0; page < OFFSET_TEXRAM / PAGE_SIZE; page++)
+      load_page(gpu, from, to, shown, dirty, page);
+   for (line = 0; line < TEXTURE_LINES; line++)
+   {
+      const bool differs = load_page(gpu, from, to, shown, dirty, page + line);
+
+      if (differs && !in_run)
+         first = line;
+      else if (!differs && in_run)
+         queue_lines(gpu, first, line);
+      in_run = differs;
+   }
+   if (in_run)
+      queue_lines(gpu, first, TEXTURE_LINES);
+}
 
 void real3d_load_state(real3d_t *gpu, blockfile_t *file)
 {
@@ -153,13 +267,9 @@ void real3d_load_state(real3d_t *gpu, blockfile_t *file)
       return;
    }
 
-   blockfile_read(file, gpu->memory_pool, MEM_POOL_SIZE_RW);
-
-   /* If multi-threaded, update read-only snapshots too */
-   if (gpu->multi_threaded)
-      update_snapshots(gpu, true);
-   if (gpu->renderer.upload_textures)
-      gpu->renderer.upload_textures(gpu->renderer.object, 0, 0, 0, 2048, 2048);
+   load_memories(gpu, file);
+   blockfile_read(file, gpu->texture_fifo, MEM_POOL_SIZE_RW - OFFSET_TEXFIFO);
+   gpu->uploads.count = 0;
 
    blockfile_read(file, &gpu->fifo_idx, sizeof(gpu->fifo_idx));
    blockfile_read(file, gpu->vrom_texture_fifo, sizeof(gpu->vrom_texture_fifo));
@@ -178,12 +288,6 @@ void real3d_load_state(real3d_t *gpu, blockfile_t *file)
    gpu->command_port_written = written;
    blockfile_read(file, &gpu->ping_pong, sizeof(gpu->ping_pong));
    blockfile_read(file, gpu->modeword, sizeof(gpu->modeword));
-   if (gpu->renderer.set_sun_clamp)
-   {
-      gpu->renderer.set_sun_clamp(gpu->renderer.object, (gpu->modeword[JTAG_MARS] & 0x40000) == 0);
-      gpu->renderer.set_block_culling(gpu->renderer.object, (gpu->modeword[JTAG_MERCURY] & 4) == 4);
-   }
-
    blockfile_read(file, &gpu->vrom_texture_fifo_idx, sizeof(gpu->vrom_texture_fifo_idx));
    blockfile_read(file, gpu->config_regs, sizeof(gpu->config_regs));
 
@@ -200,6 +304,21 @@ void real3d_load_state(real3d_t *gpu, blockfile_t *file)
       gpu->vrom_texture_fifo_idx = 0;
    if (gpu->fifo_idx > TEXTURE_FIFO_WORDS)
       gpu->fifo_idx = 0;
+
+   /* Older states have none of these: taken as they are between frames */
+   gpu->ping_pong_copy     = gpu->ping_pong ^ 1;
+   gpu->tilegen_draw_frame = false;
+   gpu->block_culling_ro   = (gpu->modeword[JTAG_MERCURY] & 4) == 4;
+   gpu->los_wanted         = 0;
+   memset(gpu->los_next, 0, sizeof(gpu->los_next));
+   if (blockfile_find_block(file, FRAME_BLOCK))
+      transfer_frame(gpu, file);
+   gpu->shown_frame        = gpu->frame;
+   if (gpu->renderer.set_sun_clamp)
+   {
+      gpu->renderer.set_sun_clamp(gpu->renderer.object, (gpu->modeword[JTAG_MARS] & 0x40000) == 0);
+      gpu->renderer.set_block_culling(gpu->renderer.object, gpu->block_culling_ro);
+   }
 }
 
 /******************************************************************************
@@ -314,18 +433,11 @@ void real3d_tilegen_draw_frame(real3d_t *gpu, UINT32 flags)
       draw_frame(gpu);
 }
 
-static UINT32 update_snapshot(bool copy_whole, const UINT8 *src, UINT8 *dst, unsigned size, UINT8 *dirty)
+static UINT32 update_snapshot(const UINT8 *src, UINT8 *dst, unsigned size, UINT8 *dirty)
 {
    const unsigned dirty_size = DIRTY_SIZE(size);
    UINT32 copied             = 0;
    unsigned i, j;
-
-   if (copy_whole)
-   {
-      memcpy(dst, src, size);
-      memset(dirty, 0, dirty_size);
-      return size;
-   }
 
    for (i = 0; i < dirty_size; i++, src += 8 * PAGE_SIZE, dst += 8 * PAGE_SIZE)
    {
@@ -348,17 +460,19 @@ static UINT32 update_snapshot(bool copy_whole, const UINT8 *src, UINT8 *dst, uns
    return copied;
 }
 
-static UINT32 update_snapshots(real3d_t *gpu, bool copy_whole)
+static UINT32 update_snapshots(real3d_t *gpu)
 {
-   return update_snapshot(copy_whole, (const UINT8 *)gpu->culling_ram_lo, (UINT8 *)gpu->culling_ram_lo_ro, 0x400000, gpu->culling_ram_lo_dirty)
-        + update_snapshot(copy_whole, (const UINT8 *)gpu->culling_ram_hi, (UINT8 *)gpu->culling_ram_hi_ro, 0x100000, gpu->culling_ram_hi_dirty)
-        + update_snapshot(copy_whole, (const UINT8 *)gpu->poly_ram,       (UINT8 *)gpu->poly_ram_ro,       0x400000, gpu->poly_ram_dirty)
-        + update_snapshot(copy_whole, (const UINT8 *)gpu->texture_ram,    (UINT8 *)gpu->texture_ram_ro,    0x800000, gpu->texture_ram_dirty);
+   return update_snapshot((const UINT8 *)gpu->culling_ram_lo, (UINT8 *)gpu->culling_ram_lo_ro, 0x400000, gpu->culling_ram_lo_dirty)
+        + update_snapshot((const UINT8 *)gpu->culling_ram_hi, (UINT8 *)gpu->culling_ram_hi_ro, 0x100000, gpu->culling_ram_hi_dirty)
+        + update_snapshot((const UINT8 *)gpu->poly_ram,       (UINT8 *)gpu->poly_ram_ro,       0x400000, gpu->poly_ram_dirty)
+        + update_snapshot((const UINT8 *)gpu->texture_ram,    (UINT8 *)gpu->texture_ram_ro,    0x800000, gpu->texture_ram_dirty);
 }
 
 UINT32 real3d_sync_snapshots(real3d_t *gpu)
 {
    real3d_upload_queue_t queue;
+
+   gpu->shown_frame = gpu->frame;
 
    /* Only with the renderer in its own thread are there snapshots */
    if (!gpu->multi_threaded)
@@ -374,38 +488,60 @@ UINT32 real3d_sync_snapshots(real3d_t *gpu)
    if (gpu->renderer.set_block_culling)
       gpu->renderer.set_block_culling(gpu->renderer.object, gpu->block_culling_ro);
 
-   return update_snapshots(gpu, false);
+   return update_snapshots(gpu);
 }
 
 void real3d_begin_frame(real3d_t *gpu)
 {
-   /* If multi-threaded, perform now any queued texture uploads to renderer before rendering begins */
-   if (gpu->multi_threaded)
+   /* Any texture uploads to the renderer that have been queued */
+   unsigned i;
+
+   for (i = 0; i < gpu->uploads_ro.count; i++)
    {
-      unsigned i;
-      for (i = 0; i < gpu->uploads_ro.count; i++)
-      {
-         const real3d_upload_t *upload = &gpu->uploads_ro.items[i];
-         gpu->renderer.upload_textures(gpu->renderer.object, upload->level, upload->x, upload->y,
-               upload->width, upload->height);
-      }
-      gpu->uploads_ro.count = 0;
+      const real3d_upload_t *upload = &gpu->uploads_ro.items[i];
+      gpu->renderer.upload_textures(gpu->renderer.object, upload->level, upload->x, upload->y,
+            upload->width, upload->height);
    }
+   gpu->uploads_ro.count = 0;
+}
+
+void real3d_begin_run(real3d_t *gpu)
+{
+   memcpy(gpu->los, gpu->los_next, sizeof(gpu->los));
+   if (!++gpu->frame)
+      gpu->frame = 1;
+}
+
+/* The renderer gets the lines of sight that it was asked for when it rendered last, and
+ * asks for those of this frame. If a state was loaded in between, the machine waits for
+ * others. Without them it goes on with those it had. */
+static void take_los(real3d_t *gpu)
+{
+   unsigned slot = gpu->los_asked % REAL3D_LOS_RESULTS;
+   int i;
+
+   gpu->los_results[slot].frame = gpu->los_asked;
+   for (i = 0; i < 4; i++)
+   {
+      const float value = gpu->renderer.los_value ? gpu->renderer.los_value(gpu->renderer.object, i) : 0.0f;
+      memcpy(&gpu->los_results[slot].values[i], &value, sizeof(value));
+   }
+   slot = gpu->los_wanted % REAL3D_LOS_RESULTS;
+   if (gpu->los_wanted && gpu->los_results[slot].frame == gpu->los_wanted)
+      memcpy(gpu->los_next, gpu->los_results[slot].values, sizeof(gpu->los_next));
+   gpu->los_asked  = gpu->shown_frame;
+   gpu->los_wanted = gpu->shown_frame;
 }
 
 void real3d_render_frame(real3d_t *gpu)
 {
    gpu->renderer.render_frame(gpu->renderer.object);
+   take_los(gpu);
 }
 
 /******************************************************************************
  Texture Uploading and Decoding
 ******************************************************************************/
-
-/* Mipmap coordinates for each reduction level (within a single 2048x1024 page) */
-static const int mip_x_base[]  = { 0, 1024, 1536, 1792, 1920, 1984, 2016, 2032, 2040, 2044, 2046, 2047 };
-static const int mip_y_base[]  = { 0, 512, 768, 896, 960, 992, 1008, 1016, 1020, 1022, 1023 };
-static const int mip_divisor[] = { 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024 };
 
 /* Tables of texel offsets corresponding to an NxN texel texture tile */
 static const unsigned decode8x8[64] =
@@ -464,6 +600,15 @@ static void queue_upload(real3d_upload_queue_t *queue, unsigned level, unsigned 
    upload->y      = y;
    upload->width  = width;
    upload->height = height;
+}
+
+/* The renderer hears of a texture: at the next sync if it has its own thread */
+static void tell_renderer(real3d_t *gpu, unsigned level, unsigned x, unsigned y, unsigned width, unsigned height)
+{
+   if (gpu->multi_threaded)
+      queue_upload(&gpu->uploads, level, x, y, width, height);
+   else if (gpu->renderer.upload_textures)
+      gpu->renderer.upload_textures(gpu->renderer.object, level, x, y, width, height);
 }
 
 /* Decodes a texture into the texture RAM and tells the renderer. Gives the
@@ -546,11 +691,7 @@ done:
          MARK_DIRTY(gpu->texture_ram_dirty, y << PAGE_WIDTH);
    }
 
-   /* The renderer hears of it: at the next sync if it has its own thread */
-   if (gpu->multi_threaded)
-      queue_upload(&gpu->uploads, level, x_pos, y_pos, width, height);
-   else if (gpu->renderer.upload_textures)
-      gpu->renderer.upload_textures(gpu->renderer.object, level, x_pos, y_pos, width, height);
+   tell_renderer(gpu, level, x_pos, y_pos, width, height);
    return used;
 }
 
@@ -900,12 +1041,7 @@ UINT32 real3d_read_register(real3d_t *gpu, unsigned reg)
    if (reg == 0)
       return 0xfdffffff | (gpu->ping_pong ? 0x02000000 : 0x0);
    if (reg >= 20 && reg <= 32)   /* line of sight registers */
-   {
-      const float val = gpu->renderer.los_value ? gpu->renderer.los_value(gpu->renderer.object, (int)((reg - 20) / 4)) : 0.0f;
-      UINT32 bits;
-      memcpy(&bits, &val, sizeof(bits));
-      return bits;
-   }
+      return gpu->los[(reg - 20) / 4];
    return 0xffffffff;
 }
 
@@ -951,6 +1087,14 @@ void real3d_reset(real3d_t *gpu)
    gpu->uploads_ro.count      = 0;
    gpu->fifo_idx              = 0;
    gpu->vrom_texture_fifo_idx = 0;
+   gpu->ping_pong_copy        = 0;
+   gpu->frame                 = 0;
+   gpu->shown_frame           = 0;
+   gpu->los_asked             = 0;
+   gpu->los_wanted            = 0;
+   memset(gpu->los, 0, sizeof(gpu->los));
+   memset(gpu->los_next, 0, sizeof(gpu->los_next));
+   memset(gpu->los_results, 0, sizeof(gpu->los_results));
 
    gpu->dma_src         = 0;
    gpu->dma_dest        = 0;
@@ -967,6 +1111,9 @@ void real3d_reset(real3d_t *gpu)
    memset(gpu->memory_pool, 0, gpu->multi_threaded ? MEMORY_POOL_SIZE : MEM_POOL_SIZE_RW);
    memset(gpu->vrom_texture_fifo, 0, sizeof(gpu->vrom_texture_fifo));
    memset(gpu->internal_render_config, 0, sizeof(gpu->internal_render_config));
+
+   /* The renderer still has the textures */
+   queue_lines(gpu, 0, TEXTURE_LINES);
 }
 
 /******************************************************************************
@@ -992,8 +1139,9 @@ void real3d_attach_renderer(real3d_t *gpu, const real3d_renderer_t *renderer)
    /* A renderer that is attached later than the first one (the 3D engine was
     * changed) has none of what was sent before it existed */
    renderer->upload_textures(object, 0, 0, 0, 2048, 2048);
+   gpu->uploads_ro.count = 0;
    renderer->set_sun_clamp(object, (gpu->modeword[JTAG_MARS] & 0x40000) == 0);
-   renderer->set_block_culling(object, (gpu->modeword[JTAG_MERCURY] & 4) == 4);
+   renderer->set_block_culling(object, gpu->block_culling_ro);
 }
 
 void real3d_set_stepping(real3d_t *gpu, int stepping)

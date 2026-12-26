@@ -150,7 +150,9 @@ void rtc_load_state(rtc_t *rtc, blockfile_t *file)
 
    if (     !blockfile_find_block(file, "RTC")
          || !blockfile_read(file, data, sizeof(data))
-         || data[4] < 0 || data[4] > 11)
+         || (UINT32)data[0] > 59 || (UINT32)data[1] > 59 || (UINT32)data[2] > 23
+         || (UINT32)data[3] > 31 || (UINT32)data[4] > 11 || (UINT32)data[5] > 9999
+         || (UINT32)data[6] > 6)
       return;
    rtc->second   = data[0];
    rtc->minute   = data[1];
