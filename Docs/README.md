@@ -30,7 +30,7 @@ Raspberry Pi and other ARM64 Linux systems.
 - **One 3D engine for all APIs:** old and integrated GPUs without OpenGL 4.1
   get the same picture from the ARB2 and Direct3D 9 renderers.
 - **Games of the Model 2, 2A, 2B and 2C:** with the same renderers, resolutions and widescreen
-  hack. ARB2 draws their 3D on the CPU at the resolution of the arcade hardware.
+  hack.
 - **Video options:** internal resolution from half to 8x native, supersampling,
   edge anti-aliasing, CRT colour profiles, a widescreen hack (optionally with a wide background
   layer), 2D upscaling filters and crosshairs.

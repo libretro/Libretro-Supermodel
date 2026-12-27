@@ -41,6 +41,8 @@
  *  - ARB_fragment_program has no way to name a mip level. A page's levels lie
  *    in one texture, level 0 above and the others in a row below it.
  *  - rows count from the bottom everywhere: the frontend is told so.
+ *  - the memory of a Model 2 is taken apart when it changes: see MODEL2_SHEETS. GPUs
+ *    without room for its program have a short one, which filters.
  */
 
 #include <stdio.h>
@@ -143,6 +145,7 @@ enum
    FP_TILE,
    FP_RESOLVE,
    FP_UI,
+   FP_MODEL2,
    FP_COUNT
 };
 
@@ -151,6 +154,7 @@ enum
    VP_SCENE = 0,
    VP_POST,
    VP_UI,
+   VP_MODEL2,
    VP_COUNT
 };
 
@@ -159,6 +163,15 @@ enum
    FBO_SCENE = 0,
    FBO_MAIN,
    FBO_COUNT
+};
+
+/* The machine's memory, taken apart. Its programs read them from the units of these numbers. */
+enum
+{
+   MODEL2_SHEETS = 0,           /* 2048 x 2048, both, one below the other. The alpha is 0 where a texel may be a hole. */
+   MODEL2_LUMAS,                /* 128 x 256: by the brightness of a texel, for each material */
+   MODEL2_COLOUR,               /* 64 x 1024: by the brightness of a pixel, for each colour */
+   MODEL2_TEXTURES
 };
 
 static const char *const tier_names[TIER_COUNT] = { "ARB assembly", "NV_gpu_program4", "NV_gpu_program5" };
@@ -205,6 +218,8 @@ static struct
    GLuint depth;
    GLuint fbo[FBO_COUNT];
    GLuint los[4];
+   GLuint model2[MODEL2_TEXTURES];              /* once rhi_config_t.model2 was set */
+   GLuint model2_buffer;
 
    rhi_config_t config;
    rhi_view_t view;
@@ -228,6 +243,7 @@ static struct
    unsigned frame;
    uint32_t target_size;
    uint32_t ui_vertex_used, ui_index_used;
+   uint16_t model2_texel[16];                   /* MODEL2_SHEETS' of each of its values */
    bool los_pending[4];
    bool float_depth;
    bool draw_set;
@@ -236,6 +252,8 @@ static struct
    bool main_begun;
    bool output_begun;
    bool warned;
+   bool has_model2;
+   bool model2_lite;                            /* with the short program */
    bool made;
 } gl;
 
@@ -872,6 +890,501 @@ static const char fp_resolve_tail[] =
    "MOV result.color, c;\n"
    "END\n";
 
+/*
+ * The polygons of the Model 2: what model2.vert and model2_frag.inc of shaders/glsl draw,
+ * without integers, as d3d9_model2.hlsl of shaders/hlsl does it. Its comments are what the
+ * registers here are about: tex, sides, rect, wrap, look, mode and micro.
+ */
+static const char vp_model2[] =
+   "!!ARBvp1.0\n"
+   "PARAM p0 = program.env[0];\n"
+   "PARAM p1 = program.env[1];\n"
+   "PARAM p2 = program.env[2];\n"
+   "PARAM p3 = program.env[3];\n"
+   "PARAM k = { 0, 1, -1, 0.5 };\n"
+   "PARAM bits0 = { 0.0001220703125, 0.00006103515625, 0.00390625, 0.001953125 };\n"
+   "PARAM bits1 = { 0.015625, 0.0078125, 0.000244140625, 0.000030517578125 };\n"
+   "PARAM two = { 2, 0, 0, 0 };\n"
+   "PARAM light = { 0.01556396484375, 0, 0, 0 };\n"
+   "PARAM eights = { 0.125, 8, 4, 32 };\n"
+   "PARAM size = { 2048, 255, 128, 0.0009765625 };\n"
+   "ATTRIB at = vertex.attrib[0];\n"
+   "ATTRIB clip = vertex.attrib[1];\n"
+   "ATTRIB header = vertex.attrib[4];\n"
+   "ATTRIB colour = vertex.attrib[5];\n"
+   "TEMP h, l, m, n, t, q;\n"
+   "MUL h, header.x, bits0;\n"
+   "FLR h, h;\n"
+   "MUL h, h, k.w;\n"
+   "FRC h, h;\n"
+   "SGE h, h, k.w;\n"
+   "MUL l, header.x, bits1;\n"
+   "FLR l, l;\n"
+   "MUL l, l, k.w;\n"
+   "FRC l, l;\n"
+   "SGE l, l, k.w;\n"
+   "MUL m.x, header.y, bits0.x;\n"
+   "MUL m.y, header.y, bits1.z;\n"
+   "FLR m.xy, m;\n"
+   "MUL m.xy, m, k.w;\n"
+   "FRC m.xy, m;\n"
+   "SGE m.xy, m, k.w;\n"
+   "MUL t.x, header.x, eights.x;\n"
+   "FLR t.y, t.x;\n"
+   "MUL t.y, t.y, eights.x;\n"
+   "FRC n.xy, t;\n"
+   "MUL n.xy, n, eights.y;\n"
+   "MUL t.x, at.x, p0.x;\n"
+   "MAD t.x, at.z, p2.x, t.x;\n"
+   "MUL t.y, at.y, p1.x;\n"
+   "MAD t.y, at.z, p3.x, t.y;\n"
+   "MAD t.z, at.w, two.x, -k.y;\n"
+   "MUL t.z, t.z, at.z;\n"
+   "MOV t.w, at.z;\n"
+   "MOV result.position, t;\n";
+
+/* t: free. q: rect, n: the size's logarithms, m: the sheet and the microtexture's column */
+static const char vp_model2_place[] =
+   "MAD q.x, -clip.x, at.z, at.x;\n"
+   "ADD t.x, clip.z, k.y;\n"
+   "MAD q.y, t.x, at.z, -at.x;\n"
+   "MAD q.z, -clip.y, at.z, at.y;\n"
+   "ADD t.x, vertex.attrib[3].x, k.y;\n"
+   "MAD q.w, t.x, at.z, -at.y;\n"
+   "SLT t.x, h.y, h.x;\n"
+   "SUB t.y, k.y, t.x;\n"
+   "MUL q, q, t.y;\n"
+   "SUB q, q, t.x;\n"
+   "MOV result.texcoord[1], q;\n"
+   "MUL t.x, header.y, bits1.x;\n"
+   "MUL t.y, header.y, size.w;\n"
+   "MUL t.y, t.y, k.w;\n"
+   "FRC t.xy, t;\n"
+   "MUL q.x, t.x, size.x;\n"
+   "MUL q.y, t.y, eights.w;\n"
+   "FLR q.y, q.y;\n"
+   "MUL q.y, q.y, eights.w;\n"
+   "ADD n.xy, n, k.w;\n"
+   "FLR n.xy, n;\n"
+   "EX2 q.z, n.x;\n"
+   "EX2 q.w, n.y;\n"
+   "MUL q.zw, q, eights.w;\n";
+
+static const char vp_model2_full[] =
+   "MOV result.texcoord[2], q;\n"
+   "MOV result.texcoord[0].xy, vertex.attrib[2];\n"
+   "MOV result.texcoord[0].z, at.z;\n"
+   "MOV result.texcoord[0].w, vertex.attrib[6].x;\n"
+   "SUB t.xy, k.y, h.zwzw;\n"
+   "MUL t.xy, t, l;\n"
+   "MOV result.texcoord[3].xy, h.zwzw;\n"
+   "MOV result.texcoord[3].zw, t.xyxy;\n"
+   "MUL t.x, colour.x, size.y;\n"
+   "MOV t.y, h.y;\n"
+   "MAD t.z, colour.y, size.y, k.w;\n"
+   "MUL t.z, t.z, bits0.z;\n"
+   "MUL t.w, header.z, bits1.x;\n"
+   "FLR t.w, t.w;\n"
+   "ADD t.w, t.w, k.w;\n"
+   "MUL t.w, t.w, size.w;\n"
+   "MOV result.texcoord[4], t;\n"
+   "MIN t.y, n.x, n.y;\n"
+   "ADD t.y, t.y, eights.z;\n"
+   "MOV t.x, h.x;\n"
+   "MOV t.z, m.y;\n"
+   "MOV t.w, l.z;\n"
+   "MOV result.texcoord[5], t;\n"
+   "MUL t.x, header.x, bits1.z;\n"
+   "FRC t.x, t.x;\n"
+   "MUL t.x, t.x, eights.z;\n"
+   "FLR t.w, t.x;\n"
+   "EX2 q.x, t.w;\n"
+   "ADD q.x, q.x, k.w;\n"
+   "FLR q.x, q.x;\n"
+   "EX2 t.z, q.x;\n"
+   "EX2 t.w, -t.w;\n"
+   "MUL t.x, m.x, size.z;\n"
+   "MUL t.y, header.y, bits0.y;\n"
+   "FLR t.y, t.y;\n"
+   "MUL t.y, t.y, size.z;\n"
+   "MOV result.texcoord[6], t;\n"
+   "MOV result.texcoord[7], l.w;\n"
+   "END\n";
+
+/* Where the texels are to be filtered by the sampler */
+static const char vp_model2_lite[] =
+   "RCP t.x, q.z;\n"
+   "RCP t.y, q.w;\n"
+   "MUL m.zw, t.xyxy, k.w;\n"
+   "MOV result.texcoord[6], m.zwzw;\n"
+   "ADD t.zw, h, k.y;\n"
+   "MOV result.texcoord[3].xy, t.zwzw;\n"
+   "MOV result.texcoord[3].zw, -h;\n"
+   "RCP n.z, t.z;\n"
+   "RCP n.w, t.w;\n"
+   "MUL t.xy, t, n.zwzw;\n"
+   "MUL t.xy, t, vertex.attrib[2];\n"
+   "MUL t.zw, h, k.w;\n"
+   "ADD result.texcoord[0].xy, t, t.zwzw;\n"
+   "MOV result.texcoord[0].z, at.z;\n"
+   "MUL result.texcoord[0].w, vertex.attrib[6].x, bits1.y;\n"
+   "SUB q.x, size.x, q.x;\n"
+   "MUL t.x, size.x, k.w;\n"
+   "SUB q.y, t.x, q.y;\n"
+   "MUL t.x, size.w, k.w;\n"
+   "MUL result.texcoord[2], q, t.x;\n"
+   "MUL t.x, colour.x, size.y;\n"
+   "MUL t.y, t.x, h.y;\n"
+   "MUL t.z, t.x, k.w;\n"
+   "MUL t.z, t.z, k.w;\n"
+   "FLR t.z, t.z;\n"
+   "ADD t.z, t.z, k.w;\n"
+   "SUB t.w, k.y, h.y;\n"
+   "MUL t.z, t.z, t.w;\n"
+   "MAD t.z, h.y, k.w, t.z;\n"
+   "MUL result.texcoord[4].x, t.y, light.x;\n"
+   "MUL result.texcoord[4].y, t.z, bits1.x;\n"
+   "MAD t.z, colour.y, size.y, k.w;\n"
+   "MUL result.texcoord[4].z, t.z, bits0.z;\n"
+   "MUL t.w, header.z, bits1.x;\n"
+   "FLR t.w, t.w;\n"
+   "ADD t.w, t.w, k.w;\n"
+   "MUL result.texcoord[4].w, t.w, size.w;\n"
+   "MIN t.y, n.x, n.y;\n"
+   "ADD t.y, t.y, eights.z;\n"
+   "MOV t.x, h.x;\n"
+   "MOV t.z, m.y;\n"
+   "MOV t.w, l.w;\n"
+   "MOV result.texcoord[5], t;\n"
+   "END\n";
+
+/* lod: LOD, level, the highest one, 1 where white is a texel. more: how much of the next
+ * level, 1 if that is the microtexture. d: 1 where it is mirrored, 1 where the texels at
+ * its sides are not mixed with those of the opposite. */
+static const char fp_model2_head[] =
+   "!!ARBfp1.0\n"
+   "ATTRIB tex = fragment.texcoord[0];\n"
+   "ATTRIB rect = fragment.texcoord[2];\n"
+   "ATTRIB wrap = fragment.texcoord[3];\n"
+   "ATTRIB look = fragment.texcoord[4];\n"
+   "ATTRIB mode = fragment.texcoord[5];\n"
+   "ATTRIB micro = fragment.texcoord[6];\n"
+   "PARAM k = { 0, 1, -1, 0.5 };\n"
+   "PARAM n = { 0.25, 256, 0.00390625, 128 };\n"
+   "PARAM e = { 0.000244140625, 2048, 1024, 0.00048828125 };\n"
+   "PARAM g = { 15, 16, 1023.5, 127.5 };\n"
+   "PARAM s = { 0.0000152587890625, 0.0009765625, 0.0078125, 63.5 };\n"
+   "PARAM r = { 63, 0.015625, 255, 127 };\n"
+   "TEMP at, lod, more, scale, size, from, sheet, uv, inv, first, second, part, edge;\n"
+   "TEMP x, y, row, t, l, a, b, c, d, mixed, there, value;\n"
+   "KIL fragment.texcoord[1];\n"
+   "LG2 a.x, tex.z;\n"
+   "ADD a.x, a.x, s.x;\n"
+   "FLR a.x, a.x;\n"
+   "EX2 a.y, -a.x;\n"
+   "MUL a.y, a.y, tex.z;\n"
+   "SUB a.y, a.y, k.y;\n"
+   "MAD a.y, a.y, n.w, s.y;\n"
+   "FLR a.y, a.y;\n"
+   "MAD a.y, a.y, s.z, k.y;\n"
+   "LG2 a.y, a.y;\n"
+   "MAD a.y, a.y, n.y, n.z;\n"
+   "FLR a.y, a.y;\n"
+   "MAD lod.x, a.x, n.y, a.y;\n"
+   "ADD a.z, tex.w, k.w;\n"
+   "FLR a.z, a.z;\n"
+   "SUB lod.x, lod.x, a.z;\n"
+   "ADD a.x, mode.y, k.w;\n"
+   "FLR lod.z, a.x;\n"
+   "MUL a.y, lod.x, s.z;\n"
+   "FLR a.z, a.y;\n"
+   "MAX a.z, a.z, k.x;\n"
+   "MIN lod.y, a.z, lod.z;\n"
+   "FRC a.y, a.y;\n"
+   "MAD a.y, a.y, n.w, k.w;\n"
+   "FLR a.y, a.y;\n"
+   "ADD a.y, a.y, a.y;\n"
+   "SUB a.z, lod.y, lod.z;\n"
+   "CMP a.y, a.z, a.y, k.x;\n"
+   "CMP more.x, -lod.x, a.y, k.x;\n"
+   "SGE a.x, mode.w, k.w;\n"
+   "CMP more.y, lod.x, a.x, k.x;\n"
+   "MAD a.x, -lod.x, micro.w, n.z;\n"
+   "FLR a.x, a.x;\n"
+   "MIN a.x, a.x, r.w;\n"
+   "CMP more.x, -more.y, a.x, more.x;\n"
+   "MUL at.xy, tex, n.y;\n"
+   "ABS a.xy, at;\n"
+   "FLR a.xy, a;\n"
+   "CMP at.xy, at, -a, a;\n"
+   "ADD sheet.y, mode.z, k.w;\n"
+   "FLR sheet.y, sheet.y;\n"
+   "SGE d.xy, wrap, k.w;\n"
+   "SGE d.zw, k.w, wrap;\n"
+   "SGE lod.w, k.w, mode.x;\n";
+
+/* The level lod.y */
+static const char fp_model2_level[] =
+   "EX2 scale.x, -lod.y;\n"
+   "ADD size.xy, rect.zwzw, k.w;\n"
+   "FLR size.xy, size;\n"
+   "MAD size.xy, size, scale.x, k.w;\n"
+   "FLR size.xy, size;\n"
+   "ADD from.xy, rect, k.w;\n"
+   "FLR from.xy, from;\n"
+   "SUB from.xy, from, e.yzyz;\n"
+   "MAD from.xy, from, scale.x, e.x;\n"
+   "FLR from.xy, from;\n"
+   "ADD from.xy, from, e.yzyz;\n"
+   "MUL a.x, lod.y, k.w;\n"
+   "FRC a.x, a.x;\n"
+   "SGE a.x, a.x, n.x;\n"
+   "SUB sheet.x, sheet.y, a.x;\n"
+   "ABS sheet.x, sheet.x;\n"
+   "MAD uv.xy, at, scale.x, e.x;\n"
+   "FLR uv.xy, uv;\n";
+
+static const char fp_model2_micro[] =
+   "CMP size.xy, -more.y, n.w, size;\n"
+   "ADD b.xyz, micro, k.w;\n"
+   "FLR b.xyz, b;\n"
+   "CMP from.xy, -more.y, b, from;\n"
+   "SUB a.x, k.y, sheet.y;\n"
+   "CMP sheet.x, -more.y, a.x, sheet.x;\n"
+   "MUL b.xy, at, b.z;\n"
+   "CMP uv.xy, -more.y, b, uv;\n";
+
+/* t: the brightness, 0 to 255, and how much of it is there */
+static const char fp_model2_texels[] =
+   "RCP inv.x, size.x;\n"
+   "RCP inv.y, size.y;\n"
+   "MUL a.xy, uv, n.z;\n"
+   "MUL a.xy, a, inv;\n"
+   "FLR a.xy, a;\n"
+   "MUL a.xy, a, k.w;\n"
+   "FRC a.xy, a;\n"
+   "SGE a.xy, a, n.x;\n"
+   "MUL a.xy, a, d;\n"
+   "SUB b.xy, -uv, k.y;\n"
+   "CMP uv.xy, -a, b, uv;\n"
+   "SUB uv.xy, uv, n.w;\n"
+   "MUL first.xy, uv, n.z;\n"
+   "FLR first.xy, first;\n"
+   "MAD part.xy, first, -n.y, uv;\n"
+   "MUL a.xy, first, inv;\n"
+   "FLR a.xy, a;\n"
+   "MAD first.xy, a, -size, first;\n"
+   "ADD second.xy, first, k.y;\n"
+   "SUB a.xy, second, size;\n"
+   "ADD a.xy, a, k.w;\n"
+   "CMP second.xy, a, second, k.x;\n"
+   "SUB a.xy, second, k.w;\n"
+   "CMP edge.xy, a, d.zwzw, k.x;\n"
+   "SGE b.xy, part, g.w;\n"
+   "CMP a.xy, -b, k.y, first;\n"
+   "CMP second.xy, -edge, a, second;\n"
+   "SUB c.xy, first, k.y;\n"
+   "CMP c.xy, -b, k.x, c;\n"
+   "CMP first.xy, -edge, c, first;\n"
+   "CMP c.xy, -b, k.x, n.y;\n"
+   "CMP part.xy, -edge, c, part;\n"
+   "MOV x.xz, first.x;\n"
+   "MOV x.yw, second.x;\n"
+   "ADD x, x, from.x;\n"
+   "MOV y.xy, first.y;\n"
+   "MOV y.zw, second.y;\n"
+   "ADD y, y, from.y;\n"
+   "SGE row, y, g.z;\n"
+   "MUL row, row, e.z;\n"
+   "ADD x, x, row;\n"
+   "ADD x, x, k.w;\n"
+   "MUL x, x, e.w;\n"
+   "SUB y, y, row;\n"
+   "MAD b.x, sheet.x, e.z, k.w;\n"
+   "ADD y, y, b.x;\n"
+   "MUL y, y, e.w;\n"
+   "MOV b.x, x.x;\n"
+   "MOV b.y, y.x;\n"
+   "MOV b.z, x.y;\n"
+   "MOV b.w, y.y;\n"
+   "MOV c.x, x.z;\n"
+   "MOV c.y, y.z;\n"
+   "MOV c.z, x.w;\n"
+   "MOV c.w, y.w;\n"
+   "TEX t, b, texture[0], 2D;\n"
+   "MOV l.x, t.x;\n"
+   "MOV a.x, t.w;\n"
+   "TEX t, b.zwzw, texture[0], 2D;\n"
+   "MOV l.y, t.x;\n"
+   "MOV a.y, t.w;\n"
+   "TEX t, c, texture[0], 2D;\n"
+   "MOV l.z, t.x;\n"
+   "MOV a.z, t.w;\n"
+   "TEX t, c.zwzw, texture[0], 2D;\n"
+   "MOV l.w, t.x;\n"
+   "MOV a.w, t.w;\n"
+   "MAX a, a, lod.w;\n"
+   "MAD l, l, g.x, k.w;\n"
+   "FLR l, l;\n"
+   "MUL l, l, g.y;\n"
+   "SUB b, a, k.w;\n"
+   "CMP l.x, b.x, l.y, l.x;\n"
+   "CMP l.y, b.y, l.x, l.y;\n"
+   "CMP l.z, b.z, l.w, l.z;\n"
+   "CMP l.w, b.w, l.z, l.w;\n"
+   "SUB c.xy, l.ywyw, l.xzxz;\n"
+   "MUL c.xy, c, part.x;\n"
+   "MUL c.xy, c, n.z;\n"
+   "FLR c.xy, c;\n"
+   "ADD mixed.xy, c, l.xzxz;\n"
+   "SUB c.xy, a.ywyw, a.xzxz;\n"
+   "MUL c.xy, c, part.x;\n"
+   "MAD c.xy, c, n.z, a.xzxz;\n"
+   "MAD c.xy, c, n.w, n.z;\n"
+   "FLR there.xy, c;\n"
+   "ADD b.xy, a.xzxz, a.ywyw;\n"
+   "SUB b.xy, b, k.w;\n"
+   "CMP mixed.x, b.x, mixed.y, mixed.x;\n"
+   "CMP mixed.y, b.y, mixed.x, mixed.y;\n"
+   "MOV c.x, mixed.x;\n"
+   "MOV c.y, there.x;\n"
+   "MOV c.z, mixed.y;\n"
+   "MOV c.w, there.y;\n"
+   "SUB t.xy, c.zwzw, c;\n"
+   "MUL t.xy, t, part.y;\n"
+   "MUL t.x, t.x, n.z;\n"
+   "FLR t.x, t.x;\n"
+   "ADD t.x, t.x, c.x;\n"
+   "MAD t.y, t.y, n.z, c.y;\n"
+   "ADD t.y, t.y, n.z;\n"
+   "FLR t.y, t.y;\n";
+
+static const char fp_model2_next[] =
+   "MOV value.xy, t;\n"
+   "ADD lod.y, lod.y, k.y;\n";
+
+static const char fp_model2_tail[] =
+   "SUB a.xy, t, value;\n"
+   "MUL a.xy, a, more.x;\n"
+   "MAD a.xy, a, n.z, s.y;\n"
+   "FLR a.xy, a;\n"
+   "ADD value.xy, value, a;\n"
+   "SUB b.x, k.w, look.y;\n"
+   "SUB a.x, value.y, s.w;\n"
+   "CMP a.x, b.x, a.x, k.y;\n"
+   "FLR a.zw, fragment.position.xyxy;\n"
+   "ADD a.z, a.z, a.w;\n"
+   "MUL a.z, a.z, k.w;\n"
+   "FRC a.z, a.z;\n"
+   "SGE a.w, fragment.texcoord[7].x, k.w;\n"
+   "MAD a.y, -a.w, a.z, k.w;\n"
+   "SUB a.y, a.y, n.x;\n"
+   "MOV a.zw, k.y;\n"
+   "KIL a;\n"
+   "ADD c.x, look.x, k.w;\n"
+   "FLR c.x, c.x;\n"
+   "MUL a.x, value.x, k.w;\n"
+   "FLR a.x, a.x;\n"
+   "ADD a.x, a.x, k.w;\n"
+   "MUL a.x, a.x, s.z;\n"
+   "MOV a.y, look.z;\n"
+   "TEX t, a, texture[1], 2D;\n"
+   "MAD t.x, t.x, r.z, k.w;\n"
+   "FLR t.x, t.x;\n"
+   "MUL t.x, t.x, c.x;\n"
+   "MAD t.x, t.x, n.z, s.y;\n"
+   "FLR t.x, t.x;\n"
+   "MIN t.x, t.x, r.x;\n"
+   "MUL t.y, c.x, n.x;\n"
+   "FLR t.y, t.y;\n"
+   "CMP a.x, b.x, t.x, t.y;\n"
+   "ADD a.x, a.x, k.w;\n"
+   "MUL a.x, a.x, r.y;\n"
+   "MOV a.y, look.w;\n"
+   "TEX t, a, texture[2], 2D;\n"
+   "MOV t.w, k.y;\n"
+   "MOV result.color, t;\n"
+   "END\n";
+
+/* For GPUs that have few instructions: the sampler filters, and there is nothing of the
+ * microtextures */
+static const char fp_model2_lite[] =
+   "!!ARBfp1.0\n"
+   "ATTRIB tex = fragment.texcoord[0];\n"
+   "ATTRIB sides = fragment.texcoord[1];\n"
+   "ATTRIB rect = fragment.texcoord[2];\n"
+   "ATTRIB wrap = fragment.texcoord[3];\n"
+   "ATTRIB look = fragment.texcoord[4];\n"
+   "ATTRIB mode = fragment.texcoord[5];\n"
+   "ATTRIB middle = fragment.texcoord[6];\n"
+   "PARAM k = { 0, 1, 2, 0.5 };\n"
+   "PARAM m = { 0.25, 1.001, 0.9375, 0.00390625 };\n"
+   "TEMP a, b, v, limit, at, uv, t, u;\n"
+   "LG2 a.x, tex.z;\n"
+   "MAD a.x, a.x, k.z, -tex.w;\n"
+   "MAX a.x, a.x, k.x;\n"
+   "MIN a.x, a.x, mode.y;\n"
+   "FRC at.x, a.x;\n"
+   "SUB at.y, a.x, at.x;\n"
+   "EX2 at.z, -at.y;\n"
+   "MUL a.x, at.y, k.w;\n"
+   "FRC a.x, a.x;\n"
+   "SGE a.x, a.x, m.x;\n"
+   "SUB a.x, mode.z, a.x;\n"
+   "ABS a.x, a.x;\n"
+   "MUL at.w, a.x, k.w;\n"
+   "FRC v.xy, tex;\n"
+   "MAD v.xy, v, wrap, wrap.zwzw;\n"
+   "ABS v.xy, v;\n"
+   "EX2 a.y, at.y;\n"
+   "MUL limit.xy, middle, a.y;\n"
+   "MAX b.xy, v, limit;\n"
+   "SUB a.zw, k.y, limit.xyxy;\n"
+   "MIN b.xy, b, a.zwzw;\n"
+   "MAD b.xy, -b, rect.zwzw, rect;\n"
+   "MUL b.xy, b, at.z;\n"
+   "SUB uv.x, k.y, b.x;\n"
+   "ADD uv.y, at.w, k.w;\n"
+   "SUB uv.y, uv.y, b.y;\n"
+   "ADD limit.xy, limit, limit;\n"
+   "MAX b.xy, v, limit;\n"
+   "SUB a.zw, k.y, limit.xyxy;\n"
+   "MIN b.xy, b, a.zwzw;\n"
+   "MAD b.xy, -b, rect.zwzw, rect;\n"
+   "MUL at.z, at.z, k.w;\n"
+   "MUL b.xy, b, at.z;\n"
+   "SUB uv.z, k.y, b.x;\n"
+   "SUB uv.w, k.y, at.w;\n"
+   "SUB uv.w, uv.w, b.y;\n"
+   "TEX t, uv, texture[0], 2D;\n"
+   "TEX u, uv.zwzw, texture[0], 2D;\n"
+   "LRP t, at.x, u, t;\n"
+   "SUB a.x, k.y, t.w;\n"
+   "MUL a.x, a.x, mode.x;\n"
+   "SUB a.y, m.y, a.x;\n"
+   "RCP a.y, a.y;\n"
+   "SUB b.x, t.x, a.x;\n"
+   "MUL b.x, b.x, a.y;\n"
+   "MAD b.x, b.x, m.z, m.w;\n"
+   "MOV b.y, look.z;\n"
+   "FLR v.xy, fragment.position;\n"
+   "ADD v.x, v.x, v.y;\n"
+   "MUL v.x, v.x, k.w;\n"
+   "FRC v.x, v.x;\n"
+   "MAD v.y, -mode.w, v.x, m.x;\n"
+   "SUB a.x, k.w, a.x;\n"
+   "MIN v.x, sides.x, sides.y;\n"
+   "MIN v.z, sides.z, sides.w;\n"
+   "MOV v.w, a.x;\n"
+   "KIL v;\n"
+   "TEX t, b, texture[1], 2D;\n"
+   "MAD a.x, t.x, look.x, look.y;\n"
+   "MOV a.y, look.w;\n"
+   "TEX t, a, texture[2], 2D;\n"
+   "MOV t.w, k.y;\n"
+   "MOV result.color, t;\n"
+   "END\n";
+
 typedef struct arb2_text
 {
    char *data;
@@ -1034,6 +1547,60 @@ static bool arb2_scene_make(arb2_tier_t tier)
    return ok;
 }
 
+/* Whether the GPU runs a program itself */
+static bool arb2_is_native(GLenum target)
+{
+   GLint native = 0;
+
+   gl.GetProgramivARB(target, GL_PROGRAM_UNDER_NATIVE_LIMITS_ARB, &native);
+   return native != 0;
+}
+
+/* The programs of the Model 2: the short ones where the GPU would not run the others itself.
+ * Without any, its 3D is drawn without the GPU. */
+static bool arb2_model2_make(void)
+{
+   GLuint *vp = &gl.vp[TIER_ARB][VP_MODEL2], *fp = &gl.fp[TIER_ARB][FP_MODEL2];
+   const bool warned = gl.warned;
+   unsigned lite;
+   arb2_text_t t;
+   bool ok = false;
+
+   t.data = (char *)malloc(TEXT_SIZE);
+   if (!t.data)
+      return false;
+   gl.warned = true;                /* it is not used then */
+   for (lite = 0; lite < 2 && !ok; lite++)
+   {
+      t.length = 0;
+      arb2_append(&t, vp_model2);
+      arb2_append(&t, vp_model2_place);
+      arb2_append(&t, lite ? vp_model2_lite : vp_model2_full);
+      ok = arb2_program_make(vp, GL_VERTEX_PROGRAM_ARB, t.data, t.length, true) && arb2_is_native(GL_VERTEX_PROGRAM_ARB);
+      if (!ok)
+         continue;
+      t.length = 0;
+      if (lite)
+         arb2_append(&t, fp_model2_lite);
+      else
+      {
+         arb2_append(&t, fp_model2_head);
+         arb2_append(&t, fp_model2_level);
+         arb2_append(&t, fp_model2_texels);
+         arb2_append(&t, fp_model2_next);
+         arb2_append(&t, fp_model2_level);
+         arb2_append(&t, fp_model2_micro);
+         arb2_append(&t, fp_model2_texels);
+         arb2_append(&t, fp_model2_tail);
+      }
+      ok = arb2_program_make(fp, GL_FRAGMENT_PROGRAM_ARB, t.data, t.length, true) && arb2_is_native(GL_FRAGMENT_PROGRAM_ARB);
+      gl.model2_lite = lite != 0;
+   }
+   gl.warned = warned;
+   free(t.data);
+   return ok;
+}
+
 static bool arb2_resolve_make(unsigned samples)
 {
    char line[96];
@@ -1111,10 +1678,12 @@ static void arb2_attribute(unsigned index, GLint size, GLenum type, GLboolean no
 /* Sets the attributes up for a vertex program and a buffer */
 static void arb2_vertices(unsigned vp, GLuint buffer)
 {
-   static const unsigned counts[VP_COUNT] = { 7, 1, 3 };
+   static const unsigned counts[VP_COUNT] = { 7, 1, 3, 7 };
    unsigned have = gl.layout ? counts[gl.layout - 1] : 0;
    unsigned want = counts[vp];
 
+   if (vp == VP_MODEL2)
+      vp = VP_SCENE;             /* has the same */
    if (gl.bound_vertices == buffer && gl.layout == vp + 1)
       return;
    for (; have < want; have++)
@@ -1404,9 +1973,69 @@ static void arb2_upload(GLuint texture, GLint x, GLint y, unsigned width, unsign
    }
 }
 
+/* A sheet of textures. A row of it has eight lines of 1024 texels: the left half of the
+ * sheet, then the right one. No texture begins in the memory after these. The texels are
+ * taken apart straight to where the GPU gets them from. */
+static void arb2_model2_sheet(unsigned sheet, unsigned y, unsigned height, const uint16_t *texels)
+{
+   while (height && y < 256)
+   {
+      const unsigned half = y >> 7;
+      const unsigned rows = height < 128 - (y & 127) ? height : 128 - (y & 127);
+      uint16_t *to;
+      unsigned i, x;
+
+      gl.BindBuffer(GL_PIXEL_UNPACK_BUFFER, gl.model2_buffer);
+      gl.BufferData(GL_PIXEL_UNPACK_BUFFER, (GLsizeiptr)(rows * 8 * 1024 * sizeof(*to)), NULL, GL_STREAM_DRAW);
+      to = (uint16_t *)gl.MapBuffer(GL_PIXEL_UNPACK_BUFFER, GL_WRITE_ONLY);
+      if (to)
+      {
+         for (i = 0; i < rows * 4; i++)
+         {
+            const uint16_t *from = texels + i * 512;
+
+            /* a line, then the other */
+            for (x = 0; x < 512; x++)
+            {
+               *to++ = gl.model2_texel[from[x] >> 12];
+               *to++ = gl.model2_texel[(from[x] >> 8) & 15];
+            }
+            for (x = 0; x < 512; x++)
+            {
+               *to++ = gl.model2_texel[(from[x] >> 4) & 15];
+               *to++ = gl.model2_texel[from[x] & 15];
+            }
+         }
+         if (gl.UnmapBuffer(GL_PIXEL_UNPACK_BUFFER))
+            arb2_upload(gl.model2[MODEL2_SHEETS], (GLint)(half * 1024), (GLint)(sheet * 1024 + (y & 127) * 8), 1024, rows * 8,
+                  GL_LUMINANCE_ALPHA, 1024, NULL);
+      }
+      gl.BindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+      texels += (size_t)rows * RHI_BANK_WIDTH;
+      y      += rows;
+      height -= rows;
+   }
+}
+
+/* Whole rows, where shaders/glsl/model2_frag.inc has them. The logarithms are none of ours. */
+static void arb2_model2_upload(unsigned page, unsigned y, unsigned height, const uint16_t *texels)
+{
+   if (y < 512)
+      arb2_model2_sheet(page, y, height, texels);
+   else if (y < 520)
+      arb2_upload(gl.model2[MODEL2_LUMAS], 0, (GLint)(y - 512) * 32, 128, height * 32, GL_LUMINANCE, 128, texels);
+   else if (y < 584)
+      arb2_upload(gl.model2[MODEL2_COLOUR], 0, (GLint)(y - 520) * 16, 64, height * 16, GL_RGBA, 64, texels);
+}
+
 static void arb2_bank_upload(unsigned page, unsigned level, unsigned x, unsigned y,
       unsigned width, unsigned height, const uint16_t *texels)
 {
+   if (gl.config.model2)
+   {
+      arb2_model2_upload(page, y, height, texels);
+      return;
+   }
    /* the levels past the first are side by side */
    if (level)
    {
@@ -1438,6 +2067,46 @@ static void arb2_texture_make(GLuint *texture, GLenum internal, GLenum format, u
    glTexImage2D(GL_TEXTURE_2D, 0, (GLint)internal, (GLsizei)width, (GLsizei)height, 0, format, GL_UNSIGNED_BYTE, texels);
    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
    arb2_texture(0, 0);
+}
+
+/* What only the Model 2 has */
+static bool arb2_model2_textures(void)
+{
+   static const struct
+   {
+      GLenum internal, format;
+      unsigned width, height;
+   } textures[MODEL2_TEXTURES] =
+   {
+      { GL_LUMINANCE8_ALPHA8, GL_LUMINANCE_ALPHA, 2048, 2048 },
+      { GL_LUMINANCE8,        GL_LUMINANCE,       128,  256 },
+      { GL_RGBA8,             GL_RGBA,            64,   1024 }
+   };
+   unsigned i;
+
+   if (gl.model2_buffer)
+      return true;
+   while (glGetError() != GL_NO_ERROR)
+      ;
+   for (i = 0; i < 16; i++)
+   {
+      uint8_t texel[2];
+
+      texel[0] = (uint8_t)(i * 17);
+      texel[1] = i < 15 ? 0xFF : 0;
+      memcpy(&gl.model2_texel[i], texel, sizeof(texel));
+   }
+   for (i = 0; i < MODEL2_TEXTURES; i++)
+      arb2_texture_make(&gl.model2[i], textures[i].internal, textures[i].format, textures[i].width, textures[i].height,
+            gl.model2_lite ? GL_LINEAR : GL_NEAREST, NULL);
+   /* textures go on at the opposite edge */
+   arb2_texture(0, gl.model2[MODEL2_SHEETS]);
+   gl.ActiveTexture(GL_TEXTURE0);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+   arb2_texture(0, 0);
+   gl.GenBuffers(1, &gl.model2_buffer);
+   return glGetError() == GL_NO_ERROR;
 }
 
 static void arb2_ui_texture(unsigned slot, unsigned width, unsigned height, const uint32_t *texels)
@@ -1621,6 +2290,19 @@ static bool arb2_changed(float (*have)[4], const float (*want)[4], bool set, uns
    return true;
 }
 
+/* The polygons of a Model 2, all of them */
+static void arb2_model2_draw(unsigned first, unsigned count)
+{
+   unsigned i;
+
+   arb2_programs(TIER_ARB, VP_MODEL2, FP_MODEL2);
+   for (i = 0; i < MODEL2_TEXTURES; i++)
+      arb2_texture(i, gl.model2[i]);
+   arb2_depth_state(true, false, true);
+   arb2_vertices(VP_MODEL2, gl.vertices[1]);
+   glDrawArrays(GL_TRIANGLES, (GLint)(first - RHI_ROM_VERTS + (gl.ram ? gl.frame * RHI_RAM_VERTS : 0)), (GLsizei)count);
+}
+
 static void arb2_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned count)
 {
    unsigned ram    = first >= RHI_ROM_VERTS;
@@ -1633,6 +2315,11 @@ static void arb2_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned cou
 
    if (count < 3)
       return;
+   if (gl.config.model2)
+   {
+      arb2_model2_draw(first, count);
+      return;
+   }
    if (ram)
       first += gl.ram ? gl.frame * RHI_RAM_VERTS : 0;
    if (ram)
@@ -1878,6 +2565,7 @@ static bool arb2_configure(const rhi_config_t *config)
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
    }
    arb2_texture(0, 0);
+   ok = ok && (!config->model2 || arb2_model2_textures());
    for (i = 0; i < 4; i++)
       gl.los_pending[i] = false;
    gl.BindProgramARB(GL_FRAGMENT_PROGRAM_ARB, 0);
@@ -1886,7 +2574,7 @@ static bool arb2_configure(const rhi_config_t *config)
 
 static unsigned arb2_caps(void)
 {
-   return 0;
+   return gl.has_model2 ? RHI_CAP_MODEL2 : 0;
 }
 
 static void arb2_destroy(void)
@@ -1913,6 +2601,8 @@ static void arb2_destroy(void)
    gl.DeleteBuffers(1, &gl.record_buffer);
    gl.DeleteBuffers(1, &gl.offset_buffer);
    gl.DeleteBuffers(1, &gl.parameter_buffer);
+   gl.DeleteBuffers(1, &gl.model2_buffer);
+   glDeleteTextures(MODEL2_TEXTURES, gl.model2);
    glDeleteTextures(2, gl.bank);
    glDeleteTextures(2, gl.tiles);
    glDeleteTextures(RHI_UI_TEXTURES, gl.ui);
@@ -2139,6 +2829,7 @@ static bool arb2_reset(const struct retro_hw_render_callback *cb, retro_environm
       return false;
    }
    arb2_tier_select(env);
+   gl.has_model2 = arb2_model2_make();
    gl.BindProgramARB(GL_VERTEX_PROGRAM_ARB, 0);
    gl.BindProgramARB(GL_FRAGMENT_PROGRAM_ARB, 0);
    return true;
