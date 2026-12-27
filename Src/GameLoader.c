@@ -763,12 +763,6 @@ static void merge_with_parent(rom_set_t *set, int index)
    }
 }
 
-static int compare_games(const void *a, const void *b)
-{
-   return strcmp(((const struct game_definition*)a)->info.name,
-         ((const struct game_definition*)b)->info.name);
-}
-
 static bool read_games(rom_set_t *set)
 {
    rxml_node_t *root = find_node(rxml_root_node(set->xml), "games");
@@ -782,7 +776,6 @@ static bool read_games(rom_set_t *set)
       ErrorLog("%s: No games defined.", set->xml_name);
       return false;
    }
-   qsort(set->games, set->game_array.count, sizeof(*set->games), compare_games);
 
    for (i = 0; i < set->game_array.count; i++)
       if (*set->games[i].info.parent)
@@ -957,7 +950,8 @@ static int find_named_game(const rom_set_t *set, const char *zip_path)
 /*
  * First choice is the game that the archive is named after, then a variant that is
  * there with all it needs of its parent, then one whose parent has to be opened too,
- * then any other game. NONE if there is no game.
+ * then any other game. Among several it is the one that the XML file has first. NONE
+ * if there is no game.
  */
 static int choose_game(rom_set_t *set, const char *zip_path, bool *needs_parent)
 {
