@@ -445,7 +445,7 @@ static void set_input_descriptors(void)
    static const char *const button_labels[2][6] =
    {
       { "Test (Test Menu)", "Service", "Test 2", "Service 2", "L3", "R3" },
-      { "Gear Shift Down", "Gear Shift Up", "Brake", "Accelerator", "Test (Test Menu)", "Service" }
+      { "Gear Shift Down", "Gear Shift Up", "Brake", "Accelerator", "Hold for Test with R3", "Service / with L3: Test" }
    };
    static struct retro_input_descriptor descriptors[] =
    {
@@ -481,8 +481,8 @@ static void set_input_descriptors(void)
       { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_X,      "P2 Escape" },
       { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START,  "P2 Start" },
       { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT, "P2 Coin" },
-      { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L3,     "P2 Test" },
-      { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R3,     "P2 Service" },
+      { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L3,     "P2 Hold for Test with R3" },
+      { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R3,     "P2 Service / with L3: Test" },
       { 0, 0, 0, 0, NULL }
    };
    unsigned i;

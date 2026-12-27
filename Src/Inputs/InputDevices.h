@@ -103,7 +103,7 @@ typedef struct input_devices
 
    /* Set from outside */
    bool     effects_enabled;
-   bool     service_on_sticks;      /* L3 and R3 are test and service, not L and R */
+   bool     service_on_sticks;      /* L3 with R3 is test and R3 service, not L and R */
    bool     gun_reloads_offscreen;  /* The Lost World: the second button of a gun is a
                                      * shot off the screen, not a second trigger */
 } input_devices_t;

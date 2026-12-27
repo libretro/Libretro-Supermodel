@@ -360,6 +360,66 @@ static void load(inputs_t *inputs)
    CHECK(!file.error);
 }
 
+/* Test is R3 while L3 is held, and neither of them does it alone */
+static void test_service(void)
+{
+   config_t config;
+   inputs_t inputs;
+   unsigned port;
+
+   release_all();
+   config_init(&config);
+   config_set_defaults(&config);
+   config_apply_layouts(&config, GAME_INPUT_VEHICLE);
+   inputs_init(&inputs);
+   inputs_load(&inputs, &config);
+   inputs.devices.service_on_sticks = true;
+   for (port = 0; port < 2; port++)
+   {
+      int16_t *buttons = joypad[port];
+
+      buttons[RETRO_DEVICE_ID_JOYPAD_L3] = 1;
+      poll(&inputs, 2);
+      CHECK(!inputs.test[port].value && !inputs.service[port].value);
+      buttons[RETRO_DEVICE_ID_JOYPAD_R3] = 1;
+      poll(&inputs, 1);
+      CHECK(inputs.test[port].value && !inputs.service[port].value);
+      CHECK(!inputs.test[!port].value && !inputs.service[!port].value);
+      save(&inputs);
+
+      /* It stays what it is until R3 is let go */
+      buttons[RETRO_DEVICE_ID_JOYPAD_L3] = 0;
+      poll(&inputs, 1);
+      CHECK(inputs.test[port].value && !inputs.service[port].value);
+      buttons[RETRO_DEVICE_ID_JOYPAD_R3] = 0;
+      poll(&inputs, 1);
+      CHECK(!inputs.test[port].value && !inputs.service[port].value);
+      buttons[RETRO_DEVICE_ID_JOYPAD_R3] = 1;
+      poll(&inputs, 1);
+      buttons[RETRO_DEVICE_ID_JOYPAD_L3] = 1;
+      poll(&inputs, 1);
+      CHECK(!inputs.test[port].value && inputs.service[port].value);
+
+      /* Also from a state */
+      buttons[RETRO_DEVICE_ID_JOYPAD_L3] = 0;
+      load(&inputs);
+      poll(&inputs, 1);
+      CHECK(inputs.test[port].value && !inputs.service[port].value);
+      buttons[RETRO_DEVICE_ID_JOYPAD_R3] = 0;
+      poll(&inputs, 1);
+   }
+
+   /* The shoulders do it alone */
+   inputs.devices.service_on_sticks = false;
+   joypad[0][RETRO_DEVICE_ID_JOYPAD_L] = 1;
+   poll(&inputs, 1);
+   CHECK(inputs.test[0].value && !inputs.service[0].value);
+
+   inputs_free(&inputs);
+   config_free(&config);
+   release_all();
+}
+
 /* The next poll goes on from a state: the gear, a wheel that a key turns and a cursor that a
  * stick moves. A frame can be run any number of times. */
 static void test_state(void)
@@ -413,6 +473,7 @@ int main(void)
    test_config();
    test_mappings();
    test_layouts();
+   test_service();
    test_guns();
    test_state();
    printf(failures ? "%u failures\n" : "inputs: ok\n", failures);

@@ -329,7 +329,7 @@ static const config_default_t yoke_buttons[] = {
 };
 
 static const config_default_t service_layout[] = {
-   /* L3 = Test, R3 = Service (or L/R with the shoulder option); the
+   /* L3 with R3 = Test, R3 = Service (or L/R with the shoulder option); the
     * second pair is L2/R2 on that option and player 2's L3/R3. */
    { "InputTestA", "KEY_6,JOY1_BUTTON21" },
    { "InputServiceA", "KEY_5,JOY1_BUTTON22" },

@@ -143,8 +143,10 @@ effect after restarting the content.
 
 ## Controls
 
-Test is on L3 and Service on R3 (player 2: its own L3/R3), or Test on L and
-Service on R through `Service / Test Button Mapping`.
+Service is on R3. Test, which opens the service menu, is R3 while L3 is held,
+so that a stick that is pressed by accident does not end the game. Player 2
+has the same on its own pad. `Service / Test Button Mapping` can put Test on L
+and Service on R instead.
 
 ### Driving games
 

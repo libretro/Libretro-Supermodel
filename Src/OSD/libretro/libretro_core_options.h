@@ -74,6 +74,8 @@ static const struct retro_core_option_v2_definition option_defs[] = {
       },
       "disabled"
    },
+      "disabled"
+   },
    /* Video */
    {
       "supermodel_resolution",
@@ -332,11 +334,11 @@ static const struct retro_core_option_v2_definition option_defs[] = {
       "supermodel_service_buttons",
       "Service / Test Button Mapping",
       NULL,
-      "Choose which buttons trigger Service and Test (coin door) functions.",
+      "Choose which buttons trigger the Service and Test (coin door) functions. With the sticks, R3 is Service, and Test, which opens the service menu, is R3 while L3 is held, so that neither stick opens it by accident.",
       NULL,
       "input",
       {
-         { "sticks",    "L3/R3 (Stick Click)" },
+         { "sticks",    "R3, Hold L3 + R3 (Stick Click)" },
          { "shoulders", "L/R + L2/R2 (Shoulders)" },
          { NULL, NULL },
       },

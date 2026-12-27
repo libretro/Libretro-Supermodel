@@ -849,6 +849,13 @@ void inputs_load_state(inputs_t *inputs, blockfile_t *file)
          inputs->sources[i].ramp = clamp(ramp, 0, RAMP_MAX);
    }
 
+   /* What R3 was when it was pressed */
+   for (i = 0; i < 2; i++)
+   {
+      d->joy_buttons[i][INPUT_JOY_BUTTON_SERVICE]     = inputs->test[i].value != 0;
+      d->joy_buttons[i][INPUT_JOY_BUTTON_SERVICE + 1] = !inputs->test[i].value && inputs->service[i].value;
+   }
+
    /* The cursors are in pixels. In a picture of another size they stay where they are. */
    if (!blockfile_read(file, picture, sizeof(picture)))
       return;
