@@ -506,6 +506,22 @@ static void test_tilemaps(void)
    CHECK(behind[99] == colours[2] && behind[101] == colours[3] && front[108] == colours[1]);
 }
 
+static model2_point_t pieces[1024][3];
+static unsigned num_pieces;
+
+static void put_piece(void *object, const model2_point_t *a, const model2_point_t *b, const model2_point_t *c)
+{
+   (void)object;
+   if (num_pieces == 1024)
+   {
+      CHECK(0);
+      return;
+   }
+   pieces[num_pieces][0]   = *a;
+   pieces[num_pieces][1]   = *b;
+   pieces[num_pieces++][2] = *c;
+}
+
 /* Twice the area of a triangle */
 static double area_of(const model2_point_t *a, const model2_point_t *b, const model2_point_t *c)
 {
@@ -526,69 +542,72 @@ static void test_quads(void)
       { 200.0f, 100.0f, 1.0f, 0.0f, 0.0f }, { 240.0f, 100.0f, 1.0f, 64.0f, 0.0f },
       { 420.0f, 300.0f, 1.0f, 64.0f, 64.0f }, { 20.0f, 300.0f, 1.0f, 0.0f, 64.0f }
    };
-   static model2_point_t pieces[1024][3];
+   static model2_edge_t edges[MODEL2_EDGES];
+   const float *all[4];
    model2_quad_t quad;
    model2_point_t corners[4];
+   double values[3];
    double area  = 0.0;
    double worst = 0.0;
-   unsigned count, i;
+   unsigned i;
    int j, k, y;
 
-   CHECK(!model2_quad_init(&quad, flat, view));
-   CHECK(model2_quad_init(&quad, bent, view));
+   for (i = 0; i < 4; i++)
+      all[i]    = flat[i];
+   CHECK(!model2_quad_init(&quad, all, view));
+   for (i = 0; i < 4; i++)
+      all[i]    = bent[i];
+   CHECK(model2_quad_init(&quad, all, view));
    /* Its middle is straight, and its edges are as those of triangles */
    for (y = 101; y < 300; y += 11)
    {
-      corners[0].x = 220.0;
-      corners[0].y = y;
-      model2_quad_at(&quad, &corners[0]);
-      CHECK(fabs(corners[0].p[0] - 1.0) < 1e-9 && fabs(corners[0].p[1] - 32.0) < 1e-9);
-      corners[0].x = 200.0 - (y - 100) * 0.9;
-      model2_quad_at(&quad, &corners[0]);
-      CHECK(fabs(corners[0].p[1]) < 1e-6 && fabs(corners[0].p[2] - (y - 100) * 0.32) < 1e-6);
+      model2_quad_at(&quad, 220.0, y, values);
+      CHECK(fabs(values[0] - 1.0) < 1e-9 && fabs(values[1] - 32.0) < 1e-9);
+      model2_quad_at(&quad, 200.0 - (y - 100) * 0.9, y, values);
+      CHECK(fabs(values[1]) < 1e-6 && fabs(values[2] - (y - 100) * 0.32) < 1e-6);
    }
 
    for (i = 0; i < 4; i++)
    {
-      corners[i].x    = bent[i][0];
-      corners[i].y    = bent[i][1];
-      corners[i].p[0] = 1.0;
-      corners[i].p[1] = bent[i][3];
-      corners[i].p[2] = bent[i][4];
+      corners[i].x = bent[i][0];
+      corners[i].y = bent[i][1];
+      corners[i].w = 1.0;
+      corners[i].u = bent[i][3];
+      corners[i].v = bent[i][4];
    }
    for (k = 0; k < 2; k++)
    {
       model2_point_t half[3];
 
-      half[0] = corners[0];
-      half[1] = corners[1 + k];
-      half[2] = corners[2 + k];
-      count   = model2_quad_divide(&quad, half, pieces, 1024);
-      CHECK(count > 1 && count < 400);
-      for (i = 0; i < count; i++)
+      half[0]    = corners[0];
+      half[1]    = corners[1 + k];
+      half[2]    = corners[2 + k];
+      num_pieces = 0;
+      model2_quad_divide(&quad, half, k ? 1 : 4, edges, 1024, put_piece, NULL);
+      CHECK(num_pieces > 1 && num_pieces < 400);
+      for (i = 0; i < num_pieces; i++)
       {
-         model2_point_t middle;
+         const model2_point_t *p = pieces[i];
 
          /* All of them the same way round: there are no gaps if they are as large as the quad */
-         CHECK(area_of(&pieces[i][0], &pieces[i][1], &pieces[i][2]) > 0.0);
-         area       += area_of(&pieces[i][0], &pieces[i][1], &pieces[i][2]);
-         middle.x    = (pieces[i][0].x + pieces[i][1].x + pieces[i][2].x) / 3.0;
-         middle.y    = (pieces[i][0].y + pieces[i][1].y + pieces[i][2].y) / 3.0;
-         model2_quad_at(&quad, &middle);
-         for (j = 1; j < 3; j++)
+         CHECK(area_of(&p[0], &p[1], &p[2]) > 0.0);
+         area += area_of(&p[0], &p[1], &p[2]);
+         model2_quad_at(&quad, (p[0].x + p[1].x + p[2].x) / 3.0, (p[0].y + p[1].y + p[2].y) / 3.0, values);
+         for (j = 0; j < 2; j++)
          {
-            const double off = fabs(middle.p[j] - (pieces[i][0].p[j] + pieces[i][1].p[j] + pieces[i][2].p[j]) / 3.0);
+            const double off = fabs(values[1 + j] - (j ? p[0].v + p[1].v + p[2].v : p[0].u + p[1].u + p[2].u) / 3.0);
 
             if (off > worst)
                worst = off;
          }
       }
+      /* Little room */
+      num_pieces = 0;
+      model2_quad_divide(&quad, half, k ? 1 : 4, edges, 5, put_piece, NULL);
+      CHECK(num_pieces > 1 && num_pieces <= 5);
    }
    CHECK(fabs(area - 2.0 * 200.0 * (40.0 + 400.0) / 2.0) < 1e-6);
    CHECK(worst < 0.5);
-   /* Little room */
-   CHECK(model2_quad_divide(&quad, corners, pieces, 5) <= 5);
-   CHECK(model2_quad_divide(&quad, corners, pieces, 1) == 1);
 }
 
 int main(void)

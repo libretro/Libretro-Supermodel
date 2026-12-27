@@ -33,6 +33,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <retro_inline.h>
 #include <retro_miscellaneous.h>
 
 #include "Model2Quad.h"
@@ -46,11 +47,10 @@
 #define ROWS         585
 #define LUMA_ROWS    8
 
-#define NEAREST      (1.0f / 16384.0f)    /* as close to the eye as anything is drawn */
 #define MAX_CORNERS  5                    /* of a polygon that has what is closer cut off */
 #define MOST_VERTICES (3 * (MAX_CORNERS - 2))
 #define MORE_VERTICES 24576               /* for quads that are divided */
-#define MAX_PIECES    1024                /* that one is divided into */
+#define MAX_PIECES    1024                /* that a triangle is divided into */
 
 typedef struct model2_render
 {
@@ -65,7 +65,7 @@ typedef struct model2_render
    bool quads;                            /* are not two triangles */
    bool logs_sent;
    uint16_t logs[RHI_BANK_WIDTH];
-   model2_point_t pieces[MAX_PIECES][3];
+   model2_edge_t edges[MODEL2_EDGES];     /* of a quad that is divided */
 } model2_render_t;
 
 static void upload(model2_render_t *r, unsigned page, unsigned row, unsigned count, const void *data)
@@ -127,17 +127,17 @@ static unsigned cut_off(const model2_vertex_t *from, unsigned count, model2_vert
       const model2_vertex_t *a = &from[i];
       const model2_vertex_t *b = &from[i + 1 < count ? i + 1 : 0];
 
-      if (a->w >= NEAREST)
+      if (a->w >= MODEL2_NEAREST)
          to[num++] = *a;
-      if ((a->w >= NEAREST) != (b->w >= NEAREST))
+      if ((a->w >= MODEL2_NEAREST) != (b->w >= MODEL2_NEAREST))
       {
-         const float part   = (NEAREST - a->w) / (b->w - a->w);
+         const float part   = (MODEL2_NEAREST - a->w) / (b->w - a->w);
          model2_vertex_t *c = &to[num++];
 
          *c   = *a;
          c->x = a->x + (b->x - a->x) * part;
          c->y = a->y + (b->y - a->y) * part;
-         c->w = NEAREST;
+         c->w = MODEL2_NEAREST;
          c->u = a->u + (b->u - a->u) * part;
          c->v = a->v + (b->v - a->v) * part;
       }
@@ -145,125 +145,146 @@ static unsigned cut_off(const model2_vertex_t *from, unsigned count, model2_vert
    return num;
 }
 
-static rhi_vertex_t *put_corner(rhi_vertex_t *out, const model2_vertex_t *corner, float depth)
+/* The vertices, and what those of the polygon have in common */
+typedef struct output
 {
-   out->position[0]    = corner->x;
-   out->position[1]    = corner->y;
-   out->position[2]    = corner->w;
-   out->position[3]    = depth;
-   out->normal[0]      = corner->clip[0];
-   out->normal[1]      = corner->clip[1];
-   out->normal[2]      = corner->clip[2];
-   out->tex_coord[0]   = corner->u;
-   out->tex_coord[1]   = corner->v;
-   out->fixed_shade    = corner->clip[3];
-   out->face_normal[0] = (float)(corner->header01 & 0xFFFF);
-   out->face_normal[1] = (float)(corner->header23 & 0xFFFF);
-   out->face_normal[2] = (float)(corner->header23 >> 16);
-   out->colour[0]      = (uint8_t)corner->luma_lod;
-   out->colour[1]      = (uint8_t)(corner->header01 >> 16);
-   out->colour[2]      = 0;
-   out->colour[3]      = 0;
-   out->texture_np     = (float)((INT32)corner->luma_lod >> 16);
-   return out + 1;
+   rhi_vertex_t *next;
+   const model2_vertex_t *from[3];        /* a triangle that is divided, */
+   const model2_point_t *points;          /* and its corners */
+   rhi_vertex_t common;
+} output_t;
+
+static void set_common(output_t *out, const model2_vertex_t *corner, float depth)
+{
+   rhi_vertex_t *common   = &out->common;
+
+   common->position[3]    = depth;
+   common->normal[0]      = corner->clip[0];
+   common->normal[1]      = corner->clip[1];
+   common->normal[2]      = corner->clip[2];
+   common->fixed_shade    = corner->clip[3];
+   common->face_normal[0] = (float)(corner->header01 & 0xFFFF);
+   common->face_normal[1] = (float)(corner->header23 & 0xFFFF);
+   common->face_normal[2] = (float)(corner->header23 >> 16);
+   common->colour[0]      = (uint8_t)corner->luma_lod;
+   common->colour[1]      = (uint8_t)(corner->header01 >> 16);
+   common->colour[2]      = 0;
+   common->colour[3]      = 0;
+   common->texture_np     = (float)((INT32)corner->luma_lod >> 16);
 }
 
-/* A quad that is not flat, in pieces that are close to it. @room: vertices beyond those of
- * three triangles. */
-static rhi_vertex_t *put_quad(model2_render_t *r, rhi_vertex_t *out, const model2_quad_t *quad, const model2_vertex_t *corners,
-      const model2_vertex_t *cut, unsigned count, float depth, unsigned room)
+/* Written once and from the start to the end: it is memory of the GPU */
+static INLINE void put_corner(output_t *out, float x, float y, float w, float u, float v)
 {
-   const unsigned most = MIN(room / 3, MAX_PIECES);
-   model2_vertex_t corner = corners[0];
-   unsigned i, j, k;
+   const rhi_vertex_t *common = &out->common;
+   rhi_vertex_t *to           = out->next++;
 
-   for (i = 2; i < count; i++)
+   to->position[0]    = x;
+   to->position[1]    = y;
+   to->position[2]    = w;
+   to->position[3]    = common->position[3];
+   to->normal[0]      = common->normal[0];
+   to->normal[1]      = common->normal[1];
+   to->normal[2]      = common->normal[2];
+   to->tex_coord[0]   = u;
+   to->tex_coord[1]   = v;
+   to->fixed_shade    = common->fixed_shade;
+   to->face_normal[0] = common->face_normal[0];
+   to->face_normal[1] = common->face_normal[1];
+   to->face_normal[2] = common->face_normal[2];
+   memcpy(to->colour, common->colour, sizeof(to->colour));
+   to->texture_np     = common->texture_np;
+}
+
+#define PUT_VERTEX(out, corner) put_corner(out, (corner)->x, (corner)->y, (corner)->w, (corner)->u, (corner)->v)
+
+static INLINE void put_point(output_t *out, const model2_point_t *point)
+{
+   int i;
+
+   /* The corners it had stay what they are to its neighbours */
+   for (i = 0; i < 3; i++)
+      if (point == &out->points[i])
+      {
+         PUT_VERTEX(out, out->from[i]);
+         return;
+      }
+   put_corner(out, (float)(point->x * point->w), (float)(point->y * point->w), (float)point->w, (float)point->u, (float)point->v);
+}
+
+static void put_piece(void *object, const model2_point_t *a, const model2_point_t *b, const model2_point_t *c)
+{
+   output_t *out = (output_t*)object;
+
+   put_point(out, a);
+   put_point(out, b);
+   put_point(out, c);
+}
+
+/* A part of a quad that is not flat, in pieces that are close to it. @room: vertices */
+static void put_pieces(output_t *out, model2_quad_t *quad, const model2_vertex_t *a, const model2_vertex_t *b,
+      const model2_vertex_t *c, unsigned inside, model2_edge_t *edges, unsigned room)
+{
+   model2_point_t points[3];
+   int i;
+
+   out->from[0] = a;
+   out->from[1] = b;
+   out->from[2] = c;
+   out->points  = points;
+   for (i = 0; i < 3; i++)
    {
-      model2_point_t points[3];
-      unsigned num;
+      const model2_vertex_t *from = out->from[i];
+      const double over           = 1.0 / from->w;
 
-      for (j = 0; j < 3; j++)
-      {
-         const model2_vertex_t *from = &cut[j ? i - 2 + j : 0];
-
-         points[j].x    = (double)from->x / from->w;
-         points[j].y    = (double)from->y / from->w;
-         points[j].p[0] = 1.0 / from->w;
-         points[j].p[1] = (double)from->u / from->w;
-         points[j].p[2] = (double)from->v / from->w;
-      }
-      num    = model2_quad_divide(quad, points, r->pieces, most / (count - 2));
-      if (!num)
-      {
-         out = put_corner(out, &cut[0], depth);
-         out = put_corner(out, &cut[i - 1], depth);
-         out = put_corner(out, &cut[i], depth);
-      }
-      for (j = 0; j < num; j++)
-         for (k = 0; k < 3; k++)
-         {
-            const model2_point_t *point = &r->pieces[j][k];
-            const model2_vertex_t *same = &corner;
-            unsigned l;
-
-            /* The corners it had stay what they are to its neighbours */
-            for (l = 0; l < 3 && !(point->x == points[l].x && point->y == points[l].y); l++);
-            if (l < 3)
-               same     = &cut[l ? i - 2 + l : 0];
-            else
-            {
-               corner.w = (float)(1.0 / point->p[0]);
-               corner.x = (float)(point->x / point->p[0]);
-               corner.y = (float)(point->y / point->p[0]);
-               corner.u = (float)(point->p[1] / point->p[0]);
-               corner.v = (float)(point->p[2] / point->p[0]);
-            }
-            out         = put_corner(out, same, depth);
-         }
+      points[i].x = from->x * over;
+      points[i].y = from->y * over;
+      points[i].w = from->w;
+      points[i].u = from->u;
+      points[i].v = from->v;
    }
-   return out;
+   model2_quad_divide(quad, points, inside, edges, MIN(room / 3, MAX_PIECES), put_piece, out);
 }
 
-static rhi_vertex_t *put_polygon(model2_render_t *r, rhi_vertex_t *out, const model2_vertex_t *corners, float depth, unsigned room)
+/* @edges: NULL if quads are two triangles. @room: vertices */
+static void put_polygon(output_t *out, const model2_vertex_t *corners, model2_edge_t *edges, unsigned room)
 {
    const model2_vertex_t *last = &corners[3];
    model2_vertex_t cut[MAX_CORNERS];
    unsigned count = last->x == corners[2].x && last->y == corners[2].y && last->w == corners[2].w ? 3 : 4;
-   const model2_vertex_t *all = corners;
    bool is_bent   = false;
+   bool is_whole;
    model2_quad_t quad;
    unsigned i;
 
-   if (count == 4 && r->quads && (corners->header01 & 0x4000))
+   if (count == 4 && edges && (corners->header01 & 0x4000))
    {
-      float places[4][5];
+      const float *all[4];
 
       for (i = 0; i < 4; i++)
-      {
-         places[i][0] = corners[i].x;
-         places[i][1] = corners[i].y;
-         places[i][2] = corners[i].w;
-         places[i][3] = corners[i].u;
-         places[i][4] = corners[i].v;
-      }
-      is_bent     = model2_quad_init(&quad, (const float (*)[5])places, corners->clip);
+         all[i]   = &corners[i].x;    /* y, w, u and v come after it */
+      is_bent     = model2_quad_init(&quad, all, corners->clip);
    }
-
-   for (i = 0; i < count && corners[i].w >= NEAREST; i++);
-   if (i < count)
+   for (i = 0; i < count && corners[i].w >= MODEL2_NEAREST; i++);
+   is_whole       = i == count;
+   if (!is_whole)
    {
       count       = cut_off(corners, count, cut);
       corners     = cut;
    }
-   if (is_bent)
-      return put_quad(r, out, &quad, all, corners, count, depth, room);
    for (i = 2; i < count; i++)
    {
-      out = put_corner(out, &corners[0], depth);
-      out = put_corner(out, &corners[i - 1], depth);
-      out = put_corner(out, &corners[i], depth);
+      if (is_bent)
+         /* The line from the first corner to the third is not on the outline. If it is cut, there may be more. */
+         put_pieces(out, &quad, &corners[0], &corners[i - 1], &corners[i], is_whole ? (i == 2 ? 4 : 1) : 7, edges,
+               room / (count - 2));
+      else
+      {
+         PUT_VERTEX(out, &corners[0]);
+         PUT_VERTEX(out, &corners[i - 1]);
+         PUT_VERTEX(out, &corners[i]);
+      }
    }
-   return out;
 }
 
 void model2_render_draw(void *object)
@@ -271,7 +292,8 @@ void model2_render_draw(void *object)
    model2_render_t *r = (model2_render_t*)object;
    const float width  = (float)(MODEL2_WIDTH + 2 * r->extension);
    const model2_vertex_t *corners;
-   rhi_vertex_t *vertices, *end;
+   rhi_vertex_t *vertices;
+   output_t out;
    rhi_view_t view;
    unsigned count, room, i;
    bool changed;
@@ -286,16 +308,17 @@ void model2_render_draw(void *object)
    vertices = r->rhi ? (rhi_vertex_t*)r->rhi->ram_map() : model2_gl_map(&r->gl, room);
    if (!vertices)
       return;
-   end      = vertices;
+   out.next = vertices;
    for (i = 0; i < count; i++)
    {
       const unsigned number = r->rhi ? count - 1 - i : i;
 
-      const unsigned used   = (unsigned)(end - vertices) + (count - i - 1) * MOST_VERTICES;
+      const unsigned used   = (unsigned)(out.next - vertices) + (count - i - 1) * MOST_VERTICES;
 
-      end   = put_polygon(r, end, &corners[number * 4], (float)(number + 1) / (float)(count + 1), room - used);
+      set_common(&out, &corners[number * 4], (float)(number + 1) / (float)(count + 1));
+      put_polygon(&out, &corners[number * 4], r->quads ? r->edges : NULL, room - used);
    }
-   count    = (unsigned)(end - vertices);
+   count    = (unsigned)(out.next - vertices);
 
    /* A column and a line of the machine's screen, and the first of them */
    memset(&view, 0, sizeof(view));

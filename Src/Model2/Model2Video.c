@@ -1636,16 +1636,15 @@ static INLINE void draw_textured(const surface_t *surface, UINT32 *row, int x, i
 /* A row of a quad: see Model2Quad.h */
 static void draw_bent(const model2_quad_t *quad, const surface_t *surface, UINT32 *row, int x, int end, int y)
 {
-   model2_point_t from, to;
+   double from[3], to[3];
+   double from_x, to_x;
    const int step = surface->checkered ? 2 : 1;
 
    if (surface->checkered && !((x ^ y) & 1))
       x++;
-   from.x         = x + 0.5;
-   from.y         = y + 0.5;
-   to.y           = from.y;
+   from_x         = x + 0.5;
    if (x < end)
-      model2_quad_at(quad, &from);
+      model2_quad_at(quad, from_x, y + 0.5, from);
    while (x < end)
    {
       const int next = MIN(x + PIECE, end);
@@ -1653,19 +1652,21 @@ static void draw_bent(const model2_quad_t *quad, const surface_t *surface, UINT3
       int k;
 
       /* Not beyond the last pixel, where the quad may be over */
-      to.x           = next < end ? next + 0.5 : end - 0.5;
+      to_x           = next < end ? next + 0.5 : end - 0.5;
       add[0]         = add[1] = add[2] = 0.0f;
-      if (to.x > from.x)
+      if (to_x > from_x)
       {
-         model2_quad_at(quad, &to);
+         model2_quad_at(quad, to_x, y + 0.5, to);
          for (k = 0; k < 3; k++)
-            add[k]   = (float)((to.p[k] - from.p[k]) * step / (to.x - from.x));
+            add[k]   = (float)((to[k] - from[k]) * step / (to_x - from_x));
       }
       if (surface->translucent)
-         draw_textured(surface, row, x, next, step, (float)from.p[0], (float)from.p[1], (float)from.p[2], add[0], add[1], add[2], true);
+         draw_textured(surface, row, x, next, step, (float)from[0], (float)from[1], (float)from[2], add[0], add[1], add[2], true);
       else
-         draw_textured(surface, row, x, next, step, (float)from.p[0], (float)from.p[1], (float)from.p[2], add[0], add[1], add[2], false);
-      from           = to;
+         draw_textured(surface, row, x, next, step, (float)from[0], (float)from[1], (float)from[2], add[0], add[1], add[2], false);
+      for (k = 0; k < 3 && next < end; k++)
+         from[k]     = to[k];
+      from_x         = to_x;
       x              = next;
    }
 }
@@ -1687,6 +1688,7 @@ static void draw_polygon(model2_video_t *video, const polygon_t *polygon)
    float slope_x[3], slope_y[3];
    float best = 0.0f, top, bottom;
    model2_quad_t quad;
+   float places[4][5], view[4];
    bool is_bent = false;
    int rect[4];
    int count, first, last, i, k, y;
@@ -1737,7 +1739,7 @@ static void draw_polygon(model2_video_t *video, const polygon_t *polygon)
       return;
    if (video->quads && surface.textured && polygon->count == 4)
    {
-      float places[4][5], view[4];
+      const float *all[4];
 
       for (i = 0; i < 4; i++)
       {
@@ -1749,8 +1751,9 @@ static void draw_polygon(model2_video_t *video, const polygon_t *polygon)
          places[i][3] = corner->u * (1.0f / 8.0f);
          places[i][4] = corner->v * (1.0f / 8.0f);
          view[i]      = (float)rect[i];
+         all[i]       = places[i];
       }
-      is_bent = model2_quad_init(&quad, (const float (*)[5])places, view);
+      is_bent = model2_quad_init(&quad, all, view);
    }
 
    top    = points[0].y;

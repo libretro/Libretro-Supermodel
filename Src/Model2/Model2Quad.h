@@ -45,29 +45,49 @@
 extern "C" {
 #endif
 
-/* A place on the screen, with 1 / w, u / w and v / w there */
+#define MODEL2_EDGES   2048
+#define MODEL2_NEAREST (1.0f / 16384.0f) /* w: as close to the eye as anything is drawn */
+
+/* A place on the screen, how far it is, and texels */
 typedef struct model2_point
 {
    double x, y;
-   double p[3];
+   double w;
+   double u, v;
 } model2_point_t;
+
+/* An edge between two triangles that is divided */
+typedef struct model2_edge
+{
+   model2_point_t middle;
+   double off;                        /* how far it was from right there, in tolerances */
+   struct model2_edge *halves[2];     /* the left one first, or the upper. NULL if they are whole */
+   bool is_known;                     /* what the halves are */
+} model2_edge_t;
 
 typedef struct model2_quad
 {
    double x[4], y[4];                 /* the corners on the screen, */
    double sign[4];                    /* -1 if behind the eye */
-   double at[3], across[3], down[3];  /* the plane: at the first corner, by the column and line */
-   double apart[3];                   /* of the fourth corner from it */
-   float view[4];                     /* left, top, right, bottom: what is seen */
+   /* 1 / w, u / w and v / w: at the first corner, by the column and line, and how far the
+    * fourth corner is from that */
+   double at[3], across[3], down[3], apart[3];
+   const float *view;                 /* left, top, right, bottom: what is seen */
+   model2_edge_t diagonal;            /* from the first corner to the third, */
+   bool has_diagonal;                 /* unless a part of the quad is closer than what is drawn */
+   unsigned used;                     /* of the edges that model2_quad_divide() gets */
 } model2_quad_t;
 
-/* @corners: x, y and w of each, pixels once divided by w, and texels. False if triangles
- * are as good, or all there is: it is flat, or it does not turn to the same side at all of
- * its corners. */
-bool model2_quad_init(model2_quad_t *quad, const float (*corners)[5], const float *view);
+/* @corners: x, y and w of each, pixels once divided by w, and texels. @view stays where it
+ * is. False if two triangles are as good, or all there is: it is as good as flat, or it does
+ * not turn to the same side at all of its corners. */
+bool model2_quad_init(model2_quad_t *quad, const float *const corners[4], const float *view);
 
-/* Fills in the rest of a place that has x and y */
-void model2_quad_at(const model2_quad_t *quad, model2_point_t *point);
+/* 1 / w, u / w and v / w at a place on the screen */
+void model2_quad_at(const model2_quad_t *quad, double x, double y, double *values);
+
+/* Gets a triangle. Corners that model2_quad_divide() was called with are these themselves. */
+typedef void (*model2_quad_put_t)(void *object, const model2_point_t *a, const model2_point_t *b, const model2_point_t *c);
 
 /*
  * Divides a triangle that is part of the quad until its pieces are right to a quarter of a
@@ -75,9 +95,12 @@ void model2_quad_at(const model2_quad_t *quad, model2_point_t *point);
  * gap between triangles that share it, and those along the outline of the quad are not. All
  * of it is before the eye.
  *
- * Gives the number of triangles that @to has then, of @room at most.
+ * @inside: the edges that are not on the outline. 1: from the first to the second corner, 2: to
+ * the third, 4: back to the first. @edges: room for MODEL2_EDGES, the same for all of a quad.
+ * @most: triangles that there may be.
  */
-unsigned model2_quad_divide(const model2_quad_t *quad, const model2_point_t *corners, model2_point_t (*to)[3], unsigned room);
+void model2_quad_divide(model2_quad_t *quad, const model2_point_t *corners, unsigned inside, model2_edge_t *edges, unsigned most,
+      model2_quad_put_t put, void *object);
 
 #ifdef __cplusplus
 }
