@@ -119,8 +119,8 @@ provided RetroArch's aspect ratio setting is Core Provided.
 `Edge Anti-Aliasing` smooths the edges of polygons by how much of a pixel they
 cover, at a fraction of the cost of `Supersampling`. The arcade hardware always
 did, so it is on by default; disabling it gives sharper edges and a little more
-speed. Only ARB2 and Direct3D 9 below shader model 3 cannot, and games of the Model 2
-have none. It takes effect
+speed. Only the ARB Assembly tier of ARB2 and Direct3D 9 below shader model 3 cannot, and
+games of the Model 2 have none. It takes effect
 after restarting the content.
 
 `Quad Rendering` (desktop OpenGL, Vulkan, Direct3D 11 and 12, deko3d) renders

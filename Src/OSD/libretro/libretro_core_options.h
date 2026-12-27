@@ -195,7 +195,7 @@ static const struct retro_core_option_v2_definition option_defs[] = {
       "supermodel_arb2_tier",
       "ARB2 Program Tier (Restart)",
       NULL,
-      "Which assembly programs the OpenGL (ARB2) renderer draws with. 'Auto' takes the highest tier the driver offers. 'ARB Assembly' runs with every vendor's driver; where the driver can, what has changed of a draw's parameters goes out in one call and vertices are written straight into a mapped ring. 'NVIDIA GPU Program 4' (GeForce 8 and later) sends a draw's parameters as one parameter buffer update. 'NVIDIA GPU Program 5' (GeForce 400 and later) draws polygons that share their state in multi-draw-indirect batches and lets the GPU read their parameters itself. All draw the same picture. A tier the driver lacks falls back to the next one down, and the log says so. No other renderer uses this. Takes effect after restarting content.",
+      "Which assembly programs the OpenGL (ARB2) renderer draws with. 'Auto' takes the highest tier the driver offers. 'ARB Assembly' runs with every vendor's driver; where the driver can, what has changed of a draw's parameters goes out in one call and vertices are written straight into a mapped ring. 'NVIDIA GPU Program 4' (GeForce 8 and later) sends a draw's parameters as one parameter buffer update, leaves out what is hidden or not seen before it is shaded, and can smooth the edges of polygons. 'NVIDIA GPU Program 5' (GeForce 400 and later) does so too, draws polygons that share their state in multi-draw-indirect batches and lets the GPU read their parameters itself. A tier the driver lacks falls back to the next one down, and the log says so. No other renderer uses this. Takes effect after restarting content.",
       NULL,
       "video",
       {
@@ -212,7 +212,7 @@ static const struct retro_core_option_v2_definition option_defs[] = {
       "supermodel_edge_antialiasing",
       "Edge Anti-Aliasing",
       NULL,
-      "Smooth the edges of polygons by how much of a pixel they cover, as the arcade hardware always did. Disable for sharper edges and a little more speed. Far cheaper than supersampling, which can be used with it. The OpenGL (ARB2) renderer and Direct3D 9 below shader model 3 cannot. Requires restarting the content.",
+      "Smooth the edges of polygons by how much of a pixel they cover, as the arcade hardware always did. Disable for sharper edges and a little more speed. Far cheaper than supersampling, which can be used with it. The OpenGL (ARB2) renderer's ARB Assembly tier and Direct3D 9 below shader model 3 cannot. Requires restarting the content.",
       NULL,
       "video",
       {

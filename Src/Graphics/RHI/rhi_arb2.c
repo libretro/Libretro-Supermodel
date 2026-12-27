@@ -28,16 +28,23 @@
  *        changed of a draw's parameters goes out in one call for each program
  *        (EXT_gpu_program_parameters).
  *   nv4  NV_gpu_program4: a draw's parameters are one parameter buffer update.
+ *        Texels are integers from an array of both pages, so that the page is
+ *        one more parameter. A level or a microtexture that is not seen is not
+ *        read, back faces are clipped away before there are pixels of them, and
+ *        the edges of polygons are anti-aliased. With a float depth buffer and a
+ *        clip space from 0 to 1, or a depth range that undoes the one from -1,
+ *        the depth is the rasterizer's: what is hidden is dropped before it is
+ *        shaded.
  *   nv5  NV_gpu_program5: draws that share their state go out as one
- *        multi-draw-indirect batch, and the GPU reads their parameters from a
- *        mapped ring by address.
+ *        multi-draw-indirect batch, and the GPU reads their parameters from
+ *        parameter buffers that stay mapped.
  * A tier the driver lacks, or whose programs it does not take, falls back to
- * the next one down. They draw the same: the arithmetic is one text, and only
- * how the parameters come into it differs.
+ * the next one down. Light, fog and the filter are one text for all of them.
  *
  * What these programs do their own way:
- *  - there are no integers: a texel comes as two bytes (LUMINANCE8_ALPHA8) and
- *    is taken apart with FLR, and rhi_float.c turns bits into factors.
+ *  - ARB_fragment_program has no integers: a texel comes as two bytes
+ *    (LUMINANCE8_ALPHA8) and is taken apart with FLR. In every tier
+ *    rhi_float.c turns bits into factors.
  *  - ARB_fragment_program has no way to name a mip level. A page's levels lie
  *    in one texture, level 0 above and the others in a row below it.
  *  - rows count from the bottom everywhere: the frontend is told so.
@@ -59,8 +66,22 @@
 #define GL_VERTEX_PROGRAM_PARAMETER_BUFFER_NV   0x8DA2
 #define GL_FRAGMENT_PROGRAM_PARAMETER_BUFFER_NV 0x8DA4
 #endif
-#ifndef GL_BUFFER_GPU_ADDRESS_NV
-#define GL_BUFFER_GPU_ADDRESS_NV                0x8F1D
+#ifndef GL_MAX_PROGRAM_PARAMETER_BUFFER_SIZE_NV
+#define GL_MAX_PROGRAM_PARAMETER_BUFFER_SIZE_NV 0x8DA1
+#endif
+#ifndef GL_ZERO_TO_ONE
+#define GL_NEGATIVE_ONE_TO_ONE                  0x935E
+#define GL_ZERO_TO_ONE                          0x935F
+#endif
+#ifndef GL_CLIP_DISTANCE0
+#define GL_CLIP_DISTANCE0                       0x3000
+#endif
+#ifndef GL_TEXTURE_2D_ARRAY
+#define GL_TEXTURE_2D_ARRAY                     0x8C1A
+#endif
+#ifndef GL_R16UI
+#define GL_R16UI                                0x8234
+#define GL_RED_INTEGER                          0x8D94
 #endif
 
 #define FRAMES       3                 /* of the rings */
@@ -69,15 +90,17 @@
 #define WAIT_LIMIT   5000000000u       /* ns, for the GPU to be done with a frame */
 #define TEXT_SIZE    32768             /* of a program */
 
-#define BATCH_DRAWS  256               /* in one multi-draw */
-#define RING_DRAWS   16384             /* in a frame */
+#define BATCH_DRAWS  240               /* in one multi-draw, at most: the records a parameter buffer has room for */
+#define RING_BUFFERS 68                /* of them in a frame */
+#define RING_DRAWS   (RING_BUFFERS * BATCH_DRAWS)
+#define BANK_UNIT    3                 /* the texture unit of the integer texels */
 
 #define VP_VIEW      0                 /* vertex env: projection, the overlay's or a quad's rectangle */
 #define VP_DRAW      4                 /* model matrix, params */
 #define VP_DRAW_ROWS 4
+#define VP_LAYER     8                 /* how much nearer layered polygons are */
 #define FP_VIEW      0                 /* fragment env: rhi_float.h's, or rhi_post_t */
 #define FP_DRAW      RHI_FLOAT_VIEW
-#define ENV_ADDRESS  30                /* both: where a batch's records are */
 #define RECORD_ROWS  (VP_DRAW_ROWS + RHI_FLOAT_DRAW)
 #define RECORD_SIZE  (RECORD_ROWS * 16)
 
@@ -112,12 +135,15 @@
 
 typedef const GLubyte *(APIENTRY *arb2_get_string_t)(GLenum name);
 typedef void (APIENTRY *arb2_env_parameters_t)(GLenum target, GLuint index, GLsizei count, const GLfloat *params);
-typedef void (APIENTRY *arb2_env_parameter_ui_t)(GLenum target, GLuint index, GLuint x, GLuint y, GLuint z, GLuint w);
 typedef void (APIENTRY *arb2_bind_base_t)(GLenum target, GLuint index, GLuint buffer);
 typedef void (APIENTRY *arb2_buffer_parameters_t)(GLenum target, GLuint buffer, GLuint index, GLsizei count,
       const GLfloat *params);
-typedef void (APIENTRY *arb2_resident_t)(GLenum target, GLenum access);
-typedef void (APIENTRY *arb2_buffer_address_t)(GLenum target, GLenum name, uint64_t *params);
+typedef void (APIENTRY *arb2_clip_control_t)(GLenum origin, GLenum depth);
+typedef void (APIENTRY *arb2_depth_range_t)(double from, double to);
+typedef void (APIENTRY *arb2_image_3d_t)(GLenum target, GLint level, GLint internal, GLsizei width, GLsizei height,
+      GLsizei depth, GLint border, GLenum format, GLenum type, const void *texels);
+typedef void (APIENTRY *arb2_sub_image_3d_t)(GLenum target, GLint level, GLint x, GLint y, GLint z, GLsizei width,
+      GLsizei height, GLsizei depth, GLenum format, GLenum type, const void *texels);
 typedef void (APIENTRY *arb2_multi_draw_t)(GLenum mode, const void *indirect, GLsizei count, GLsizei stride);
 
 /* DrawArraysIndirectCommand */
@@ -184,11 +210,12 @@ static struct
    arb2_get_string_t GetString;
    /* those that may be missing */
    arb2_env_parameters_t ProgramEnvParameters4fvEXT;
-   arb2_env_parameter_ui_t ProgramEnvParameterI4uiNV;
+   arb2_clip_control_t ClipControl;
+   arb2_depth_range_t DepthRangedNV;
+   arb2_image_3d_t TexImage3D;
+   arb2_sub_image_3d_t TexSubImage3D;
    arb2_bind_base_t BindBufferBaseNV;
    arb2_buffer_parameters_t ProgramBufferParametersfvNV;
-   arb2_resident_t MakeBufferResidentNV;
-   arb2_buffer_address_t GetBufferParameterui64vNV;
    arb2_multi_draw_t MultiDrawArraysIndirect;
    PFNGLVERTEXATTRIBDIVISORPROC VertexAttribDivisor;
    PFNGLBUFFERSTORAGEPROC BufferStorage;
@@ -200,8 +227,8 @@ static struct
    retro_log_printf_t log;
    retro_hw_get_current_framebuffer_t framebuffer;
    rhi_vertex_t *ram;                           /* the vertex ring, where it stays mapped */
-   uint8_t *records;                            /* the draws' records, then their commands, for each frame */
-   uint64_t record_address;                     /* where the GPU finds them */
+   uint8_t *records[FRAMES * RING_BUFFERS];     /* the draws' records, for each frame */
+   arb2_command_t *commands;                    /* and their commands */
    GLsync fence[FRAMES];
 
    GLuint vp[TIER_COUNT][VP_COUNT];             /* the higher tiers only have a scene's */
@@ -209,8 +236,10 @@ static struct
    GLuint vertices[2];                          /* rom, ram */
    GLuint corners;
    GLuint ui_buffers[2];                        /* vertices, indices */
-   GLuint record_buffer, offset_buffer, parameter_buffer;
-   GLuint bank[2];                              /* a page each */
+   GLuint record_buffers[FRAMES * RING_BUFFERS];
+   GLuint command_buffer, offset_buffer, parameter_buffer;
+   GLuint bank[2];                              /* a page each, of the ARB tier */
+   GLuint bank_array;                           /* both, with their levels, of the others */
    GLuint tiles[2];
    GLuint ui[RHI_UI_TEXTURES];
    GLuint colour;
@@ -235,17 +264,22 @@ static struct
 
    /* the batch being made */
    unsigned batch_count, batch_first;
-   unsigned batch_shader, batch_page, batch_ram;
+   unsigned batch_draws;                        /* the most it takes */
+   unsigned batch_shader, batch_ram;
    uint32_t batch_bits;
    unsigned ring_used;
+   unsigned bound_records;                      /* the ring's buffer that is bound, + 1 */
 
    arb2_tier_t tier;
+   arb2_tier_t model2_tier;                     /* its programs' */
    unsigned frame;
    uint32_t target_size;
    uint32_t ui_vertex_used, ui_index_used;
    uint16_t model2_texel[16];                   /* MODEL2_SHEETS' of each of its values */
    bool los_pending[4];
    bool float_depth;
+   bool raster_depth;                           /* the depth is the rasterizer's, but in the ARB tier */
+   bool scene_state;                            /* what only the polygons of a Model 3 have is on */
    bool draw_set;
    bool buffer_set;
    bool in_frame;
@@ -300,29 +334,55 @@ static const char vp_scene_body[] =
    "DP4 clip.y, p1, view;\n"
    "DP4 clip.z, p2, view;\n"
    "DP4 clip.w, p3, view;\n"
-   "MUL face.w, face.w, m3.w;\n"
-   "MUL face.w, face.w, vertex.attrib[6].x;\n"
+   "MUL face.x, face.w, m3.w;\n"
+   "MUL face.x, face.x, vertex.attrib[6].x;\n"
    "MOV result.texcoord[3].xy, vertex.attrib[2];\n"
-   "MOV result.texcoord[3].z, face.w;\n"
-   "MOV result.texcoord[3].w, clip.w;\n"
+   "MOV result.texcoord[3].z, face.x;\n"
+   "MOV result.texcoord[3].w, clip.w;\n";
+
+/* Of the higher tiers: a back face is clipped away before there are pixels of it, and
+ * the distances to the polygon's edges are as in shaders/glsl/scene.vert */
+static const char vp_scene_nv[] =
+   "TEMP corner;\n"
+   "MOV result.clip[0].x, -face.w;\n"
+   "MUL corner.x, vertex.attrib[0].w, 0.25;\n"
+   "FRC corner.x, corner.x;\n"
+   "MUL corner.x, corner.x, 4.0;\n"
+   "SEQ corner.xyz, corner.x, { 0.0, 1.0, 2.0, 0.0 };\n"
+   "SGE turned.x, vertex.attrib[0].w, 8.0;\n"
+   "SGE turned.y, vertex.attrib[0].w, 4.0;\n"
+   "SUB turned.y, turned.y, turned.x;\n"
+   "MUL turned.xy, turned, 4.0;\n"
+   "MAX corner.yz, corner, turned.xyxx;\n"
+   "MUL result.texcoord[4].xyz, corner, clip.w;\n";
+
+/* The depth of the higher tiers is the rasterizer's: the projection puts the near plane's
+ * distance in z and nothing else, so that z / w is the reverse z of the ARB tier */
+static const char vp_scene_depth[] =
+   "PARAM layer = program.env[8];\n"
+   "MUL clip.z, clip.z, layer.x;\n";
+
+static const char vp_scene_tail[] =
    "MOV result.position, clip;\n"
    "END\n";
 
 /* env 0: a quad in clip space, env 1: its texture coordinates */
-static const char vp_post[] =
-   "!!ARBvp1.0\n"
-   "PARAM rect = program.env[0];\n"
-   "PARAM uv = program.env[1];\n"
-   "PARAM one = { 0, 0, 0, 1 };\n"
-   "ATTRIB corner = vertex.attrib[0];\n"
-   "TEMP p;\n"
-   "SUB p.xy, rect.zwzw, rect;\n"
-   "MAD p.xy, corner, p, rect;\n"
-   "MOV p.zw, one;\n"
-   "MOV result.position, p;\n"
-   "SUB p.xy, uv.zwzw, uv;\n"
-   "MAD result.texcoord[0].xy, corner, p, uv;\n"
-   "END\n";
+#define VP_POST_TEXT \
+   "PARAM rect = program.env[0];\n" \
+   "PARAM uv = program.env[1];\n" \
+   "PARAM one = { 0, 0, 0, 1 };\n" \
+   "ATTRIB corner = vertex.attrib[0];\n" \
+   "TEMP p;\n" \
+   "SUB p.xy, rect.zwzw, rect;\n" \
+   "MAD p.xy, corner, p, rect;\n" \
+   "MOV p.zw, one;\n" \
+   "MOV result.position, p;\n" \
+   "SUB p.xy, uv.zwzw, uv;\n" \
+   "MAD result.texcoord[0].xy, corner, p, uv;\n" \
+   "END\n"
+
+static const char vp_post_arb[] = "!!ARBvp1.0\n" VP_POST_TEXT;
+static const char vp_post_nv[] = "!!NVvp4.0\n" VP_POST_TEXT;
 
 /* env 0: scale and offset to clip space */
 static const char vp_ui[] =
@@ -365,7 +425,67 @@ static const char fp_scene_head[] =
    "CMP a.x, -d2.y, normal.w, k.x;\n"
    "ADD a.x, a.x, d2.x;\n"
    "MUL c.xyz, colour, a.x;\n"
-   "MOV c.w, colour.w;\n";
+   "MOV c.w, colour.w;\n"
+   /* a translucent pixel is only drawn on its half of the checkerboard, where this
+    * is 1 and not 0 */
+   "FLR a.xy, fragment.position;\n"
+   "ADD a.x, a.x, a.y;\n"
+   "ADD a.x, a.x, d0.z;\n"
+   "MUL a.x, a.x, k.w;\n"
+   "FRC a.x, a.x;\n"
+   "MAD keep.w, -a.x, small.w, k.y;\n";
+
+/* What is known not to be drawn before the texture is: back faces, and the other half of
+ * a translucent polygon that no highlight can make opaque */
+static const char fp_scene_early[] =
+   "ADD a.y, keep.w, colour.w;\n"
+   "ADD a.y, a.y, d1.y;\n"
+   "SUB a.y, a.y, small.y;\n"
+   "MOV a.x, keep.x;\n"
+   "KIL a.xyyy;\n";
+
+/* close: the nearest edge of the polygon, NearEdge() of shaders/glsl/scene_light.inc. x:
+ * how far it is, y: 1 is along x */
+static const char fp_edges[] =
+   "ATTRIB edge = fragment.texcoord[4];\n"
+   "PARAM tiny = { 1.0e-20, 0, 0, 0 };\n"
+   "TEMP close, ex, ey, steep;\n"
+   "MOV close, k.yxxx;\n"
+   "SGT.CC a.x, v7.w, k.x;\n"
+   "IF NE.x;\n"
+   "MUL a.xyz, edge, w.x;\n"
+   "DDX ex.xyz, a;\n"
+   "DDY ey.xyz, a;\n"
+   "SGE steep.xyz, |ex|, |ey|;\n"
+   "CMP b.xyz, -steep, ex, ey;\n"
+   "RCP ex.x, b.x;\n"
+   "RCP ex.y, b.y;\n"
+   "RCP ex.z, b.z;\n"
+   "MUL ex.xyz, -a, ex;\n"
+   "SGT ey.xyz, |b|, tiny.x;\n"
+   "CMP ex.xyz, -ey, ex, k.y;\n"
+#define EDGE(n) \
+   "SLT a.x, |ex." n "|, |close.x|;\n" \
+   "CMP close.x, -a.x, ex." n ", close.x;\n" \
+   "CMP close.y, -a.x, steep." n ", close.y;\n"
+   EDGE("x") EDGE("y") EDGE("z")
+   "ENDIF;\n";
+
+/* The alpha of an opaque pixel next to an edge */
+static const char fp_edge_alpha[] =
+   "SGE a.x, c.w, small.y;\n"
+   "SLT a.y, |close.x|, k.y;\n"
+   "MUL.CC a.x, a.x, a.y;\n"
+   "MUL c.w, c.w, code.x;\n"
+   "IF NE.x;\n"
+   "SGT a.y, close.x, k.x;\n"
+   "MUL b.x, |close.x|, 16.0;\n"
+   "FLR b.x, b.x;\n"
+   "MAD b.x, close.y, 32.0, b.x;\n"
+   "MAD b.x, a.y, 16.0, b.x;\n"
+   "ADD b.x, b.x, 192.0;\n"
+   "MUL c.w, b.x, 0.00392156863;\n"
+   "ENDIF;\n";
 
 static const char fp_texture_head[] =
    "PARAM low5 = { 0.03125, 0.0078125, 32, 0.0322580645 };\n"
@@ -377,7 +497,22 @@ static const char fp_texture_head[] =
    "PARAM from2 = { 0, 0, 1, 0 };\n"
    "PARAM from3 = { 0, 0, 0, 1 };\n"
    "TEMP lod, uv, size, base, origin, dim, wrap, inv, weight, at, c0, c1, r0, r1;\n"
+   "TEMP low, high, mid, top, alpha, share, across, down, w0, w1, w2, w3, first;\n";
+
+/* The same with integers: the texture memory is one of layers there, with its levels */
+static const char fp_texture_head_nv[] =
+   "PARAM low5 = { 0, 0, 0, 0.0322580645 };\n"
+   "PARAM low4 = { 0, 0, 0.9999, 0 };\n"
+   "PARAM from0 = { 1, 0, 0, 0 };\n"
+   "PARAM from1 = { 0, 1, 0, 0 };\n"
+   "PARAM from2 = { 0, 0, 1, 0 };\n"
+   "PARAM from3 = { 0, 0, 0, 1 };\n"
+   "TEMP lod, uv, size, wrap, weight, c0, r0, r1;\n"
    "TEMP low, high, mid, top, alpha, share, across, down, w0, w1, w2, w3, first;\n"
+   "INT TEMP at, past, base, room, bank, pick, spot;\n"
+   "UINT TEMP texel, bits;\n";
+
+static const char fp_lod[] =
    /* x: LOD, y: level, z: the next one's weight, w: > 0 is the microtexture */
    "MUL lod.x, w.x, w.x;\n"
    "MUL lod.x, lod.x, tex.z;\n"
@@ -504,7 +639,9 @@ static const char fp_decode4[] =
    "SUB low, low, mid;\n"
    "MUL low, low, low4.y;\n"
    "SUB high, high, top;\n"
-   "MUL high, high, low4.y;\n"
+   "MUL high, high, low4.y;\n";
+
+static const char fp_alpha4[] =
    "MUL alpha, top, d11.x;\n"
    "MAD alpha, high, d11.y, alpha;\n"
    "MAD alpha, mid, d11.z, alpha;\n"
@@ -513,6 +650,76 @@ static const char fp_decode4[] =
    "SGE t, alpha, low4.z;\n"
    "SUB t, k.y, t;\n"
    "CMP alpha, -d12.x, t, alpha;\n";
+
+/* The level lod.y with integers. bank: the page and the level. */
+static const char fp_level_nv[] =
+   "ROUND.S bank.w, lod.y;\n"
+   "ROUND.S bank.z, d7.y;\n"
+   "ROUND.S room.xy, d4.zwzw;\n"
+   "SHR.S room.xy, room, bank.w;\n"
+   "ROUND.S base.xy, d4;\n"
+   "SHR.S base.xy, base, bank.w;\n"
+   "MOV uv.xy, tex;\n"
+   "MOV wrap, d5;\n";
+
+static const char fp_micro_nv[] =
+   "SGT.CC a.x, lod.w, k.x;\n"
+   "IF NE.x;\n"
+   "MUL uv.xy, tex, d6.zwzw;\n"
+   "MOV.S room.xy, 128;\n"
+   "ROUND.S base.xy, d6;\n"
+   "SUB.S bank.z, 1, bank.z;\n"
+   "MOV.S bank.w, 0;\n"
+   "MOV wrap, k.yyxx;\n"
+   "ENDIF;\n";
+
+static const char fp_locate_nv[] =
+   "I2F.S size.xy, room;\n"
+   "FRC r0.xy, uv;\n"
+   "MUL a.xy, uv, k.w;\n"
+   "FRC a.xy, a;\n"
+   "SGE a.xy, a, k.w;\n"
+   "MUL a.xy, a, wrap.zwzw;\n"
+   "SUB r1.xy, k.y, r0;\n"
+   "LRP c0.xy, a, r1, r0;\n"
+   "LRP c0.xy, wrap, uv, c0;\n"
+   "MAD c0.xy, c0, size, -k.w;\n"
+   "FRC weight.xy, c0;\n"
+   "FLR.S at.xy, c0;\n"
+   "ADD.S past.xy, at, 1;\n"
+   "SUB.S spot.xy, room, 1;\n"
+   "ROUND.S pick.xy, -wrap;\n"                /* below zero where it repeats */
+   "AND.S at.zw, at.xyxy, spot.xyxy;\n"
+   "MAX.S at.xy, at, 0;\n"
+   "CMP.S at.xy, pick, at.zwzw, at;\n"
+   "AND.S past.zw, past.xyxy, spot.xyxy;\n"
+   "MIN.S past.xy, past, spot;\n"
+   "CMP.S past.xy, pick, past.zwzw, past;\n"
+   "MOV.S at.zw, past.xyxy;\n"
+   "ADD.S at, at, base.xyxy;\n"
+   /* the level repeats past its edges */
+   "SHR.S spot, { 2047, 1023, 2047, 1023 }, bank.w;\n"
+   "AND.S at, at, spot;\n"
+   "MOV.S spot, bank;\n";
+
+#define FETCH_NV(n, from) \
+   "MOV.S spot.xy, at." from ";\n" \
+   "TXF.U bits, spot, texture[3], ARRAY2D;\n" \
+   "MOV.U texel." n ", bits.x;\n"
+
+static const char fp_fetch_nv[] = FETCH_NV("x", "xyxy") FETCH_NV("y", "zyzy") FETCH_NV("z", "xwxw") FETCH_NV("w", "zwzw");
+
+#define DECODE_NV(to, shift, mask) \
+   "SHR.U bits, texel, " shift ";\n" \
+   "AND.U bits, bits, " mask ";\n" \
+   "I2F.U " to ", bits;\n"
+
+static const char fp_decode5_nv[] =
+   DECODE_NV("high", "10", "31") DECODE_NV("mid", "5", "31") DECODE_NV("low", "0", "31") DECODE_NV("alpha", "15", "1")
+   "SUB alpha, k.y, alpha;\n";
+
+static const char fp_decode4_nv[] =
+   DECODE_NV("top", "12", "15") DECODE_NV("high", "8", "15") DECODE_NV("mid", "4", "15") DECODE_NV("low", "0", "15");
 
 /* Transparent texels take their neighbours' colour, one after the other. A row
  * w0 to w3 says whose colour a texel has. */
@@ -566,8 +773,17 @@ static const char fp_next_micro[] =
    "CMP lod.z, -a.x, a.y, lod.z;\n"
    "MOV lod.w, a.x;\n";
 
+static const char fp_levels[] =
+   "LRP t, lod.z, t, first;\n";
+
+/* Without the second one where nothing of it is seen */
+static const char fp_levels_if[] =
+   "SGT.CC a.x, lod.z, k.x;\n"
+   "IF NE.x;\n";
+static const char fp_levels_end[] =
+   "ENDIF;\n";
+
 static const char fp_texture_tail[] =
-   "LRP t, lod.z, t, first;\n"
    "SUB a.xyz, k.y, t;\n"
    "CMP t.xyz, -d3.z, a, t;\n"
    "SUB keep.y, t.w, d12.z;\n"
@@ -631,33 +847,29 @@ static const char fp_scene_tail[] =
    "MUL a.xyz, a, a.w;\n"
    "MAD a.xyz, v0, v1.z, a;\n"
    "LRP c.xyz, f.x, a, c;\n"
-   /* a translucent pixel is only drawn on its half of the checkerboard, where a
-    * is 0 and not 0.5 */
-   "FLR a.xy, fragment.position;\n"
-   "ADD a.x, a.x, a.y;\n"
-   "ADD a.x, a.x, d0.z;\n"
-   "MUL a.x, a.x, k.w;\n"
-   "FRC a.x, a.x;\n"
-   "MAD a.x, -a.x, small.w, k.y;\n"
-   "ADD a.x, a.x, c.w;\n"
+   "ADD a.x, keep.w, c.w;\n"
    "SUB keep.w, a.x, small.y;\n"
-   "KIL keep;\n"
-   "MUL c.w, c.w, code.x;\n"
-   "MOV result.color, c;\n"
+   "KIL keep;\n";
+
+static const char fp_alpha[] =
+   "MUL c.w, c.w, code.x;\n";
+
+static const char fp_result[] =
+   "MOV result.color, c;\n";
+
+static const char fp_depth[] =
    "MUL a.x, v7.y, d12.y;\n"
    "MUL a.x, a.x, w.x;\n";
 
 /* reverse z, as it is where the depth buffer holds floats or as a logarithm */
 static const char fp_depth_float[] =
-   "MOV_SAT result.depth.z, a.x;\n"
-   "END\n";
+   "MOV_SAT result.depth.z, a.x;\n";
 static const char fp_depth_log[] =
    "PARAM scale = { 0.025, 1, 0, 0 };\n"
    "LG2 a.y, a.x;\n"
    "MAD a.y, a.y, scale.x, scale.y;\n"
    "CMP a.y, -a.x, a.y, k.x;\n"
-   "MOV_SAT result.depth.z, a.y;\n"
-   "END\n";
+   "MOV_SAT result.depth.z, a.y;\n";
 
 /* rhi_post_t's uv, a, b, c and 1 / size of what is read */
 #define FP_POST \
@@ -762,6 +974,155 @@ static const char fp_composite[] =
    "MUL n0.xyz, mid, b.y;\n"
    "MOV n0.w, b.y;\n"
    "CMP behind, a.x, behind, n0;\n"
+   /* premultiplied */
+   "SUB a.x, k.y, front.w;\n"
+   "MUL n0.xyz, front, front.w;\n"
+   "MOV n0.w, front.w;\n"
+   "MAD result.color, behind, a.x, n0;\n"
+   "END\n";
+
+/* The same with anti-aliased edges. a: the last column and row. The bits of an alpha from 192
+ * on: which neighbour an edge is towards, and how far that is. */
+static const char fp_composite_edges[] =
+   "!!NVfp4.0\n"
+   "PARAM last = program.env[1];\n"
+   "PARAM k = { 0, 1, 2.0078740157, 0.5 };\n"
+   "PARAM code = { 0.496, 255, -128, 0.0158730159 };\n"
+   "TEMP mid, n0, n1, n2, n3, alpha, marked, solid, own, there, behind, front, a, b;\n"
+   "INT TEMP at, before, after, to, border, bits, away, hit;\n"
+   "TRUNC.S at.xy, fragment.position;\n"
+   "MOV.S at.zw, 0;\n"
+   "ROUND.S border.xy, last;\n"
+   /* at the borders there is the one opposite */
+   "SUB.S before.xy, at, 1;\n"
+   "CMP.S before.xy, before, 1, before;\n"
+   "ADD.S after.xy, at, 1;\n"
+   "SUB.S to.xy, border, after;\n"
+   "SUB.S to.zw, border.xyxy, 1;\n"
+   "CMP.S after.xy, to, to.zwzw, after;\n"
+   "TXF mid, at, texture[0], 2D;\n"
+   "MOV.S to, at;\n"
+   "MOV.S to.x, before.x;\n"
+   "TXF n0, to, texture[0], 2D;\n"
+   "MOV.S to.x, after.x;\n"
+   "TXF n1, to, texture[0], 2D;\n"
+   "MOV.S to.x, at.x;\n"
+   "MOV.S to.y, before.y;\n"
+   "TXF n2, to, texture[0], 2D;\n"
+   "MOV.S to.y, after.y;\n"
+   "TXF n3, to, texture[0], 2D;\n"
+   "MOV alpha.x, n0.w;\n"
+   "MOV alpha.y, n1.w;\n"
+   "MOV alpha.z, n2.w;\n"
+   "MOV alpha.w, n3.w;\n"
+   "SLT marked, alpha, code.x;\n"
+   /* the average of the translucent ones, b.x: how many */
+   "MUL there, n0, marked.x;\n"
+   "MAD there, n1, marked.y, there;\n"
+   "MAD there, n2, marked.z, there;\n"
+   "MAD there, n3, marked.w, there;\n"
+   "MUL there.w, there.w, k.z;\n"
+   "DP4 b.x, marked, k.y;\n"
+   "MAX a.x, b.x, k.y;\n"
+   "RCP a.x, a.x;\n"
+   "MUL front, there, a.x;\n"
+   /* the alphas of what is not translucent, in front of what is there without any 3D */
+#define SOLID(to, from) \
+   "MAD a, " from ", code.y, code.z;\n" \
+   "SGT " to ", a, 63.5;\n" \
+   "MUL a, a, code.w;\n" \
+   "CMP " to ", -" to ", k.y, a;\n" \
+   "SUB a, " from ", k.w;\n" \
+   "CMP " to ", a, k.y, " to ";\n"
+   SOLID("solid", "alpha") SOLID("own", "mid.w")
+   "MOV n0.w, k.y;\n"
+   "MOV n1.w, k.y;\n"
+   "MOV n2.w, k.y;\n"
+   "MOV n3.w, k.y;\n"
+   "MUL n0, n0, solid.x;\n"
+   "MUL n1, n1, solid.y;\n"
+   "MUL n2, n2, solid.z;\n"
+   "MUL n3, n3, solid.w;\n"
+   "SLT.CC a.x, mid.w, code.x;\n"
+   "IF NE.x;\n"
+   /* a translucent one, mixed with those of the other pattern */
+   "MUL mid.w, mid.w, k.z;\n"
+   "SGT.CC a.x, b.x, k.x;\n"
+   "IF NE.x;\n"
+   "ADD a.x, mid.w, k.y;\n"
+   "SUB a.x, a.x, front.w;\n"
+   "MUL a.x, a.x, k.w;\n"
+   "LRP front.xyz, a.x, mid, front;\n"
+   "MOV front.w, k.y;\n"
+   "MOV behind, k.x;\n"
+   "ELSE;\n"
+   "MOV front, mid;\n"
+   "ADD behind, n0, n1;\n"
+   "ADD behind, behind, n2;\n"
+   "ADD behind, behind, n3;\n"
+   "MUL behind, behind, 0.25;\n"
+   "ENDIF;\n"
+   "ELSE;\n"
+   "MOV mid.w, k.y;\n"
+   "MUL behind, mid, own.x;\n"
+   "SLT.CC a.x, b.x, 1.5;\n"
+   "IF NE.x;\n"
+   "MOV front, k.x;\n"
+   "ENDIF;\n"
+   /* none of them translucent, and none on the diagonals, away from the borders */
+   "SUB.S to.xy, border, at;\n"
+   "MIN.S to.xy, to, at;\n"
+   "MIN.S to.x, to.x, to.y;\n"
+   "I2F.S a.x, to.x;\n"
+   "SGT a.x, a.x, k.x;\n"
+   "SLT a.y, b.x, k.w;\n"
+   "MUL.CC a.x, a.x, a.y;\n"
+   "IF NE.x;\n"
+   "MOV.S to, at;\n"
+   "MOV.S to.xy, before;\n"
+   "TXF a, to, texture[0], 2D;\n"
+   "MOV b.x, a.w;\n"
+   "MOV.S to.x, after.x;\n"
+   "TXF a, to, texture[0], 2D;\n"
+   "MOV b.y, a.w;\n"
+   "MOV.S to.y, after.y;\n"
+   "TXF a, to, texture[0], 2D;\n"
+   "MOV b.z, a.w;\n"
+   "MOV.S to.x, before.x;\n"
+   "TXF a, to, texture[0], 2D;\n"
+   "MOV b.w, a.w;\n"
+   "MIN b.xy, b, b.zwzw;\n"
+   "MIN b.x, b.x, b.y;\n"
+   "SGT.CC b.x, b.x, code.x;\n"
+   "IF NE.x;\n"
+   "TXF a, at, texture[0], 2D;\n"
+#define EDGES(from, sides, reach) \
+   "MAD b, " from ", code.y, k.w;\n" \
+   "FLR.S bits, b;\n" \
+   "SUB.S bits, bits, 192;\n" \
+   "AND.S away, bits, 15;\n" \
+   "SGE.S hit, bits, 0;\n" \
+   "SHR.S bits, bits, 4;\n" \
+   "AND.S bits, bits, 3;\n" \
+   "SEQ.S bits, bits, " sides ";\n" \
+   "AND.S hit, hit, bits;\n" \
+   "I2F.S a, away;\n" \
+   "MAD a, a, 0.0625, 0.03125;\n" \
+   reach \
+   "MAX a, a, k.x;\n" \
+   "CMP.S hit, hit, 1, 0;\n" \
+   "I2F.S b, hit;\n" \
+   "MUL a, a, b;\n" \
+   "LRP behind, a.x, n0, behind;\n" \
+   "LRP behind, a.y, n1, behind;\n" \
+   "LRP behind, a.z, n2, behind;\n" \
+   "LRP behind, a.w, n3, behind;\n"
+   /* how far its own edges let the neighbours through, and then those reach into it */
+   EDGES("a.w", "{ 2, 3, 0, 1 }", "SUB a, k.w, a;\n")
+   EDGES("alpha", "{ 3, 2, 1, 0 }", "SUB a, a, k.w;\n")
+   "ENDIF;\n"
+   "ENDIF;\n"
+   "ENDIF;\n"
    /* premultiplied */
    "SUB a.x, k.y, front.w;\n"
    "MUL n0.xyz, front, front.w;\n"
@@ -896,7 +1257,6 @@ static const char fp_resolve_tail[] =
  * registers here are about: tex, sides, rect, wrap, look, mode and micro.
  */
 static const char vp_model2[] =
-   "!!ARBvp1.0\n"
    "PARAM p0 = program.env[0];\n"
    "PARAM p1 = program.env[1];\n"
    "PARAM p2 = program.env[2];\n"
@@ -1062,7 +1422,6 @@ static const char vp_model2_lite[] =
  * level, 1 if that is the microtexture. d: 1 where it is mirrored, 1 where the texels at
  * its sides are not mixed with those of the opposite. */
 static const char fp_model2_head[] =
-   "!!ARBfp1.0\n"
    "ATTRIB tex = fragment.texcoord[0];\n"
    "ATTRIB rect = fragment.texcoord[2];\n"
    "ATTRIB wrap = fragment.texcoord[3];\n"
@@ -1078,6 +1437,14 @@ static const char fp_model2_head[] =
    "TEMP at, lod, more, scale, size, from, sheet, uv, inv, first, second, part, edge;\n"
    "TEMP x, y, row, t, l, a, b, c, d, mixed, there, value;\n"
    "KIL fragment.texcoord[1];\n"
+   "FLR a.zw, fragment.position.xyxy;\n"
+   "ADD a.z, a.z, a.w;\n"
+   "MUL a.z, a.z, k.w;\n"
+   "FRC a.z, a.z;\n"
+   "SGE a.w, fragment.texcoord[7].x, k.w;\n"
+   "MAD a.y, -a.w, a.z, k.w;\n"
+   "SUB a.y, a.y, n.x;\n"
+   "KIL a.y;\n"
    "LG2 a.x, tex.z;\n"
    "ADD a.x, a.x, s.x;\n"
    "FLR a.x, a.x;\n"
@@ -1263,24 +1630,23 @@ static const char fp_model2_next[] =
    "MOV value.xy, t;\n"
    "ADD lod.y, lod.y, k.y;\n";
 
-static const char fp_model2_tail[] =
+/* Without the second level where nothing of it is seen */
+static const char fp_model2_if[] =
+   "SGT.CC a.x, more.x, k.x;\n"
+   "IF NE.x;\n";
+
+static const char fp_model2_mix[] =
    "SUB a.xy, t, value;\n"
    "MUL a.xy, a, more.x;\n"
    "MAD a.xy, a, n.z, s.y;\n"
    "FLR a.xy, a;\n"
-   "ADD value.xy, value, a;\n"
+   "ADD value.xy, value, a;\n";
+
+static const char fp_model2_tail[] =
    "SUB b.x, k.w, look.y;\n"
    "SUB a.x, value.y, s.w;\n"
    "CMP a.x, b.x, a.x, k.y;\n"
-   "FLR a.zw, fragment.position.xyxy;\n"
-   "ADD a.z, a.z, a.w;\n"
-   "MUL a.z, a.z, k.w;\n"
-   "FRC a.z, a.z;\n"
-   "SGE a.w, fragment.texcoord[7].x, k.w;\n"
-   "MAD a.y, -a.w, a.z, k.w;\n"
-   "SUB a.y, a.y, n.x;\n"
-   "MOV a.zw, k.y;\n"
-   "KIL a;\n"
+   "KIL a.x;\n"
    "ADD c.x, look.x, k.w;\n"
    "FLR c.x, c.x;\n"
    "MUL a.x, value.x, k.w;\n"
@@ -1408,41 +1774,18 @@ static void arb2_append_draw(arb2_text_t *t, arb2_tier_t tier, char name, unsign
    char line[64];
    unsigned i;
 
-   if (tier == TIER_ARB)
-   {
-      for (i = 0; i < count; i++)
-      {
-         sprintf(line, "PARAM %c%u = program.env[%u];\n", name, i, FP_DRAW + i);
-         arb2_append(t, line);
-      }
-      return;
-   }
-   for (i = 0; i < count; i++)
-   {
-      sprintf(line, "TEMP %c%u;\n", name, i);
-      arb2_append(t, line);
-   }
-   if (tier == TIER_NV4)
-   {
+   if (tier == TIER_NV5)        /* offset.x: the row of the buffer that the draw's record starts at */
+      arb2_append(t, "BUFFER4 parm[] = { program.buffer[1] };\nINT TEMP record;\nROUND.S record.x, offset.x;\n");
+   else if (tier == TIER_NV4)
       arb2_append(t, "BUFFER4 parm[] = { program.buffer[0] };\n");
-      for (i = 0; i < count; i++)
-      {
-         sprintf(line, "MOV %c%u, parm[%u];\n", name, i, i);
-         arb2_append(t, line);
-      }
-      return;
-   }
-   /* offset.x: how far the draw's record is from the batch's first address */
-   arb2_append(t, "LONG TEMP addr, step;\nUINT TEMP n;\nPK64.U addr.x, program.env[30];\nMOV.U n, { 0, 0, 0, 0 };\n");
-   arb2_append(t, "ROUND.U n.x, offset.x;\nPK64.U step.x, n;\nADD.U64 addr.x, addr.x, step.x;\n");
    for (i = 0; i < count; i++)
    {
-      if (i < 2)                /* over what does not belong to this program, then by the row */
-      {
-         sprintf(line, "MOV.U n.x, %u;\nPK64.U step.x, n;\n", i ? 16 : skip * 16);
-         arb2_append(t, line);
-      }
-      sprintf(line, "ADD.U64 addr.x, addr.x, step.x;\nLOAD.F32X4 %c%u, addr.x;\n", name, i);
+      if (tier == TIER_NV5)
+         sprintf(line, "TEMP %c%u;\nMOV %c%u, parm[record.x + %u];\n", name, i, name, i, skip + i);
+      else if (tier == TIER_NV4)
+         sprintf(line, "TEMP %c%u;\nMOV %c%u, parm[%u];\n", name, i, name, i, i);
+      else
+         sprintf(line, "PARAM %c%u = program.env[%u];\n", name, i, FP_DRAW + i);
       arb2_append(t, line);
    }
 }
@@ -1486,6 +1829,7 @@ static bool arb2_scene_make(arb2_tier_t tier)
 {
    static const char *const vp_header[TIER_COUNT] = { "!!ARBvp1.0\n", "!!NVvp4.0\n", "!!NVvp5.0\n" };
    static const char *const fp_header[TIER_COUNT] = { "!!ARBfp1.0\n", "!!NVfp4.0\n", "!!NVfp5.0\n" };
+   const bool raster_depth = gl.raster_depth && tier != TIER_ARB;
    arb2_text_t t;
    unsigned i;
    bool ok;
@@ -1505,6 +1849,11 @@ static bool arb2_scene_make(arb2_tier_t tier)
    else
       arb2_append(&t, vp_scene_arb);
    arb2_append(&t, vp_scene_body);
+   if (tier != TIER_ARB)
+      arb2_append(&t, vp_scene_nv);
+   if (raster_depth)
+      arb2_append(&t, vp_scene_depth);
+   arb2_append(&t, vp_scene_tail);
    ok = arb2_program_make(&gl.vp[tier][VP_SCENE], GL_VERTEX_PROGRAM_ARB, t.data, t.length, tier != TIER_ARB);
    for (i = 0; i < 5 && ok; i++)
    {
@@ -1518,17 +1867,35 @@ static bool arb2_scene_make(arb2_tier_t tier)
          arb2_append(&t, "FLAT ATTRIB offset = fragment.attrib[0];\n");
       arb2_append_draw(&t, tier, 'd', RHI_FLOAT_DRAW, VP_DRAW_ROWS);
       arb2_append(&t, fp_scene_head);
+      if (tier != TIER_ARB)
+         arb2_append(&t, fp_edges);
       if (i)
       {
-         arb2_append(&t, fp_texture_head);
+         arb2_append(&t, fp_scene_early);
+         arb2_append(&t, tier == TIER_ARB ? fp_texture_head : fp_texture_head_nv);
+         arb2_append(&t, fp_lod);
          for (sample = 0; sample < 2; sample++)
          {
-            arb2_append(&t, fp_level);
-            if (sample && micro)
-               arb2_append(&t, fp_micro);
-            arb2_append(&t, fp_locate);
-            arb2_append(&t, sample && micro ? fp_fetch_both : fp_fetch);
-            arb2_append(&t, i < 3 ? fp_decode5 : fp_decode4);
+            if (tier == TIER_ARB)
+            {
+               arb2_append(&t, fp_level);
+               if (sample && micro)
+                  arb2_append(&t, fp_micro);
+               arb2_append(&t, fp_locate);
+               arb2_append(&t, sample && micro ? fp_fetch_both : fp_fetch);
+               arb2_append(&t, i < 3 ? fp_decode5 : fp_decode4);
+            }
+            else
+            {
+               arb2_append(&t, fp_level_nv);
+               if (sample && micro)
+                  arb2_append(&t, fp_micro_nv);
+               arb2_append(&t, fp_locate_nv);
+               arb2_append(&t, fp_fetch_nv);
+               arb2_append(&t, i < 3 ? fp_decode5_nv : fp_decode4_nv);
+            }
+            if (i >= 3)
+               arb2_append(&t, fp_alpha4);
             arb2_append(&t, fp_mix);
             arb2_append(&t, i < 3 ? fp_colour5 : fp_colour4);
             if (sample)
@@ -1536,15 +1903,35 @@ static bool arb2_scene_make(arb2_tier_t tier)
             arb2_append(&t, fp_next);
             if (micro)
                arb2_append(&t, fp_next_micro);
+            if (tier != TIER_ARB)
+               arb2_append(&t, fp_levels_if);
          }
+         arb2_append(&t, fp_levels);
+         if (tier != TIER_ARB)
+            arb2_append(&t, fp_levels_end);
          arb2_append(&t, fp_texture_tail);
       }
       arb2_append(&t, fp_scene_tail);
-      arb2_append(&t, gl.float_depth ? fp_depth_float : fp_depth_log);
+      arb2_append(&t, tier == TIER_ARB ? fp_alpha : fp_edge_alpha);
+      arb2_append(&t, fp_result);
+      if (!raster_depth)
+      {
+         arb2_append(&t, fp_depth);
+         arb2_append(&t, gl.float_depth ? fp_depth_float : fp_depth_log);
+      }
+      arb2_append(&t, "END\n");
       ok = arb2_program_make(&gl.fp[tier][FP_SCENE + i], GL_FRAGMENT_PROGRAM_ARB, t.data, t.length, tier != TIER_ARB);
    }
    free(t.data);
    return ok;
+}
+
+/* What the edges of polygons are composited with */
+static bool arb2_edges_make(void)
+{
+   return arb2_program_make(&gl.vp[TIER_NV4][VP_POST], GL_VERTEX_PROGRAM_ARB, vp_post_nv, strlen(vp_post_nv), true)
+      && arb2_program_make(&gl.fp[TIER_NV4][FP_COMPOSITE], GL_FRAGMENT_PROGRAM_ARB, fp_composite_edges,
+            strlen(fp_composite_edges), true);
 }
 
 /* Whether the GPU runs a program itself */
@@ -1556,48 +1943,67 @@ static bool arb2_is_native(GLenum target)
    return native != 0;
 }
 
-/* The programs of the Model 2: the short ones where the GPU would not run the others itself.
- * Without any, its 3D is drawn without the GPU. */
-static bool arb2_model2_make(void)
+/* The programs of the Model 2, which the tiers past ARB assembly have as NV_gpu_program4's */
+static bool arb2_model2_make_tier(arb2_tier_t tier, bool lite)
 {
-   GLuint *vp = &gl.vp[TIER_ARB][VP_MODEL2], *fp = &gl.fp[TIER_ARB][FP_MODEL2];
-   const bool warned = gl.warned;
-   unsigned lite;
    arb2_text_t t;
-   bool ok = false;
+   bool ok;
 
    t.data = (char *)malloc(TEXT_SIZE);
    if (!t.data)
       return false;
-   gl.warned = true;                /* it is not used then */
-   for (lite = 0; lite < 2 && !ok; lite++)
+   t.length = 0;
+   arb2_append(&t, tier == TIER_ARB ? "!!ARBvp1.0\n" : "!!NVvp4.0\n");
+   arb2_append(&t, vp_model2);
+   arb2_append(&t, vp_model2_place);
+   arb2_append(&t, lite ? vp_model2_lite : vp_model2_full);
+   ok = arb2_program_make(&gl.vp[tier][VP_MODEL2], GL_VERTEX_PROGRAM_ARB, t.data, t.length, true)
+      && arb2_is_native(GL_VERTEX_PROGRAM_ARB);
+   t.length = 0;
+   if (lite)
+      arb2_append(&t, fp_model2_lite);
+   else
    {
-      t.length = 0;
-      arb2_append(&t, vp_model2);
-      arb2_append(&t, vp_model2_place);
-      arb2_append(&t, lite ? vp_model2_lite : vp_model2_full);
-      ok = arb2_program_make(vp, GL_VERTEX_PROGRAM_ARB, t.data, t.length, true) && arb2_is_native(GL_VERTEX_PROGRAM_ARB);
-      if (!ok)
-         continue;
-      t.length = 0;
-      if (lite)
-         arb2_append(&t, fp_model2_lite);
-      else
-      {
-         arb2_append(&t, fp_model2_head);
-         arb2_append(&t, fp_model2_level);
-         arb2_append(&t, fp_model2_texels);
-         arb2_append(&t, fp_model2_next);
-         arb2_append(&t, fp_model2_level);
-         arb2_append(&t, fp_model2_micro);
-         arb2_append(&t, fp_model2_texels);
-         arb2_append(&t, fp_model2_tail);
-      }
-      ok = arb2_program_make(fp, GL_FRAGMENT_PROGRAM_ARB, t.data, t.length, true) && arb2_is_native(GL_FRAGMENT_PROGRAM_ARB);
-      gl.model2_lite = lite != 0;
+      arb2_append(&t, tier == TIER_ARB ? "!!ARBfp1.0\n" : "!!NVfp4.0\n");
+      arb2_append(&t, fp_model2_head);
+      arb2_append(&t, fp_model2_level);
+      arb2_append(&t, fp_model2_texels);
+      arb2_append(&t, fp_model2_next);
+      if (tier != TIER_ARB)
+         arb2_append(&t, fp_model2_if);
+      arb2_append(&t, fp_model2_level);
+      arb2_append(&t, fp_model2_micro);
+      arb2_append(&t, fp_model2_texels);
+      arb2_append(&t, fp_model2_mix);
+      if (tier != TIER_ARB)
+         arb2_append(&t, fp_levels_end);
+      arb2_append(&t, fp_model2_tail);
    }
-   gl.warned = warned;
+   ok = ok && arb2_program_make(&gl.fp[tier][FP_MODEL2], GL_FRAGMENT_PROGRAM_ARB, t.data, t.length, true)
+      && arb2_is_native(GL_FRAGMENT_PROGRAM_ARB);
    free(t.data);
+   return ok;
+}
+
+/* The short ones where the GPU would not run the others itself. Without any, its 3D is drawn
+ * without the GPU. */
+static bool arb2_model2_make(void)
+{
+   const bool warned = gl.warned;
+   bool ok;
+
+   gl.warned      = true;           /* what is past the GPU is not used then */
+   gl.model2_tier = gl.tier == TIER_ARB ? TIER_ARB : TIER_NV4;
+   ok             = arb2_model2_make_tier(gl.model2_tier, false);
+   if (!ok && gl.model2_tier != TIER_ARB)
+   {
+      gl.model2_tier = TIER_ARB;
+      ok             = arb2_model2_make_tier(TIER_ARB, false);
+   }
+   gl.model2_lite = !ok;
+   if (!ok)
+      ok          = arb2_model2_make_tier(TIER_ARB, true);
+   gl.warned      = warned;
    return ok;
 }
 
@@ -1717,6 +2123,23 @@ static void arb2_vertices(unsigned vp, GLuint buffer)
    }
 }
 
+/* What only the polygons of a Model 3 are drawn with in the higher tiers: the depth range their
+ * depth is right for, and the clip distance of their vertex programs */
+static void arb2_scene_state(bool on)
+{
+   if (on == gl.scene_state || gl.tier == TIER_ARB)
+      return;
+   gl.scene_state = on;
+   if (gl.raster_depth && gl.ClipControl)
+      gl.ClipControl(GL_LOWER_LEFT, on ? GL_ZERO_TO_ONE : GL_NEGATIVE_ONE_TO_ONE);
+   else if (gl.raster_depth)
+      gl.DepthRangedNV(on ? -1.0 : 0.0, 1.0);
+   if (on)
+      glEnable(GL_CLIP_DISTANCE0);
+   else
+      glDisable(GL_CLIP_DISTANCE0);
+}
+
 /* The top stencil bit is the line of sight's: whether the polygon drawn last is
  * to be ignored. The others count the decals on a pixel: only the first one is
  * drawn. */
@@ -1727,6 +2150,15 @@ static void arb2_depth_state(bool enabled, bool layered, bool no_los)
    if (key == gl.bound_ds)
       return;
    gl.bound_ds = key;
+   arb2_scene_state(enabled && !gl.config.model2);
+   if (gl.scene_state && gl.raster_depth)
+   {
+      float layer[1][4];
+
+      layer[0][0] = layered ? 1.0f + 1.0f / 512.0f : 1.0f;
+      layer[0][1] = layer[0][2] = layer[0][3] = 0.0f;
+      arb2_env(GL_VERTEX_PROGRAM_ARB, VP_LAYER, (const float (*)[4])layer, 1);
+   }
    if (!enabled)
    {
       glDisable(GL_DEPTH_TEST);
@@ -1764,6 +2196,12 @@ static void arb2_state(bool ours)
 {
    unsigned i;
 
+   arb2_scene_state(false);
+   if (gl.bank_array)
+   {
+      gl.ActiveTexture(GL_TEXTURE0 + BANK_UNIT);
+      glBindTexture(GL_TEXTURE_2D_ARRAY, ours ? gl.bank_array : 0);
+   }
    for (i = 0; i < 3; i++)
    {
       gl.ActiveTexture(GL_TEXTURE2 - i);
@@ -1810,6 +2248,7 @@ static void arb2_state(bool ours)
    gl.bound_vertices = 0;
    gl.bound_ds       = 0;
    gl.layout         = 0;
+   gl.bound_records  = 0;
    gl.draw_set       = false;
 }
 
@@ -1817,32 +2256,27 @@ static void arb2_state(bool ours)
 
 static void arb2_flush(void)
 {
-   unsigned commands = RING_DRAWS * RECORD_SIZE;
-   unsigned base     = gl.frame * RING_DRAWS * (RECORD_SIZE + (unsigned)sizeof(arb2_command_t));
-   uint64_t address  = gl.record_address + base + gl.batch_first * RECORD_SIZE;
+   unsigned records = gl.frame * RING_BUFFERS + gl.batch_first / gl.batch_draws;
 
    if (!gl.batch_count)
       return;
    arb2_programs(TIER_NV5, VP_SCENE, gl.batch_shader);
-   if (gl.batch_shader != FP_SCENE)
-   {
-      arb2_texture(0, gl.bank[gl.batch_page]);
-      arb2_texture(1, gl.bank[1 - gl.batch_page]);
-   }
    arb2_depth_state(true, (gl.batch_bits & RHI_BIT_LAYERED) != 0, (gl.batch_bits & RHI_BIT_NO_LOS) != 0);
    arb2_vertices(VP_SCENE, gl.vertices[gl.batch_ram]);
-   /* the record's offset, one for an instance */
+   if (gl.bound_records != records + 1)
+   {
+      gl.BindBufferBaseNV(GL_VERTEX_PROGRAM_PARAMETER_BUFFER_NV, 1, gl.record_buffers[records]);
+      gl.BindBufferBaseNV(GL_FRAGMENT_PROGRAM_PARAMETER_BUFFER_NV, 1, gl.record_buffers[records]);
+      gl.bound_records = records + 1;
+   }
+   /* the record's first row, one for an instance */
    gl.BindBuffer(GL_ARRAY_BUFFER, gl.offset_buffer);
    gl.EnableVertexAttribArrayARB(7);
    arb2_attribute(7, 1, GL_FLOAT, GL_FALSE, sizeof(float), 0);
    gl.VertexAttribDivisor(7, 1);
-   gl.ProgramEnvParameterI4uiNV(GL_VERTEX_PROGRAM_ARB, ENV_ADDRESS, (GLuint)(address & 0xFFFFFFFFu),
-         (GLuint)(address >> 32), 0, 0);
-   gl.ProgramEnvParameterI4uiNV(GL_FRAGMENT_PROGRAM_ARB, ENV_ADDRESS, (GLuint)(address & 0xFFFFFFFFu),
-         (GLuint)(address >> 32), 0, 0);
-   gl.BindBuffer(GL_DRAW_INDIRECT_BUFFER, gl.record_buffer);
+   gl.BindBuffer(GL_DRAW_INDIRECT_BUFFER, gl.command_buffer);
    gl.MultiDrawArraysIndirect(GL_TRIANGLES,
-         (const char *)NULL + base + commands + gl.batch_first * sizeof(arb2_command_t), (GLsizei)gl.batch_count, 0);
+         (const char *)NULL + (gl.frame * RING_DRAWS + gl.batch_first) * sizeof(arb2_command_t), (GLsizei)gl.batch_count, 0);
    gl.BindBuffer(GL_DRAW_INDIRECT_BUFFER, 0);
    gl.VertexAttribDivisor(7, 0);
    gl.DisableVertexAttribArrayARB(7);
@@ -1850,38 +2284,34 @@ static void arb2_flush(void)
 }
 
 /* Adds a draw to the batch. False where the ring is full. */
-static bool arb2_batch(const float (*vp)[4], const float (*fp)[4], unsigned shader, unsigned page, uint32_t bits,
+static bool arb2_batch(const float (*vp)[4], const float (*fp)[4], unsigned shader, uint32_t bits,
       unsigned ram, unsigned first, unsigned count)
 {
-   uint8_t *frame = gl.records + gl.frame * RING_DRAWS * (RECORD_SIZE + sizeof(arb2_command_t));
+   unsigned slot = gl.ring_used % gl.batch_draws;
    arb2_command_t command;
    uint8_t *record;
 
    bits &= RHI_BIT_LAYERED | RHI_BIT_NO_LOS;
-   if (gl.batch_count && (gl.batch_count == BATCH_DRAWS || gl.batch_shader != shader || gl.batch_page != page
-            || gl.batch_bits != bits || gl.batch_ram != ram))
+   /* a batch's records are in one buffer */
+   if (gl.batch_count && (!slot || gl.batch_shader != shader || gl.batch_bits != bits || gl.batch_ram != ram))
       arb2_flush();
-   if (gl.ring_used == RING_DRAWS)
-   {
-      arb2_flush();
+   if (gl.ring_used == RING_BUFFERS * gl.batch_draws)
       return false;
-   }
    if (!gl.batch_count)
    {
       gl.batch_first  = gl.ring_used;
       gl.batch_shader = shader;
-      gl.batch_page   = page;
       gl.batch_bits   = bits;
       gl.batch_ram    = ram;
    }
-   record = frame + gl.ring_used * RECORD_SIZE;
+   record = gl.records[gl.frame * RING_BUFFERS + gl.ring_used / gl.batch_draws] + slot * RECORD_SIZE;
    memcpy(record, vp, VP_DRAW_ROWS * 16);
    memcpy(record + VP_DRAW_ROWS * 16, fp, RHI_FLOAT_DRAW * 16);
    command.count         = count;
    command.instances     = 1;
    command.first         = first;
-   command.base_instance = gl.batch_count;
-   memcpy(frame + RING_DRAWS * RECORD_SIZE + gl.ring_used * sizeof(command), &command, sizeof(command));
+   command.base_instance = slot;
+   gl.commands[gl.frame * RING_DRAWS + gl.ring_used] = command;
    gl.ring_used++;
    gl.batch_count++;
    return true;
@@ -1905,7 +2335,7 @@ static void arb2_post(unsigned fp, const rhi_post_t *post, const rhi_rect_t *vie
 {
    float rows[5][4];
 
-   arb2_programs(TIER_ARB, VP_POST, fp);
+   arb2_programs(fp == FP_COMPOSITE && gl.config.edges ? TIER_NV4 : TIER_ARB, VP_POST, fp);
    arb2_depth_state(false, false, false);
    glViewport(viewport->x, viewport->y, viewport->width, viewport->height);
    memcpy(rows[0], post->rect, sizeof(rows[0]));
@@ -2034,6 +2464,23 @@ static void arb2_bank_upload(unsigned page, unsigned level, unsigned x, unsigned
    if (gl.config.model2)
    {
       arb2_model2_upload(page, y, height, texels);
+      return;
+   }
+   if (gl.bank_array)
+   {
+      gl.ActiveTexture(GL_TEXTURE0 + BANK_UNIT);
+      glBindTexture(GL_TEXTURE_2D_ARRAY, gl.bank_array);
+      glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+      glPixelStorei(GL_UNPACK_ROW_LENGTH, RHI_BANK_WIDTH);
+      gl.TexSubImage3D(GL_TEXTURE_2D_ARRAY, (GLint)level, (GLint)x, (GLint)y, (GLint)page, (GLsizei)width, (GLsizei)height,
+            1, GL_RED_INTEGER, GL_UNSIGNED_SHORT, texels);
+      glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+      if (!gl.in_frame)
+      {
+         glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+         gl.ActiveTexture(GL_TEXTURE0);
+         glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+      }
       return;
    }
    /* the levels past the first are side by side */
@@ -2295,7 +2742,7 @@ static void arb2_model2_draw(unsigned first, unsigned count)
 {
    unsigned i;
 
-   arb2_programs(TIER_ARB, VP_MODEL2, FP_MODEL2);
+   arb2_programs(gl.model2_tier, VP_MODEL2, FP_MODEL2);
    for (i = 0; i < MODEL2_TEXTURES; i++)
       arb2_texture(i, gl.model2[i]);
    arb2_depth_state(true, false, true);
@@ -2332,10 +2779,12 @@ static void arb2_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned cou
    vp[3][2] = (bits & RHI_BIT_TRANSLATOR_MAP) ? 16.0f : 1.0f;
    vp[3][3] = -gl.view.fog_params[3];
    rhi_float_draw(fp, draw, &gl.view);
-   if (gl.tier == TIER_NV5 && arb2_batch((const float (*)[4])vp, (const float (*)[4])fp, shader, page, bits, ram, first, count))
+   if (tier != TIER_ARB)
+      fp[7][1] = (float)page;
+   if (gl.tier == TIER_NV5 && arb2_batch((const float (*)[4])vp, (const float (*)[4])fp, shader, bits, ram, first, count))
       return;
    arb2_programs(tier, VP_SCENE, shader);
-   if (shader != FP_SCENE)
+   if (shader != FP_SCENE && tier == TIER_ARB)
    {
       arb2_texture(0, gl.bank[page]);
       arb2_texture(1, gl.bank[1 - page]);
@@ -2415,6 +2864,8 @@ static void arb2_scene_end(void)
    post.c[1] = 1.0f - post.b[1];
    post.c[2] = 1.0f - post.b[2];
    post.c[3] = 1.0f - post.b[3];
+   post.a[0] = (float)(rect.width - 1);
+   post.a[1] = (float)(rect.height - 1);
    arb2_texture(0, gl.colour);
    arb2_blend(true, GL_ONE);
    arb2_post(FP_COMPOSITE, &post, &rect, gl.config.main_size);
@@ -2574,7 +3025,7 @@ static bool arb2_configure(const rhi_config_t *config)
 
 static unsigned arb2_caps(void)
 {
-   return gl.has_model2 ? RHI_CAP_MODEL2 : 0;
+   return (gl.has_model2 ? RHI_CAP_MODEL2 : 0) | (gl.tier != TIER_ARB ? RHI_CAP_EDGES : 0);
 }
 
 static void arb2_destroy(void)
@@ -2598,12 +3049,14 @@ static void arb2_destroy(void)
    gl.DeleteBuffers(2, gl.ui_buffers);
    gl.DeleteBuffers(4, gl.los);
    gl.DeleteBuffers(1, &gl.corners);
-   gl.DeleteBuffers(1, &gl.record_buffer);
+   gl.DeleteBuffers(FRAMES * RING_BUFFERS, gl.record_buffers);
+   gl.DeleteBuffers(1, &gl.command_buffer);
    gl.DeleteBuffers(1, &gl.offset_buffer);
    gl.DeleteBuffers(1, &gl.parameter_buffer);
    gl.DeleteBuffers(1, &gl.model2_buffer);
    glDeleteTextures(MODEL2_TEXTURES, gl.model2);
    glDeleteTextures(2, gl.bank);
+   glDeleteTextures(1, &gl.bank_array);
    glDeleteTextures(2, gl.tiles);
    glDeleteTextures(RHI_UI_TEXTURES, gl.ui);
    memset(&gl, 0, sizeof(gl));
@@ -2648,17 +3101,19 @@ static bool arb2_functions(retro_hw_get_proc_address_t find)
       if (!gl.MapBufferRange || !gl.FenceSync || !gl.ClientWaitSync || !gl.DeleteSync)
          gl.BufferStorage = NULL;
    }
+   if (arb2_has("GL_ARB_clip_control"))
+      arb2_load(&gl.ClipControl, find, "glClipControl");
+   if (arb2_has("GL_NV_depth_buffer_float"))
+      arb2_load(&gl.DepthRangedNV, find, "glDepthRangedNV");
    if (arb2_has("GL_NV_gpu_program4") && arb2_has("GL_NV_parameter_buffer_object"))
    {
+      arb2_load(&gl.TexImage3D, find, "glTexImage3D");
+      arb2_load(&gl.TexSubImage3D, find, "glTexSubImage3D");
       arb2_load(&gl.BindBufferBaseNV, find, "glBindBufferBaseNV");
       arb2_load(&gl.ProgramBufferParametersfvNV, find, "glProgramBufferParametersfvNV");
    }
-   if (arb2_has("GL_NV_gpu_program5") && arb2_has("GL_NV_shader_buffer_load") && arb2_has("GL_ARB_multi_draw_indirect")
-         && arb2_has("GL_ARB_base_instance"))
+   if (arb2_has("GL_NV_gpu_program5") && arb2_has("GL_ARB_multi_draw_indirect") && arb2_has("GL_ARB_base_instance"))
    {
-      arb2_load(&gl.ProgramEnvParameterI4uiNV, find, "glProgramEnvParameterI4uiNV");
-      arb2_load(&gl.MakeBufferResidentNV, find, "glMakeBufferResidentNV");
-      arb2_load(&gl.GetBufferParameterui64vNV, find, "glGetBufferParameterui64vNV");
       arb2_load(&gl.MultiDrawArraysIndirect, find, "glMultiDrawArraysIndirect");
       arb2_load(&gl.VertexAttribDivisor, find, "glVertexAttribDivisor");
    }
@@ -2678,6 +3133,24 @@ static void *arb2_ring_make(GLuint buffer, size_t size)
    return map;
 }
 
+/* The texture memory as integers */
+static void arb2_bank_array_make(void)
+{
+   unsigned level;
+
+   glGenTextures(1, &gl.bank_array);
+   gl.ActiveTexture(GL_TEXTURE0 + BANK_UNIT);
+   glBindTexture(GL_TEXTURE_2D_ARRAY, gl.bank_array);
+   glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST_MIPMAP_NEAREST);
+   glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+   glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, RHI_BANK_LEVELS - 1);
+   for (level = 0; level < RHI_BANK_LEVELS; level++)
+      gl.TexImage3D(GL_TEXTURE_2D_ARRAY, (GLint)level, GL_R16UI, RHI_BANK_WIDTH >> level,
+            RHI_BANK_HEIGHT >> level ? RHI_BANK_HEIGHT >> level : 1, 2, 0, GL_RED_INTEGER, GL_UNSIGNED_SHORT, NULL);
+   glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+   gl.ActiveTexture(GL_TEXTURE0);
+}
+
 /* What the tiers past ARB assembly need. False where the context refuses it. */
 static bool arb2_tier_make(arb2_tier_t tier)
 {
@@ -2685,39 +3158,59 @@ static bool arb2_tier_make(arb2_tier_t tier)
       ;
    if (tier == TIER_NV4)
    {
-      if (!gl.BindBufferBaseNV || !gl.ProgramBufferParametersfvNV)
+      if (!gl.BindBufferBaseNV || !gl.ProgramBufferParametersfvNV || !gl.TexImage3D || !gl.TexSubImage3D)
          return false;
       gl.GenBuffers(1, &gl.parameter_buffer);
       gl.BindBuffer(GL_ARRAY_BUFFER, gl.parameter_buffer);
       gl.BufferData(GL_ARRAY_BUFFER, sizeof(gl.buffer_draw), NULL, GL_DYNAMIC_DRAW);
       gl.BindBuffer(GL_ARRAY_BUFFER, 0);
+      arb2_bank_array_make();
+      if (glGetError() == GL_NO_ERROR && arb2_scene_make(tier) && arb2_edges_make())
+      {
+         glDeleteTextures(2, gl.bank);
+         gl.bank[0] = gl.bank[1] = 0;
+         return true;
+      }
+      gl.DeleteBuffers(1, &gl.parameter_buffer);
+      glDeleteTextures(1, &gl.bank_array);
+      gl.parameter_buffer = 0;
+      gl.bank_array       = 0;
+      return false;
    }
    else
    {
       float offsets[BATCH_DRAWS];
+      GLint words = 0;
       unsigned i;
 
-      if (!gl.ram || !gl.ProgramEnvParameterI4uiNV || !gl.MakeBufferResidentNV || !gl.GetBufferParameterui64vNV
-            || !gl.MultiDrawArraysIndirect || !gl.VertexAttribDivisor)
+      if (!gl.ram || !gl.MultiDrawArraysIndirect || !gl.VertexAttribDivisor)
          return false;
+      gl.GetProgramivARB(GL_FRAGMENT_PROGRAM_ARB, GL_MAX_PROGRAM_PARAMETER_BUFFER_SIZE_NV, &words);
+      while (glGetError() != GL_NO_ERROR)
+         words = 0;
+      if (words < 4096)
+         words = 4096;          /* the least there is */
+      gl.batch_draws = (unsigned)words / (RECORD_ROWS * 4);
+      if (gl.batch_draws > BATCH_DRAWS)
+         gl.batch_draws = BATCH_DRAWS;
       for (i = 0; i < BATCH_DRAWS; i++)
-         offsets[i] = (float)(i * RECORD_SIZE);
+         offsets[i] = (float)(i * RECORD_ROWS);
       gl.GenBuffers(1, &gl.offset_buffer);
       gl.BindBuffer(GL_ARRAY_BUFFER, gl.offset_buffer);
       gl.BufferData(GL_ARRAY_BUFFER, sizeof(offsets), offsets, GL_STATIC_DRAW);
-      gl.GenBuffers(1, &gl.record_buffer);
-      gl.records = (uint8_t *)arb2_ring_make(gl.record_buffer,
-            (size_t)FRAMES * RING_DRAWS * (RECORD_SIZE + sizeof(arb2_command_t)));
-      if (!gl.records)
+      gl.GenBuffers(1, &gl.command_buffer);
+      gl.commands = (arb2_command_t *)arb2_ring_make(gl.command_buffer, (size_t)FRAMES * RING_DRAWS * sizeof(arb2_command_t));
+      if (!gl.commands)
          return false;
-      gl.BindBuffer(GL_ARRAY_BUFFER, gl.record_buffer);
-      gl.MakeBufferResidentNV(GL_ARRAY_BUFFER, GL_READ_ONLY);
-      gl.GetBufferParameterui64vNV(GL_ARRAY_BUFFER, GL_BUFFER_GPU_ADDRESS_NV, &gl.record_address);
-      gl.BindBuffer(GL_ARRAY_BUFFER, 0);
-      if (!gl.record_address)
-         return false;
+      gl.GenBuffers(FRAMES * RING_BUFFERS, gl.record_buffers);
+      for (i = 0; i < FRAMES * RING_BUFFERS; i++)
+      {
+         gl.records[i] = (uint8_t *)arb2_ring_make(gl.record_buffers[i], BATCH_DRAWS * RECORD_SIZE);
+         if (!gl.records[i])
+            return false;
+      }
+      return glGetError() == GL_NO_ERROR && arb2_scene_make(tier);
    }
-   return glGetError() == GL_NO_ERROR && arb2_scene_make(tier);
 }
 
 static void arb2_tier_select(retro_environment_t env)
@@ -2756,7 +3249,7 @@ static bool arb2_make(void)
    unsigned i;
 
    if (!arb2_scene_make(TIER_ARB)
-         || !arb2_program(&gl.vp[TIER_ARB][VP_POST], GL_VERTEX_PROGRAM_ARB, vp_post)
+         || !arb2_program(&gl.vp[TIER_ARB][VP_POST], GL_VERTEX_PROGRAM_ARB, vp_post_arb)
          || !arb2_program(&gl.vp[TIER_ARB][VP_UI], GL_VERTEX_PROGRAM_ARB, vp_ui)
          || !arb2_program(&gl.fp[TIER_ARB][FP_FOG], GL_FRAGMENT_PROGRAM_ARB, fp_fog)
          || !arb2_program(&gl.fp[TIER_ARB][FP_COMPOSITE], GL_FRAGMENT_PROGRAM_ARB, fp_composite)
@@ -2822,6 +3315,7 @@ static bool arb2_reset(const struct retro_hw_render_callback *cb, retro_environm
    }
    gl.made        = true;
    gl.float_depth = arb2_has("GL_ARB_depth_buffer_float");
+   gl.raster_depth = gl.float_depth && (gl.ClipControl || gl.DepthRangedNV);
    if (!arb2_make())
    {
       log(RETRO_LOG_ERROR, "[Supermodel] ARB2: could not make the renderer's objects.\n");
