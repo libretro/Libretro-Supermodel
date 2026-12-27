@@ -2167,7 +2167,7 @@ static void run_sound_board_frame(model3_t *m)
    /* It is set when content is loaded. Without it the frame is silent. */
    if (!config_get_bool(m->config, "EmulateSound", false))
    {
-      memset(m->audio, 0, m->audio_frames * 2 * sizeof(INT32));
+      memset(m->audio, 0, m->audio_frames * 2 * sizeof(*m->audio));
       return;
    }
    start = timing_ticks();
@@ -2229,7 +2229,7 @@ void model3_wait(model3_t *m)
    board_thread_wait(&m->drive_thread);
 }
 
-void model3_run_frame(model3_t *m, bool skip_render, INT32 *audio, unsigned audio_frames)
+void model3_run_frame(model3_t *m, bool skip_render, INT16 *audio, unsigned audio_frames)
 {
    const UINT64 start = timing_ticks();
 

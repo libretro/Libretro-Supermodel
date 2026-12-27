@@ -1280,16 +1280,11 @@ static int16_t rmp3d_scale_pcm_q(int64_t acc)
 
 #define RMP3D_S32_BITS 12   /* below a step of 16 bits */
 
-static void rmp3d_store_q(void *pcm, int at, int64_t acc, int out)
+static int32_t rmp3d_scale_s32_q(int64_t acc)
 {
-   if (out == RMP3_OUT_S32)
-   {
-      const int64_t half = (int64_t)1 << (RMP3D_QBITS - RMP3D_S32_BITS - 1);
-      const int64_t v    = (acc + half) >> (RMP3D_QBITS - RMP3D_S32_BITS);
-      ((int32_t *)pcm)[at] = (v > INT_MAX) ? INT_MAX : ((v < -INT_MAX) ? -INT_MAX : (int32_t)v);
-   }
-   else
-      ((int16_t *)pcm)[at] = rmp3d_scale_pcm_q(acc);
+   const int64_t half = (int64_t)1 << (RMP3D_QBITS - RMP3D_S32_BITS - 1);
+   const int64_t v    = (acc + half) >> (RMP3D_QBITS - RMP3D_S32_BITS);
+   return (v > INT_MAX) ? INT_MAX : ((v < -INT_MAX) ? -INT_MAX : (int32_t)v);
 }
 
 /* This kernel and the IMDCT/DCT-II/synthesis companions below carry
@@ -1885,7 +1880,7 @@ static int16_t rmp3d_scale_pcm(float sample)
 
 static void rmp3d_synth_pair_q(void *pcm, int at, int nch, const int32_t *z, int out)
 {
-    int64_t a;
+    int64_t a, first;
     /* The pair sums and differences wrap unsigned (see the kernel-group
      * comment at rmp3_L3_dct3_9_q) and re-enter signed for the widening
      * multiply. */
@@ -1897,7 +1892,7 @@ static void rmp3d_synth_pair_q(void *pcm, int at, int nch, const int32_t *z, int
     a += (int64_t)(int32_t)((uint32_t)z[ 5*64] + (uint32_t)z[ 9*64]) * 6574;
     a += (int64_t)(int32_t)((uint32_t)z[ 8*64] - (uint32_t)z[ 6*64]) * 37489;
     a += (int64_t) z[ 7*64]                                          * 75038;
-    rmp3d_store_q(pcm, at, a, out);
+    first = a;
 
     z += 2;
     a  = (int64_t)z[14*64] * 104;
@@ -1908,7 +1903,16 @@ static void rmp3d_synth_pair_q(void *pcm, int at, int nch, const int32_t *z, int
     a += (int64_t)z[ 4*64] * -45;
     a += (int64_t)z[ 2*64] * 146;
     a += (int64_t)z[ 0*64] * -5;
-    rmp3d_store_q(pcm, at + 16*nch, a, out);
+    if (out == RMP3_OUT_S32)
+    {
+        ((int32_t *)pcm)[at]          = rmp3d_scale_s32_q(first);
+        ((int32_t *)pcm)[at + 16*nch] = rmp3d_scale_s32_q(a);
+    }
+    else
+    {
+        ((int16_t *)pcm)[at]          = rmp3d_scale_pcm_q(first);
+        ((int16_t *)pcm)[at + 16*nch] = rmp3d_scale_pcm_q(a);
+    }
 }
 
 static void rmp3d_synth_q(const int32_t *xl, void *pcm, int l, int nch, int32_t *lins, int out)
@@ -2008,14 +2012,32 @@ static void rmp3d_synth_q(const int32_t *xl, void *pcm, int l, int nch, int32_t 
         RMP3_Q0(0) RMP3_Q2(1) RMP3_Q1(2) RMP3_Q2(3) RMP3_Q1(4) RMP3_Q2(5) RMP3_Q1(6) RMP3_Q2(7)
 #endif
 
-        rmp3d_store_q(pcm, r + (15 - i)*nch, a[1], out);
-        rmp3d_store_q(pcm, r + (17 + i)*nch, b[1], out);
-        rmp3d_store_q(pcm, l + (15 - i)*nch, a[0], out);
-        rmp3d_store_q(pcm, l + (17 + i)*nch, b[0], out);
-        rmp3d_store_q(pcm, r + (47 - i)*nch, a[3], out);
-        rmp3d_store_q(pcm, r + (49 + i)*nch, b[3], out);
-        rmp3d_store_q(pcm, l + (47 - i)*nch, a[2], out);
-        rmp3d_store_q(pcm, l + (49 + i)*nch, b[2], out);
+        if (out == RMP3_OUT_S32)
+        {
+            int32_t *dstl = (int32_t *)pcm + l;
+            int32_t *dstr = (int32_t *)pcm + r;
+            dstr[(15 - i)*nch] = rmp3d_scale_s32_q(a[1]);
+            dstr[(17 + i)*nch] = rmp3d_scale_s32_q(b[1]);
+            dstl[(15 - i)*nch] = rmp3d_scale_s32_q(a[0]);
+            dstl[(17 + i)*nch] = rmp3d_scale_s32_q(b[0]);
+            dstr[(47 - i)*nch] = rmp3d_scale_s32_q(a[3]);
+            dstr[(49 + i)*nch] = rmp3d_scale_s32_q(b[3]);
+            dstl[(47 - i)*nch] = rmp3d_scale_s32_q(a[2]);
+            dstl[(49 + i)*nch] = rmp3d_scale_s32_q(b[2]);
+        }
+        else
+        {
+            int16_t *dstl = (int16_t *)pcm + l;
+            int16_t *dstr = (int16_t *)pcm + r;
+            dstr[(15 - i)*nch] = rmp3d_scale_pcm_q(a[1]);
+            dstr[(17 + i)*nch] = rmp3d_scale_pcm_q(b[1]);
+            dstl[(15 - i)*nch] = rmp3d_scale_pcm_q(a[0]);
+            dstl[(17 + i)*nch] = rmp3d_scale_pcm_q(b[0]);
+            dstr[(47 - i)*nch] = rmp3d_scale_pcm_q(a[3]);
+            dstr[(49 + i)*nch] = rmp3d_scale_pcm_q(b[3]);
+            dstl[(47 - i)*nch] = rmp3d_scale_pcm_q(a[2]);
+            dstl[(49 + i)*nch] = rmp3d_scale_pcm_q(b[2]);
+        }
     }
 }
 

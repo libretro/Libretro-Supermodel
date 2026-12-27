@@ -86,7 +86,7 @@ typedef struct model3
    UINT8            *crom_bank;     /* the banked CROM that is mapped in */
 
    /* The frame's audio, where the sound board writes it */
-   INT32            *audio;
+   INT16            *audio;
    unsigned          audio_frames;
 
    int               stepping;      /* 0x15 is 1.5 */
@@ -170,7 +170,7 @@ void model3_reset(model3_t *m);
  * Runs a frame, and renders one unless it is skipped: with a multi-threaded GPU the
  * one before. The audio is stereo.
  */
-void model3_run_frame(model3_t *m, bool skip_render, INT32 *audio, unsigned audio_frames);
+void model3_run_frame(model3_t *m, bool skip_render, INT16 *audio, unsigned audio_frames);
 
 /* Renders the last frame again */
 void model3_render_frame(model3_t *m);

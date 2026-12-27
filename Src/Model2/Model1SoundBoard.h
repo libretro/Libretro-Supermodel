@@ -118,8 +118,10 @@ void model1_sound_reset(model1_sound_t *board);
 void model1_sound_write(model1_sound_t *board, UINT8 data, UINT32 time);
 
 /* Runs for @frames samples at MODEL1_SOUND_RATE and writes as many stereo frames to @out,
- * as OSD/Audio.h has them. @volume: percents, 0 to 200. */
-void model1_sound_run_frame(model1_sound_t *board, INT32 *out, unsigned frames, int volume, bool flip_stereo);
+ * or to @mix, as OSD/Audio.h has them before the output, for a mixer that comes after it. The
+ * other one is NULL. @volume: percents, 0 to 200. */
+void model1_sound_run_frame(model1_sound_t *board, INT16 *out, INT32 *mix, unsigned frames,
+      int volume, bool flip_stereo);
 
 void model1_sound_save_state(model1_sound_t *board, blockfile_t *file);
 void model1_sound_load_state(model1_sound_t *board, blockfile_t *file);

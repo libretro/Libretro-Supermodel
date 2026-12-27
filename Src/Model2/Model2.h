@@ -253,7 +253,7 @@ void model2_attach_renderers(model2_t *m, render2d_t *render2d, void *render3d, 
 /* Runs a frame, and draws it unless it is skipped. The audio is stereo. */
 /* The rate of the audio is @rate / @part, in Hz */
 void model2_audio_rate(const model2_t *m, unsigned *rate, unsigned *part);
-void model2_run_frame(model2_t *m, bool skip_render, INT32 *audio, unsigned audio_frames);
+void model2_run_frame(model2_t *m, bool skip_render, INT16 *audio, unsigned audio_frames);
 
 /* Draws the last frame again */
 void model2_render_frame(model2_t *m);

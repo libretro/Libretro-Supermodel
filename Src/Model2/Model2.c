@@ -1656,7 +1656,7 @@ void model2_attach_renderers(model2_t *m, render2d_t *render2d, void *render3d, 
 }
 
 /* The second board of a deluxe cabinet, for a frame of the first one's */
-static void add_second_board(model2_t *m, INT32 *audio, unsigned audio_frames, int volume, bool flip)
+static void add_second_board(model2_t *m, INT16 *audio, unsigned audio_frames, int volume, bool flip)
 {
    model2_second_sound_t *s = m->second_sound;
    /* As many samples as the output takes */
@@ -1664,24 +1664,24 @@ static void add_second_board(model2_t *m, INT32 *audio, unsigned audio_frames, i
    const INT32 *next        = s->samples;
    unsigned i;
 
-   model1_sound_run_frame(m->model1_sound, s->samples, count, volume, flip);
+   model1_sound_run_frame(m->model1_sound, NULL, s->samples, count, volume, flip);
    for (i = 0; i < audio_frames * 2; i += 2)
    {
-      INT64 l, r;
       INT32 both[2];
+      INT64 l, r;
       unsigned k;
 
       resampler_get(&s->resampler, both);
-      l                     = (INT64)audio[i] + both[0];
-      r                     = (INT64)audio[i + 1] + both[1];
-      audio[i]              = AUDIO_CLIP(l);
-      audio[i + 1]          = AUDIO_CLIP(r);
+      l                     = ((INT64)audio[i] * 4096 + both[0]) * AUDIO_FACTOR(1, 1);
+      r                     = ((INT64)audio[i + 1] * 4096 + both[1]) * AUDIO_FACTOR(1, 1);
+      audio[i]              = AUDIO_OUTPUT(l);
+      audio[i + 1]          = AUDIO_OUTPUT(r);
       for (k = resampler_advance(&s->resampler); k; k--, next += 2)
          resampler_put(&s->resampler, next[0], next[1]);
    }
 }
 
-static void run_sound(model2_t *m, INT32 *audio, unsigned audio_frames)
+static void run_sound(model2_t *m, INT16 *audio, unsigned audio_frames)
 {
    /* Set when content is loaded. Without it the frame is silent. */
    const bool emulate = config_get_bool(m->config, "EmulateSound", false);
@@ -1691,7 +1691,7 @@ static void run_sound(model2_t *m, INT32 *audio, unsigned audio_frames)
    if (emulate && m->has_sound)
       sound_board_run_frame(&m->sound_board, audio, audio_frames, volume, config_get_int(m->config, "MusicVolume", 0), flip);
    else if (emulate && m->model1_sound && !m->second_sound)
-      model1_sound_run_frame(m->model1_sound, audio, audio_frames, volume, flip);
+      model1_sound_run_frame(m->model1_sound, audio, NULL, audio_frames, volume, flip);
    else
       memset(audio, 0, audio_frames * 2 * sizeof(*audio));
    if (emulate && m->second_sound)
@@ -1706,7 +1706,7 @@ void model2_audio_rate(const model2_t *m, unsigned *rate, unsigned *part)
    *part = is_first ? MODEL1_SOUND_RATE_PART : 1;
 }
 
-void model2_run_frame(model2_t *m, bool skip_render, INT32 *audio, unsigned audio_frames)
+void model2_run_frame(model2_t *m, bool skip_render, INT16 *audio, unsigned audio_frames)
 {
    model2_state_t *s  = &m->state;
    const UINT64 start = timing_ticks();

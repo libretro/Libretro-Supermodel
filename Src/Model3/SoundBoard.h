@@ -114,11 +114,10 @@ void sound_board_write_midi(sound_board_t *board, UINT8 data, UINT32 time);
 
 /*
  * Runs the board for the time of @frames samples at 44.1 kHz, which is what a
- * video frame has of them, and writes as many stereo frames to @out, as
- * OSD/Audio.h has them. The
+ * video frame has of them, and writes as many stereo frames to @out. The
  * volumes are percents, 0 to 200.
  */
-void sound_board_run_frame(sound_board_t *board, INT32 *out, unsigned frames,
+void sound_board_run_frame(sound_board_t *board, INT16 *out, unsigned frames,
       int sound_volume, int music_volume, bool flip_stereo);
 
 /* The DSB is part of the state */

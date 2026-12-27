@@ -254,7 +254,6 @@ bool session_start(void)
    load_custom_music(music_path, &session.game);
    machine_audio_rate(session.machine, &session.audio_rate, &session.audio_rate_part);
    InfoLog("Libretro audio: %.3f Hz", (double)session.audio_rate / session.audio_rate_part);
-   OpenAudio();
 
    session.view_width  = config_get_unsigned(&config, "XResolution", 0);
    session.view_height = config_get_unsigned(&config, "YResolution", 0);

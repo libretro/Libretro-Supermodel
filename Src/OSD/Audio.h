@@ -37,21 +37,20 @@ extern "C" {
 
 #define AUDIO_MAX_FRAMES 1024
 
-/* All of the audio is in integers, so that it is the same on all machines. A step of 16 bits
- * is 4096 of these, and this is the loudest that there is. */
+/* All of the audio is in integers, so that it is the same on all machines. What is still to be
+ * mixed has 12 bits below a step of the 16 bits of the output, and this is the loudest. */
 #define AUDIO_ONE (1 << 27)
-
-/* What was added up is within that */
-#define AUDIO_CLIP(value) ((INT32)((value) > AUDIO_ONE ? AUDIO_ONE : ((value) < -AUDIO_ONE ? -AUDIO_ONE : (value))))
 
 /* A factor for it, of @number / @of, and a sum of products with those, rounded */
 #define AUDIO_FACTOR(number, of) ((((INT64)(number) << 24) + (of) / 2) / (of))
 #define AUDIO_PRODUCT(sum)       (((sum) + (1 << 23)) >> 24)
 
-extern INT32 audio_frames[2 * AUDIO_MAX_FRAMES];
+/* Such a sum as a sample of the output: the last step of a mixer, and the only one that rounds
+ * to 16 bits */
+#define AUDIO_STEPS(sum)         (((sum) + ((INT64)1 << 35)) >> 36)
+#define AUDIO_OUTPUT(sum)        ((INT16)(AUDIO_STEPS(sum) > 32767 ? 32767 : (AUDIO_STEPS(sum) < -32768 ? -32768 : AUDIO_STEPS(sum))))
 
-/* Asks the frontend whether it takes the audio as it is. It gets 16 bits otherwise. */
-void OpenAudio(void);
+extern INT16 audio_frames[2 * AUDIO_MAX_FRAMES];
 
 /* Gives the frontend the first @frames of audio_frames */
 void PlayAudio(unsigned frames);

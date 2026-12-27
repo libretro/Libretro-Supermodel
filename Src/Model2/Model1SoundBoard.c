@@ -371,7 +371,8 @@ static void take(model1_sound_queue_t *queue, void *left, void *right, unsigned 
 }
 
 /* The chips have DACs of their own, which the board mixes */
-void model1_sound_run_frame(model1_sound_t *board, INT32 *out, unsigned frames, int volume, bool flip_stereo)
+void model1_sound_run_frame(model1_sound_t *board, INT16 *out, INT32 *mix, unsigned frames,
+      int volume, bool flip_stereo)
 {
    const INT32 (*ym)[MODEL1_SOUND_SAMPLES]    = (const INT32 (*)[MODEL1_SOUND_SAMPLES])board->ym_samples;
    const INT32 (*pcm1)[MODEL1_SOUND_SAMPLES]  = (const INT32 (*)[MODEL1_SOUND_SAMPLES])board->pcm_samples[0];
@@ -404,10 +405,18 @@ void model1_sound_run_frame(model1_sound_t *board, INT32 *out, unsigned frames, 
       resampler_get(&board->resampler, fm);
       for (next = resampler_advance(&board->resampler); next; next--, taken++)
          resampler_put(&board->resampler, ym[0][taken] * YM_FRACTION, ym[1][taken] * YM_FRACTION);
-      l = AUDIO_PRODUCT(fm[0] * ym_level + ((INT64)pcm1[0][i] + pcm2[0][i]) * pcm_level);
-      r = AUDIO_PRODUCT(fm[1] * ym_level + ((INT64)pcm1[1][i] + pcm2[1][i]) * pcm_level);
-      out[2 * i + left]     = AUDIO_CLIP(l);
-      out[2 * i + 1 - left] = AUDIO_CLIP(r);
+      l = fm[0] * ym_level + ((INT64)pcm1[0][i] + pcm2[0][i]) * pcm_level;
+      r = fm[1] * ym_level + ((INT64)pcm1[1][i] + pcm2[1][i]) * pcm_level;
+      if (mix)
+      {
+         mix[2 * i + left]     = (INT32)AUDIO_PRODUCT(l);
+         mix[2 * i + 1 - left] = (INT32)AUDIO_PRODUCT(r);
+      }
+      else
+      {
+         out[2 * i + left]     = AUDIO_OUTPUT(l);
+         out[2 * i + 1 - left] = AUDIO_OUTPUT(r);
+      }
    }
    take(&board->state.ym, board->ym_samples[0], board->ym_samples[1], taken);
    for (i = 0; i < 2; i++)

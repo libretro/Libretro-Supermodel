@@ -465,7 +465,7 @@ static void run_board(sound_board_t *board, int frames)
       board->queue[sent].time = board->queue[sent].time > 65536 ? board->queue[sent].time - 65536 : 0;
 }
 
-void sound_board_run_frame(sound_board_t *board, INT32 *out, unsigned frames,
+void sound_board_run_frame(sound_board_t *board, INT16 *out, unsigned frames,
       int sound_volume, int music_volume, bool flip_stereo)
 {
    /* The sound volume setting is for the SCSPs only, the DSB has its own */
@@ -494,26 +494,26 @@ void sound_board_run_frame(sound_board_t *board, INT32 *out, unsigned frames,
       const INT64 front_factor = AUDIO_FACTOR(from_front, 65536 * 100);
       const INT64 rear_factor  = AUDIO_FACTOR(from_rear, 65536 * 100);
       const INT64 music_factor = AUDIO_FACTOR(board->gains[SOUND_GAIN_MUSIC + side], 65536);
-      INT32 *to                = out + (side ^ first);
+      INT16 *to                = out + (side ^ first);
       unsigned i;
 
       if (board->dsb)
       {
          for (i = 0; i < frames; i++)
          {
-            const INT64 sum = AUDIO_PRODUCT(front[2 * i + side] * front_factor + rear[2 * i + side] * rear_factor
-                  + board->music[2 * i + side] * music_factor);
+            const INT64 sum = front[2 * i + side] * front_factor + rear[2 * i + side] * rear_factor
+                  + board->music[2 * i + side] * music_factor;
 
-            to[2 * i]       = AUDIO_CLIP(sum);
+            to[2 * i]       = AUDIO_OUTPUT(sum);
          }
       }
       else
       {
          for (i = 0; i < frames; i++)
          {
-            const INT64 sum = AUDIO_PRODUCT(front[2 * i + side] * front_factor + rear[2 * i + side] * rear_factor);
+            const INT64 sum = front[2 * i + side] * front_factor + rear[2 * i + side] * rear_factor;
 
-            to[2 * i]       = AUDIO_CLIP(sum);
+            to[2 * i]       = AUDIO_OUTPUT(sum);
          }
       }
    }
