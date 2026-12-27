@@ -125,12 +125,7 @@ void net_board_write_register(net_board_t *board, unsigned reg, UINT16 data);
 /* The name games share whose boards can be linked, or NULL */
 const char *net_board_family_name(const char *name, const char *parent);
 
-/* The link's side, before the machine runs a frame:
- * begin starts it and gives the message to send first, of the size returned (0
- * for none) at most NET_BOARD_HEADER_SIZE, and the segment that is to follow
- * it. receive takes a message, and says where it goes if it is a piece of a
- * segment. */
-#define NET_BOARD_HEADER_SIZE 24
+/* The link's side: see begin and take of net_port.h */
 size_t net_board_link_begin(net_board_t *board, UINT8 *header, const UINT8 **segment,
       size_t *size);
 UINT8 *net_board_link_receive(net_board_t *board, const UINT8 *data, size_t size, UINT16 sender);

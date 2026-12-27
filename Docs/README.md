@@ -39,7 +39,7 @@ Raspberry Pi and other ARM64 Linux systems.
   controls (see [Controls](#controls)).
 - **Force feedback:** drive-board force feedback is played on the controller's
   rumble motors.
-- **Linked cabinets:** experimental Model 3 network play through RetroArch
+- **Linked cabinets:** experimental network play of Model 2 and 3 games through RetroArch
   Netplay (see [Linked-cabinet networking](#linked-cabinet-networking)).
 
 ## Required assets
@@ -258,8 +258,16 @@ The link role and number can also be set in the game's Service Menu or, with
 `NVRAM Settings` enabled, through the game's `Link Mode` and `Car Number`
 options, which are applied at every start.
 
+Games of the Model 2 can be linked as well: Daytona USA, Desert Tank, Indy 500, Manx TT
+Super Bike, Motor Raid, Over Rev, Power Sled, Sega Rally Championship, Sega Ski Super G,
+Sega Touring Car Championship, Super GT 24h, Virtual-On and Wave Runner, with 2 to 8
+cabinets (2 for Desert Tank and Virtual-On). Their link settings are only in the Service
+Menu for now: in Daytona USA, `LINK ID` under `GAME SYSTEM` is `MASTER` for one cabinet
+and `SLAVE` for the others, each with a `CAR NUMBER` of its own. If one leaves during play,
+the others stop and have to be restarted. Only Daytona USA has been tested.
+
 Every peer must use the same ROM set, core version and `Linked Cabinets` value.
-Two- and three-cabinet sessions have been tested; larger sessions are
+Two- and three-cabinet sessions of the Model 3 have been tested; larger sessions are
 experimental.
 
 ## Performance

@@ -40,6 +40,7 @@
 #include "OSD/libretro/net_link.h"
 #include "OSD/libretro/net_packet.h"
 #include "net_board.h"
+#include "net_port.h"
 
 #define PROTOCOL_VERSION      3
 #define PACKET_HELLO          1
@@ -164,6 +165,61 @@ const char *net_board_family_name(const char *name, const char *parent)
    return family ? family->name : NULL;
 }
 
+/******************************************************************************
+ The frontend's side
+******************************************************************************/
+
+static void port_receive(void *board, const UINT8 *data, size_t size, UINT16 sender)
+{
+   net_board_receive((net_board_t *)board, data, size, sender);
+}
+
+static size_t port_begin(void *object, unsigned cabinets, unsigned index, UINT8 *header,
+      const UINT8 **segment, size_t *size)
+{
+   net_board_t *board = (net_board_t *)object;
+
+   if (cabinets != board->cabinets || index != board->id)
+      net_board_link_lost(board);
+   return net_board_link_begin(board, header, segment, size);
+}
+
+static UINT8 *port_take(void *board, const UINT8 *data, size_t size, UINT16 sender)
+{
+   return net_board_link_receive((net_board_t *)board, data, size, sender);
+}
+
+/* The others count on this cabinet's exchange, whether its machine has run in
+ * this frame or not */
+static void port_end(void *object)
+{
+   net_board_t *board = (net_board_t *)object;
+
+   if (!board->stepped)
+      net_board_run_frame(board);
+}
+
+static bool port_is_ready(const void *object)
+{
+   const net_board_t *board = (const net_board_t *)object;
+
+   return net_board_running(board) && board->state == NET_BOARD_READY;
+}
+
+static bool port_has_failed(const void *board)
+{
+   return ((const net_board_t *)board)->state == NET_BOARD_ERROR;
+}
+
+static const net_port_t port =
+{
+   port_receive, port_begin, port_take, port_end, port_is_ready, port_has_failed
+};
+
+/******************************************************************************
+ The board
+******************************************************************************/
+
 void net_board_init(net_board_t *board, UINT8 *ram, UINT8 *buffer, const char *name,
       const char *parent, bool connected, unsigned cabinets)
 {
@@ -191,8 +247,8 @@ void net_board_init(net_board_t *board, UINT8 *ram, UINT8 *buffer, const char *n
          board->transport = NET_BOARD_NETPACKET;
    }
    net_board_reset(board);
-   net_link_connect(board);
-   net_packet_connect(board->transport == NET_BOARD_NETPACKET ? board : NULL, board->cabinets);
+   net_link_connect(&port, board->transport == NET_BOARD_LINK ? board : NULL);
+   net_packet_connect(&port, board->transport == NET_BOARD_NETPACKET ? board : NULL, board->cabinets);
    if (board->attached)
       InfoLog("Network Board connected (%s family; %u cabinets, %s)", board->family->name,
             board->cabinets, transports[board->transport]);

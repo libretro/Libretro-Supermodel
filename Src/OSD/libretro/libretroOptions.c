@@ -37,6 +37,7 @@
 #include <retro_miscellaneous.h>
 
 #include "Graphics/RHI/rhi.h"
+#include "Model2/Model2Comm.h"
 #include "Network/net_board.h"
 
 #include "libretro_cbs.h"
@@ -92,7 +93,21 @@ static const option_link_t option_links[] =
    { "von2",       5 },
    { "von254g",    5 },
    { "von2a",      5 },
-   { "von2o",      5 }
+   { "von2o",      5 },
+   /* Of the Model 2, for all variants */
+   { "daytona",    8 },
+   { "desert",     2 },
+   { "indy500",    8 },
+   { "manxtt",     8 },
+   { "motoraid",   8 },
+   { "overrev",    8 },
+   { "powsled",    8 },
+   { "sgt24h",     8 },
+   { "skisuprg",   8 },
+   { "srallyc",    8 },
+   { "stcc",       8 },
+   { "von",        2 },
+   { "waverunr",   8 }
 };
 
 /* The game and the kind of a definition that is not always shown */
@@ -116,6 +131,19 @@ static void *legacy_options;
 
 static const game_t *loaded_game;
 static bool visibility_changed;
+
+/* Whether what there is for @name is for the game that is loaded */
+static bool is_for_game(const char *name)
+{
+   const char *family;
+
+   if (!name || !loaded_game)
+      return false;
+   if (!strcmp(name, loaded_game->name))
+      return true;
+   family = model2_comm_family(loaded_game->name, loaded_game->parent);
+   return family && !strcmp(name, family);
+}
 
 struct CoreOptions g_options =
 {
@@ -338,7 +366,7 @@ static void add_link_definitions(void)
       roles = nvram_link_roles(&game);
       d = add_system_definition(name, OPTION_LINK_ROLE,
             add_text("supermodel_automatic_network_%s", name), role_label,
-            roles ? role_info : "No link role settings are known for this game.");
+            roles ? role_info : "Not known for this game. Set the link ID in its Service Menu: one cabinet is the master, the others are slaves, each with a car number of its own.");
       if (!d)
          return;
       set_value(d, 0, "-1", roles ? "Disabled" : "Not Supported");
@@ -604,7 +632,7 @@ static const struct retro_core_option_v2_definition *find_definition(int kind)
 
    if (loaded_game)
       for (i = 0; i < definition_count; i++)
-         if (owners[i].kind == kind && owners[i].game && !strcmp(owners[i].game, loaded_game->name))
+         if (owners[i].kind == kind && is_for_game(owners[i].game))
             return &definitions[i];
    return NULL;
 }
@@ -634,7 +662,7 @@ unsigned options_max_cabinets(void)
 
    if (loaded_game)
       for (i = 0; i < ARRAY_SIZE(option_links); i++)
-         if (!strcmp(loaded_game->name, option_links[i].name))
+         if (is_for_game(option_links[i].name))
             return option_links[i].max_cabinets;
    return 0;
 }
@@ -684,7 +712,7 @@ void options_update_visibility(void)
    for (i = 0; i < definition_count; i++)
    {
       option_owner_t *owner = &owners[i];
-      const bool of_game    = owner->game && loaded_game && !strcmp(owner->game, loaded_game->name);
+      const bool of_game    = is_for_game(owner->game);
       struct retro_core_option_display display;
 
       if (owner->kind < 0)

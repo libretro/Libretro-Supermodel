@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "Network/net_board.h"
+#include "Network/net_port.h"
 #include "OSD/Logger.h"
 #include "board_thread.h"
 #include "net_link.h"
@@ -73,10 +74,10 @@ uint16_t net_packet_local_id(void) { return SELF; }
 static unsigned link_count, link_self;
 unsigned net_link_cabinets(void) { return link_count; }
 unsigned net_link_index(void) { return link_self; }
-void net_link_connect(struct net_board *b) { (void)b; }
+void net_link_connect(const struct net_port *calls, void *b) { (void)calls; (void)b; }
 uint64_t net_link_tick(void) { return 0; }
 void net_link_set_tick(uint64_t tick) { (void)tick; }
-void net_packet_connect(struct net_board *b, unsigned cabinets) { (void)b; (void)cabinets; }
+void net_packet_connect(const struct net_port *calls, void *b, unsigned cabinets) { (void)calls; (void)b; (void)cabinets; }
 
 void net_packet_send(const void *data, size_t size)
 {
@@ -254,7 +255,7 @@ static UINT16 buffers[LINKED][0x10000];
  * pieces of @piece bytes. Those from @present on are not there. */
 static void link_frame(unsigned present, size_t piece)
 {
-   UINT8 header[LINKED][NET_BOARD_HEADER_SIZE];
+   UINT8 header[LINKED][NET_PORT_HEADER_SIZE];
    const UINT8 *segment[LINKED];
    size_t size[LINKED], left[LINKED];
    unsigned from, to;

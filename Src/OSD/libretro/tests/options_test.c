@@ -11,6 +11,7 @@
 #include "Graphics/RHI/rhi.h"
 #include "libretro_cbs.h"
 #include "libretroOptions.h"
+#include "Model2/Model2Comm.h"
 #include "net_link.h"
 #include "nvram_settings.h"
 
@@ -23,6 +24,10 @@ retro_environment_t environ_cb;
 static unsigned cabinets = 1, cabinet_index;
 unsigned net_link_cabinets(void) { return cabinets; }
 unsigned net_link_index(void)    { return cabinet_index; }
+const char *model2_comm_family(const char *name, const char *parent)
+{
+   return !strcmp(name, "daytona") || !strcmp(parent, "daytona") ? "daytona" : NULL;
+}
 
 #define MAX_SHOWN 512
 static const struct retro_core_option_v2_definition *options;
@@ -198,6 +203,18 @@ static void test_game_options(void)
    CHECK(options_cabinets() == 4);
    set_value = "9";
    CHECK(options_cabinets() == 1);
+
+   /* The variants of a game of the Model 2 share theirs, and have no role in the NVRAM */
+   memset(&game, 0, sizeof(game));
+   strlcpy(game.name, "daytona93", sizeof(game.name));
+   strlcpy(game.parent, "daytona", sizeof(game.parent));
+   options_set_game(&game);
+   CHECK(options_max_cabinets() == 8 && options_cabinets() == 1);
+   set_key   = "supermodel_network_cabinets_daytona";
+   set_value = "2";
+   CHECK(options_cabinets() == 2 && !options_link_role());
+   set_game(&game, "scud");
+   options_set_game(&game);
 
    /* In a session the consoles' order goes before the option */
    set_key       = NULL;

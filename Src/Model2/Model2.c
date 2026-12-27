@@ -60,6 +60,8 @@
 #include "Model2.h"
 #include "OSD/Audio.h"
 #include "OSD/Logger.h"
+#include "OSD/libretro/net_link.h"
+#include "OSD/libretro/net_packet.h"
 #include "OSD/Video.h"
 #include "OSD/libretro/CoreOptionsTypes.h"
 
@@ -1146,7 +1148,7 @@ static UINT32 read_word(model2_t *m, UINT32 addr, UINT32 mask)
          addr &= 0xFFFF;
          if (addr < MODEL2_COMM_RAM)
          {
-            const UINT8 *ram = &m->comm.ram[addr];
+            const UINT8 *ram = &m->comm.state.ram[addr];
 
             return ram[0] | ((UINT32)ram[1] << 8) | ((UINT32)ram[2] << 16) | ((UINT32)ram[3] << 24);
          }
@@ -1379,7 +1381,7 @@ static void write_word(model2_t *m, UINT32 addr, UINT32 data, UINT32 mask)
 
             for (i = 0; i < 4; i++, mask >>= 8, data >>= 8)
                if (mask & 0xFF)
-                  m->comm.ram[addr + i] = (UINT8)data;
+                  m->comm.state.ram[addr + i] = (UINT8)data;
          }
          else if (addr == MODEL2_COMM_RAM)
          {
@@ -2307,6 +2309,8 @@ void model2_reset(model2_t *m)
       mb86235_init(m->tgpx4, &m->tgpx4_ports);
    model2_video_reset(m->video);
    uart_reset(&m->uart);
+   model2_comm_connect(&m->comm, model2_comm_family(m->game.name, m->game.parent),
+         config_get_bool(m->config, "Network", false) ? config_get_unsigned(m->config, "NetworkCabinets", 1) : 1);
    model2_comm_reset(&m->comm);
    eeprom_reset(&m->eeprom);
    if (m->protection == PROTECTION_5881)
@@ -2713,6 +2717,8 @@ void model2_free(model2_t *m)
 {
    if (!m)
       return;
+   net_packet_connect(NULL, NULL, 1);
+   net_link_connect(NULL, NULL);
    if (m->has_sound)
       free(m->sound_board.memory_pool);
    free(m->sharc);

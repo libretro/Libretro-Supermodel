@@ -16,7 +16,7 @@
 
 RETRO_BEGIN_DECLS
 
-struct net_board;
+struct net_port;
 
 /* False if the frontend has no such interface */
 bool net_packet_register(retro_environment_t environ_cb);
@@ -24,7 +24,7 @@ bool net_packet_supported(void);
 void net_packet_deinit(void);
 
 /* The board that gets the packets, or NULL */
-void net_packet_connect(struct net_board *board, unsigned cabinets);
+void net_packet_connect(const struct net_port *calls, void *board, unsigned cabinets);
 
 bool net_packet_active(void);
 uint16_t net_packet_local_id(void);

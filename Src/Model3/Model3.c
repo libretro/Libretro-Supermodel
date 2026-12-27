@@ -2821,8 +2821,8 @@ void model3_free(model3_t *m)
 
    if (m->gpu.texture_ram && config_get_bool(m->config, "DumpTextures", false))
       dump_textures(&m->gpu);
-   net_packet_connect(NULL, 1);
-   net_link_connect(NULL);
+   net_packet_connect(NULL, NULL, 1);
+   net_link_connect(NULL, NULL);
    free(m->dsb);
    free(m->sound_board.memory_pool);
    drive_board_free(&m->drive_board);

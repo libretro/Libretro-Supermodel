@@ -2,6 +2,7 @@
 
 #include "net_packet.h"
 #include "Network/net_board.h"
+#include "Network/net_port.h"
 #include "OSD/Logger.h"
 
 #define MAX_CLIENTS (NET_BOARD_MAX_CABINETS - 1)
@@ -10,7 +11,8 @@ static struct
 {
    retro_netpacket_send_t send;                  /* NULL without a session */
    retro_netpacket_poll_receive_t poll_receive;
-   net_board_t *board;
+   const net_port_t *calls;
+   void *board;
    unsigned cabinets;                            /* configured */
    unsigned client_count;
    uint16_t clients[MAX_CLIENTS];                /* of a host */
@@ -31,7 +33,7 @@ static void RETRO_CALLCONV netpacket_start(uint16_t client_id, retro_netpacket_s
 static void RETRO_CALLCONV netpacket_receive(const void *data, size_t size, uint16_t client_id)
 {
    if (data && session.board)
-      net_board_receive(session.board, (const UINT8 *)data, size, client_id);
+      session.calls->receive(session.board, (const UINT8 *)data, size, client_id);
 }
 
 static void RETRO_CALLCONV netpacket_stop(void)
@@ -102,8 +104,9 @@ void net_packet_deinit(void)
    session.client_count = 0;
 }
 
-void net_packet_connect(net_board_t *board, unsigned cabinets)
+void net_packet_connect(const net_port_t *calls, void *board, unsigned cabinets)
 {
+   session.calls    = calls;
    session.board    = board;
    session.cabinets = cabinets;
 }

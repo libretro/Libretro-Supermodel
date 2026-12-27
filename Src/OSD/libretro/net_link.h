@@ -17,16 +17,16 @@
 
 RETRO_BEGIN_DECLS
 
-struct net_board;
+struct net_port;
 
-/* In retro_load_game. @family: what the games are called that can be linked.
+/* In retro_load_game. @family: what the games are called that can be linked, after the machine.
  * @frame_rate: in millionths of a Hz. Does nothing without a session. */
 void net_link_open(retro_environment_t environ_cb, const char *family, uint64_t frame_rate,
       unsigned max_cabinets);
 void net_link_close(void);
 
-/* The board that is linked if it is connected, or NULL */
-void net_link_connect(struct net_board *board);
+/* The board that is linked, or NULL */
+void net_link_connect(const struct net_port *calls, void *board);
 
 /* Around everything retro_run does */
 void net_link_begin_frame(void);
