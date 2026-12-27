@@ -61,6 +61,7 @@ bool uart_has_received(const uart_t *uart)
 static void start_sending(uart_state_t *s)
 {
    s->bits_to_send = s->frame_bits;
+   s->sending      = s->to_send;
    s->started      = false;
    s->status       = (UINT8)((s->status & ~TX_EMPTY) | TX_READY);
 }
@@ -186,7 +187,7 @@ static void run_transmitter(uart_t *uart)
       if (!s->started)
       {
          s->started = true;
-         uart->transmit(uart->object, s->to_send);
+         uart->transmit(uart->object, s->sending);
       }
       s->bits_to_send--;
    }

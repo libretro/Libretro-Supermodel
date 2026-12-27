@@ -64,11 +64,12 @@ typedef struct uart_state
    UINT8 sample_bits;                 /* what is received of them but for the start bit */
    UINT8 next;                        /* what is written to the control register */
    UINT8 received;
-   UINT8 to_send;
+   UINT8 to_send;                     /* the next one */
+   UINT8 sending;
    UINT8 arriving;
    UINT8 late_enable;                 /* sending was enabled as the last one was written */
    UINT8 started;                     /* the character has its first bit to be sent */
-   UINT8 unused[2];
+   UINT8 unused;
 } uart_state_t;
 
 typedef struct uart
