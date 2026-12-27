@@ -79,11 +79,14 @@ Copyright (C) 2010-2014 - Hans-Kristian Arntzen
 Copyright (C) 2011-2017 - Daniel De Matteis
 Distributed under GPLv3+, as the emulator is.
 
-The CPUs of the Sega Model 2, from MAME
-Source: Src/CPU/I960, Src/CPU/MB86233
+The Sega Model 2, from MAME
+Source: Src/CPU/I960, Src/CPU/MB86233, Src/Model2
 Copyright (c) Farfetch'd
 Copyright (c) Olivier Galibert
 Copyright (c) R. Belmont
+Copyright (c) ElSemi
+Copyright (c) Angelo Salese
+Copyright (c) Matthew Daniels
 All rights reserved.
 
 Redistribution and use in source and binary forms, with or without

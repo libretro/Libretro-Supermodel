@@ -1,0 +1,519 @@
+/*
+ * The 3D and the tilemaps of the Model 2.
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "BlockFile.h"
+#include "Model2/Model2Tilemap.h"
+#include "Model2/Model2Video.h"
+#include "OSD/Logger.h"
+
+static unsigned failures;
+
+#define CHECK(condition) \
+   do { if (!(condition)) { printf("model2_video_test.c:%d: %s\n", __LINE__, #condition); failures++; } } while (0)
+
+enum Result ErrorLog(const char *fmt, ...)
+{
+   (void)fmt;
+   return FAIL;
+}
+
+void DebugLogMessage(const char *fmt, ...)
+{
+   (void)fmt;
+}
+
+#define WHITE        0xFFFFFFFF
+#define STATE_SIZE   (8 * 1024 * 1024)
+
+#define DOUBLE_SIDED 0x20000
+#define QUAD         (1 | (2 << 8) | (1 << 10) | DOUBLE_SIDED)     /* as deep as its nearest corner */
+
+static UINT32 list[MODEL2_BUFFER_WORDS], polygon_rom[1024];
+static UINT32 sheets[2][MODEL2_SHEET_WORDS];
+static UINT16 palette[0x2000], colour_tables[0x6000], texture_rom[1024];
+static UINT8 lumas[0x8000], gamma_table[256];
+static UINT32 picture[MODEL2_HEIGHT][MODEL2_WIDTH];
+static model2_video_t *video;
+static unsigned length, rom_length;
+
+static UINT32 bits(float number)
+{
+   UINT32 value;
+
+   memcpy(&value, &number, sizeof(value));
+   return value;
+}
+
+static void put(UINT32 word)
+{
+   list[length++] = word;
+}
+
+static void put_command(unsigned command)
+{
+   put((UINT32)command << 23);
+}
+
+static void put_point(float x, float y, float z)
+{
+   polygon_rom[rom_length++] = bits(x);
+   polygon_rom[rom_length++] = bits(y);
+   polygon_rom[rom_length++] = bits(z);
+}
+
+static void put_window(unsigned left, unsigned bottom, unsigned right, unsigned top)
+{
+   int i;
+
+   put_command(3);
+   put((left << 16) | bottom);
+   put((right << 16) | top);
+   for (i = 0; i < 4; i++)
+      put((248u << 16) | 192);
+}
+
+/* The eye at the middle of the screen, where something 100 units away has 1 unit a pixel */
+static void begin_list(void)
+{
+   static const float matrix[12] = { 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0 };
+   int i;
+
+   length     = 0;
+   rom_length = 0;
+   memset(list, 0, sizeof(list));
+   memset(polygon_rom, 0, sizeof(polygon_rom));
+   put_window(0, 0, 495, 383);
+   put_command(9);
+   put(bits(100.0f));
+   put(bits(100.0f));
+   put_command(0x0B);
+   for (i = 0; i < 12; i++)
+      put(bits(matrix[i]));
+   put_command(7);
+   put(0);
+   put_command(8);                    /* depths of 1 and more are told from each other */
+   put(bits(1.0f));
+   put_command(6);                    /* a material that is always bright, and one that is not */
+   put(0);
+   put(2);
+   put(0xFF00);
+   put(bits(1.0f));
+   put(0x00FF);
+   put(bits(1.0f));
+   put_command(0x16);
+   put(bits(1.0f));
+   put_command(0x0A);
+   put(0);
+   put(0);
+   put(bits(1.0f));
+}
+
+/* A square that is @size to each side of the middle */
+static void put_square(float size, float z, UINT32 attr, unsigned header)
+{
+   put_command(1);
+   put(0);                            /* the coordinates and the header are in ROM */
+   put(header * 4 + 16);
+   put(0x800000 + rom_length);
+   put(1);
+   put_point(-size, -size, z);
+   put_point(-size, size, z);
+   polygon_rom[rom_length++] = attr;
+   put_point(0.0f, 0.0f, -1.0f);
+   put_point(size, -size, z);
+   put_point(size, size, z);
+   polygon_rom[rom_length++] = 0;
+}
+
+static void end_list(void)
+{
+   put_command(0x0F);
+}
+
+static void draw(void)
+{
+   memset(picture, 0, sizeof(picture));
+   model2_video_draw(video, picture[0], MODEL2_WIDTH);
+}
+
+static void set_header(unsigned number, unsigned h0, unsigned h1, unsigned h2, unsigned h3)
+{
+   texture_rom[16 + number * 4]     = (UINT16)h0;
+   texture_rom[16 + number * 4 + 1] = (UINT16)h1;
+   texture_rom[16 + number * 4 + 2] = (UINT16)h2;
+   texture_rom[16 + number * 4 + 3] = (UINT16)h3;
+}
+
+static void set_texel(int sheet, unsigned x, unsigned y, UINT32 value)
+{
+   const unsigned shift = ((x & 2) ? 16 : 0) + ((y & 1) ? 0 : 8) + ((x & 1) ? 0 : 4);
+   UINT32 *word;
+
+   if (x >= 1024)
+   {
+      x  -= 1024;
+      y  ^= 1024;
+   }
+   word   = &sheets[sheet][(y / 2) * 256 + x / 4];
+   *word  = (*word & ~(15u << shift)) | (value << shift);
+}
+
+static void setup(void)
+{
+   model2_memory_t memory;
+   int i, k;
+
+   memory.buffer_ram       = list;
+   memory.palette_ram      = palette;
+   memory.colour_tables    = colour_tables;
+   memory.luma_ram         = lumas;
+   memory.sheets[0]        = sheets[0];
+   memory.sheets[1]        = sheets[1];
+   memory.gamma            = gamma_table;
+   memory.polygon_rom      = polygon_rom;
+   memory.texture_rom      = texture_rom;
+   memory.polygon_rom_mask = 1023;
+   memory.texture_rom_mask = 1023;
+
+   /* Colour 0 is black, 1 white, 2 red: at any luma but 0 */
+   palette[0x1001] = 0x7FFF;
+   palette[0x1002] = 0x001F;
+   for (k = 0; k < 3; k++)
+      for (i = 0; i < 256; i++)
+         colour_tables[k * 0x2000 + 0x1F00 + i] = (UINT16)(i ? 255 - 63 + i : 0);
+   for (i = 0; i < 256; i++)
+      gamma_table[i] = (UINT8)i;
+   for (i = 0; i < 128; i++)
+      lumas[i] = (UINT8)(i / 2);
+   set_header(0, 0, 0, 0, 1 << 6);
+   set_header(1, 0, 0, 0, 2 << 6);
+
+   video = model2_video_new(&memory, MODEL2_INDEXED_LIGHTS);
+   if (!video)
+      exit(1);
+   model2_video_set_hsync(video, (UINT16)-84);
+   model2_video_set_vsync(video, (UINT16)-130);
+}
+
+/******************************************************************************
+ 3D
+******************************************************************************/
+
+static void test_order(void)
+{
+   const model2_vertex_t *vertices;
+   bool changed;
+
+   /* What is nearer is in front, whichever is drawn first */
+   begin_list();
+   put_square(10.0f, 50.0f, QUAD, 1);
+   put_square(50.0f, 100.0f, QUAD, 0);
+   end_list();
+   model2_video_parse(video, 0);
+   draw();
+   CHECK(model2_video_num_polygons(video) == 2);
+   CHECK(picture[192][248] == 0xFFFF0000);
+   CHECK(picture[192][248 - 20] == 0xFFFF0000 && picture[192][248 - 21] == WHITE);
+   CHECK(picture[192 - 50][248 - 50] == WHITE && picture[192 + 49][248 + 49] == WHITE);
+   CHECK(picture[192 - 51][248] == 0 && picture[192 + 50][248] == 0);
+   CHECK(picture[192][248 - 51] == 0 && picture[192][248 + 50] == 0);
+
+   /* The GPU gets them from back to front, once */
+   CHECK(model2_video_build(video, &vertices, &changed) == 8 && changed);
+   CHECK(vertices[0].w == 100.0f && vertices[4].w == 50.0f);
+   CHECK(vertices[0].x == 198.0f * 100.0f && vertices[0].y == 142.0f * 100.0f);
+   CHECK(vertices[0].clip[2] == 495.0f && vertices[0].clip[3] == 383.0f);
+   CHECK(vertices[4].header23 == (2u << 22) && (vertices[4].luma_lod & 0xFF) == 255);
+   CHECK(model2_video_build(video, &vertices, &changed) == 8 && !changed);
+
+   /* Of two that are as near it is the later one */
+   begin_list();
+   put_square(10.0f, 50.0f, QUAD, 1);
+   put_square(10.0f, 50.0f, QUAD, 0);
+   end_list();
+   model2_video_parse(video, 0);
+   draw();
+   CHECK(picture[192][248] == WHITE);
+
+   /* A later window is in front of all, but only within its bounds: y goes up */
+   begin_list();
+   put_square(10.0f, 50.0f, QUAD, 1);
+   put_window(240, 192, 495, 383);
+   put_square(50.0f, 100.0f, QUAD, 0);
+   end_list();
+   model2_video_parse(video, 0);
+   draw();
+   CHECK(picture[185][250] == WHITE && picture[195][250] == 0xFFFF0000 && picture[185][235] == 0xFFFF0000);
+   CHECK(picture[185][290] == WHITE && picture[195][290] == 0);
+}
+
+static void test_culling(void)
+{
+   /* Sides that are not seen, polygons that are there for the next one, and those behind the eye */
+   begin_list();
+   put_square(10.0f, 50.0f, QUAD, 0);
+   end_list();
+   model2_video_parse(video, 0);
+   CHECK(model2_video_num_polygons(video) == 1);
+
+   begin_list();
+   put_square(10.0f, 50.0f, QUAD & ~(UINT32)DOUBLE_SIDED, 0);
+   put_square(10.0f, 50.0f, QUAD & ~(UINT32)0x300, 0);
+   put_square(10.0f, -50.0f, QUAD, 0);
+   put_square(-10.0f, 50.0f, QUAD, 0);
+   end_list();
+   model2_video_parse(video, 0);
+   CHECK(model2_video_num_polygons(video) == 1);
+
+   /* Nearer than the register allows: 1 / z is more than its value */
+   begin_list();
+   put_square(0.1f, 0.25f, QUAD, 0);
+   put_square(0.1f, 0.5f, QUAD, 0);
+   end_list();
+   model2_video_set_z_clip(video, 2);
+   model2_video_parse(video, 0);
+   CHECK(model2_video_num_polygons(video) == 1);
+   model2_video_set_z_clip(video, 0xFF);
+   model2_video_parse(video, 0);
+   CHECK(model2_video_num_polygons(video) == 2);
+}
+
+static void test_textures(void)
+{
+   unsigned x, y;
+
+   /* Texels are 1 / 8 units of a coordinate. The largest level has all the same
+    * brightness, and that with 2 by 2 texels another. This texture is not at a
+    * multiple of its size, so the smallest begins at an odd line. */
+   for (y = 0; y < 64; y++)
+      for (x = 0; x < 64; x++)
+         set_texel(0, x, 544 + y, 14);
+   for (y = 1007; y < 1013; y++)
+      for (x = 1984; x < 1986; x++)
+         set_texel(1, x, y, 1);
+   for (y = 1009; y < 1011; y++)
+      for (x = 1984; x < 1986; x++)
+         set_texel(1, x, y, 8);
+   set_header(2, 0x4000 | 0xC0 | (1 << 3) | 1, 0, (544 / 32) << 6, 1 << 6);
+   for (y = 0; y < 4; y++)
+   {
+      texture_rom[y * 2]     = (UINT16)(y == 1 || y == 2 ? 64 * 8 : 0);
+      texture_rom[y * 2 + 1] = (UINT16)(y >= 2 ? 64 * 8 : 0);
+   }
+
+   begin_list();
+   put_square(100.0f, 100.0f, QUAD, 2);
+   end_list();
+   for (y = 0; y < length; y++)       /* the factor for the LOD */
+      if (list[y] == (0x16u << 23))
+         list[y + 1] = bits(1e12f);
+   model2_video_parse(video, 0);
+   draw();
+   CHECK((picture[192][248] & 0xFF) == 255 - 63 + (14 * 16 / 2 / 2) * 255 / 256);
+   for (y = 0; y < length; y++)
+      if (list[y] == (0x16u << 23))
+         list[y + 1] = bits(1e-12f);
+   model2_video_parse(video, 0);
+   draw();
+   CHECK((picture[192][248] & 0xFF) == 255 - 63 + (8 * 16 / 2 / 2) * 255 / 256);
+
+   /* White is what can be looked through */
+   for (y = 0; y < 64; y++)
+      for (x = 0; x < 64; x++)
+         set_texel(0, x, 544 + y, x < 32 ? 15 : 14);
+   set_header(2, 0x6000 | (1 << 3) | 1, 0, (544 / 32) << 6, 1 << 6);
+   for (y = 0; y < length; y++)
+      if (list[y] == (0x16u << 23))
+         list[y + 1] = bits(1e12f);
+   model2_video_parse(video, 0);
+   draw();
+   CHECK((picture[192][200] == 0) != (picture[192][300] == 0));
+}
+
+static void test_state(void)
+{
+   static UINT32 before[MODEL2_HEIGHT][MODEL2_WIDTH];
+   UINT8 *state = (UINT8 *)malloc(STATE_SIZE);
+   UINT8 *again = (UINT8 *)malloc(STATE_SIZE);
+   blockfile_t file;
+   unsigned size;
+
+   if (!state || !again)
+      exit(1);
+   begin_list();
+   put_square(50.0f, 100.0f, QUAD, 0);
+   put_square(10.0f, 50.0f, QUAD, 1);
+   end_list();
+   model2_video_parse(video, 0);
+   draw();
+   memcpy(before, picture, sizeof(before));
+   blockfile_open_write(&file, state, STATE_SIZE);
+   model2_video_save_state(video, &file);
+   CHECK(blockfile_finish(&file));
+   size = (unsigned)file.offset;
+
+   begin_list();
+   end_list();
+   model2_video_parse(video, 0);
+   CHECK(model2_video_num_polygons(video) == 0);
+   blockfile_open_read(&file, state, STATE_SIZE);
+   model2_video_load_state(video, &file);
+   CHECK(model2_video_num_polygons(video) == 2);
+   draw();
+   CHECK(!memcmp(before, picture, sizeof(before)));
+   blockfile_open_write(&file, again, STATE_SIZE);
+   model2_video_save_state(video, &file);
+   CHECK(blockfile_finish(&file) && file.offset == size && !memcmp(state, again, size));
+   free(state);
+   free(again);
+}
+
+/* What a program of the geometry engine gives */
+static void test_push(void)
+{
+   static const UINT32 words[] =
+   {
+      0xFF000003, 0, (495u << 12) | 383, (248u << 12) | 192, (248u << 12) | 192, (248u << 12) | 192, (248u << 12) | 192,
+      0xFF000001, 0, 16
+   };
+   static const float corners[4][3] = { { -5000, -5000, 100 }, { -5000, 5000, 100 }, { 5000, -5000, 100 }, { 5000, 5000, 100 } };
+   unsigned i, k;
+
+   model2_video_begin(video);
+   for (i = 0; i < sizeof(words) / sizeof(words[0]); i++)
+      model2_video_push(video, words[i]);
+   for (i = 0; i < 4; i++)
+   {
+      if (i == 2)
+      {
+         model2_video_push(video, QUAD);
+         model2_video_push(video, 255u << 15);
+         model2_video_push(video, 0);
+      }
+      for (k = 0; k < 3; k++)
+         model2_video_push(video, bits(corners[i][k]) >> 8);
+   }
+   model2_video_push(video, 0xFF000000);
+   model2_video_push(video, 0xFF00000F);
+   CHECK(model2_video_num_polygons(video) == 1);
+   draw();
+   CHECK(picture[142][198] == WHITE && picture[241][297] == WHITE && picture[141][198] == 0);
+}
+
+/* Nothing that memory can have in it is a problem */
+static void test_garbage(void)
+{
+   UINT32 seed = 1;
+   int run, i;
+
+   for (run = 0; run < 100; run++)
+   {
+      const model2_vertex_t *vertices;
+      bool changed;
+
+      for (i = 0; i < MODEL2_BUFFER_WORDS; i++)
+      {
+         seed    = seed * 1664525 + 1013904223;
+         list[i] = (seed >> 28) < 6 ? ((seed >> 8) & 31) << 23 : (seed >> 28) < 12 ? bits((float)((int)(seed >> 8) & 1023) - 512.0f)
+               : seed & 0xFFFFFF;
+      }
+      model2_video_parse(video, 0);
+      model2_video_build(video, &vertices, &changed);
+      draw();
+   }
+   model2_video_begin(video);
+   for (i = 0; i < MODEL2_BUFFER_WORDS; i++)
+      model2_video_push(video, list[i]);
+   draw();
+   model2_video_reset(video);
+}
+
+/******************************************************************************
+ Tilemaps
+******************************************************************************/
+
+static UINT16 tile_ram[MODEL2_TILE_RAM_WORDS], char_ram[MODEL2_CHAR_RAM_WORDS];
+
+static void test_tilemaps(void)
+{
+   static UINT32 colours[0x1000], behind[MODEL2_WIDTH], front[MODEL2_WIDTH];
+   model2_tilemap_t tilemap;
+   int i;
+
+   for (i = 0; i < 0x1000; i++)
+      colours[i]     = 0xFF000000 | (UINT32)i;
+   tilemap.tile_ram  = tile_ram;
+   tilemap.char_ram  = char_ram;
+   tilemap.palette   = colours;
+   tilemap.tile_mask = 0x3FFF;
+
+   /* Tile 0 has nothing in it, 1 to 4 are of that pen, and 5 has its first pixel only */
+   for (i = 1; i < 5; i++)
+   {
+      int k;
+
+      for (k = 0; k < 16; k++)
+         char_ram[i * 16 + k] = (UINT16)(i * 0x1111);
+   }
+   for (i = 0; i < 16; i += 2)
+      char_ram[5 * 16 + i]    = 0x5000;
+
+   /* All of the first pair: 1 in front of the 3D at some places, and 2 where the mask has it */
+   for (i = 0; i < 0x1000; i++)
+   {
+      tile_ram[i]          = (UINT16)((i & 63) == 1 ? 0x8001 : 5);
+      tile_ram[0x1000 + i] = 2;
+      tile_ram[0x2000 + i] = 3;
+      tile_ram[0x3000 + i] = 4;
+   }
+   tile_ram[0x6000]        = 0x2000;  /* the third 8 pixels of the first line */
+   tile_ram[0x6800]        = 0x0001;
+   model2_tilemap_draw_line(&tilemap, 0, behind, front);
+   CHECK(behind[0] == colours[5] && behind[1] == colours[3] && front[0] == 0);
+   CHECK(front[8] == colours[1] && front[15] == colours[1] && behind[8] == colours[3]);
+   CHECK(behind[16] == colours[2] && behind[23] == colours[2] && front[16] == 0 && behind[24] == colours[5]);
+   CHECK(behind[121] == colours[4] && behind[119] == colours[3] && behind[129] == colours[3]);
+
+   /* Scrolled to the right by three pixels, this line by one */
+   tile_ram[0x5000]        = 3;
+   model2_tilemap_draw_line(&tilemap, 1, behind, front);
+   CHECK(front[10] == 0 && front[11] == colours[1] && front[18] == colours[1] && front[19] == 0);
+   tile_ram[0x5000]        = 0x8000;
+   tile_ram[0x4000 + 2]    = 1;
+   model2_tilemap_draw_line(&tilemap, 2, behind, front);
+   CHECK(front[8] == 0 && front[9] == colours[1] && front[16] == colours[1] && front[17] == 0);
+
+   /* Off */
+   tile_ram[0x5004]        = 0x8000;
+   model2_tilemap_draw_line(&tilemap, 2, behind, front);
+   CHECK(front[9] == 0);
+
+   /* The screen split at pixel 100, with the first tilemap on the left */
+   tile_ram[0x5004]        = 0x4000;
+   tile_ram[0x5000]        = 0x200 | 100;
+   model2_tilemap_draw_line(&tilemap, 3, behind, front);
+   CHECK(behind[99] == colours[3] && behind[100] == colours[2] && behind[495] == colours[2]);
+   tile_ram[0x5000]        = 100;
+   model2_tilemap_draw_line(&tilemap, 3, behind, front);
+   CHECK(behind[99] == colours[2] && behind[101] == colours[3] && front[108] == colours[1]);
+}
+
+int main(void)
+{
+   setup();
+   test_order();
+   test_culling();
+   test_textures();
+   test_state();
+   test_push();
+   test_garbage();
+   test_tilemaps();
+   model2_video_free(video);
+   printf("model2_video_test: %s\n", failures ? "FAILED" : "ok");
+   return failures != 0;
+}
