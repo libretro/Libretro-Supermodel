@@ -286,7 +286,7 @@ static const struct retro_core_option_v2_definition option_defs[] = {
       "supermodel_no_white_flash",
       "Disable White Flash",
       NULL,
-      "Suppress the white screen some games show while they disable 3D rendering, for example between scenes. Equivalent to standalone Supermodel's NoWhiteFlash setting. Requires restarting the content.",
+      "Suppress the white screen some games show while they disable 3D rendering, for example between scenes, and the flash of each shot in The House of the Dead (first version) and Virtua Cop 2. Equivalent to standalone Supermodel's NoWhiteFlash setting and patch set. Requires restarting the content.",
       NULL,
       "video",
       {

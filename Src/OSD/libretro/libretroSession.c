@@ -227,6 +227,8 @@ bool session_load(const char *path)
    if (!open_game(path))
       return false;
    load_config();
+   /* What Model 2 games do when a shot is fired is up to the game's program */
+   rom_set_choose_patches(rom_set, "no_white_flash", g_options.no_white_flash);
    session.aa = config_get_int(&config, "Supersampling", 1);
 
    if (!(session.machine = machine_create(&config, &session.game)))

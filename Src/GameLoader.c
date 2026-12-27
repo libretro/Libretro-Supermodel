@@ -90,10 +90,14 @@ struct rom_region
 struct rom_patch
 {
    const char *region;
+   const char *set;             /* NULL for one that is always applied */
    uint64_t    value;           /* big endian */
+   uint64_t    expected;        /* what is there */
    uint32_t    offset;
    unsigned    bits;
    int         next;
+   bool        has_expected;
+   bool        active;
 };
 
 /* How much of a set of regions the archive has */
@@ -562,7 +566,8 @@ static void read_files(rom_set_t *set, int region, rxml_node_t *node)
    }
 }
 
-static void read_patches(rom_set_t *set, int game, rxml_node_t *node)
+/* @name: that of the patch set they are of, or NULL */
+static void read_patches(rom_set_t *set, int game, rxml_node_t *node, const char *name, bool active)
 {
    for (node = node->children; node; node = node->next)
    {
@@ -570,9 +575,14 @@ static void read_patches(rom_set_t *set, int game, rxml_node_t *node)
       unsigned bits;
       int index;
 
-      /* A set of them that the user can choose: none is on by default */
       if (!strcmp(node->name, "patchset"))
+      {
+         const char *on = rxml_node_attrib(node, "default");
+
+         if (!name && !missing_attribute(set, node, "name"))
+            read_patches(set, game, node, rxml_node_attrib(node, "name"), on && !strcmp(on, "on"));
          continue;
+      }
       if (     missing_attribute(set, node, "region")
             || missing_attribute(set, node, "bits")
             || missing_attribute(set, node, "offset")
@@ -596,6 +606,13 @@ static void read_patches(rom_set_t *set, int game, rxml_node_t *node)
       patch->value  = config_parse_integer(rxml_node_attrib(node, "value"));
       patch->bits   = bits;
       patch->next   = NONE;
+      patch->set    = name;
+      patch->active = active;
+      if (rxml_node_attrib(node, "expect"))
+      {
+         patch->expected     = config_parse_integer(rxml_node_attrib(node, "expect"));
+         patch->has_expected = true;
+      }
       {
          int *link = &set->games[game].first_patch;
          while (*link != NONE)
@@ -644,7 +661,7 @@ static void read_game(rom_set_t *set, rxml_node_t *node)
       for (child = roms->children; child; child = child->next)
       {
          if (!strcmp(child->name, "patches"))
-            read_patches(set, game, child);
+            read_patches(set, game, child, NULL, true);
          else if (!strcmp(child->name, "region") && !missing_attribute(set, child, "name"))
          {
             /* Several tags for a region are taken together */
@@ -1398,6 +1415,51 @@ static bool read_files_of_region(rom_set_t *set, const struct rom_region *region
    return complete;
 }
 
+bool rom_set_choose_patches(rom_set_t *set, const char *name, bool active)
+{
+   bool found = false;
+   int index;
+
+   for (index = set->first_patch; index != NONE; index = set->patches[index].next)
+      if (set->patches[index].set && !strcmp(set->patches[index].set, name))
+      {
+         set->patches[index].active = active;
+         found                      = true;
+      }
+   return found;
+}
+
+/* A patch that does not find what it is for turns off all of its set, which may be for
+ * another version of the game */
+static void check_patches(rom_set_t *set, const char *region, const uint8_t *data, size_t size)
+{
+   int index;
+
+   for (index = set->first_patch; index != NONE; index = set->patches[index].next)
+   {
+      const struct rom_patch *patch = &set->patches[index];
+      const unsigned bytes          = patch->bits / 8;
+      uint64_t value                = 0;
+      unsigned i;
+
+      if (!patch->active || !patch->has_expected || strcmp(patch->region, region))
+         continue;
+      if (size >= bytes && patch->offset <= size - bytes)
+      {
+         for (i = 0; i < bytes; i++)
+            value = value << 8 | data[patch->offset + i];
+         if (value == patch->expected)
+            continue;
+      }
+      ErrorLog("Ignored the patches '%s': the ROM has something else at offset 0x%x.",
+            patch->set ? patch->set : "", patch->offset);
+      if (patch->set)
+         rom_set_choose_patches(set, patch->set, false);
+      else
+         set->patches[index].active = false;
+   }
+}
+
 static void apply_patches(const rom_set_t *set, const char *region, uint8_t *data,
       size_t size)
 {
@@ -1409,7 +1471,7 @@ static void apply_patches(const rom_set_t *set, const char *region, uint8_t *dat
       uint64_t value                = patch->value;
       unsigned i;
 
-      if (strcmp(patch->region, region))
+      if (!patch->active || strcmp(patch->region, region))
          continue;
       if (size < bytes || patch->offset > size - bytes)
       {
@@ -1443,6 +1505,7 @@ bool rom_set_read_region(rom_set_t *set, const char *name, uint8_t *dest, size_t
    complete = read_files_of_region(set, region, dest, size);
    if (complete)
    {
+      check_patches(set, name, dest, size);
       apply_patches(set, name, dest, size);
       return true;
    }

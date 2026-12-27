@@ -45,7 +45,11 @@ static const char xml[] =
    " <game name=\"other\" parent=\"base\">\n"
    "  <roms><region name=\"code\" stride=\"1\" chunk_size=\"1\" merge=\"false\"><file offset=\"0\" name=\"own\" crc32=\"0x31\"/></region>\n"
    "  <region name=\"layout\" stride=\"4\" chunk_size=\"4\" merge=\"false\"/>\n"
-   "  <patches><patchset name=\"a\"><patch region=\"code\" bits=\"8\" offset=\"0\" value=\"0\"/></patchset></patches></roms></game>\n"
+   "  <patches><patchset name=\"a\"><patch region=\"code\" bits=\"8\" offset=\"0\" value=\"0x41\"/></patchset>\n"
+   "  <patchset name=\"b\"><patch region=\"code\" bits=\"16\" offset=\"1\" expect=\"0x574E\" value=\"0x4243\"/></patchset>\n"
+   "  <patchset name=\"c\"><patch region=\"code\" bits=\"8\" offset=\"1\" value=\"0x44\"/><patch region=\"code\" bits=\"8\" offset=\"2\" expect=\"0\" value=\"0x45\"/></patchset>\n"
+   "  <patchset name=\"d\"><patch region=\"code\" bits=\"8\" offset=\"3\" expect=\"0\" value=\"0\"/></patchset>\n"
+   "  </patches></roms></game>\n"
    "</games>\n";
 
 struct test_file
@@ -221,6 +225,14 @@ int main(void)
    {
       CHECK(rom_set_region_size(set, "code") == 3 && !rom_set_region_size(set, "layout"));
       CHECK(region_is(set, "code", 32, "OWN", 3));
+      /* Patches that can be chosen, and what does not find the ROM that it is for */
+      CHECK(!rom_set_choose_patches(set, "e", true));
+      CHECK(rom_set_choose_patches(set, "a", true));
+      CHECK(region_is(set, "code", 32, "AWN", 3));
+      CHECK(rom_set_choose_patches(set, "c", true) && rom_set_choose_patches(set, "d", true));
+      CHECK(region_is(set, "code", 32, "AWN", 3));
+      CHECK(rom_set_choose_patches(set, "a", false) && rom_set_choose_patches(set, "b", true));
+      CHECK(region_is(set, "code", 32, "OBC", 3));
       CHECK(!rom_set_region_size(set, "extra"));   /* nothing that it needs is the parent's */
    }
    rom_set_close(set);

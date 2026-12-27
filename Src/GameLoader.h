@@ -27,6 +27,13 @@ rom_set_t *rom_set_open(game_t *game, char *xml, size_t xml_size,
       const char *xml_name, const char *zip_path);
 void rom_set_close(rom_set_t *set);
 
+/*
+ * Turns a set of optional patches of the game on or off, before the regions are read
+ * that it changes. It is ignored if these are not of the version that it is for. False
+ * if the game has no such set.
+ */
+bool rom_set_choose_patches(rom_set_t *set, const char *name, bool active);
+
 /* The size of a region, 0 if the game has none */
 size_t rom_set_region_size(const rom_set_t *set, const char *region);
 
