@@ -129,9 +129,9 @@ GAME_LOADER_SOURCES := game_loader_test.c $(ROOT)/Src/GameLoader.c $(ROOT)/Src/U
 game_loader_test$(EXE): $(GAME_LOADER_SOURCES) $(ROOT)/Src/GameLoader.h
 	$(CC) $(CFLAGS) $(GAME_LOADER_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
 
-OPTIONS_SOURCES := options_test.c ../libretroOptions.c ../nvram_settings.c ../nvram_templates.c $(COMMON)/compat/compat_strl.c
+OPTIONS_SOURCES := options_test.c ../libretroOptions.c ../nvram_settings.c ../nvram_model2.c ../nvram_templates.c $(COMMON)/compat/compat_strl.c
 
-options_test$(EXE): $(OPTIONS_SOURCES) ../libretroOptions.h ../libretro_core_options.h ../nvram_settings.h
+options_test$(EXE): $(OPTIONS_SOURCES) ../libretroOptions.h ../libretro_core_options.h ../nvram_settings.h ../nvram_model2.h
 	$(CC) $(CFLAGS) $(OPTIONS_SOURCES) $(LDFLAGS) $(LIBS) -o $@
 
 check: all

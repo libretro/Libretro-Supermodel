@@ -784,7 +784,7 @@ const char *model2_comm_family(const char *name, const char *parent)
 {
    static const char *const families[] =
    {
-      "daytona", "desert", "indy500", "manxtt", "motoraid", "overrev", "powsled", "sgt24h", "skisuprg", "srallyc", "stcc",
+      "daytona", "indy500", "manxtt", "motoraid", "overrev", "powsled", "sgt24h", "skisuprg", "srallyc", "stcc",
       "von", "waverunr"
    };
    unsigned i;

@@ -810,6 +810,14 @@ static void start_game(void)
    session_load_first_state();
 }
 
+/* Now and then, as the options are asked for it */
+static bool linked_cabinets_wanted(void)
+{
+   static unsigned frames;
+
+   return g_options.network_cabinets >= 2 && !(++frames & 31);
+}
+
 static void run_frame(void)
 {
    const uint64_t start = timing_now();
@@ -840,6 +848,10 @@ static void run_frame(void)
       nvram_apply_options(true);
       reset_machine();
    }
+   /* The role of a cabinet of the Model 2 may only be known, or the NVRAM only be there, after
+    * some time */
+   else if (session.machine->model2 && linked_cabinets_wanted() && nvram_apply_options(false))
+      reset_machine();
    if (net_link_failed())
       show_message("The link between the cabinets has ended. Restart to link them again.", 180);
 

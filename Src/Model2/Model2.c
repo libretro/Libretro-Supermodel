@@ -2276,9 +2276,40 @@ void model2_clear_nvram(model2_t *m)
    eeprom_clear(&m->eeprom);
 }
 
+void model2_get_eeprom(const model2_t *m, UINT16 *words)
+{
+   const UINT8 *bytes = (const UINT8*)m->io_ram + IO_EEPROM;
+   int i;
+
+   for (i = 0; i < IO_EEPROM_SIZE / 2; i++)
+      words[i]        = m->board == MODEL2_ORIGINAL ? (UINT16)(bytes[2 * i] | bytes[2 * i + 1] << 8) : m->eeprom.regs[i];
+}
+
+void model2_set_eeprom(model2_t *m, const UINT16 *words)
+{
+   UINT8 *bytes = (UINT8*)m->io_ram + IO_EEPROM;
+   int i;
+
+   for (i = 0; i < IO_EEPROM_SIZE / 2; i++)
+      if (m->board == MODEL2_ORIGINAL)
+      {
+         bytes[2 * i]     = (UINT8)words[i];
+         bytes[2 * i + 1] = (UINT8)(words[i] >> 8);
+      }
+      else
+         m->eeprom.regs[i] = words[i];
+}
+
 /******************************************************************************
  The machine
 ******************************************************************************/
+
+void model2_clear_ram(model2_t *m)
+{
+   /* The second half is ROM on the first board */
+   memset(m->ram, 0, m->board == MODEL2_ORIGINAL ? RAM_SIZE / 2 : RAM_SIZE);
+   memset(m->work_ram, 0, WORK_RAM_SIZE);
+}
 
 void model2_reset(model2_t *m)
 {

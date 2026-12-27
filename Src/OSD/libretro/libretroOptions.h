@@ -65,6 +65,8 @@ unsigned options_cabinets(void);
 
 /* The role to set up in the NVRAM, for nvram_link_select(). NULL to leave it. */
 const char *options_link_role(void);
+/* The same for a game of the Model 2, as nvram_model2_apply() takes it. NULL: to be left as it is. */
+const char *options_model2_role(void);
 
 /* The game, or the one it is a variant of */
 bool options_game_is(const char *name);

@@ -13,6 +13,8 @@
 #include "libretroOptions.h"
 #include "Model2/Model2Comm.h"
 #include "net_link.h"
+#include "net_packet.h"
+#include "nvram_model2.h"
 #include "nvram_settings.h"
 
 static unsigned failures;
@@ -24,6 +26,9 @@ retro_environment_t environ_cb;
 static unsigned cabinets = 1, cabinet_index;
 unsigned net_link_cabinets(void) { return cabinets; }
 unsigned net_link_index(void)    { return cabinet_index; }
+static bool packet_active;
+bool net_packet_active(void)       { return packet_active; }
+uint16_t net_packet_local_id(void) { return 2; }
 const char *model2_comm_family(const char *name, const char *parent)
 {
    return !strcmp(name, "daytona") || !strcmp(parent, "daytona") ? "daytona" : NULL;
@@ -278,11 +283,109 @@ static void test_nvram(void)
    }
 }
 
+/* NVRAM as the games have left it, and the checksum they give it with another role */
+static void test_model2_roles(void)
+{
+   static const struct
+   {
+      const char *family, *role;
+      unsigned cabinets, at;
+      uint16_t checksum;
+      uint16_t words[30];
+   } samples[] =
+   {
+      { "indy500", "4", 4, 4, 0x7469,
+         { 0x3353, 0x4132, 0x0907, 0x0000, 0x3077, 0x0000, 0x0066, 0x0000,
+           0x020B, 0x0101, 0x0000, 0x0001, 0x0200, 0x0001, 0x0302, 0x0001,
+           0x4000, 0xC080, 0x8040, 0x40C0, 0xC080, 0x0080 } },
+      { "manxtt", "2", 2, 0, 0x7D84,
+         { 0x562C, 0x0038, 0x0002, 0x0000, 0x0001, 0x0100, 0x0000, 0x0101,
+           0x0101, 0x0202, 0x0202, 0x0101, 0x0101, 0x2000, 0x20E0, 0x80E0,
+           0xE020, 0xFFFF, 0xFFF2, 0xFFFF, 0x0001, 0x0001, 0x0000, 0x0000,
+           0x0001, 0x0001, 0x0001, 0xFFFF } },
+      { "overrev", "2", 2, 4, 0x0EAB,
+         { 0x3353, 0x4132, 0x4906, 0x0000, 0xEE9E, 0x0000, 0x0003, 0x0000,
+           0x0000, 0x0101, 0x0001, 0x0102, 0x0000, 0x0000, 0x0000, 0xFF80,
+           0x8000, 0x00FF, 0xFF80, 0x0000, 0x0202, 0x0201, 0x0301, 0x0203,
+           0x0206, 0x0102, 0x0003, 0x0201, 0x0102, 0x0001 } },
+      { "sgt24h", "3", 2, 4, 0x05D9,
+         { 0x3353, 0x4132, 0x4906, 0x0000, 0x05D8, 0x0000, 0x0000, 0x0000,
+           0xAD85, 0x0001, 0x0000, 0x0200, 0x0200, 0x0100, 0x3000, 0xD080,
+           0x8048, 0x48C8, 0xC880, 0x0000 } },
+      { "skisuprg", "4", 4, 4, 0xE0BE,
+         { 0x3353, 0x4132, 0x1941, 0x0000, 0x3798, 0x0000, 0x0066, 0x0000,
+           0x000B, 0x0102, 0x0001, 0x0101, 0x0000, 0x0A28, 0x0A0A, 0x010A,
+           0x0001, 0x0101, 0x0001, 0xFF80, 0x8000, 0x00FF, 0xFF80, 0x0000 } },
+      { "stcc", "8", 8, 4, 0x6DCA,
+         { 0x4553, 0x4147, 0x5453, 0x6243, 0x407B, 0xFFFF, 0x0001, 0x0000,
+           0x0021, 0xFFF1, 0xFF50, 0xFFFF, 0x0002, 0xFFFC, 0x0001, 0x0001,
+           0x0001, 0x0000, 0x0001, 0x0001, 0x0009 } }
+   };
+   static uint8_t backup_ram[0x4000];
+   uint16_t eeprom[NVRAM_EEPROM_WORDS], before[NVRAM_EEPROM_WORDS];
+   unsigned i, k;
+   game_t game;
+
+   for (i = 0; i < ARRAY_SIZE(samples); i++)
+   {
+      const char *family = samples[i].family;
+
+      for (k = 0; k < NVRAM_EEPROM_WORDS; k++)
+         eeprom[k] = k < ARRAY_SIZE(samples[i].words) ? samples[i].words[k] : 0;
+      /* Of this one the checksum has the FFs behind it, too */
+      for (k = !strcmp(family, "stcc") ? 21 : NVRAM_EEPROM_WORDS; k < NVRAM_EEPROM_WORDS; k++)
+         eeprom[k] = 0xFFFF;
+      CHECK(nvram_model2_is_set_up(family, eeprom, backup_ram));
+      CHECK(nvram_model2_apply(family, samples[i].role, samples[i].cabinets, eeprom, backup_ram) == NVRAM_CHANGED);
+      CHECK(eeprom[samples[i].at] == samples[i].checksum);
+      CHECK(nvram_model2_is_set_up(family, eeprom, backup_ram));
+      CHECK(nvram_model2_apply(family, samples[i].role, samples[i].cabinets, eeprom, backup_ram) == NVRAM_UNCHANGED);
+      /* Off the link, and once more */
+      CHECK(nvram_model2_apply(family, NVRAM_ROLE_ALONE, 1, eeprom, backup_ram) == NVRAM_CHANGED);
+      CHECK(nvram_model2_apply(family, NVRAM_ROLE_ALONE, 1, eeprom, backup_ram) == NVRAM_UNCHANGED);
+      CHECK(nvram_model2_apply(family, "9", 9, eeprom, backup_ram) == NVRAM_UNSUPPORTED);
+      /* What is not right is left alone */
+      eeprom[samples[i].at + 6] ^= 0x0100;
+      memcpy(before, eeprom, sizeof(before));
+      CHECK(nvram_model2_apply(family, "2", 2, eeprom, backup_ram) == NVRAM_INVALID);
+      CHECK(!memcmp(before, eeprom, sizeof(before)));
+   }
+   CHECK(!nvram_model2_roles("scud") && nvram_model2_roles("von") == 2 && !strcmp(nvram_model2_relay("motoraid"), "Live"));
+
+   /* Which role it is */
+   memset(&game, 0, sizeof(game));
+   strlcpy(game.name, "daytona93", sizeof(game.name));
+   strlcpy(game.parent, "daytona", sizeof(game.parent));
+   options_set_game(&game);
+   set_key       = NULL;
+   cabinets      = 1;
+   options_read();
+   CHECK(!strcmp(options_model2_role(), NVRAM_ROLE_ALONE) && !options_link_role());
+   set_key       = "supermodel_network_cabinets_daytona";
+   set_value     = "3";
+   CHECK(!options_model2_role());     /* netplay is not on yet */
+   packet_active = true;
+   CHECK(!strcmp(options_model2_role(), "3"));
+   packet_active = false;
+   cabinets      = 4;
+   cabinet_index = 0;
+   CHECK(!strcmp(options_model2_role(), "1"));
+   cabinet_index = 3;
+   CHECK(!strcmp(options_model2_role(), "4"));
+   g_options.link_cable = false;
+   CHECK(!strcmp(options_model2_role(), NVRAM_ROLE_ALONE));
+   set_key       = NULL;
+   cabinets      = 1;
+   options_read();
+   options_set_game(NULL);
+}
+
 int main(void)
 {
    test_definitions();
    test_game_options();
    test_nvram();
+   test_model2_roles();
    if (failures)
    {
       printf("options: %u failed\n", failures);

@@ -258,13 +258,22 @@ The link role and number can also be set in the game's Service Menu or, with
 `NVRAM Settings` enabled, through the game's `Link Mode` and `Car Number`
 options, which are applied at every start.
 
-Games of the Model 2 can be linked as well: Daytona USA, Desert Tank, Indy 500, Manx TT
-Super Bike, Motor Raid, Over Rev, Power Sled, Sega Rally Championship, Sega Ski Super G,
-Sega Touring Car Championship, Super GT 24h, Virtual-On and Wave Runner, with 2 to 8
-cabinets (2 for Desert Tank and Virtual-On). Their link settings are only in the Service
-Menu for now: in Daytona USA, `LINK ID` under `GAME SYSTEM` is `MASTER` for one cabinet
-and `SLAVE` for the others, each with a `CAR NUMBER` of its own. If one leaves during play,
-the others stop and have to be restarted. Only Daytona USA has been tested.
+Games of the Model 2 can be linked as well:
+
+| Game | Cabinets |
+| --- | --- |
+| Daytona USA, Indy 500, Manx TT Super Bike, Sega Touring Car Championship | 2 to 8 |
+| Motor Raid, Sega Rally Championship | 2 to 5 |
+| Over Rev, Super GT 24h, Sega Ski Super G, Wave Runner | 2 to 4 |
+| Virtual-On | 2 |
+
+Only `Linked Cabinets` has to be set for these: `Auto Network Role Settings` is Automatic. The
+RetroArch host is the master and every client gets its own number, or it goes by the order
+in a session of linked consoles. The settings are written once the game has set up its NVRAM,
+which resets the machine. Motor Raid, Sega Rally and Manx TT also have a cabinet that only
+watches, for the last one. A cabinet that is not linked any more is taken off the link, as it
+would wait for the others. If one leaves during play, the others stop and have to be
+restarted. Power Sled is not tested, and has to be set up in its Service Menu.
 
 Every peer must use the same ROM set, core version and `Linked Cabinets` value.
 Two- and three-cabinet sessions of the Model 3 have been tested; larger sessions are

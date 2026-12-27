@@ -57,7 +57,7 @@ extern "C" {
 #endif
 
 #define MODEL2_COMM_RAM   0x4000
-#define MODEL2_COMM_PART  0x400       /* the most of it that is a cabinet's own */
+#define MODEL2_COMM_PART  0x800       /* the most of it that is a cabinet's own: Virtual-On has 700 */
 #define MODEL2_COMM_FRAME 0x1001      /* the most bytes of one */
 #define MODEL2_COMM_QUEUE 4           /* frames, a power of 2 */
 #define MODEL2_COMM_CABINETS 8        /* with one that only watches */

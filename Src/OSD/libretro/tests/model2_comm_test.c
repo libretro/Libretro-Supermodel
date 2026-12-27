@@ -26,7 +26,7 @@ static int failures;
 typedef struct packet
 {
    size_t size;
-   UINT8 data[1100];
+   UINT8 data[2100];
 } packet_t;
 
 static model2_comm_t comms[CABINETS];

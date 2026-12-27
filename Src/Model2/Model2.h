@@ -262,6 +262,13 @@ bool model2_is_for(const game_t *game);
 bool model2_load(model2_t *m, const game_t *game, rom_set_t *roms);
 
 void model2_reset(model2_t *m);
+/* Before a reset, for one as if the machine had been turned off: games may take their settings
+ * from the RAM if it still has them */
+void model2_clear_ram(model2_t *m);
+
+/* The 64 words of the EEPROM. The first Model 2 has it on its I/O board. */
+void model2_get_eeprom(const model2_t *m, UINT16 *words);
+void model2_set_eeprom(model2_t *m, const UINT16 *words);
 
 /* Before the first frame, and whenever they are others. NULL before they go away.
  * @render3d: of model2_render_create(), or NULL if that can't be. */

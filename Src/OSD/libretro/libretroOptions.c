@@ -44,6 +44,8 @@
 #include "libretro_core_options.h"
 #include "libretroOptions.h"
 #include "net_link.h"
+#include "net_packet.h"
+#include "nvram_model2.h"
 
 /******************************************************************************
  The definitions
@@ -96,18 +98,17 @@ static const option_link_t option_links[] =
    { "von2o",      5 },
    /* Of the Model 2, for all variants */
    { "daytona",    8 },
-   { "desert",     2 },
    { "indy500",    8 },
    { "manxtt",     8 },
-   { "motoraid",   8 },
-   { "overrev",    8 },
+   { "motoraid",   5 },
+   { "overrev",    4 },
    { "powsled",    8 },
-   { "sgt24h",     8 },
-   { "skisuprg",   8 },
-   { "srallyc",    8 },
+   { "sgt24h",     4 },
+   { "skisuprg",   4 },
+   { "srallyc",    5 },
    { "stcc",       8 },
    { "von",        2 },
-   { "waverunr",   8 }
+   { "waverunr",   4 }
 };
 
 /* The game and the kind of a definition that is not always shown */
@@ -305,6 +306,21 @@ static void add_role_values(struct retro_core_option_v2_definition *d, const gam
             : !strcmp(game->name, "srally2") ? "Relay" : "Satellite");
 }
 
+/* Of the Model 2 */
+static void add_model2_role_values(struct retro_core_option_v2_definition *d, const char *family, unsigned roles)
+{
+   const char *relay = nvram_model2_relay(family);
+   unsigned i;
+
+   set_value(d, 0, "auto", "Automatic");
+   set_value(d, 1, "-1", "Disabled");
+   for (i = 1; i <= roles; i++)
+      set_value(d, i + 1, numbers[i], add_text("Cabinet %u (%s)", i, i == 1 ? "Master" : "Slave"));
+   if (relay)
+      set_value(d, roles + 2, NVRAM_ROLE_RELAY, relay);
+   d->default_value  = "auto";
+}
+
 /*
  * Linked Cabinets is how many cabinets there are in a RetroArch Netplay session, 1
  * without the network board. The role goes into the game's NVRAM, which saves a trip
@@ -318,6 +334,8 @@ static void add_link_definitions(void)
       "Total number of cabinets in the RetroArch Netplay session, including a relay or satellite where the game has one. 1 Cabinet / Disabled disconnects the network board. The host waits for this exact number before starting the emulated link; every instance must use the same value and the host starts first. Two- and three-cabinet sessions have been tested. Consoles that run in one session of the frontend are linked by Link Cable instead, whatever is set here. Changing it resets the machine.";
    static const char role_info[]      =
       "Write this cabinet's link role and number into the game's NVRAM, whatever NVRAM Settings says, so no Service Menu visit is needed: the RetroArch host is the Master, clients are Slaves with their own number. In a session of linked consoles it goes by their order, and the last one becomes the relay if that is chosen. Disabled leaves the NVRAM alone. Changing it resets the machine.";
+   static const char model2_info[]    =
+      "Write this cabinet's link settings into the game's NVRAM, so no Service Menu visit is needed. Automatic makes the RetroArch host the master and gives every client its own number, or goes by the order in a session of linked consoles. All but Disabled take a cabinet that is not linked now off the link if it would wait for others. The machine is reset when the settings change, also once when a game has just set up a new NVRAM.";
    static const char no_board[]       = "This game has no network board.";
    const char *labels[MAX_CABINETS + 1];
    struct retro_core_option_v2_definition *d;
@@ -344,7 +362,7 @@ static void add_link_definitions(void)
    for (i = 0; i < ARRAY_SIZE(option_links); i++)
    {
       const char *name = option_links[i].name;
-      unsigned roles;
+      unsigned roles, model2_roles;
       game_t game;
 
       d = add_system_definition(name, OPTION_LINK_CABINETS,
@@ -363,16 +381,19 @@ static void add_link_definitions(void)
       for (k = 0; k < nvram_game_count; k++)
          if (!strcmp(name, nvram_games[k].name))
             get_game(&game, &nvram_games[k]);
-      roles = nvram_link_roles(&game);
+      roles        = nvram_link_roles(&game);
+      model2_roles = nvram_model2_roles(name);
       d = add_system_definition(name, OPTION_LINK_ROLE,
             add_text("supermodel_automatic_network_%s", name), role_label,
-            roles ? role_info : "Not known for this game. Set the link ID in its Service Menu: one cabinet is the master, the others are slaves, each with a car number of its own.");
+            roles ? role_info : model2_roles ? model2_info : "No link role settings are known for this game.");
       if (!d)
          return;
       set_value(d, 0, "-1", roles ? "Disabled" : "Not Supported");
       d->default_value = roles ? "0" : "-1";
       if (roles)
          add_role_values(d, &game, roles);
+      if (model2_roles)
+         add_model2_role_values(d, name, model2_roles);
    }
 }
 
@@ -679,13 +700,42 @@ unsigned options_cabinets(void)
    return cabinets < 2 ? 1 : (unsigned)cabinets;
 }
 
+const char *options_model2_role(void)
+{
+   const struct retro_core_option_v2_definition *d = find_definition(OPTION_LINK_ROLE);
+   const char *family = loaded_game ? model2_comm_family(loaded_game->name, loaded_game->parent) : NULL;
+   const char *role   = d ? definition_value(d) : "-1";
+   const unsigned roles    = nvram_model2_roles(family);
+   const unsigned cabinets = options_cabinets();
+   unsigned number;
+
+   if (!roles || !strcmp(role, "-1"))
+      return NULL;
+   if (cabinets < 2)
+      return NVRAM_ROLE_ALONE;
+   if (net_link_cabinets() >= 2)
+   {
+      /* The consoles of a session have the same options, so it goes by their order */
+      number = net_link_index() + 1;
+      if (!strcmp(role, NVRAM_ROLE_RELAY) && number > 1 && number == net_link_cabinets())
+         return role;
+   }
+   else if (strcmp(role, "auto"))
+      return role;
+   else if (net_packet_active())
+      number = net_packet_local_id() + 1u;
+   else
+      return NULL;            /* not known yet */
+   return numbers[MIN(number, roles)];
+}
+
 const char *options_link_role(void)
 {
    const struct retro_core_option_v2_definition *d = find_definition(OPTION_LINK_ROLE);
    const char *role = d ? definition_value(d) : "-1";
    unsigned index, roles;
 
-   if (!strcmp(role, "-1"))
+   if (!strcmp(role, "-1") || !nvram_link_roles(loaded_game))
       return NULL;
    if (net_link_cabinets() < 2)
       return role;

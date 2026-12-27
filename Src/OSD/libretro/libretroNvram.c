@@ -43,6 +43,7 @@
 #include "libretroInput.h"
 #include "libretroNvram.h"
 #include "libretroOptions.h"
+#include "nvram_model2.h"
 #include "nvram_settings.h"
 
 #define NVRAM_FILE_VERSION 0
@@ -53,11 +54,21 @@ static machine_t *machine;       /* NULL before the first frame */
 static bool      saved;          /* it has its NVRAM, and the file is what is in it */
 static uint32_t  selected;       /* a checksum of the settings that were written last */
 
+/* Of a game of the Model 2 */
+static struct
+{
+   const char *role;             /* that was written last */
+   unsigned cabinets;
+   bool due;                     /* the game has not set up its NVRAM yet */
+   unsigned settled;             /* it has, and that was seen so often */
+} link_settings;
+
 bool g_star_wars_invert_x = false;
 
 void nvram_reset(void)
 {
    memset(nvram_file, 0, sizeof(nvram_file));
+   memset(&link_settings, 0, sizeof(link_settings));
    machine              = NULL;
    saved                = false;
    g_star_wars_invert_x = false;
@@ -235,6 +246,48 @@ static uint32_t selection_checksum(const nvram_selection_t *selection)
    return checksum;
 }
 
+/* How often a new NVRAM has to be right before it is touched: the game still fills the rest */
+#define SETTLED 6
+
+static bool set_up_model2(bool always)
+{
+   const game_t *game      = machine->game;
+   model2_t *m             = machine->model2;
+   const char *role        = options_model2_role();
+   const unsigned cabinets = g_options.network_cabinets;
+   const char *family      = model2_comm_family(game->name, game->parent);
+   uint8_t *backup_ram     = (uint8_t *)m->backup_ram;
+   uint16_t eeprom[NVRAM_EEPROM_WORDS];
+   enum nvram_result result;
+
+   if (!role)
+      return false;
+   if (!always && !link_settings.due && link_settings.role && !strcmp(role, link_settings.role) && cabinets == link_settings.cabinets)
+      return false;
+   model2_get_eeprom(m, eeprom);
+   if (link_settings.due && !always)
+   {
+      if (!nvram_model2_is_set_up(family, eeprom, backup_ram))
+         link_settings.settled = 0;
+      else
+         link_settings.settled++;
+      if (link_settings.settled < SETTLED)
+         return false;
+   }
+   result                  = nvram_model2_apply(family, role, cabinets, eeprom, backup_ram);
+   link_settings.role      = role;
+   link_settings.cabinets  = cabinets;
+   link_settings.settled   = 0;
+   /* A new one has nothing that waits for other cabinets */
+   link_settings.due       = result == NVRAM_INVALID && strcmp(role, NVRAM_ROLE_ALONE);
+   if (result != NVRAM_CHANGED)
+      return false;
+   model2_set_eeprom(m, eeprom);
+   model2_clear_ram(m);
+   InfoLog("[Supermodel] Link settings of %s: cabinet %s of %u", game->name, role, cabinets);
+   return true;
+}
+
 /* The settings and the role that the options have */
 static bool nvram_set_up(bool always)
 {
@@ -244,6 +297,8 @@ static bool nvram_set_up(bool always)
    uint32_t checksum;
    unsigned i;
 
+   if (machine->model2)
+      return set_up_model2(always);
    memset(&selection, 0, sizeof(selection));
    if (g_options.nvram_settings_enabled)
       for (i = 0; i < NVRAM_SETTINGS; i++)
