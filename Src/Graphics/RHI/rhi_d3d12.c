@@ -92,7 +92,8 @@ enum
 {
    PIPE_SCENE = 0,              /* + layered */
    PIPE_QUAD = PIPE_SCENE + 2,  /* the same for quads */
-   PIPE_FOG = PIPE_QUAD + 2,
+   PIPE_MODEL2 = PIPE_QUAD + 2,
+   PIPE_FOG,
    PIPE_COMPOSITE,
    PIPE_TILE,
    PIPE_RESOLVE,
@@ -920,7 +921,7 @@ static void d3d12_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned co
       return;
    if (ram)
       first -= RHI_ROM_VERTS;
-   d3d12_bind((dx.config.quads ? PIPE_QUAD : PIPE_SCENE) + layered, false, false);
+   d3d12_bind(dx.config.model2 ? PIPE_MODEL2 : (dx.config.quads ? PIPE_QUAD : PIPE_SCENE) + layered, false, false);
    if (reference != dx.stencil_reference)
    {
       ID3D12GraphicsCommandList_OMSetStencilRef(dx.frame->cmd, reference);
@@ -1297,6 +1298,11 @@ static bool d3d12_pipelines_make(void)
       if (!d3d12_pipeline_make(&s, &dx.pipelines[PIPE_SCENE + i]))
          return false;
    }
+   s.layered    = false;
+   s.vertices   = 1;
+   STATE_SHADERS(s, dxil_model2_vert, dxil_model2_frag);
+   if (!d3d12_pipeline_make(&s, &dx.pipelines[PIPE_MODEL2]))
+      return false;
    s.depth      = D3D12_COMPARISON_FUNC_ALWAYS;
    s.vertices   = 0;
    s.depth_test = false;
@@ -1402,7 +1408,7 @@ static bool d3d12_configure(const rhi_config_t *config)
 
 static unsigned d3d12_caps(void)
 {
-   return RHI_CAP_CLIP_Y_UP | RHI_CAP_EDGES | RHI_CAP_QUADS;
+   return RHI_CAP_CLIP_Y_UP | RHI_CAP_EDGES | RHI_CAP_QUADS | RHI_CAP_MODEL2;
 }
 
 static void d3d12_destroy(void)

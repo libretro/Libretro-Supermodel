@@ -546,11 +546,45 @@ static void update_colour(model2_t *m, unsigned index)
    m->palette[index]     = 0xFF000000 | (blue << 16) | (green << 8) | red;
 }
 
+static void write_palette(model2_t *m, UINT32 index, UINT32 data, UINT32 mask)
+{
+   UINT16 *words       = &m->palette_ram[index];
+   const UINT32 before = read_pair(words);
+
+   write_pair(words, data, mask);
+   if (read_pair(words) == before)
+      return;
+   if (index < 0x1000)
+   {
+      update_colour(m, index);
+      update_colour(m, index + 1);
+   }
+   else if (index < 0x1000 + MODEL2_COLOURS)
+   {
+      m->colour_changed[index - 0x1000]     = true;
+      m->colour_changed[index - 0x1000 + 1] = true;
+      m->colours_changed                    = true;
+   }
+}
+
+static void all_colours_changed(model2_t *m)
+{
+   memset(m->colour_changed, 1, sizeof(m->colour_changed));
+   m->colours_changed  = true;
+}
+
 static void write_colour_table(model2_t *m, UINT32 index, UINT32 data, UINT32 mask)
 {
-   write_pair(&m->colour_tables[index], data, mask);
-   if ((index & 0xFE) == 0x40 && (mask & 0xFFFF))
+   UINT16 *words       = &m->colour_tables[index];
+   const UINT32 before = read_pair(words);
+
+   write_pair(words, data, mask);
+   if (read_pair(words) == before)
+      return;
+   if ((index & 0xFE) == 0x40)
       m->palette_changed = true;
+   if ((index & 0xFF) < 64)
+      all_colours_changed(m);
 }
 
 /******************************************************************************
@@ -1069,13 +1103,7 @@ static void write_word(model2_t *m, UINT32 addr, UINT32 data, UINT32 mask)
          if (addr < 0x0181C000)
             i960_wait(cpu, m->area_waits[MODEL2_AREA_PALETTE]);
          if ((addr & 0xFFFFF) < PALETTE_SIZE)
-         {
-            const unsigned index = (addr & 0x3FFF) / 2;
-
-            write_pair(&m->palette_ram[index], data, mask);
-            update_colour(m, index);
-            update_colour(m, index + 1);
-         }
+            write_palette(m, (addr & 0x3FFF) / 2, data, mask);
          else if (addr >= 0x01810000 && addr < 0x01810000 + TABLES_SIZE)
             write_colour_table(m, (addr & 0xFFFF) / 2, data, mask);
          else if (addr == 0x0181C000)
@@ -1158,14 +1186,19 @@ static void write_word(model2_t *m, UINT32 addr, UINT32 data, UINT32 mask)
          const int sheet      = (addr >> 22) & 1;
          const UINT32 offset  = (addr & (TEXTURE_SIZE - 1)) / 4;
          UINT32 *word         = &m->texture_ram[sheet][offset >> 1];
+         const UINT32 before  = *word;
 
-         *word                = offset & 1 ? (*word & 0x0000FFFF) | (data << 16) : (*word & 0xFFFF0000) | (data & 0xFFFF);
-         m->textures_changed[sheet] = true;
+         *word                = offset & 1 ? (before & 0x0000FFFF) | (data << 16) : (before & 0xFFFF0000) | (data & 0xFFFF);
+         if (*word != before)
+            m->tables.sheet_changed[sheet][offset / (MODEL2_ROW / 2)] = true;
          break;
       }
       case 0x128:
-         if (addr < 0x12820000 && (mask & 0xFF))
+         if (addr < 0x12820000 && (mask & 0xFF) && m->luma_ram[(addr & 0x1FFFF) / 4] != (UINT8)data)
+         {
             m->luma_ram[(addr & 0x1FFFF) / 4] = (UINT8)data;
+            m->tables.lumas_changed           = true;
+         }
          break;
       default:
          DebugLog("Model 2: %08X: no memory at %08X for %08X\n", m->main_cpu.pip, addr, data);
@@ -1457,13 +1490,28 @@ static void run_line(model2_t *m)
    s->uart_time     %= UART_CLOCK;
 }
 
-/* The picture is as the 2D of the Model 3, which begins two pixels above and to the
+/* The layers are as the 2D of the Model 3, which begins two pixels above and to the
  * left of the display */
-#define PICTURE_ROW(m, line) (&(m)->picture.data[((line) + 2) * TILEGEN_WIDTH + 2])
+#define LAYER_ROW(m, layer, line) (&(m)->layers[layer].data[((line) + 2) * TILEGEN_WIDTH + 2])
 
-/* Games change tilemaps while the frame is shown */
+/* A layer has other pixels from the row @first to @last. The renderer only gets those,
+ * if it has all of what was there before. */
+static void change_layer(tilegen_buffer_t *layer, int first, int last)
+{
+   if (first > last)
+      return;
+   layer->base      = layer->version;
+   layer->first_row = first;
+   layer->num_rows  = last - first + 1;
+   if (!++layer->version)
+      layer->version = 1;
+}
+
+/* Games change tilemaps while the frame is shown. Most lines are as in the last one. */
 static void draw_line(model2_t *m, unsigned line)
 {
+   UINT32 behind[MODEL2_WIDTH], front[MODEL2_WIDTH];
+
    if (m->palette_changed)
    {
       unsigned i;
@@ -1472,7 +1520,41 @@ static void draw_line(model2_t *m, unsigned line)
          update_colour(m, i);
       m->palette_changed = false;
    }
-   model2_tilemap_draw_line(&m->tilemap, line, PICTURE_ROW(m, line), m->front[line]);
+   model2_tilemap_draw_line(&m->tilemap, line, behind, front);
+   if (!m->render3d || memcmp(LAYER_ROW(m, 0, line), behind, sizeof(behind)))
+   {
+      memcpy(LAYER_ROW(m, 0, line), behind, sizeof(behind));
+      m->first_changed[0] = MIN(m->first_changed[0], (int)line + 2);
+      m->last_changed[0]  = (int)line + 2;
+   }
+   if (memcmp(LAYER_ROW(m, 1, line), front, sizeof(front)))
+   {
+      unsigned i;
+
+      memcpy(LAYER_ROW(m, 1, line), front, sizeof(front));
+      for (i = 0; i < MODEL2_WIDTH && !front[i]; i++);
+      m->line_used[line]  = i < MODEL2_WIDTH;
+      m->first_changed[1] = MIN(m->first_changed[1], (int)line + 2);
+      m->last_changed[1]  = (int)line + 2;
+   }
+}
+
+/* Before the first line, and after the last */
+static void begin_layers(model2_t *m)
+{
+   m->first_changed[0] = m->first_changed[1] = TILEGEN_HEIGHT;
+   m->last_changed[0]  = m->last_changed[1]  = 0;
+}
+
+static void end_layers(model2_t *m)
+{
+   unsigned line;
+
+   change_layer(&m->layers[0], m->first_changed[0], m->last_changed[0]);
+   change_layer(&m->layers[1], m->first_changed[1], m->last_changed[1]);
+   m->layers[0].used = true;
+   for (line = 0; line < MODEL2_HEIGHT && !m->line_used[line]; line++);
+   m->layers[1].used = line < MODEL2_HEIGHT;
 }
 
 /* What the i960 has drawn itself takes the place of the 3D and all behind it */
@@ -1485,7 +1567,7 @@ static void draw_frame_buffer(model2_t *m)
    model2_video_get_offset(m->video, &x_offset, &y_offset);
    for (y = 0; y < MODEL2_HEIGHT; y++)
    {
-      UINT32 *row = PICTURE_ROW(m, y);
+      UINT32 *row = LAYER_ROW(m, 0, y);
 
       for (x = 0; x < MODEL2_WIDTH; x++)
       {
@@ -1497,51 +1579,78 @@ static void draw_frame_buffer(model2_t *m)
          row[x]              = 0xFF000000 | (blue << 16) | (green << 8) | red;
       }
    }
+   m->first_changed[0] = 2;
+   m->last_changed[0]  = MODEL2_HEIGHT + 1;
 }
 
-/* What is not there yet: the 3D, and the tilemaps in front of it */
+/* Without a GPU: the 3D, and the tilemaps in front of it, over what is behind */
 static void draw_picture(model2_t *m)
 {
    int x, y;
 
    if (!(m->state.render_mode & 1))
-      model2_video_draw(m->video, PICTURE_ROW(m, 0), TILEGEN_WIDTH);
+      model2_video_draw(m->video, LAYER_ROW(m, 0, 0), TILEGEN_WIDTH);
    for (y = 0; y < MODEL2_HEIGHT; y++)
    {
-      const UINT32 *front = m->front[y];
-      UINT32 *row         = PICTURE_ROW(m, y);
+      const UINT32 *front = LAYER_ROW(m, 1, y);
+      UINT32 *row         = LAYER_ROW(m, 0, y);
 
-      for (x = 0; x < MODEL2_WIDTH; x++)
+      for (x = 0; m->line_used[y] && x < MODEL2_WIDTH; x++)
          row[x]           = front[x] ? front[x] : row[x];
    }
-   m->picture.used        = true;
-   if (!++m->picture.version)
-      m->picture.version  = 1;
+}
+
+/* The colours that are other ones, for the GPU */
+static void update_colours(model2_t *m)
+{
+   unsigned i;
+
+   for (i = 0; m->colours_changed && i < MODEL2_COLOURS; i++)
+      if (m->colour_changed[i])
+      {
+         model2_video_colours(m->video, i, m->tables.colours[i]);
+         m->tables.colour_changed[i / (MODEL2_COLOURS / MODEL2_COLOUR_ROWS)] = true;
+         m->colour_changed[i] = false;
+      }
+   m->colours_changed = false;
 }
 
 void model2_render_frame(model2_t *m)
 {
-   const UINT64 start = timing_ticks();
+   const UINT64 start  = timing_ticks();
+   const bool has_3d   = m->render3d && !(m->state.render_mode & 1);
+   render2d_t *layers  = m->render2d;
 
-   if (m->render2d)
+   if (layers && m->layers[0].used)
    {
-      if (m->picture.used)
+      render2d_attach_draw_buffers(layers, &m->layers[0], m->render3d ? &m->layers[1] : NULL);
+      render2d_set_wide_background(layers, m->render3d && config_get_bool(m->config, "WideBackground", false));
+      if (has_3d)
       {
-         render2d_attach_draw_buffers(m->render2d, &m->picture, NULL);
-         render2d_set_wide_background(m->render2d, false);
-         render2d_pre_render_frame(m->render2d);
-         render2d_render_frame_bottom(m->render2d);
-         super_aa_draw(m->super_aa);
+         update_colours(m);
+         model2_render_begin(m->render3d);
       }
-      video_end_frame();
+      render2d_pre_render_frame(layers);
+      render2d_render_frame_bottom(layers);
+      if (has_3d)
+         model2_render_draw(m->render3d);
+      if (m->render3d)
+         render2d_render_frame_top(layers);
+      super_aa_draw(m->super_aa);
    }
-   m->timings.render  = timing_ticks() - start;
+   if (layers)
+      video_end_frame();
+   m->timings.render   = timing_ticks() - start;
 }
 
-void model2_attach_renderers(model2_t *m, render2d_t *render2d, super_aa_t *super_aa)
+void model2_attach_renderers(model2_t *m, render2d_t *render2d, void *render3d, super_aa_t *super_aa)
 {
-   m->render2d = render2d;
-   m->super_aa = super_aa;
+   m->render2d         = render2d;
+   m->render3d         = render3d;
+   m->super_aa         = super_aa;
+   if (render3d)
+      model2_render_attach(render3d, m->video, &m->tables);
+   all_colours_changed(m);
 }
 
 static void run_sound(model2_t *m, INT16 *audio, unsigned audio_frames)
@@ -1564,6 +1673,7 @@ void model2_run_frame(model2_t *m, bool skip_render, INT16 *audio, unsigned audi
    read_controls(m);
    if (m->board == MODEL2_ORIGINAL)
       run_io_board(m);
+   begin_layers(m);
    for (s->line = 0; s->line < LINES; s->line++)
    {
       if (s->line == MODEL2_HEIGHT)
@@ -1582,11 +1692,11 @@ void model2_run_frame(model2_t *m, bool skip_render, INT16 *audio, unsigned audi
    if (s->render_mode & 1)
       draw_frame_buffer(m);
    m->timings.ppc   = timing_ticks() - start;
-   if (!skip_render)
-   {
+   if (!m->render3d && !skip_render)
       draw_picture(m);
+   end_layers(m);
+   if (!skip_render)
       model2_render_frame(m);
-   }
    run_sound(m, audio, audio_frames);
    m->timings.frame = timing_ticks() - start;
 }
@@ -1643,16 +1753,20 @@ void model2_load_state(model2_t *m, blockfile_t *file)
    if (m->has_sound)
       sound_board_load_state(&m->sound_board, file);
    update_waits(m);
-   m->textures_changed[0] = true;
-   m->textures_changed[1] = true;
-   m->palette_changed     = true;
+   memset(m->tables.sheet_changed, 1, sizeof(m->tables.sheet_changed));
+   m->tables.lumas_changed = true;
+   m->palette_changed      = true;
+   all_colours_changed(m);
 
    /* The frame that is shown */
+   begin_layers(m);
    for (i = 0; i < MODEL2_HEIGHT; i++)
       draw_line(m, (unsigned)i);
    if (s->render_mode & 1)
       draw_frame_buffer(m);
-   draw_picture(m);
+   if (!m->render3d)
+      draw_picture(m);
+   end_layers(m);
 }
 
 void model2_save_nvram(model2_t *m, blockfile_t *file)
@@ -1715,9 +1829,10 @@ void model2_reset(model2_t *m)
       sound_board_reset(&m->sound_board);
    update_waits(m);
    update_irqs(m);
-   m->textures_changed[0] = true;
-   m->textures_changed[1] = true;
-   m->palette_changed     = true;
+   memset(m->tables.sheet_changed, 1, sizeof(m->tables.sheet_changed));
+   m->tables.lumas_changed = true;
+   m->palette_changed      = true;
+   all_colours_changed(m);
 }
 
 /* A byte for the sound board, in the frame that it runs next */
@@ -1869,6 +1984,9 @@ static bool init_video(model2_t *m, const rom_set_t *roms)
    memory.texture_rom      = m->texture_rom;
    memory.polygon_rom_mask = words - 1;
    memory.texture_rom_mask = TEXTURE_ROM / 2 - 1;
+   m->tables.sheets[0]     = m->texture_ram[0];
+   m->tables.sheets[1]     = m->texture_ram[1];
+   m->tables.lumas         = m->luma_ram;
    m->tilemap.tile_ram     = m->tile_ram;
    m->tilemap.char_ram     = m->char_ram;
    m->tilemap.palette      = m->palette;

@@ -177,6 +177,7 @@ typedef struct rhi_config
    bool resolve;                /* main is not the output */
    bool quads;                  /* geometry comes as quads */
    bool edges;                  /* the scene has the edges of polygons in its alpha */
+   bool model2;                 /* the scene is of the Model 2: see Model2/Model2Render.c. No quads. */
 } rhi_config_t;
 
 typedef struct rhi_ui
@@ -196,6 +197,7 @@ typedef struct rhi_ui
 #define RHI_CAP_CLIP_Y_UP (1u << 0)     /* clip space +1 is the top row */
 #define RHI_CAP_QUADS     (1u << 1)     /* draws quads by their true surface */
 #define RHI_CAP_EDGES     (1u << 2)     /* can write the edges of polygons */
+#define RHI_CAP_MODEL2    (1u << 3)     /* has rhi_config_t.model2 */
 
 typedef struct rhi_backend
 {

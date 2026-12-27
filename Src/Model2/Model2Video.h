@@ -54,6 +54,7 @@ extern "C" {
 
 #define MODEL2_BUFFER_WORDS 0x8000    /* of the buffer RAM */
 #define MODEL2_SHEET_WORDS  0x80000   /* of 32 bits, in each of the two of textures */
+#define MODEL2_LOGS         128
 
 /* What of the memory of the board is looked at. All has to stay there. */
 typedef struct model2_memory
@@ -122,6 +123,11 @@ void model2_video_draw(model2_video_t *video, UINT32 *picture, unsigned pitch);
 /* The polygons from back to front, four vertices each: a triangle has the last one
  * twice. Gives their number. *@changed: whether they are others than the last time. */
 unsigned model2_video_build(model2_video_t *video, const model2_vertex_t **vertices, bool *changed);
+
+/* What the pixels are calculated with: the 64 colours of one of 1024, from dark to
+ * bright, and the logarithm to the base 2 of 1 + @number / 128, times 256 */
+void model2_video_colours(const model2_video_t *video, unsigned number, UINT32 *colours);
+UINT8 model2_video_log(unsigned number);
 
 void model2_video_save_state(model2_video_t *video, blockfile_t *file);
 void model2_video_load_state(model2_video_t *video, blockfile_t *file);

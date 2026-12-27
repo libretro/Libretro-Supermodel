@@ -4,7 +4,7 @@
     d3d9.py <shaders directory> <output directory>
     d3d9.py --check <shaders directory>
 
-makes d3dbc3.h and d3dbc2.h of hlsl/d3d9.hlsl and hlsl/d3d9_lite.hlsl with FXC:
+makes d3dbc3.h and d3dbc2.h of hlsl/d3d9.hlsl, d3d9_lite.hlsl and d3d9_model2.hlsl with FXC:
 fxc of the Windows SDK or, elsewhere, a script that starts it under Wine. It
 fails where a shader is not within its model's limits. --check needs no compiler:
 it holds the headers to the sources they name and to the limits.
@@ -17,7 +17,7 @@ import subprocess
 import sys
 import tempfile
 
-FULL, LITE = 'd3d9.hlsl', 'd3d9_lite.hlsl'
+FULL, LITE, MODEL2 = 'd3d9.hlsl', 'd3d9_lite.hlsl', 'd3d9_model2.hlsl'
 # arithmetic and texture instructions, temporary registers. Shader model 3 has
 # 512 slots for certain, 2_b what the GeForce FX (2_a) has too.
 LIMITS = {'ps_3_0': (512, 512, 32), 'ps_2_b': (512, 32, 22), 'ps_2_0': (64, 32, 12),
@@ -40,6 +40,10 @@ def lite(entry, profile='ps_2_0', **macros):
     return LITE, entry, profile, values
 
 
+def model2(entry, profile):
+    return MODEL2, entry, profile, dict(SM2=int(profile[3] == '2'))
+
+
 # What there is no room for is None: rhi_d3d9.c adds it with more_lite_ps
 def scene_lite(kind, micro, light):
     if (kind in (0, 4) and micro) or (kind == 4 and light > 1) or (kind in (2, 3, 5, 6) and micro and light > 2):
@@ -57,6 +61,7 @@ TABLES = {
         ('post', [full(e, 'ps_3_0') for e in ('fog_ps', 'composite_ps', 'los_ps', 'ui_ps', 'composite_edges_ps')]),
         ('tile', [full('tile_ps', 'ps_3_0', FILTER=f) for f in (0, 1, 0, 3)]),
         ('resolve', [full('resolve_ps', 'ps_3_0', SAMPLES=s) for s in range(1, 9)]),
+        ('model2', [model2('model2_vs', 'vs_3_0'), model2('model2_ps', 'ps_3_0')]),
     ],
     'd3dbc2': [
         ('vs', [full(e, 'vs_2_0') for e in ('scene_vs', 'post_vs', 'ui_vs', 'resolve_vs')]
@@ -71,6 +76,9 @@ TABLES = {
         # flat and smooth specular reflection; the spotlight on fog alone, and by KIND
         ('more', [lite('more_lite_ps', MORE=2, LIGHT=1), lite('more_lite_ps', MORE=3, LIGHT=1), lite('more_lite_ps', MORE=1)]
             + [lite('more_lite_ps', MORE=1, LIGHT=1, KIND=k) for k in range(4)]),
+        # with 512 instructions, and with 64
+        ('model2', [model2('model2_vs', 'vs_2_0'), model2('model2_ps', 'ps_2_b'),
+                    model2('model2_lite_vs', 'vs_2_0'), model2('model2_lite_ps', 'ps_2_0')]),
     ],
 }
 
@@ -153,7 +161,7 @@ def compiled(directory, shader, tmp):
 
 def digest(directory):
     text = b''
-    for source in (FULL, LITE):
+    for source in (FULL, LITE, MODEL2):
         with open(os.path.join(directory, 'hlsl', source), 'rb') as f:
             text += f.read().replace(b'\r\n', b'\n')
     return hashlib.sha256(text).hexdigest()
@@ -161,7 +169,7 @@ def digest(directory):
 
 def make(directory, output):
     with tempfile.TemporaryDirectory() as tmp:
-        for source in (FULL, LITE):
+        for source in (FULL, LITE, MODEL2):
             with open(os.path.join(directory, 'hlsl', source), 'rb') as f, open(os.path.join(tmp, source), 'wb') as t:
                 t.write(f.read())
         for header, tables in TABLES.items():

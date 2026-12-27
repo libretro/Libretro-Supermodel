@@ -45,6 +45,7 @@
 #include "Graphics/Render2D.h"
 #include "Inputs/Inputs.h"
 #include "Model2/Model2Comm.h"
+#include "Model2/Model2Render.h"
 #include "Model2/Model2Tilemap.h"
 #include "Model2/Model2Video.h"
 #include "Model2/UART.h"
@@ -147,6 +148,7 @@ typedef struct model2
    outputs_t *outputs;
    render2d_t *render2d;              /* NULL if there is nothing to draw with */
    super_aa_t *super_aa;
+   void *render3d;                    /* of Model2Render.h, NULL if the 3D is drawn without a GPU */
 
    /* The memories, all in one allocation. Words are in the order of the host. */
    UINT8 *memory;
@@ -197,7 +199,7 @@ typedef struct model2
    bool has_sound;
    bool palette_changed;              /* all of it */
    bool slider;                       /* there is a motion board */
-   bool textures_changed[2];          /* cleared by who has seen it */
+   bool colours_changed;              /* some of those of the 3D */
 
    /* What the controls are to the game. A pressed button is 0. */
    UINT8 buttons[3];
@@ -206,10 +208,15 @@ typedef struct model2
    UINT8 guns_off_screen;
 
    UINT8 gamma[256];
-   UINT32 palette[0x2000];            /* as the tilemaps show it */
+   UINT32 palette[0x1000];            /* as the tilemaps show it */
+   UINT8 colour_changed[MODEL2_COLOURS];  /* those of the 3D */
+   model2_tables_t tables;
    frame_timings_t timings;
-   UINT32 front[MODEL2_HEIGHT][MODEL2_WIDTH];      /* the tilemaps in front of the 3D */
-   tilegen_buffer_t picture;          /* the frame: what is behind it, and then all */
+   /* What the tilemaps have behind the 3D and in front of it. Without a GPU the first
+    * becomes all of the picture. */
+   tilegen_buffer_t layers[2];
+   int first_changed[2], last_changed[2];         /* rows of the frame being run */
+   UINT8 line_used[MODEL2_HEIGHT];    /* there is something in front */
 } model2_t;
 
 /* A machine without a game. The settings have to stay where they are. NULL if there
@@ -226,8 +233,9 @@ bool model2_load(model2_t *m, const game_t *game, rom_set_t *roms);
 
 void model2_reset(model2_t *m);
 
-/* Before the first frame, and whenever they are others. NULL before they go away. */
-void model2_attach_renderers(model2_t *m, render2d_t *render2d, super_aa_t *super_aa);
+/* Before the first frame, and whenever they are others. NULL before they go away.
+ * @render3d: of model2_render_create(), or NULL if that can't be. */
+void model2_attach_renderers(model2_t *m, render2d_t *render2d, void *render3d, super_aa_t *super_aa);
 
 /* Runs a frame, and draws it unless it is skipped. The audio is stereo. */
 void model2_run_frame(model2_t *m, bool skip_render, INT16 *audio, unsigned audio_frames);

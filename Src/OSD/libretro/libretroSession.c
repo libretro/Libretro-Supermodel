@@ -329,8 +329,9 @@ void session_free_renderers(void)
 static bool configure_rhi(int crt_colors, int upscale_mode)
 {
    const unsigned aa = (unsigned)MAX(1, session.aa);
-   const bool quads  = config_get_bool(&config, "QuadRendering", false);
-   const bool edges  = config_get_bool(&config, "EdgeAntiAliasing", false);
+   const bool model2 = session.machine->model2 != NULL;
+   const bool quads  = !model2 && config_get_bool(&config, "QuadRendering", false);
+   const bool edges  = !model2 && config_get_bool(&config, "EdgeAntiAliasing", false);
    /* At the resolution of the Model 3 there is nothing to filter */
    const bool native = session.view_width * aa == 496 && session.view_height * aa == 384;
    rhi_config_t rhi;
@@ -342,6 +343,7 @@ static bool configure_rhi(int crt_colors, int upscale_mode)
    rhi.resolve       = aa > 1 || crt_colors != 0;
    rhi.quads         = quads && (g_rhi->caps() & RHI_CAP_QUADS);
    rhi.edges         = edges && (g_rhi->caps() & RHI_CAP_EDGES);
+   rhi.model2        = model2 && (g_rhi->caps() & RHI_CAP_MODEL2);
    if (edges && !rhi.edges)
       InfoLog("%s: no edge anti-aliasing here.", g_rhi->label);
    if (quads && !rhi.quads)
@@ -369,6 +371,12 @@ static bool create_render3d(void)
 {
    new3d_config_t new3d;
 
+   if (session.machine->model2)
+   {
+      if (!model2_render_create(&render3d, g_rhi, config_get_bool(&config, "WideScreen", false)))
+         InfoLog("The 3D of the Model 2 is drawn without the GPU here, at its own resolution.");
+      return true;
+   }
    new3d.rhi            = g_rhi;
    new3d.quads          = config_get_bool(&config, "QuadRendering", false);
    new3d.edges          = config_get_bool(&config, "EdgeAntiAliasing", false);
@@ -413,13 +421,13 @@ bool session_create_renderers(void)
    target = super_aa_target(&super_aa);
    render2d_configure(&render2d, x, y, session.view_width * aa, session.view_height * aa,
          session.width * aa, session.height * aa, target, upscale_mode);
-   if (!render3d.configure(render3d.real3d.object, x, y, session.view_width * aa, session.view_height * aa,
+   if (render3d.configure && !render3d.configure(render3d.real3d.object, x, y, session.view_width * aa, session.view_height * aa,
          session.width * aa, session.height * aa, target))
       return false;
    machine_attach_renderers(session.machine, &render2d, &render3d, &super_aa);
 
    /* The game does not write its textures again just because these are new */
-   if (textures_lost)
+   if (textures_lost && render3d.real3d.upload_textures)
       render3d.real3d.upload_textures(render3d.real3d.object, 0, 0, 0, 2048, 2048);
    textures_lost = false;
    return true;
@@ -459,7 +467,8 @@ void session_set_target(unsigned framebuffer)
    else
    {
       render2d_set_render_target(&render2d, framebuffer);
-      render3d.set_render_target(render3d.real3d.object, framebuffer);
+      if (render3d.set_render_target)
+         render3d.set_render_target(render3d.real3d.object, framebuffer);
    }
    render_target = framebuffer;
 }

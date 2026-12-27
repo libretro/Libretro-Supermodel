@@ -123,6 +123,8 @@ SOURCES_C := $(CORE_DIR)/Src/CPU/68K/Musashi/m68kcpu.c \
              $(CORE_DIR)/Src/Model3/TileGen.c \
              $(CORE_DIR)/Src/Model2/Model2.c \
              $(CORE_DIR)/Src/Model2/Model2Comm.c \
+             $(CORE_DIR)/Src/Model2/Model2Render.c \
+             $(CORE_DIR)/Src/Model2/Model2RenderGL.c \
              $(CORE_DIR)/Src/Model2/Model2Tilemap.c \
              $(CORE_DIR)/Src/Model2/Model2Video.c \
              $(CORE_DIR)/Src/Model2/UART.c \

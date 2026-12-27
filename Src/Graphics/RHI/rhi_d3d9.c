@@ -53,6 +53,8 @@
  *    depth to a target of floats, and the stencil bit is asked for by drawing
  *    one pixel that only passes where it is set.
  *  - there are no buffers for a vertex shader to read, so no true quads.
+ *  - the polygons of the Model 2 have textures of their own, which its memory is
+ *    taken apart for: see d3d9_model2.hlsl.
  */
 
 #include <math.h>
@@ -72,6 +74,7 @@
 #define LOS_FRAMES   60                /* depth is kept this long after the last request */
 
 #define ATLAS_SIZE   2048               /* a page with its levels, for shader model 2 */
+#define MAX_TEXTURES 4
 #define SEEN_DRAWS   8192               /* what the line of sight is drawn of, at most */
 #define SEEN_VIEWS   256
 
@@ -113,7 +116,8 @@ enum
    PS_RESOLVE  = PS_TILE + 4,   /* by samples; shader model 2: for each of three conversions */
    PS_LITE     = PS_RESOLVE + 24,       /* by kind, microtexture, light */
    PS_MORE     = PS_LITE + 56,
-   PS_COUNT    = PS_MORE + 7
+   PS_MODEL2   = PS_MORE + 7,
+   PS_COUNT
 };
 
 enum
@@ -122,6 +126,7 @@ enum
    VS_POST,
    VS_UI,
    VS_RESOLVE,                  /* shader model 2 */
+   VS_MODEL2,
    VS_COUNT
 };
 
@@ -139,6 +144,15 @@ enum
    BANK_NIBBLES,                /* A4R4G4B4, the lowest nibble in A */
    BANK_CUT_OUT,                /* A1R5G5B5 and black where transparent, DEVICE_2 only */
    BANK_COUNT
+};
+
+/* What is taken from the memory of a Model 2 */
+enum
+{
+   MODEL2_SHEETS = 0,           /* A8L8 */
+   MODEL2_LUMAS,                /* L8 */
+   MODEL2_COLOUR,               /* X8R8G8B8 */
+   MODEL2_TEXTURES
 };
 
 /* d3d9_lite.hlsl's KIND */
@@ -201,6 +215,8 @@ static struct
    IDirect3DIndexBuffer9 *ui_indices;
    IDirect3DTexture9 *bank[2][BANK_COUNT];      /* by page */
    IDirect3DTexture9 *bank_staging[2][BANK_COUNT];
+   IDirect3DTexture9 *model2[MODEL2_TEXTURES];  /* once rhi_config_t.model2 was set */
+   IDirect3DTexture9 *model2_staging[MODEL2_TEXTURES];
    IDirect3DTexture9 *tiles[2];
    IDirect3DTexture9 *ui[RHI_UI_TEXTURES];
    IDirect3DTexture9 *checker;                  /* shader model 2 */
@@ -222,9 +238,10 @@ static struct
    IDirect3DVertexShader9 *bound_vs;
    IDirect3DPixelShader9 *bound_ps;
    IDirect3DVertexBuffer9 *bound_vertices;
-   IDirect3DBaseTexture9 *bound_textures[3];
+   IDirect3DBaseTexture9 *bound_textures[MAX_TEXTURES];
    uint32_t bound_ds;
    uint32_t target_size;
+   uint16_t model2_texel[16];                   /* MODEL2_SHEETS' of each of its values */
    float vs_view[9][4];                         /* projection, viewport, params' cota */
    float vs_spot[4];                            /* VS_SPOT */
    float ps_view[RHI_FLOAT_VIEW][4];
@@ -298,7 +315,7 @@ static void d3d9_state_reset(void)
 
    for (i = 0; i < sizeof(states) / sizeof(states[0]); i++)
       IDirect3DDevice9_SetRenderState(dx.device, (D3DRENDERSTATETYPE)states[i][0], states[i][1]);
-   for (i = 0; i < 3; i++)
+   for (i = 0; i < MAX_TEXTURES; i++)
    {
       IDirect3DDevice9_SetSamplerState(dx.device, i, D3DSAMP_MIPFILTER, D3DTEXF_POINT);
       IDirect3DDevice9_SetSamplerState(dx.device, i, D3DSAMP_MIPMAPLODBIAS, 0);
@@ -380,10 +397,13 @@ static bool d3d9_shaders_make(void)
    if (dx.level == DEVICE_3)
       return d3d9_vs_make(VS_SCENE, d3dbc3_vs[0]) && d3d9_vs_make(VS_POST, d3dbc3_vs[1])
          && d3d9_vs_make(VS_UI, d3dbc3_vs[2]) && PS_TABLE(PS_SCENE, d3dbc3_scene) && PS_TABLE(PS_FOG, d3dbc3_post)
-         && PS_TABLE(PS_TILE, d3dbc3_tile) && PS_TABLE(PS_RESOLVE, d3dbc3_resolve);
+         && PS_TABLE(PS_TILE, d3dbc3_tile) && PS_TABLE(PS_RESOLVE, d3dbc3_resolve)
+         && d3d9_vs_make(VS_MODEL2, d3dbc3_model2[0]) && d3d9_ps_make(PS_MODEL2, &d3dbc3_model2[1], 1);
    return d3d9_vs_make(VS_SCENE, d3dbc2_vs[dx.level == DEVICE_2X ? 0 : 4]) && d3d9_vs_make(VS_POST, d3dbc2_vs[1])
       && d3d9_vs_make(VS_UI, d3dbc2_vs[2]) && d3d9_vs_make(VS_RESOLVE, d3dbc2_vs[3]) && PS_TABLE(PS_FOG, d3dbc2_post)
       && PS_TABLE(PS_TILE, d3dbc2_tile) && PS_TABLE(PS_RESOLVE, d3dbc2_resolve)
+      && d3d9_vs_make(VS_MODEL2, d3dbc2_model2[dx.level == DEVICE_2X ? 0 : 2])
+      && d3d9_ps_make(PS_MODEL2, &d3dbc2_model2[dx.level == DEVICE_2X ? 1 : 3], 1)
       && (dx.level == DEVICE_2X ? PS_TABLE(PS_SCENE, d3dbc2_scene)
             : PS_TABLE(PS_LITE, d3dbc2_lite) && PS_TABLE(PS_MORE, d3dbc2_more));
 }
@@ -432,6 +452,8 @@ static bool d3d9_layouts_make(void)
    e[7] = end;
    if (FAILED(IDirect3DDevice9_CreateVertexDeclaration(dx.device, e, &dx.layout[VS_SCENE])))
       return false;
+   dx.layout[VS_MODEL2] = dx.layout[VS_SCENE];
+   IDirect3DVertexDeclaration9_AddRef(dx.layout[VS_MODEL2]);
    d3d9_element(&e[0], 0, D3DDECLTYPE_FLOAT2, D3DDECLUSAGE_POSITION, 0);
    e[1] = end;
    if (FAILED(IDirect3DDevice9_CreateVertexDeclaration(dx.device, e, &dx.layout[VS_POST])))
@@ -573,9 +595,10 @@ static void d3d9_texture(unsigned slot, IDirect3DTexture9 *texture, bool linear,
 /* A target is not to be read while it is drawn to */
 static void d3d9_textures_none(void)
 {
-   d3d9_texture(0, NULL, false, false);
-   d3d9_texture(1, NULL, false, false);
-   d3d9_texture(2, NULL, false, false);
+   unsigned i;
+
+   for (i = 0; i < MAX_TEXTURES; i++)
+      d3d9_texture(i, NULL, false, false);
 }
 
 /* Binds the targets, all of one size, and sets the scissor to their whole */
@@ -699,6 +722,97 @@ static void d3d9_texels_convert(uint16_t *to, const uint16_t *from, unsigned cou
    }
 }
 
+/* Hands @width x @height texels of a Model 2 texture on to the device */
+static void d3d9_model2_update(unsigned which, unsigned x, unsigned y, unsigned width, unsigned height)
+{
+   IDirect3DSurface9 *from = NULL, *to = NULL;
+   POINT point;
+   RECT rect;
+
+   rect.left   = point.x = (LONG)x;
+   rect.top    = point.y = (LONG)y;
+   rect.right  = (LONG)(x + width);
+   rect.bottom = (LONG)(y + height);
+   if (SUCCEEDED(IDirect3DTexture9_GetSurfaceLevel(dx.model2_staging[which], 0, &from))
+         && SUCCEEDED(IDirect3DTexture9_GetSurfaceLevel(dx.model2[which], 0, &to)))
+      IDirect3DDevice9_UpdateSurface(dx.device, from, &rect, to, &point);
+   RELEASE(IDirect3DSurface9, from);
+   RELEASE(IDirect3DSurface9, to);
+}
+
+/* A sheet of textures. A row of it has eight lines of 1024 texels: the left half of the
+ * sheet, then the right one. No texture begins in the memory after these. */
+static void d3d9_model2_sheet(unsigned sheet, unsigned y, unsigned height, const uint16_t *texels)
+{
+   while (height && y < 256)
+   {
+      const unsigned half = y >> 7;
+      const unsigned rows = height < 128 - (y & 127) ? height : 128 - (y & 127);
+      const unsigned line = sheet * 1024 + (y & 127) * 8;
+      D3DLOCKED_RECT map;
+      RECT rect;
+      unsigned i, x;
+
+      rect.left   = (LONG)(half * 1024);
+      rect.top    = (LONG)line;
+      rect.right  = rect.left + 1024;
+      rect.bottom = (LONG)(line + rows * 8);
+      if (FAILED(IDirect3DTexture9_LockRect(dx.model2_staging[MODEL2_SHEETS], 0, &map, &rect, 0)))
+         return;
+      for (i = 0; i < rows * 4; i++)
+      {
+         const uint16_t *from = texels + i * 512;
+         uint16_t *even       = (uint16_t *)((uint8_t *)map.pBits + (size_t)(i * 2) * map.Pitch);
+         uint16_t *odd        = (uint16_t *)((uint8_t *)map.pBits + (size_t)(i * 2 + 1) * map.Pitch);
+
+         for (x = 0; x < 512; x++)
+         {
+            const uint16_t four = from[x];
+
+            even[x * 2]     = dx.model2_texel[four >> 12];
+            even[x * 2 + 1] = dx.model2_texel[(four >> 8) & 15];
+            odd[x * 2]      = dx.model2_texel[(four >> 4) & 15];
+            odd[x * 2 + 1]  = dx.model2_texel[four & 15];
+         }
+      }
+      IDirect3DTexture9_UnlockRect(dx.model2_staging[MODEL2_SHEETS], 0);
+      d3d9_model2_update(MODEL2_SHEETS, half * 1024, line, 1024, rows * 8);
+      texels += (size_t)rows * RHI_BANK_WIDTH;
+      y      += rows;
+      height -= rows;
+   }
+}
+
+/* A table with @width texels of @size bytes to a line */
+static void d3d9_model2_table(unsigned which, unsigned width, unsigned size, unsigned first, unsigned lines, const void *from)
+{
+   D3DLOCKED_RECT map;
+   RECT rect;
+   unsigned i;
+
+   rect.left   = 0;
+   rect.top    = (LONG)first;
+   rect.right  = (LONG)width;
+   rect.bottom = (LONG)(first + lines);
+   if (FAILED(IDirect3DTexture9_LockRect(dx.model2_staging[which], 0, &map, &rect, 0)))
+      return;
+   for (i = 0; i < lines; i++)
+      memcpy((uint8_t *)map.pBits + (size_t)i * map.Pitch, (const uint8_t *)from + (size_t)i * width * size, width * size);
+   IDirect3DTexture9_UnlockRect(dx.model2_staging[which], 0);
+   d3d9_model2_update(which, 0, first, width, lines);
+}
+
+/* Whole rows, where shaders/glsl/model2_frag.inc has them. The logarithms are none of ours. */
+static void d3d9_model2_upload(unsigned page, unsigned y, unsigned height, const uint16_t *texels)
+{
+   if (y < 512)
+      d3d9_model2_sheet(page, y, height, texels);
+   else if (y < 520)
+      d3d9_model2_table(MODEL2_LUMAS, 128, 1, (y - 512) * 32, height * 32, texels);
+   else if (y < 584)
+      d3d9_model2_table(MODEL2_COLOUR, 64, 4, (y - 520) * 16, height * 16, texels);
+}
+
 static void d3d9_bank_upload(unsigned page, unsigned level, unsigned x, unsigned y,
       unsigned width, unsigned height, const uint16_t *texels)
 {
@@ -707,6 +821,13 @@ static void d3d9_bank_upload(unsigned page, unsigned level, unsigned x, unsigned
    RECT rect;
    unsigned row, format;
 
+   if (dx.config.model2)
+   {
+      d3d9_enter();
+      d3d9_model2_upload(page, y, height, texels);
+      d3d9_done();
+      return;
+   }
    if (dx.level == DEVICE_2)
    {
       /* once more below the page, for what goes on there from its last row */
@@ -1266,6 +1387,25 @@ static void d3d9_checker(unsigned layer)
    dx.checker_layer = layer;
 }
 
+/* The polygons of a Model 2, all of them */
+static void d3d9_model2_draw(unsigned ram, unsigned first, unsigned count)
+{
+   const bool linear = dx.level == DEVICE_2;
+
+   d3d9_shaders(VS_MODEL2, PS_MODEL2);
+   d3d9_depth_state(true, false, true);
+   IDirect3DDevice9_SetVertexShaderConstantF(dx.device, 0, dx.vs_view[0], 4);
+   IDirect3DDevice9_SetVertexShaderConstantF(dx.device, 8, dx.vs_view[8], 1);
+   d3d9_scissor(dx.view_rect.x, dx.view_rect.y, dx.view_rect.width, dx.view_rect.height);
+   d3d9_texture(0, dx.model2[MODEL2_SHEETS], linear, true);
+   d3d9_texture(1, dx.model2[MODEL2_LUMAS], linear, false);
+   if (dx.level != DEVICE_3)
+      d3d9_checker(0);
+   d3d9_texture(3, dx.model2[MODEL2_COLOUR], linear, false);
+   first = d3d9_scene_vertices(ram, first, count);
+   IDirect3DDevice9_DrawPrimitive(dx.device, D3DPT_TRIANGLELIST, first, count / 3);
+}
+
 static void d3d9_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned count)
 {
    unsigned ram    = first >= RHI_ROM_VERTS;
@@ -1278,6 +1418,11 @@ static void d3d9_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned cou
       return;
    if (ram)
       first -= RHI_ROM_VERTS;
+   if (dx.config.model2)
+   {
+      d3d9_model2_draw(ram, first, count);
+      return;
+   }
    if (dx.level != DEVICE_2)
    {
       if (bits & RHI_BIT_TEXTURED)
@@ -1657,6 +1802,51 @@ static bool d3d9_sized_make(void)
    return !dx.config.resolve || (dx.config.supersampling <= 8 && d3d9_target_make(&dx.main, D3DFMT_X8R8G8B8, size));
 }
 
+static void d3d9_model2_free(void)
+{
+   unsigned i;
+
+   for (i = 0; i < MODEL2_TEXTURES; i++)
+   {
+      RELEASE(IDirect3DTexture9, dx.model2[i]);
+      RELEASE(IDirect3DTexture9, dx.model2_staging[i]);
+   }
+}
+
+static bool d3d9_model2_make(void)
+{
+   static const struct
+   {
+      unsigned width, height;
+      D3DFORMAT format;
+   } textures[MODEL2_TEXTURES] =
+   {
+      { 2048, 2048, D3DFMT_A8L8 },
+      { 128, 256, D3DFMT_L8 },
+      { 64, 1024, D3DFMT_X8R8G8B8 }
+   };
+   unsigned i;
+
+   /* white is a hole for some polygons */
+   for (i = 0; i < 16; i++)
+      dx.model2_texel[i] = (uint16_t)(i * 17 + (i < 15 ? 0xFF00 : 0));
+   for (i = 0; i < MODEL2_TEXTURES; i++)
+   {
+      if (dx.model2[i] && dx.model2_staging[i])
+         continue;
+      if (FAILED(IDirect3DDevice9_CreateTexture(dx.device, textures[i].width, textures[i].height, 1, 0,
+                  textures[i].format, D3DPOOL_DEFAULT, &dx.model2[i], NULL))
+            || FAILED(IDirect3DDevice9_CreateTexture(dx.device, textures[i].width, textures[i].height, 1, 0,
+                  textures[i].format, D3DPOOL_SYSTEMMEM, &dx.model2_staging[i], NULL)))
+      {
+         d3d9_model2_free();
+         dx.log(RETRO_LOG_ERROR, "[Supermodel] Direct3D 9: no room for the Model 2's textures.\n");
+         return false;
+      }
+   }
+   return true;
+}
+
 static bool d3d9_configure(const rhi_config_t *config)
 {
    unsigned i;
@@ -1674,13 +1864,14 @@ static bool d3d9_configure(const rhi_config_t *config)
    if (!ok)
       dx.log(RETRO_LOG_ERROR, "[Supermodel] Direct3D 9: the device does not make targets of %ux%u.\n",
             RHI_X(config->main_size), RHI_Y(config->main_size));
+   ok = ok && (!config->model2 || d3d9_model2_make());
    d3d9_done();
    return ok;
 }
 
 static unsigned d3d9_caps(void)
 {
-   return RHI_CAP_CLIP_Y_UP | (dx.level == DEVICE_3 ? RHI_CAP_EDGES : 0);
+   return RHI_CAP_CLIP_Y_UP | RHI_CAP_MODEL2 | (dx.level == DEVICE_3 ? RHI_CAP_EDGES : 0);
 }
 
 static void d3d9_destroy(void)
@@ -1706,6 +1897,7 @@ static void d3d9_destroy(void)
    for (i = 0; i < RHI_UI_TEXTURES; i++)
       RELEASE(IDirect3DTexture9, dx.ui[i]);
    RELEASE(IDirect3DTexture9, dx.checker);
+   d3d9_model2_free();
    for (i = 0; i < 2; i++)
    {
       unsigned format;

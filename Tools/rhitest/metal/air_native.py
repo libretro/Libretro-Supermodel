@@ -159,6 +159,12 @@ def define_air(name, result, args):
         return (head + "  %%l = call %s @llvm.maxnum.%s(%s %%a0, %s %%a1)\n"
                 "  %%r = call %s @llvm.minnum.%s(%s %%l, %s %%a2)\n  ret %s %%r\n}\n"
                 % (result, m.group(2), result, result, result, m.group(2), result, result, result))
+    m = re.match(r"air\.clamp\.([su])\.((?:v\d)?i32)$", name)
+    if m:
+        kind = {"r": result, "s": m.group(1)}
+        return head + ("  %%b = icmp %(s)slt %(r)s %%a0, %%a1\n  %%l = select BOOL %%b, %(r)s %%a1, %(r)s %%a0\n"
+                       "  %%c = icmp %(s)sgt %(r)s %%l, %%a2\n  %%r = select BOOL %%c, %(r)s %%a2, %(r)s %%l\n"
+                       "  ret %(r)s %%r\n}\n" % kind).replace("BOOL", re.sub("i32", "i1", result))
     m = re.match(r"air\.(min|max)\.([su])\.((?:v\d)?i32)$", name)
     if m:
         return llvm(m.group(2) + m.group(1), m.group(3))

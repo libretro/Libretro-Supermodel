@@ -140,7 +140,8 @@ enum
 {
    PIPE_SCENE = 0,              /* + layered */
    PIPE_QUAD = PIPE_SCENE + 2,  /* the same for quads */
-   PIPE_FOG = PIPE_QUAD + 2,
+   PIPE_MODEL2 = PIPE_QUAD + 2,
+   PIPE_FOG,
    PIPE_COMPOSITE,
    PIPE_TILE,
    PIPE_RESOLVE,
@@ -1116,6 +1117,11 @@ static bool vk_pipelines_make(void)
       if (!vk_pipeline_make(&s, &vk.pipelines[PIPE_SCENE + i]))
          return false;
    }
+   STATE_SHADERS(s, spv_model2_vert, spv_model2_frag);
+   s.layered    = false;
+   s.vertices   = 1;
+   if (!vk_pipeline_make(&s, &vk.pipelines[PIPE_MODEL2]))
+      return false;
    STATE_SHADERS(s, spv_post_vert, spv_fog_frag);
    s.layout     = vk.post_layout;
    s.depth      = VK_COMPARE_OP_ALWAYS;
@@ -1666,7 +1672,7 @@ static void vulkan_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned c
 
    if (!vk.frame || vk.open_pass < 0 || !count)
       return;
-   vk_bind((vk.config.quads ? PIPE_QUAD : PIPE_SCENE) + ((draw->bits[0] & RHI_BIT_LAYERED) ? 1 : 0));
+   vk_bind(vk.config.model2 ? PIPE_MODEL2 : (vk.config.quads ? PIPE_QUAD : PIPE_SCENE) + ((draw->bits[0] & RHI_BIT_LAYERED) ? 1 : 0));
    if (reference != vk.stencil_reference)
    {
       vk.f.CmdSetStencilReference(vk.frame->cmd, VK_STENCIL_FRONT_AND_BACK, reference);
@@ -1930,7 +1936,7 @@ static bool vulkan_configure(const rhi_config_t *config)
 
 static unsigned vulkan_caps(void)
 {
-   return RHI_CAP_EDGES | (vk.quads ? RHI_CAP_QUADS : 0);
+   return RHI_CAP_EDGES | RHI_CAP_MODEL2 | (vk.quads ? RHI_CAP_QUADS : 0);
 }
 
 static void vulkan_destroy(void)

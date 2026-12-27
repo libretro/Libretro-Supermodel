@@ -143,6 +143,7 @@ typedef struct { double x, y, width, height, znear, zfar; } mtl_viewport_t;
 enum
 {
    MTL_PIPE_SCENE = 0,
+   MTL_PIPE_MODEL2,
    MTL_PIPE_FOG,
    MTL_PIPE_COMPOSITE,
    MTL_PIPE_TILE,               /* as sampled, biquintic, bicubic */
@@ -155,9 +156,11 @@ enum
 enum
 {
    MTL_FN_SCENE_VERT = 0,
+   MTL_FN_MODEL2_VERT,
    MTL_FN_POST_VERT,
    MTL_FN_UI_VERT,
    MTL_FN_SCENE_FRAG,
+   MTL_FN_MODEL2_FRAG,
    MTL_FN_FOG_FRAG,
    MTL_FN_COMPOSITE_FRAG,
    MTL_FN_TILE_FRAG,
@@ -1047,7 +1050,7 @@ static void metal_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned co
       vertices = mt.frame->vertices;
    }
    mt.depth_clean = false;
-   mtl_pipeline(MTL_PIPE_SCENE);
+   mtl_pipeline(mt.config.model2 ? MTL_PIPE_MODEL2 : MTL_PIPE_SCENE);
    mtl_depth_state(layered, !layered && (draw->bits[0] & RHI_BIT_NO_LOS) ? 0x80 : 0);
    if (!mt.view_sent)
    {
@@ -1272,7 +1275,7 @@ static bool metal_configure(const rhi_config_t *config)
 
 static unsigned metal_caps(void)
 {
-   return RHI_CAP_CLIP_Y_UP | RHI_CAP_EDGES;
+   return RHI_CAP_CLIP_Y_UP | RHI_CAP_EDGES | RHI_CAP_MODEL2;
 }
 
 /* Nothing is waited for: the command buffers under way keep what they use
@@ -1441,14 +1444,15 @@ static bool mtl_pipelines_make(void)
       const char *name;
    } code[MTL_FN_COUNT] =
    {
-      { MTL_CODE(air_scene_vert) }, { MTL_CODE(air_post_vert) }, { MTL_CODE(air_ui_vert) },
-      { MTL_CODE(air_scene_frag) }, { MTL_CODE(air_fog_frag) }, { MTL_CODE(air_composite_frag) },
+      { MTL_CODE(air_scene_vert) }, { MTL_CODE(air_model2_vert) }, { MTL_CODE(air_post_vert) }, { MTL_CODE(air_ui_vert) },
+      { MTL_CODE(air_scene_frag) }, { MTL_CODE(air_model2_frag) }, { MTL_CODE(air_fog_frag) }, { MTL_CODE(air_composite_frag) },
       { MTL_CODE(air_tile_frag) }, { MTL_CODE(air_tile_biquintic_frag) }, { MTL_CODE(air_tile_bicubic_frag) },
       { MTL_CODE(air_resolve_frag) }, { MTL_CODE(air_ui_frag) }
    };
    static const mtl_state_t states[MTL_PIPE_COUNT] =
    {
       { MTL_FN_SCENE_VERT, MTL_FN_SCENE_FRAG, 1, true, MTL_BLEND_NONE },
+      { MTL_FN_MODEL2_VERT, MTL_FN_MODEL2_FRAG, 1, true, MTL_BLEND_NONE },
       { MTL_FN_POST_VERT, MTL_FN_FOG_FRAG, 0, true, MTL_BLEND_NONE },
       { MTL_FN_POST_VERT, MTL_FN_COMPOSITE_FRAG, 0, false, MTL_BLEND_PREMULTIPLIED },
       { MTL_FN_POST_VERT, MTL_FN_TILE_FRAG, 0, false, MTL_BLEND_ALPHA },

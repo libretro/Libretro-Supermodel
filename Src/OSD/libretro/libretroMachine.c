@@ -92,7 +92,7 @@ void machine_wait(machine_t *machine)
 void machine_attach_renderers(machine_t *machine, render2d_t *render2d, render3d_t *render3d, super_aa_t *super_aa)
 {
    if (machine->model2)
-      model2_attach_renderers(machine->model2, render2d, super_aa);
+      model2_attach_renderers(machine->model2, render2d, render3d->real3d.object, super_aa);
    else
       model3_attach_renderers(machine->model3, render2d, &render3d->real3d, super_aa);
 }
@@ -100,7 +100,7 @@ void machine_attach_renderers(machine_t *machine, render2d_t *render2d, render3d
 void machine_detach_renderers(machine_t *machine)
 {
    if (machine->model2)
-      model2_attach_renderers(machine->model2, NULL, NULL);
+      model2_attach_renderers(machine->model2, NULL, NULL, NULL);
    else
       model3_detach_renderers(machine->model3);
 }

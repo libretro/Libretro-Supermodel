@@ -61,6 +61,7 @@ enum
 {
    PS_SCENE = 0,
    PS_QUAD,
+   PS_MODEL2,
    PS_FOG,
    PS_COMPOSITE,
    PS_TILE,
@@ -74,6 +75,7 @@ enum
 {
    VS_SCENE = 0,
    VS_QUAD,
+   VS_MODEL2,
    VS_POST,
    VS_UI,
    VS_COUNT
@@ -412,7 +414,7 @@ static void d3d11_shaders(unsigned vs, unsigned ps)
    {
       dx.bound_vs = dx.vs[vs];
       ID3D11DeviceContext_VSSetShader(dx.context, dx.bound_vs, NULL, 0);
-      if (vs == VS_SCENE || vs == VS_UI)
+      if (vs == VS_SCENE || vs == VS_MODEL2 || vs == VS_UI)
          ID3D11DeviceContext_IASetInputLayout(dx.context, dx.layout[vs == VS_UI]);
       else
          ID3D11DeviceContext_IASetInputLayout(dx.context, NULL);
@@ -762,7 +764,7 @@ static void d3d11_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned co
    }
    else
    {
-      d3d11_shaders(VS_SCENE, PS_SCENE);
+      d3d11_shaders(dx.config.model2 ? VS_MODEL2 : VS_SCENE, dx.config.model2 ? PS_MODEL2 : PS_SCENE);
       if (dx.bound_vertices != dx.vertices[ram])
       {
          UINT stride = sizeof(rhi_vertex_t), offset = 0;
@@ -956,7 +958,7 @@ static bool d3d11_configure(const rhi_config_t *config)
 
 static unsigned d3d11_caps(void)
 {
-   return RHI_CAP_CLIP_Y_UP | RHI_CAP_EDGES | (dx.quads ? RHI_CAP_QUADS : 0);
+   return RHI_CAP_CLIP_Y_UP | RHI_CAP_EDGES | RHI_CAP_MODEL2 | (dx.quads ? RHI_CAP_QUADS : 0);
 }
 
 static void d3d11_destroy(void)
@@ -1020,7 +1022,8 @@ static bool d3d11_make(void)
          || !d3d11_vs_make(VS_UI, CODE(dxbc_ui_vert)) || !d3d11_ps_make(PS_SCENE, CODE(dxbc_scene_frag))
          || !d3d11_ps_make(PS_FOG, CODE(dxbc_fog_frag)) || !d3d11_ps_make(PS_COMPOSITE, CODE(dxbc_composite_frag))
          || !d3d11_ps_make(PS_RESOLVE, CODE(dxbc_resolve_frag)) || !d3d11_ps_make(PS_LOS, CODE(dxbc_los_frag))
-         || !d3d11_ps_make(PS_UI, CODE(dxbc_ui_frag)))
+         || !d3d11_ps_make(PS_UI, CODE(dxbc_ui_frag))
+         || !d3d11_vs_make(VS_MODEL2, CODE(dxbc_model2_vert)) || !d3d11_ps_make(PS_MODEL2, CODE(dxbc_model2_frag)))
       return false;
    if (dx.quads && (!d3d11_vs_make(VS_QUAD, CODE(dxbc_quad_vert)) || !d3d11_ps_make(PS_QUAD, CODE(dxbc_quad_frag))))
       return false;

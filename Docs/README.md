@@ -2,7 +2,7 @@
 
 A Libretro port of [Supermodel](https://github.com/trzy/Supermodel), the Sega
 Model 3 arcade emulator, for RetroArch and other Libretro frontends. The core
-is written in C++17 and builds for Linux, Windows, macOS, Android, iOS, tvOS,
+is written in C89 and builds for Linux, Windows, macOS, Android, iOS, tvOS,
 Raspberry Pi and other ARM64 Linux systems.
 
 ## Features
@@ -25,6 +25,9 @@ Raspberry Pi and other ARM64 Linux systems.
   overlapping PowerPC emulation with graphics processing.
 - **One 3D engine for all APIs:** old and integrated GPUs without OpenGL 4.1
   get the same picture from the ARB2 and Direct3D 9 renderers.
+- **Games of the Model 2 and 2A:** with the same renderers, resolutions and widescreen
+  hack. ARB2 draws their 3D on the CPU at the resolution of the arcade hardware. Games of
+  the 2B and 2C do not run yet, and those of the original Model 2 have no sound yet.
 - **Video options:** internal resolution from half to 8x native, supersampling,
   edge anti-aliasing, CRT colour profiles, a widescreen hack (optionally with a wide background
   layer), 2D upscaling filters and crosshairs.
@@ -110,7 +113,8 @@ provided RetroArch's aspect ratio setting is Core Provided.
 `Edge Anti-Aliasing` smooths the edges of polygons by how much of a pixel they
 cover, at a fraction of the cost of `Supersampling`. The arcade hardware always
 did, so it is on by default; disabling it gives sharper edges and a little more
-speed. Only ARB2 and Direct3D 9 below shader model 3 cannot. It takes effect
+speed. Only ARB2 and Direct3D 9 below shader model 3 cannot, and games of the Model 2
+have none. It takes effect
 after restarting the content.
 
 `Quad Rendering` (desktop OpenGL, Vulkan, Direct3D 11 and 12, deko3d) renders

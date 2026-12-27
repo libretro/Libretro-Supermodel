@@ -12,6 +12,7 @@ layout(std140, set = 0, binding = 0) uniform View
    vec4 viewMisc;       /* x: ambient, y: unused, z: clip space y sign, w: > 0 writes edges */
 } view;
 
+#ifndef OPENGL
 layout(push_constant) uniform Draw
 {
    vec4 model0;         /* rows of the modelview matrix */
@@ -20,6 +21,7 @@ layout(push_constant) uniform Draw
    vec4 params;         /* model scale, node alpha, fog intensity, specular value */
    uvec4 bits;          /* x: BIT_*, y: texture x | y << 16, z: width | height << 16, w: see quad.vert */
 } draw;
+#endif
 
 #define BIT_TEXTURED      0x1u
 #define BIT_MICROTEXTURE  0x2u

@@ -1501,25 +1501,31 @@ static INLINE UINT32 sample(const surface_t *surface, INT32 level, INT32 u, INT3
    return LERP(t00, t10, part_v);
 }
 
+/* The logarithms of 1 to 2, times 256 */
+static const UINT8 logs[MODEL2_LOGS] =
+{
+     0,   2,   5,   8,  11,  14,  16,  19,  22,  25,  27,  30,  33,  35,  38,  40,
+    43,  46,  48,  51,  53,  56,  58,  61,  63,  65,  68,  70,  73,  75,  77,  80,
+    82,  84,  87,  89,  91,  93,  96,  98, 100, 102, 104, 106, 109, 111, 113, 115,
+   117, 119, 121, 123, 125, 127, 129, 132, 134, 136, 138, 140, 141, 143, 145, 147,
+   149, 151, 153, 155, 157, 159, 161, 162, 164, 166, 168, 170, 172, 173, 175, 177,
+   179, 181, 182, 184, 186, 188, 189, 191, 193, 194, 196, 198, 200, 201, 203, 205,
+   206, 208, 209, 211, 213, 214, 216, 218, 219, 221, 222, 224, 225, 227, 229, 230,
+   232, 233, 235, 236, 238, 239, 241, 242, 244, 245, 247, 248, 250, 251, 253, 254
+};
+UINT8 model2_video_log(unsigned number)
+{
+   return logs[number & (MODEL2_LOGS - 1)];
+}
+
 /* The logarithm of a number, with 8 bits after the point */
 static INLINE INT32 log2_of(float number)
 {
-   static const UINT8 fractions[128] =
-   {
-        0,   2,   5,   8,  11,  14,  16,  19,  22,  25,  27,  30,  33,  35,  38,  40,
-       43,  46,  48,  51,  53,  56,  58,  61,  63,  65,  68,  70,  73,  75,  77,  80,
-       82,  84,  87,  89,  91,  93,  96,  98, 100, 102, 104, 106, 109, 111, 113, 115,
-      117, 119, 121, 123, 125, 127, 129, 132, 134, 136, 138, 140, 141, 143, 145, 147,
-      149, 151, 153, 155, 157, 159, 161, 162, 164, 166, 168, 170, 172, 173, 175, 177,
-      179, 181, 182, 184, 186, 188, 189, 191, 193, 194, 196, 198, 200, 201, 203, 205,
-      206, 208, 209, 211, 213, 214, 216, 218, 219, 221, 222, 224, 225, 227, 229, 230,
-      232, 233, 235, 236, 238, 239, 241, 242, 244, 245, 247, 248, 250, 251, 253, 254
-   };
    const UINT32 bits = bits_of(number) >> 16;
 
    if (number < 0.0f)
       return 0;
-   return (((INT32)(bits >> 7) - 127) * 256) | fractions[bits & 127];
+   return (((INT32)(bits >> 7) - 127) * 256) | logs[bits & 127];
 }
 
 static void setup_surface(const model2_video_t *video, const polygon_t *polygon, surface_t *surface)
@@ -1558,20 +1564,18 @@ static void setup_surface(const model2_video_t *video, const polygon_t *polygon,
       surface->max_level++;
 }
 
-/* The colours the polygon has, from dark to bright */
-static void setup_colours(const model2_video_t *video, const polygon_t *polygon, surface_t *surface)
+void model2_video_colours(const model2_video_t *video, unsigned number, UINT32 *colours)
 {
    const model2_memory_t *memory = &video->memory;
-   const UINT32 colour           = memory->palette_ram[0x1000 + ((polygon->header[3] >> 6) & 0x3FF)];
+   const UINT32 colour           = memory->palette_ram[0x1000 + number];
    const UINT16 *red             = &memory->colour_tables[(colour & 31) << 8];
    const UINT16 *green           = &memory->colour_tables[0x2000 + (((colour >> 5) & 31) << 8)];
    const UINT16 *blue            = &memory->colour_tables[0x4000 + (((colour >> 10) & 31) << 8)];
    int i;
 
    for (i = 0; i < 64; i++)
-      surface->colours[i] = 0xFF000000 | ((UINT32)memory->gamma[blue[i] & 0xFF] << 16)
+      colours[i]                 = 0xFF000000 | ((UINT32)memory->gamma[blue[i] & 0xFF] << 16)
          | ((UINT32)memory->gamma[green[i] & 0xFF] << 8) | memory->gamma[red[i] & 0xFF];
-   surface->have_colours  = true;
 }
 
 /* The pixels @x to @end of a row where there is nothing in front. @over_z, @over_u
@@ -1738,7 +1742,10 @@ static void draw_polygon(model2_video_t *video, const polygon_t *polygon)
       if (x >= end)
          continue;
       if (!surface.have_colours)
-         setup_colours(video, polygon, &surface);
+      {
+         model2_video_colours(video, (polygon->header[3] >> 6) & 0x3FF, surface.colours);
+         surface.have_colours = true;
+      }
 
       if (!surface.textured)
       {

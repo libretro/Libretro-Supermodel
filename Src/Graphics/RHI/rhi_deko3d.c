@@ -169,10 +169,12 @@ enum
 {
    VS_SCENE = 0,
    VS_QUAD,
+   VS_MODEL2,
    VS_POST,
    VS_UI,
    PS_SCENE,
    PS_QUAD,
+   PS_MODEL2,
    PS_FOG,
    PS_COMPOSITE,
    PS_TILE,
@@ -1056,7 +1058,7 @@ static void deko3d_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned c
    }
    else
    {
-      deko3d_shaders(VS_SCENE, PS_SCENE);
+      deko3d_shaders(dk.config.model2 ? VS_MODEL2 : VS_SCENE, dk.config.model2 ? PS_MODEL2 : PS_SCENE);
       deko3d_vertices(VS_SCENE, from, size);
       deko3d_constants(VIEW_SIZE, DRAW_SIZE, &d, sizeof(d));
       dkCmdBufDraw(dk.frame->cmd, DkPrimitive_Triangles, count, 1, first, 0);
@@ -1232,7 +1234,7 @@ static bool deko3d_configure(const rhi_config_t *config)
 
 static unsigned deko3d_caps(void)
 {
-   return RHI_CAP_EDGES | RHI_CAP_QUADS;
+   return RHI_CAP_EDGES | RHI_CAP_QUADS | RHI_CAP_MODEL2;
 }
 
 static void deko3d_destroy(void)
@@ -1274,7 +1276,7 @@ static const struct
    size_t size;
 } sources[SHADER_COUNT] =
 {
-   CODE(scene_vert), CODE(quad_vert), CODE(post_vert), CODE(ui_vert), CODE(scene_frag), CODE(quad_frag),
+   CODE(scene_vert), CODE(quad_vert), CODE(model2_vert), CODE(post_vert), CODE(ui_vert), CODE(scene_frag), CODE(quad_frag), CODE(model2_frag),
    CODE(fog_frag), CODE(composite_frag), CODE(tile_frag), CODE(tile_biquintic_frag), CODE(tile_bicubic_frag),
    CODE(resolve_frag), CODE(los_frag), CODE(ui_frag)
 };
