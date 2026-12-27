@@ -78,6 +78,7 @@
 #define WAIT_CYCLES     3             /* for each wait that is set, as measured */
 #define END_OF_LIST     0x07800F0F    /* a command of the geometry engine */
 #define IO_BOARD_FRAMES 30
+#define DRIVE_COMMAND   0x11          /* in the RAM of the I/O board, which passes it on */
 
 #define KB              1024
 #define MB              (1024 * 1024)
@@ -767,6 +768,8 @@ static UINT8 read_io(model2_t *m, unsigned reg)
          case 2:
             return m->buttons[1];
          case 3:
+            if (m->drive && model2_drive_replies(m->drive))
+               return model2_drive_read(m->drive);
             return m->slider ? read_slider(m) : m->seat ? read_seat(m) : m->buttons[2];
          default:                     /* 6 has DIP switches, all off */
             return 0xFF;
@@ -807,6 +810,8 @@ static void write_io(model2_t *m, unsigned reg, UINT8 data)
             s->slider_commands++;
          if (data >> 4 == 0x0D)
             s->ski_command = data & 7;
+         if (m->drive)
+            model2_drive_write(m->drive, data);
          if (m->outputs)
             m->outputs->values[OUTPUT_RAW_DRIVE] = data;
          break;
@@ -1413,6 +1418,8 @@ static void write_word(model2_t *m, UINT32 addr, UINT32 data, UINT32 mask)
                m->io_ram[addr / 2]     = (UINT8)data;
             if (mask & 0x00FF0000)
                m->io_ram[addr / 2 + 1] = (UINT8)(data >> 16);
+            if (m->drive && (addr & ~3) == (DRIVE_COMMAND & ~1) * 2)
+               model2_drive_write(m->drive, m->io_ram[DRIVE_COMMAND]);
          }
          else if (addr < 0x20)
          {
@@ -2140,6 +2147,8 @@ void model2_run_frame(model2_t *m, bool skip_render, INT16 *audio, unsigned audi
    end_layers(m);
    if (!skip_render)
       model2_render_frame(m);
+   if (m->drive)
+      model2_drive_run_frame(m->drive);
    run_sound(m, audio, audio_frames);
    m->timings.frame = timing_ticks() - start;
 }
@@ -2182,6 +2191,8 @@ void model2_save_state(model2_t *m, blockfile_t *file)
       blockfile_write(file, &r->newest, sizeof(r->newest));
       blockfile_write(file, &r->phase, sizeof(r->phase));
    }
+   if (m->drive)
+      model2_drive_save_state(m->drive, file);
 }
 
 void model2_load_state(model2_t *m, blockfile_t *file)
@@ -2232,6 +2243,8 @@ void model2_load_state(model2_t *m, blockfile_t *file)
       r->newest     &= RESAMPLER_TAPS - 1;
       r->phase      %= r->to;
    }
+   if (m->drive)
+      model2_drive_load_state(m->drive, file);
    update_waits(m);
    memset(m->tables.sheet_changed, 1, sizeof(m->tables.sheet_changed));
    m->tables.lumas_changed = true;
@@ -2357,6 +2370,9 @@ void model2_reset(model2_t *m)
       m->second_sound->resampler.newest = 0;
       m->second_sound->resampler.phase  = 0;
    }
+   if (m->drive)
+      model2_drive_reset(m->drive, config_get_bool(m->config, "ForceFeedback", false),
+            config_get_unsigned(m->config, "ForceFeedbackStrength", 5));
    update_waits(m);
    update_irqs(m);
    memset(m->tables.sheet_changed, 1, sizeof(m->tables.sheet_changed));
@@ -2636,6 +2652,47 @@ static bool init_sound(model2_t *m, rom_set_t *roms)
    return true;
 }
 
+static UINT8 wheel_position(void *object, unsigned axis)
+{
+   const model2_t *m = (const model2_t*)object;
+
+   (void)axis;
+   return m->inputs ? (UINT8)m->inputs->steering.value : 0x80;
+}
+
+static void wheel_effect(void *object, unsigned axis, int effect, float force)
+{
+   model2_t *m = (model2_t*)object;
+
+   (void)axis;
+   if (m->inputs)
+      inputs_effect(m->inputs, &m->inputs->steering, effect, force);
+}
+
+/* The board of the wheel. Games do without if its ROM is not there. */
+static bool init_drive(model2_t *m, rom_set_t *roms)
+{
+   drive_board_host_t host;
+
+   if (m->game.drive_board != DRIVE_BOARD_TYPE_WHEEL || !rom_set_region_size(roms, "driveboard_program"))
+      return true;
+   m->drive      = (model2_drive_t*)calloc(1, sizeof(*m->drive));
+   if (!m->drive)
+      return false;
+   if (!rom_set_read_region(roms, "driveboard_program", m->drive->rom, sizeof(m->drive->rom)))
+   {
+      free(m->drive);
+      m->drive   = NULL;
+      return true;
+   }
+   memset(&host, 0, sizeof(host));
+   host.object   = m;
+   host.position = wheel_position;
+   host.effect   = wheel_effect;
+   model2_drive_init(m->drive, m->board >= MODEL2_B ? MODEL2_DRIVE_CTC : MODEL2_DRIVE_TIMED, &host);
+   return true;
+}
+
 static int board_of(const game_t *game)
 {
    if (!strcmp(game->stepping, "2"))
@@ -2698,7 +2755,8 @@ bool model2_load(model2_t *m, const game_t *game, rom_set_t *roms)
       mb86235_init(m->tgpx4, &m->tgpx4_ports);
    }
 
-   if (!allocate_memory(m) || !load_roms(m, roms) || !init_protection(m, roms) || !init_video(m, roms) || !init_sound(m, roms))
+   if (!allocate_memory(m) || !load_roms(m, roms) || !init_protection(m, roms) || !init_video(m, roms) || !init_sound(m, roms)
+         || !init_drive(m, roms))
       return false;
    bus_init(&m->bus, m);
    m->bus.read8      = read8;
@@ -2726,6 +2784,8 @@ bool model2_load(model2_t *m, const game_t *game, rom_set_t *roms)
    InfoLog("Developer:      %s", game->manufacturer);
    InfoLog("Year:           %u", game->year);
    InfoLog("Hardware:       Model %s", game->stepping);
+   if (m->drive)
+      InfoLog("Extra Hardware: Drive Board");
    return true;
 }
 
@@ -2758,6 +2818,7 @@ void model2_free(model2_t *m)
    free(m->music_rom);
    free(m->model1_sound);
    free(m->second_sound);
+   free(m->drive);
    model2_video_free(m->video);
    free(m->protection_rom);
    free(m->memory);

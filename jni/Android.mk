@@ -86,6 +86,7 @@ SOURCES_C := \
     $(CORE_DIR)/Src/Model2/Model1SoundBoard.c \
     $(CORE_DIR)/Src/Model2/Model2.c \
     $(CORE_DIR)/Src/Model2/Model2Comm.c \
+    $(CORE_DIR)/Src/Model2/Model2Drive.c \
     $(CORE_DIR)/Src/Model2/Model2Quad.c \
     $(CORE_DIR)/Src/Model2/Model2Render.c \
     $(CORE_DIR)/Src/Model2/Model2RenderGL.c \

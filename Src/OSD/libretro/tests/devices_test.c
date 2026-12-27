@@ -11,6 +11,7 @@
 #include "Model2/Decompressor.h"
 #include "Model3/53C810.h"
 #include "Model3/Crypto.h"
+#include "Model2/Model2Drive.h"
 #include "Model3/DriveBoard/DriveBoard.h"
 #include "OSD/Logger.h"
 
@@ -289,6 +290,137 @@ static void test_no_forces(void)
    drive_board_free(&cabinet.board);
 }
 
+/* A wheel of the Model 2 */
+typedef struct motor_wheel
+{
+   model2_drive_t drive;
+   UINT8 position;
+   float force;
+} motor_wheel_t;
+
+static UINT8 motor_position(void *object, unsigned axis)
+{
+   (void)axis;
+   return ((motor_wheel_t *)object)->position;
+}
+
+static void motor_effect(void *object, unsigned axis, int number, float force)
+{
+   (void)axis;
+   ((motor_wheel_t *)object)->force = number == DRIVE_EFFECT_STOP ? 0.0f : force;
+}
+
+static void start_motor(motor_wheel_t *wheel, int type, const UINT8 *program, size_t size, bool force_feedback)
+{
+   drive_board_host_t host;
+
+   memset(wheel, 0, sizeof(*wheel));
+   memset(&host, 0, sizeof(host));
+   memset(wheel->drive.rom, 0xFF, sizeof(wheel->drive.rom));
+   memcpy(wheel->drive.rom, program, size);
+   wheel->drive.rom[0x66] = 0xED;   /* RETN */
+   wheel->drive.rom[0x67] = 0x45;
+   wheel->position        = 0x80;
+   host.object            = wheel;
+   host.position          = motor_position;
+   host.effect            = motor_effect;
+   model2_drive_init(&wheel->drive, type, &host);
+   model2_drive_reset(&wheel->drive, force_feedback, 5);
+}
+
+/* The command goes to the motor, and what the ADC has of the wheel is the reply */
+static const UINT8 timed_program[] =
+{
+   0xDB, 0x27,             /* IN A,(27h) */
+   0xD3, 0x46,             /* OUT (46h),A */
+   0xD3, 0x80,             /* OUT (80h),A */
+   0x01, 0x80, 0x08,       /* LD BC,0880h: 8 bits of port 80h */
+   0x16, 0x00,             /* LD D,0 */
+   0xED, 0x78,             /* IN A,(C) */
+   0x0F,                   /* RRCA */
+   0xCB, 0x12,             /* RL D */
+   0x10, 0xF9,             /* DJNZ -7 */
+   0x7A,                   /* LD A,D */
+   0xD3, 0x23,             /* OUT (23h),A */
+   0x18, 0xE9              /* JR 0000h */
+};
+
+/* Starts the CTC, then the command goes to the right motor and back */
+static const UINT8 ctc_program[] =
+{
+   0x31, 0x00, 0x00,       /* LD SP,0 */
+   0x3E, 0x25,             /* LD A,25h */
+   0xD3, 0x11,             /* OUT (11h),A */
+   0x3E, 0x3E,             /* LD A,3Eh */
+   0xD3, 0x11,             /* OUT (11h),A */
+   0xDB, 0x28,             /* IN A,(28h) */
+   0xD3, 0x2A,             /* OUT (2Ah),A */
+   0xD3, 0x29,             /* OUT (29h),A */
+   0x18, 0xF8              /* JR 000Bh */
+};
+
+static void run_motor(motor_wheel_t *wheel, UINT8 command, unsigned frames)
+{
+   model2_drive_write(&wheel->drive, command);
+   while (frames--)
+      model2_drive_run_frame(&wheel->drive);
+}
+
+static void test_motors(void)
+{
+   static motor_wheel_t wheel, other;
+   blockfile_t file;
+   size_t size;
+   unsigned i;
+
+   /* A wheel that nobody holds turns as far as it goes, one that somebody holds does not */
+   start_motor(&wheel, MODEL2_DRIVE_TIMED, timed_program, sizeof(timed_program), true);
+   CHECK(!model2_drive_replies(&wheel.drive));
+   run_motor(&wheel, 0xC0, 3);
+   CHECK(wheel.force == 0.0f && model2_drive_read(&wheel.drive) == 0x80);
+   run_motor(&wheel, 0x5F, 300);   /* the power is inverted: 20h */
+   CHECK(wheel.force < -0.49f && wheel.force > -0.52f && model2_drive_read(&wheel.drive) == 0x00);
+   run_motor(&wheel, 0x9F, 300);
+   CHECK(wheel.force > 0.49f && wheel.force < 0.52f && model2_drive_read(&wheel.drive) == 0xFF);
+   wheel.position = 0x40;
+   run_motor(&wheel, 0x9F, 2);
+   CHECK(model2_drive_read(&wheel.drive) == 0x40);
+
+   /* The power of the other one is the wrong way round. Commands wait for their frame. */
+   start_motor(&wheel, MODEL2_DRIVE_CTC, ctc_program, sizeof(ctc_program), true);
+   start_motor(&other, MODEL2_DRIVE_CTC, ctc_program, sizeof(ctc_program), true);
+   CHECK(model2_drive_replies(&wheel.drive));
+   run_motor(&wheel, 0xFB, 2);
+   CHECK(wheel.force == 63.0f / 127.0f && model2_drive_read(&wheel.drive) == 0xFB);
+   for (i = 0; i < 20; i++)
+      model2_drive_write(&wheel.drive, (UINT8)i);
+   open_state(&file, state, true);
+   model2_drive_save_state(&wheel.drive, &file);
+   CHECK(blockfile_finish(&file));
+   size = file.offset;
+   open_state(&file, state, false);
+   model2_drive_load_state(&other.drive, &file);
+   CHECK(!file.error && other.force == wheel.force);
+   for (i = 4; i < 20; i++)        /* there is room for 16 */
+   {
+      model2_drive_run_frame(&wheel.drive);
+      model2_drive_run_frame(&other.drive);
+      CHECK(model2_drive_read(&other.drive) == i && model2_drive_read(&wheel.drive) == i);
+      CHECK(other.force == wheel.force);
+   }
+
+   /* Off, which its states are too: they have the same size, and change nothing */
+   start_motor(&other, MODEL2_DRIVE_CTC, ctc_program, sizeof(ctc_program), false);
+   run_motor(&other, 0xFB, 3);
+   CHECK(!model2_drive_replies(&other.drive) && other.force == 0.0f);
+   open_state(&file, state, true);
+   model2_drive_save_state(&other.drive, &file);
+   CHECK(blockfile_finish(&file) && file.offset == size);
+   open_state(&file, state, false);
+   model2_drive_load_state(&wheel.drive, &file);
+   CHECK(model2_drive_replies(&wheel.drive) && model2_drive_read(&wheel.drive) == 19);
+}
+
 /* Codes of 1 to 12 bits, two of the longest ones, and what comes out of words that are not
  * encrypted text: also that there is none until the tables are complete */
 static void test_decompressor(void)
@@ -339,6 +471,7 @@ int main(void)
    test_wheel();
    test_ski();
    test_no_forces();
+   test_motors();
    printf(failures ? "devices_test: %u failed\n" : "devices_test: ok\n", failures);
    return failures != 0;
 }

@@ -75,11 +75,11 @@ TILEGEN_SOURCES := tilegen_test.c $(ROOT)/Src/Model3/TileGen.c $(ROOT)/Src/Model
 tilegen_test$(EXE): $(TILEGEN_SOURCES) $(ROOT)/Src/Model3/TileGen.h
 	$(CC) $(CFLAGS) $(TILEGEN_SOURCES) $(LDFLAGS) $(LIBS) -o $@
 
-DEVICES_SOURCES := devices_test.c $(ROOT)/Src/Model2/Decompressor.c $(ROOT)/Src/Model3/53C810.c $(ROOT)/Src/Model3/Crypto.c $(ROOT)/Src/Model3/IRQ.c \
+DEVICES_SOURCES := devices_test.c $(ROOT)/Src/Model2/Decompressor.c $(ROOT)/Src/Model2/Model2Drive.c $(ROOT)/Src/Model3/53C810.c $(ROOT)/Src/Model3/Crypto.c $(ROOT)/Src/Model3/IRQ.c \
                    $(ROOT)/Src/Model3/DriveBoard/DriveBoard.c $(ROOT)/Src/Model3/DriveBoard/Z80CTC.c \
                    $(ROOT)/Src/CPU/Z80/Z80.c $(ROOT)/Src/CPU/Bus.c $(ROOT)/Src/BlockFile.c
 
-devices_test$(EXE): $(DEVICES_SOURCES) $(ROOT)/Src/Model3/DriveBoard/DriveBoard.h
+devices_test$(EXE): $(DEVICES_SOURCES) $(ROOT)/Src/Model3/DriveBoard/DriveBoard.h $(ROOT)/Src/Model2/Model2Drive.h
 	$(CC) $(CFLAGS) $(DEVICES_SOURCES) $(LDFLAGS) $(LIBS) -o $@
 
 STATE_SOURCES := state_test.c ../libretroState.c $(ROOT)/Src/BlockFile.c $(COMMON)/encodings/encoding_crc32.c \

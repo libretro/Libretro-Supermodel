@@ -48,6 +48,7 @@
 #include "Inputs/Inputs.h"
 #include "Model2/Decompressor.h"
 #include "Model2/Model2Comm.h"
+#include "Model2/Model2Drive.h"
 #include "Model2/Model2Render.h"
 #include "Model2/Model1SoundBoard.h"
 #include "Model2/Model2Tilemap.h"
@@ -215,6 +216,7 @@ typedef struct model2
    dsb_t *dsb;                        /* the MPEG board, or NULL */
    model1_sound_t *model1_sound;      /* NULL if there is none */
    model2_second_sound_t *second_sound;   /* if there is another board as well */
+   model2_drive_t *drive;             /* the board behind the wheel, NULL without its ROM */
    model2_state_t state;
    game_t game;
 

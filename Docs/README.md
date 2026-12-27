@@ -38,7 +38,10 @@ Raspberry Pi and other ARM64 Linux systems.
   control type, with dedicated layouts for driving, gun and Star Wars Trilogy
   controls (see [Controls](#controls)).
 - **Force feedback:** drive-board force feedback is played on the controller's
-  rumble motors.
+  rumble motors. It needs the ROM of the drive board in the ROM set, which is
+  optional: for the Model 2 `epr-16488a` (Daytona USA), `epr-17891` or
+  `epr-17182` (Sega Rally) and `epr-18261` (Indy 500, Over Rev, Super GT 24h,
+  Touring Car).
 - **Linked cabinets:** experimental network play of Model 2 and 3 games through RetroArch
   Netplay (see [Linked-cabinet networking](#linked-cabinet-networking)).
 

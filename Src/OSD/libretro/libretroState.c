@@ -136,10 +136,11 @@ static enum state_layout find_layout(machine_t *machine, const blockfile_t *file
    {
       "WheelBoardServo", NET_BOARD_STATE_BLOCK, "Sound Board UART", "SCSP 1", "SCSP 2", "Sound Link",
       "Model 3 Outputs", PPC_INTERRUPT_BLOCK, "53C810 SCRIPTS", TILEGEN_FRAME_BLOCK, "Real3D Frame",
-      "Sega 315-5881 Stream", "DriveBoard Z80", "DriveBoard.3", SESSION_BLOCK, INPUTS_STATE_BLOCK, NULL
+      "Sega 315-5881 Stream", "DriveBoard Z80", "DriveBoard.3", SESSION_BLOCK, INPUTS_STATE_BLOCK,
+      "Model 2 Drive", "Model 2 Drive Z80", NULL
    };
-   /* No longer written, or not with these settings */
-   static const char *const former[]   = { "SCSP x 2", TILEGEN_FRAME_BLOCK, "DSB Music", NULL };
+   /* No longer written, or not with these settings or ROMs */
+   static const char *const former[]   = { "SCSP x 2", TILEGEN_FRAME_BLOCK, "DSB Music", "Model 2 Drive", "Model 2 Drive Z80", NULL };
    /* These had only a flag while the board was off, and one size for each word size */
    static const char *const resized[]  = { "DriveBoard.2", "DSB Music 2", NULL };
    int layout;
