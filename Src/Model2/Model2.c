@@ -1138,8 +1138,8 @@ static UINT32 read_control(model2_t *m, UINT32 addr, UINT32 mask)
    }
 }
 
-/* What only changes between two runs of the main CPU: which buffer is written to, and the
- * interrupts */
+/* What neither the main CPU nor the coprocessor change unless the former writes something: which
+ * buffer is written to, and the interrupts */
 static bool is_steady(void *object, UINT32 addr)
 {
    (void)object;
@@ -1563,6 +1563,7 @@ static void map_memory(model2_t *m)
    i960_map(cpu, 0x00200000, RAM_SIZE, RAM_SIZE - 1, m->ram, m->ram);
    i960_map(cpu, 0x00500000, WORK_RAM_SIZE, WORK_RAM_SIZE - 1, m->work_ram, m->work_ram);
    i960_map(cpu, 0x00900000, 0x80000, BUFFER_RAM_SIZE - 1, m->buffer_ram, m->buffer_ram);
+   i960_share(cpu, 0x00900000);
    i960_map(cpu, 0x01D00000, BACKUP_SIZE, BACKUP_SIZE - 1, m->backup_ram, m->backup_ram);
    if (m->protection == PROTECTION_GTX)
    {
@@ -1881,6 +1882,21 @@ static void read_controls(model2_t *m)
 ******************************************************************************/
 
 /* Runs both CPUs up to the end of a line. The one that is behind goes first. */
+/* While the main CPU does nothing but wait it may be run to the end of the line at once: the coprocessor
+ * has nothing to do with it. Timers expire at the end of a run, so that there must be none until then. */
+static bool waits_for_line(const model2_t *m)
+{
+   const model2_state_t *s = &m->state;
+   int i;
+
+   if (!m->main_cpu.waits)
+      return false;
+   for (i = 0; i < 4; i++)
+      if (s->timer_runs[i] && s->timer_start[i] + (INT64)s->timer_count[i] * MAIN_CYCLE <= s->line_end)
+         return false;
+   return true;
+}
+
 static void run_cpus(model2_t *m)
 {
    model2_state_t *s = &m->state;
@@ -1897,7 +1913,7 @@ static void run_cpus(model2_t *m)
 
       if (!main_ready && !copro_ready)
          break;
-      if (main_ready && copro_ready && end > s->time[cpu ^ 1] + AHEAD)
+      if (main_ready && copro_ready && end > s->time[cpu ^ 1] + AHEAD && !(is_main && waits_for_line(m)))
          end       = s->time[cpu ^ 1] + AHEAD;
       cycles       = (int)((end - s->time[cpu] + cycle - 1) / cycle);
       if (cycles < 1)

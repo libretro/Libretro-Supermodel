@@ -74,7 +74,10 @@ typedef struct i960_page
    UINT32 size;                     /* the offsets that are memory, a multiple of 4 */
    UINT32 mask;                     /* which bits of them select what is in it */
    int waits;                       /* cycles that an access takes more, but for opcodes */
+   bool is_shared;                  /* something else may write to the memory, between two runs */
 } i960_page_t;
+
+#define I960_KINDS     0x8000
 
 /* A loop that only waits, as far as is known */
 #define I960_LOOPS     32
@@ -94,8 +97,8 @@ typedef struct i960
    /* Whether instructions that load and store more than one word step through
     * memory there. If not all go to the same address, as with the ports of a FIFO. */
    bool (*burst)(void *object, UINT32 addr);
-   /* Whether what is read there stays what it is for as long as the CPU runs, and reading
-    * does nothing else. NULL if nothing does but for the memory of the pages. */
+   /* Whether what is read there stays what it is for as long as the CPU runs or does nothing but
+    * wait, and reading does nothing else. NULL if nothing does but for the memory of the pages. */
    bool (*steady)(void *object, UINT32 addr);
    void (*delayed)(void *object);   /* called after some cycles, NULL if there is nothing to */
 
@@ -138,10 +141,13 @@ typedef struct i960
    bool delay_armed;                /* by the instruction being executed: counts from the next on */
    bool fatal;
    bool in_loop;                    /* an iteration is being measured */
+   bool waits;                      /* the last run has ended in a loop that does nothing until what is outside
+                                     * of the CPU changes, and that is not in shared memory */
 
    i960_loop_t loops[I960_LOOPS];
    UINT32 other_branches[I960_BRANCHES];    /* the addresses of short ones back whose loop does something */
    i960_page_t pages[I960_PAGES];
+   UINT8 kinds[I960_KINDS];         /* of the instructions, by the bits that say what they do */
 } i960_t;
 
 void i960_init(i960_t *cpu, const bus_t *bus, bool (*burst)(void *object, UINT32 addr));
@@ -151,6 +157,7 @@ void i960_init(i960_t *cpu, const bus_t *bus, bool (*burst)(void *object, UINT32
 void i960_map(i960_t *cpu, UINT32 base, UINT32 size, UINT32 mask, const void *read, void *write);
 /* How many cycles an access from @base on takes more */
 void i960_set_waits(i960_t *cpu, UINT32 base, UINT32 size, int waits);
+void i960_share(i960_t *cpu, UINT32 base);      /* the megabyte there */
 
 void i960_reset(i960_t *cpu);
 /* Returns the cycles used */

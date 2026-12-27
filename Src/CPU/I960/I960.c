@@ -31,6 +31,7 @@
 #include <retro_inline.h>
 
 #include "I960.h"
+#include "CPU/AlwaysInline.h"
 #include "OSD/Logger.h"
 
 #define OLDMATH_LOGARITHMS
@@ -57,8 +58,15 @@ enum
    IRQ_HELD                         /* asserted, and has not been taken yet */
 };
 
-#define ANY_IRQ(cpu) ((cpu)->irq_latched || (cpu)->irq_lines[0] == IRQ_HELD || (cpu)->irq_lines[1] == IRQ_HELD \
-      || (cpu)->irq_lines[2] == IRQ_HELD || (cpu)->irq_lines[3] == IRQ_HELD)
+/* A latched one, or any line that is held: they are looked at together */
+static INLINE UINT32 any_irq(const i960_t *cpu)
+{
+   UINT32 lines;
+
+   memcpy(&lines, cpu->irq_lines, sizeof(lines));
+   return (lines & IRQ_HELD * 0x01010101u) | cpu->irq_latched;
+}
+#define ANY_IRQ(cpu) (any_irq(cpu) != 0)
 
 /* Fields of an instruction */
 #define OPCODE(op)       ((op) >> 24)
@@ -286,7 +294,7 @@ static void stop(i960_t *cpu, const char *why, UINT32 what)
 }
 
 /* The address of a load, a store or an extended branch */
-static UINT32 effective_address(i960_t *cpu, UINT32 op)
+static ALWAYS_INLINE UINT32 effective_address(i960_t *cpu, UINT32 op)
 {
    const UINT32 base = cpu->r[SRC2(op)];
    UINT32 scaled;
@@ -752,7 +760,7 @@ static void move_extended(i960_t *cpu, UINT32 op)
 }
 
 /* The instructions that work on registers */
-static void execute_reg(i960_t *cpu, UINT32 op)
+static ALWAYS_INLINE void execute_reg(i960_t *cpu, UINT32 op)
 {
    UINT32 *r = cpu->r;
    UINT32 a, b;
@@ -1353,7 +1361,7 @@ static INLINE void burst(i960_t *cpu, UINT32 op, int count, bool writes)
    } while (0)
 static void follow_loop(i960_t *cpu);
 
-static INLINE void execute(i960_t *cpu, UINT32 op)
+static ALWAYS_INLINE void execute_inline(i960_t *cpu, UINT32 op)
 {
    UINT32 *r = cpu->r;
    UINT32 a, b;
@@ -1557,6 +1565,93 @@ static INLINE void execute(i960_t *cpu, UINT32 op)
  are only counted.
 ******************************************************************************/
 
+static void execute_any(i960_t *cpu, UINT32 op)
+{
+   execute_inline(cpu, op);
+}
+
+/* Those that there are most of have functions of their own, by the bits that say what they do: the
+ * opcode, and which operands are literals, or how the address is made. */
+#define REG_BITS(op, literals)  ((UINT32)(0x ## op >> 4) << 24 | (0x ## op & 15) << 7 | (literals) << 11)
+#define MEMA_BITS(op, mode)     ((UINT32)0x ## op << 24 | (mode) << 13)
+#define MEMB_BITS(op, mode)     ((UINT32)0x ## op << 24 | (mode) << 10)
+#define COBR_BITS(op, literal)  ((UINT32)0x ## op << 24 | (literal) << 13)
+#define CTRL_BITS(op)           ((UINT32)0x ## op << 24)
+
+#define INSTRUCTIONS(REG, MEMA, MEMB, COBR, CTRL) \
+   REG(580, 1)  REG(581, 0)  REG(581, 1)  REG(581, 2)  REG(582, 1)  REG(583, 1)  REG(586, 0)  REG(587, 0) \
+   REG(587, 1)  REG(587, 2)  REG(58C, 1)  REG(590, 0)  REG(590, 1)  REG(590, 2)  REG(591, 0)  REG(591, 1) \
+   REG(591, 2)  REG(592, 0)  REG(592, 1)  REG(592, 2)  REG(593, 0)  REG(598, 1)  REG(59C, 1)  REG(59E, 1) \
+   REG(5A0, 4)  REG(5A0, 5)  REG(5A0, 6)  REG(5A1, 4)  REG(5A1, 5)  REG(5A1, 6)  REG(5A6, 1)  REG(5A6, 0) \
+   REG(5AC, 4)  REG(5CC, 0)  REG(5CC, 1)  REG(5CC, 2)  REG(5CC, 3)  REG(5DC, 0)  REG(5EC, 0)  REG(5FC, 0) \
+   REG(701, 0)  REG(741, 0)  REG(684, 4)  REG(6C0, 0)  REG(6C3, 3)  REG(6C9, 6)  REG(6C9, 0)  REG(78B, 0) \
+   REG(78C, 0)  REG(78D, 0)  REG(78F, 0) \
+   MEMA(80, 1)  MEMA(82, 1)  MEMA(88, 1)  MEMA(8A, 1)  MEMA(8C, 0)  MEMA(8C, 1)  MEMA(90, 0)  MEMA(90, 1) \
+   MEMA(92, 1)  MEMA(C0, 1)  MEMA(C8, 1)  MEMA(CA, 1) \
+   MEMB(80, 4)  MEMB(80, 7)  MEMB(80, 12) MEMB(82, 4)  MEMB(82, 12) MEMB(84, 4)  MEMB(88, 4)  MEMB(88, 7) \
+   MEMB(88, 12) MEMB(88, 14) MEMB(8A, 4)  MEMB(8A, 12) MEMB(8C, 7)  MEMB(8C, 12) MEMB(8C, 13) MEMB(90, 4) \
+   MEMB(90, 7)  MEMB(90, 12) MEMB(90, 13) MEMB(90, 14) MEMB(90, 15) MEMB(92, 4)  MEMB(92, 7)  MEMB(92, 12) \
+   MEMB(92, 13) MEMB(92, 15) MEMB(98, 4)  MEMB(9A, 4)  MEMB(B0, 4)  MEMB(B2, 4)  MEMB(B2, 12) MEMB(C0, 4) \
+   MEMB(C8, 4)  MEMB(CA, 4) \
+   COBR(30, 0)  COBR(30, 1)  COBR(37, 0)  COBR(37, 1)  COBR(31, 0)  COBR(32, 0)  COBR(32, 1)  COBR(33, 0) \
+   COBR(34, 0)  COBR(35, 0)  COBR(35, 1)  COBR(36, 0)  COBR(39, 0)  COBR(39, 1)  COBR(3A, 0)  COBR(3A, 1) \
+   COBR(3B, 0)  COBR(3B, 1)  COBR(3C, 0)  COBR(3C, 1)  COBR(3D, 0)  COBR(3D, 1)  COBR(3E, 0)  COBR(3E, 1) \
+   CTRL(08)     CTRL(09)     CTRL(0A)     CTRL(0B)     CTRL(11)     CTRL(12)     CTRL(13)     CTRL(14) \
+   CTRL(15)     CTRL(16)
+
+#define REG_MASK                0xFF003F80u
+#define MEMA_MASK               0xFF003000u
+#define MEMB_MASK               0xFF003C00u
+#define COBR_MASK               0xFF002000u
+#define CTRL_MASK               0xFF000000u
+
+#define FUNCTION_OF(name, mask, bits) \
+   static void name(i960_t *cpu, UINT32 op) { execute_inline(cpu, (op & ~(mask)) | (bits)); }
+#define REG_FUNCTION(op, literals)  FUNCTION_OF(reg_ ## op ## _ ## literals, REG_MASK, REG_BITS(op, literals))
+#define MEMA_FUNCTION(op, mode)     FUNCTION_OF(mema_ ## op ## _ ## mode, MEMA_MASK, MEMA_BITS(op, mode))
+#define MEMB_FUNCTION(op, mode)     FUNCTION_OF(memb_ ## op ## _ ## mode, MEMB_MASK, MEMB_BITS(op, mode))
+#define COBR_FUNCTION(op, literal)  FUNCTION_OF(cobr_ ## op ## _ ## literal, COBR_MASK, COBR_BITS(op, literal))
+#define CTRL_FUNCTION(op)           FUNCTION_OF(ctrl_ ## op, CTRL_MASK, CTRL_BITS(op))
+
+INSTRUCTIONS(REG_FUNCTION, MEMA_FUNCTION, MEMB_FUNCTION, COBR_FUNCTION, CTRL_FUNCTION)
+
+#define REG_ENTRY(op, literals)     { reg_ ## op ## _ ## literals, REG_MASK, REG_BITS(op, literals) },
+#define MEMA_ENTRY(op, mode)        { mema_ ## op ## _ ## mode, MEMA_MASK, MEMA_BITS(op, mode) },
+#define MEMB_ENTRY(op, mode)        { memb_ ## op ## _ ## mode, MEMB_MASK, MEMB_BITS(op, mode) },
+#define COBR_ENTRY(op, literal)     { cobr_ ## op ## _ ## literal, COBR_MASK, COBR_BITS(op, literal) },
+#define CTRL_ENTRY(op)              { ctrl_ ## op, CTRL_MASK, CTRL_BITS(op) },
+
+/* The last one is for all others */
+static const struct
+{
+   void (*execute)(i960_t *cpu, UINT32 op);
+   UINT32 mask, bits;
+} instructions[] =
+{
+   INSTRUCTIONS(REG_ENTRY, MEMA_ENTRY, MEMB_ENTRY, COBR_ENTRY, CTRL_ENTRY)
+   { execute_any, 0, 0 }
+};
+
+/* All masks are of these 15 bits */
+#define KIND_OF(op)             ((op) >> 24 << 7 | ((op) >> 7 & 0x7F))
+#define EXECUTE(cpu, op)        instructions[(cpu)->kinds[KIND_OF(op)]].execute(cpu, op)
+
+static void find_kinds(i960_t *cpu)
+{
+   const unsigned any = sizeof(instructions) / sizeof(instructions[0]) - 1;
+   unsigned i;
+   UINT32 low;
+
+   memset(cpu->kinds, (int)any, sizeof(cpu->kinds));
+   for (i = 0; i < any; i++)
+      for (low = 0; low < 0x80; low++)
+         if (((instructions[i].bits ^ low << 7) & instructions[i].mask & 0x3F80) == 0)
+            cpu->kinds[KIND_OF(instructions[i].bits | low << 7)] = (UINT8)i;
+}
+
+/* Their numbers have to be of 8 bits */
+typedef char instructions_fit[sizeof(instructions) / sizeof(instructions[0]) <= 256 ? 1 : -1];
+
 #define CODE_AT(page, addr) ((page)->read + (OFFSET_OF(addr) & (page)->mask))
 
 /* What one instruction of a loop reads and writes, registers by bit. False if it is none of
@@ -1695,6 +1790,7 @@ static void follow_loop(i960_t *cpu)
    const UINT32 head  = cpu->ip;
    i960_loop_t *loop  = &cpu->loops[(last >> 2) % I960_LOOPS];
    const int start    = cpu->icount;
+   bool alone         = true;
    UINT32 r[32];
    int i, cost, count;
 
@@ -1721,18 +1817,20 @@ static void follow_loop(i960_t *cpu)
          const UINT32 addr = effective_address(cpu, op);
 
          cpu->ip      = next;
+         alone       &= !(PAGE_OF(cpu, addr)->is_shared && OFFSET_OF(addr) < PAGE_OF(cpu, addr)->size);
          if ((OFFSET_OF(addr) | 3) >= PAGE_OF(cpu, addr)->size && !(cpu->steady && cpu->steady(cpu->bus->object, addr)))
          {
             cpu->ip   = cpu->pip;
             break;
          }
       }
-      execute(cpu, op);
+      EXECUTE(cpu, op);
    } while (cpu->icount > 0 && cpu->pip != last && cpu->ip > head && cpu->ip <= last);
    cpu->in_loop       = false;
    if (cpu->pip != last || cpu->ip != head || cpu->icount <= 0)
       return;
 
+   cpu->waits         = alone;
    cost               = start - cpu->icount;
    count              = (cpu->icount - 1) / cost;
    cpu->icount       -= count * cost;
@@ -1763,6 +1861,8 @@ int i960_run(i960_t *cpu, int cycles)
    cpu->icount    = cycles;
    cpu->requested = cycles;
    cpu->running   = true;
+   cpu->stalled   = false;                 /* a run ends where it stalls */
+   cpu->waits     = false;
    if (!cpu->in_burst)
       check_lines(cpu);
 
@@ -1771,11 +1871,10 @@ int i960_run(i960_t *cpu, int cycles)
       const int before = cpu->icount;
       UINT32 op;
 
-      cpu->pip     = cpu->ip;
-      op           = fetch(cpu);
-      cpu->stalled = false;
+      cpu->pip = cpu->ip;
+      op       = fetch(cpu);
       if (!cpu->in_burst)
-         execute(cpu, op);
+         EXECUTE(cpu, op);
       else
       {
          effective_address(cpu, op);          /* may consist of a second word */
@@ -1792,7 +1891,7 @@ int i960_run(i960_t *cpu, int cycles)
       }
       /* An interrupt that the instruction has caused comes before the next. Games
        * mask those of the sound as they work on its queue. */
-      if (ANY_IRQ(cpu) && !cpu->in_burst && !cpu->fatal)
+      if (ANY_IRQ(cpu) && !cpu->in_burst && !cpu->fatal && (!cpu->irq_latched || CAN_TAKE(cpu, cpu->irq_priority)))
          check_lines(cpu);
    }
 
@@ -1910,11 +2009,17 @@ void i960_set_waits(i960_t *cpu, UINT32 base, UINT32 size, int waits)
       cpu->pages[page].waits = waits;
 }
 
+void i960_share(i960_t *cpu, UINT32 base)
+{
+   cpu->pages[base >> I960_PAGE_SHIFT].is_shared = true;
+}
+
 void i960_init(i960_t *cpu, const bus_t *bus, bool (*burst)(void *object, UINT32 addr))
 {
    memset(cpu, 0, sizeof(*cpu));
    cpu->bus   = bus;
    cpu->burst = burst;
+   find_kinds(cpu);
 }
 
 /* What a state holds, in order */

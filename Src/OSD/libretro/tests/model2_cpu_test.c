@@ -2,6 +2,7 @@
  * The i960, the MB86233, the SHARC and the MB86235 of the Model 2: what their boards rely on.
  */
 
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,7 +50,7 @@ static UINT8 state[300 * 1024];
 #define I960_FRAMES  0x8647C441u
 
 static UINT32 rom[ROM_SIZE / 4], ram[RAM_SIZE / 4];
-static i960_t cpu;
+static i960_t cpu, slow_cpu;
 static bus_t bus;
 static UINT32 fifo[16];
 static unsigned fifo_count, fifo_reads, delayed_calls, bus_accesses;
@@ -351,6 +352,30 @@ static void test_i960_interrupts(void)
    CHECK(cpu.r[16] == 2 && cpu.r[4] > count);
    CHECK(cpu.pc == 0x00132002);
 
+   for (count = 0; count < 8; count++)
+   {
+      /* It is taken right after the instruction that lowers the priority, on whichever line it is,
+       * and whether it could have been taken before or not */
+      static const UINT32 lowers[] =
+      {
+         0x59200000 | (4u << 14) | 0x800 | 1,
+         0x65000000 | (5u << 19) | (6u << 14) | (5u << 7),      /* modpc r6, r5 */
+         0x59380000 | (7u << 14) | 0x800 | 1                    /* addo 1, r7, r7 */
+      };
+
+      start_i960(lowers, sizeof(lowers));
+      cpu.icr  = 0xA0u << (8 * (count & 3));
+      cpu.pc   = count & 4 ? 0x00132002 : 0x00142002;
+      i960_set_irq(&cpu, (int)(count & 3), true);
+      cpu.pc   = 0x00142002;
+      cpu.r[5] = 0x00130000;
+      cpu.r[6] = 0x001F0000;
+      i960_run(&cpu, 12);
+      CHECK(cpu.ip == 0x4000 && !cpu.r[16]);
+   }
+
+   start_i960(code, sizeof(code));
+   cpu.pc = 0x00132002;
    i960_call_after(&cpu, 5, delayed);
    i960_run(&cpu, 3);
    CHECK(delayed_calls == 0);
@@ -517,6 +542,117 @@ static void test_i960_loops(void)
    CHECK(waited > 250 && waited < 4000);
    if (wrong)
       printf("model2_cpu_test: %u loops of the i960 went wrong\n", wrong);
+}
+
+/* Whether a loop is known to do nothing until something outside of the CPU changes */
+static bool waits_on(UINT32 addr, bool is_shared)
+{
+   UINT32 code[4];
+
+   code[0] = 0x90A03000;                                        /* ld addr, r20 */
+   code[1] = addr;
+   code[2] = 0x3A000000 | (0u << 19) | 0x2000 | (20u << 14) | 0x1FF8;   /* cmpibe 0, r20, .-8 */
+   code[3] = 0x08000000;
+   start_i960(code, sizeof(code));
+   cpu.steady = is_steady;
+   if (is_shared)
+   {
+      i960_map(&cpu, STATUS & ~0xFFFFFu, 0x1000, 0xFFF, ram, ram);
+      i960_share(&cpu, STATUS);                                 /* that is not memory itself */
+      i960_share(&cpu, RAM);
+   }
+   i960_run(&cpu, 200);
+   return cpu.waits;
+}
+
+static void test_i960_waits(void)
+{
+   CHECK(waits_on(RAM + 0x3000, false));
+   CHECK(!waits_on(RAM + 0x3000, true));
+   CHECK(waits_on(STATUS, false));
+   CHECK(waits_on(STATUS, true));
+   CHECK(!waits_on(0x700000, false));
+   /* That is of the last run */
+   CHECK(waits_on(RAM + 0x3000, false));
+   ram[0x3000 / 4] = 1;
+   while (cpu.ip != CODE + 12)
+      i960_run(&cpu, 1);
+   CHECK(!cpu.waits);
+}
+
+static UINT32 random_word(UINT32 *number)
+{
+   const UINT32 upper = next_random(number);
+
+   return upper << 16 ^ next_random(number);
+}
+
+/* Many instructions have functions of their own. They have to do the same as the one for all. */
+static void test_i960_kinds(void)
+{
+   enum { WINDOW = 0x4000 };
+   static UINT32 memory[2][WINDOW / 4];
+   static i960_t start, first;
+   static const UINT32 nothing = 0x08000000;
+   UINT32 kind, op, special = 0;
+   UINT32 seed = 1;
+   int round, i;
+
+   start_i960(&nothing, sizeof(nothing));
+   start = cpu;
+   for (kind = 0; kind < I960_KINDS; kind++)
+   {
+      const bool is_special = start.kinds[kind] != start.kinds[0];
+
+      /* A few of the others are enough */
+      special += is_special;
+      if (!is_special && kind % 97)
+         continue;
+      for (round = 0; round < 4; round++)
+      {
+         int ran;
+
+         op              = random_word(&seed);
+         op              = (op & 0x00FFC07F) | kind >> 7 << 24 | (kind & 0x7F) << 7;
+         rom[CODE / 4]     = op;
+         rom[CODE / 4 + 1] = round & 1 ? RAM + (random_word(&seed) & 0xFFF) : random_word(&seed);
+         memcpy(&cpu, &start, offsetof(i960_t, loops));
+         cpu.ip          = CODE;
+         cpu.ac          = random_word(&seed) & 0xC0000007;
+         for (i = 0; i < 32; i++)
+         {
+            const UINT32 number = random_word(&seed);
+
+            cpu.r[i]     = number & 0x100 ? RAM + 0x1000 + (number & 0xFFF & (round & 2 ? ~0u : ~3u)) : number & 0x200 ? number >> 27
+               : number & 0x400 ? (number & 0x807FFFFF) | (120 + (number >> 11 & 15)) << 23 : number;
+         }
+         for (i = 0; i < 4; i++)
+            cpu.fp[i]    = (double)(INT32)random_word(&seed) / 1024.0;
+         cpu.r[I960_FP] &= ~63u;
+         fifo_count      = 0;
+         for (i = 0; i < WINDOW / 4; i += 7)
+            ram[i]       = random_word(&seed);
+         memcpy(memory[0], ram, WINDOW);
+         memcpy(&first, &cpu, offsetof(i960_t, loops));
+
+         ran             = i960_run(&cpu, 1);
+         memcpy(memory[1], ram, WINDOW);
+         memcpy(&slow_cpu, &cpu, offsetof(i960_t, loops));
+         memcpy(&cpu, &first, offsetof(i960_t, loops));
+         memset(&cpu.kinds[kind], start.kinds[0], 1);
+         memcpy(ram, memory[0], WINDOW);
+         if (     i960_run(&cpu, 1) != ran || memcmp(ram, memory[1], WINDOW) || cpu.ip != slow_cpu.ip || cpu.ac != slow_cpu.ac
+               || cpu.pc != slow_cpu.pc || cpu.fatal != slow_cpu.fatal || cpu.depth != slow_cpu.depth
+               || cpu.in_burst != slow_cpu.in_burst || memcmp(cpu.r, slow_cpu.r, sizeof(cpu.r)) || memcmp(cpu.fp, slow_cpu.fp, sizeof(cpu.fp)))
+         {
+            CHECK(!"all functions of an instruction do the same");
+            printf("model2_cpu_test: i960 %08lX\n", (unsigned long)op);
+            return;
+         }
+         cpu.kinds[kind] = start.kinds[kind];
+      }
+   }
+   CHECK(special > 300);
 }
 
 /******************************************************************************
@@ -1393,6 +1529,8 @@ int main(void)
    test_i960_interrupts();
    test_i960_memory();
    test_i960_loops();
+   test_i960_waits();
+   test_i960_kinds();
    test_tgp();
    test_sharc_waits();
    test_sharc_loops();
