@@ -57,6 +57,9 @@ enum
    IRQ_HELD                         /* asserted, and has not been taken yet */
 };
 
+#define ANY_IRQ(cpu) ((cpu)->irq_latched || (cpu)->irq_lines[0] == IRQ_HELD || (cpu)->irq_lines[1] == IRQ_HELD \
+      || (cpu)->irq_lines[2] == IRQ_HELD || (cpu)->irq_lines[3] == IRQ_HELD)
+
 /* Fields of an instruction */
 #define OPCODE(op)       ((op) >> 24)
 #define FUNCTION(op)     (((op) >> 7) & 15)
@@ -1315,6 +1318,15 @@ static INLINE void burst(i960_t *cpu, UINT32 op, int count, bool writes)
          OFFSET_OF(address) < page->size || cpu->burst(cpu->bus->object, address), 0);
 }
 
+/* After a branch: whether it went back, and not far. For most it is known that there is nothing
+ * else to it. */
+#define FOLLOW_LOOP(cpu) do { \
+      if ((cpu)->pip - (cpu)->ip <= I960_LOOP_SIZE && !(cpu)->in_loop \
+            && (cpu)->other_branches[((cpu)->pip >> 2) % I960_BRANCHES] != (cpu)->pip) \
+         follow_loop(cpu); \
+   } while (0)
+static void follow_loop(i960_t *cpu);
+
 static INLINE void execute(i960_t *cpu, UINT32 op)
 {
    UINT32 *r = cpu->r;
@@ -1325,6 +1337,7 @@ static INLINE void execute(i960_t *cpu, UINT32 op)
       case 0x08:                    /* b */
          cpu->icount--;
          cpu->ip += DISPLACEMENT24(op);
+         FOLLOW_LOOP(cpu);
          break;
       case 0x09:                    /* call */
          call(cpu, cpu->ip + DISPLACEMENT24(op), CALL_LOCAL, r[I960_SP]);
@@ -1341,12 +1354,18 @@ static INLINE void execute(i960_t *cpu, UINT32 op)
       case 0x10:                    /* bno */
          cpu->icount--;
          if (!(cpu->ac & AC_CONDITION))
+         {
             cpu->ip += DISPLACEMENT24(op);
+            FOLLOW_LOOP(cpu);
+         }
          break;
       case 0x11: case 0x12: case 0x13: case 0x14: case 0x15: case 0x16: case 0x17: /* bg to bo */
          cpu->icount--;
          if (cpu->ac & OPCODE(op) & AC_CONDITION)
+         {
             cpu->ip = (cpu->ip + DISPLACEMENT24(op)) & ~3u;
+            FOLLOW_LOOP(cpu);
+         }
          break;
 
       case 0x18:                    /* faultno */
@@ -1376,6 +1395,7 @@ static INLINE void execute(i960_t *cpu, UINT32 op)
          {
             SET_CONDITION(AC_EQUAL);
             cpu->ip += DISPLACEMENT13(op);
+            FOLLOW_LOOP(cpu);
          }
          else
             SET_CONDITION(0);
@@ -1387,7 +1407,10 @@ static INLINE void execute(i960_t *cpu, UINT32 op)
          a = COMPARE(a, b);
          SET_CONDITION(a);
          if (a & OPCODE(op))
+         {
             cpu->ip = (cpu->ip + DISPLACEMENT13(op)) & ~3u;
+            FOLLOW_LOOP(cpu);
+         }
          break;
       case 0x38: case 0x39: case 0x3A: case 0x3B: case 0x3C: case 0x3D: case 0x3E: case 0x3F: /* cmpibno to cmpibo */
          cpu->icount -= 4;
@@ -1396,7 +1419,10 @@ static INLINE void execute(i960_t *cpu, UINT32 op)
          a = COMPARE((INT32)a, (INT32)b);
          SET_CONDITION(a);
          if (a & OPCODE(op))
+         {
             cpu->ip = (cpu->ip + DISPLACEMENT13(op)) & ~3u;
+            FOLLOW_LOOP(cpu);
+         }
          break;
 
       case 0x80:                    /* ldob */
@@ -1497,6 +1523,200 @@ static INLINE void execute(i960_t *cpu, UINT32 op)
 }
 
 /******************************************************************************
+ Waiting
+
+ Games poll the video's status, or memory that an interrupt changes, until a frame is
+ over: for most of the time that there is. While the CPU runs nothing else does. Such a
+ loop then does the same again and again, and once an iteration has been seen the others
+ are only counted.
+******************************************************************************/
+
+#define CODE_AT(page, addr) ((page)->read + (OFFSET_OF(addr) & (page)->mask))
+
+/* What one instruction of a loop reads and writes, registers by bit. False if it is none of
+ * those that such loops are made of. */
+static bool decode_simple(UINT32 op, UINT32 *reads, UINT32 *writes, bool *is_long, bool *is_counter)
+{
+   const UINT32 base  = 1u << SRC2(op);
+   const UINT32 index = 1u << SRC1(op);
+
+   *reads      = 0;
+   *writes     = 1u << DST(op);
+   *is_long    = false;
+   *is_counter = false;
+   switch (OPCODE(op))
+   {
+      case 0x80: case 0x88: case 0x8C: case 0x90: case 0xC0: case 0xC8:   /* loads, lda */
+         if (!(op & 0x1000))
+         {
+            *reads   = (op & 0x2000) ? base : 0;
+            return true;
+         }
+         *is_long    = (op & 0x3000) == 0x3000;
+         switch ((op >> 10) & 15)
+         {
+            case 0xC:
+               return true;
+            case 0x4: case 0xD:
+               *reads = base;
+               return true;
+            case 0xE:
+               *reads = index;
+               return true;
+            case 0x7: case 0xF:
+               *reads = base | index;
+               return true;
+            default:
+               return false;
+         }
+      case 0x58: case 0x59: case 0x5A: case 0x5C:
+         *reads = ((op & LITERAL1) ? 0 : index) | ((op & LITERAL2) ? 0 : base);
+         switch (REG_OPCODE(op))
+         {
+            case 0x590: case 0x591: case 0x592: case 0x593:   /* add and subtract */
+               /* of a register and a number, which can be on either side of a sum */
+               if ((op & (LITERAL1 | LITERAL2)) == LITERAL1)
+                  *is_counter = DST(op) == SRC2(op);
+               else if ((op & (LITERAL1 | LITERAL2)) == LITERAL2)
+                  *is_counter = DST(op) == SRC1(op) && FUNCTION(op) < 2;
+               return true;
+            case 0x581: case 0x582: case 0x584: case 0x586: case 0x587:   /* and to or */
+            case 0x598: case 0x59B: case 0x59C: case 0x59E:   /* shifts */
+               return true;
+            case 0x5A0: case 0x5A1: /* cmpo, cmpi */
+               *writes = 0;
+               return true;
+            case 0x5CC:             /* mov */
+               *reads  = (op & LITERAL1) ? 0 : index;
+               return true;
+            default:
+               return false;
+         }
+      default:                      /* those that compare and branch */
+         *writes = 0;
+         *reads  = ((op & LITERAL_DST) ? 0 : 1u << DST(op)) | base;
+         return OPCODE(op) >= 0x30 && OPCODE(op) <= 0x3F;
+   }
+}
+
+/* Whether the loop from @head to the branch @last does the same each time as long as what it
+ * loads does not change */
+static bool find_loop(i960_t *cpu, i960_loop_t *loop, UINT32 head, UINT32 last)
+{
+   const i960_page_t *page = PAGE_OF(cpu, head);
+   UINT32 counters = 0, used = 0, early = 0, written = 0;
+   bool compared   = false;
+   UINT32 addr;
+
+   loop->branch    = 0;
+   if (     OFFSET_OF(last) >= page->size || PAGE_OF(cpu, last) != page || (head & 3)
+         || (last & page->mask) - (head & page->mask) != last - head)
+      return false;
+   memcpy(loop->code, CODE_AT(page, head), last + 4 - head);
+   for (addr = head; addr <= last; addr += 4)
+   {
+      UINT32 op, to, reads, writes;
+      bool is_long, is_counter;
+
+      op = loop->code[(addr - head) / 4];
+      if (OPCODE(op) == 0x08 || (OPCODE(op) >= 0x10 && OPCODE(op) <= 0x17))
+      {
+         /* b, only at the end, or a branch by a comparison, which has to be of this iteration */
+         if (OPCODE(op) == 0x08 ? addr != last : !compared)
+            return false;
+         to = addr + 4 + DISPLACEMENT24(op);
+      }
+      else
+      {
+         if (!decode_simple(op, &reads, &writes, &is_long, &is_counter))
+            return false;
+         if (is_counter)
+         {
+            if (counters & writes)
+               return false;
+            counters |= writes;
+            continue;
+         }
+         if (!writes)
+            compared  = true;
+         early       |= reads & ~written;
+         used        |= reads | writes;
+         written     |= writes;
+         if (is_long)
+            addr     += 4;
+         if (OPCODE(op) >= 0x40)
+            continue;
+         to = addr + 4 + DISPLACEMENT13(op);
+      }
+      /* All branches but the last leave it */
+      if (addr != last && to - head <= last - head)
+         return false;
+   }
+   /* Nothing but the counters is taken over from one iteration to the next */
+   if (addr != last + 4 || (counters & used) || (early & written))
+      return false;
+   loop->branch    = last;
+   loop->head      = head;
+   loop->counters  = counters;
+   return true;
+}
+
+/* A branch back has been taken, to cpu->ip. If the loop waits, does an iteration, and as many
+ * more as there is time for. */
+static void follow_loop(i960_t *cpu)
+{
+   const UINT32 last  = cpu->pip;
+   const UINT32 head  = cpu->ip;
+   i960_loop_t *loop  = &cpu->loops[(last >> 2) % I960_LOOPS];
+   const int start    = cpu->icount;
+   UINT32 r[32];
+   int i, cost, count;
+
+   if ((loop->branch != last || loop->head != head || memcmp(loop->code, CODE_AT(PAGE_OF(cpu, head), head), last + 4 - head))
+         && !find_loop(cpu, loop, head, last))
+   {
+      cpu->other_branches[(last >> 2) % I960_BRANCHES] = last;
+      return;
+   }
+   if (cpu->delayed || start <= 0 || ANY_IRQ(cpu))
+      return;
+
+   memcpy(r, cpu->r, sizeof(r));
+   cpu->in_loop       = true;
+   do
+   {
+      UINT32 op;
+
+      cpu->pip        = cpu->ip;
+      op              = fetch(cpu);
+      if (OPCODE(op) >= 0x80 && OPCODE(op) != 0x8C)
+      {
+         const UINT32 next = cpu->ip;
+         const UINT32 addr = effective_address(cpu, op);
+
+         cpu->ip      = next;
+         if ((OFFSET_OF(addr) | 3) >= PAGE_OF(cpu, addr)->size && !(cpu->steady && cpu->steady(cpu->bus->object, addr)))
+         {
+            cpu->ip   = cpu->pip;
+            break;
+         }
+      }
+      execute(cpu, op);
+   } while (cpu->icount > 0 && cpu->pip != last && cpu->ip > head && cpu->ip <= last);
+   cpu->in_loop       = false;
+   if (cpu->pip != last || cpu->ip != head || cpu->icount <= 0)
+      return;
+
+   cost               = start - cpu->icount;
+   count              = (cpu->icount - 1) / cost;
+   cpu->icount       -= count * cost;
+   if (loop->counters)
+      for (i = 0; i < 32; i++)
+         if (loop->counters & 1u << i)
+            cpu->r[i] += (UINT32)count * (cpu->r[i] - r[i]);
+}
+
+/******************************************************************************
  Interface
 ******************************************************************************/
 
@@ -1508,8 +1728,6 @@ void i960_stall(i960_t *cpu)
    cpu->icount     = 0;
 }
 
-#define ANY_IRQ(cpu) ((cpu)->irq_latched || (cpu)->irq_lines[0] == IRQ_HELD || (cpu)->irq_lines[1] == IRQ_HELD \
-      || (cpu)->irq_lines[2] == IRQ_HELD || (cpu)->irq_lines[3] == IRQ_HELD)
 
 int i960_run(i960_t *cpu, int cycles)
 {

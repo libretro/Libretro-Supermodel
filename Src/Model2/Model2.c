@@ -1115,6 +1115,14 @@ static UINT32 read_control(model2_t *m, UINT32 addr, UINT32 mask)
    }
 }
 
+/* What only changes between two runs of the main CPU: which buffer is written to, and the
+ * interrupts */
+static bool is_steady(void *object, UINT32 addr)
+{
+   (void)object;
+   return addr == 0x0098000C || addr == 0x00E80000;
+}
+
 static UINT32 read_word(model2_t *m, UINT32 addr, UINT32 mask)
 {
    i960_t *cpu = &m->main_cpu;
@@ -2766,6 +2774,7 @@ bool model2_load(model2_t *m, const game_t *game, rom_set_t *roms)
    m->bus.write16    = write16;
    m->bus.write32    = write32;
    i960_init(&m->main_cpu, &m->bus, is_burst);
+   m->main_cpu.steady = is_steady;
    if (m->board == MODEL2_ORIGINAL)   /* the upper half of its RAM is ROM */
       memcpy(&m->ram[RAM_SIZE / 8], &m->program[0x20000 / 4], RAM_SIZE / 2);
    map_memory(m);

@@ -319,6 +319,140 @@ static void test_i960_memory(void)
    CHECK(i960_run(&cpu, 5) == 4 + 4 * 3);
 }
 
+#define STATUS    0x98000C          /* on the bus. The rest of it counts the accesses. */
+
+static UINT32 status_get(void *object, UINT32 addr)
+{
+   (void)object;
+   i960_wait(&cpu, 2);
+   return addr == STATUS ? 4 : ++bus_accesses;
+}
+
+static bool is_steady(void *object, UINT32 addr)
+{
+   (void)object;
+   return addr == STATUS;
+}
+
+static UINT32 next_random(UINT32 *number)
+{
+   *number = *number * 1664525 + 1013904223;
+   return *number >> 8;
+}
+
+/* Runs a loop in turns of all lengths. With @skips off, all of its iterations. The hash is
+ * of all that the CPU has after each. */
+static UINT32 run_loop(const UINT32 *code, size_t size, bool skips, UINT32 number)
+{
+   UINT32 hash = 2166136261u;
+   int i, k;
+
+   start_i960(code, size);
+   bus.read32 = status_get;
+   cpu.steady = is_steady;
+   cpu.in_loop = !skips;            /* it does not look at loops within one */
+   ram[0]     = 4;
+   ram[1]     = 0x01020304;
+   for (i = 0; i < 32; i++)
+      if (i != I960_FP && i != I960_SP)
+         cpu.r[i] = next_random(&number) & 7;
+   for (i = 0; i < 12; i++)
+   {
+      hash    = (hash ^ (UINT32)i960_run(&cpu, (int)(next_random(&number) % 300) + 1)) * 16777619u;
+      for (k = 0; k < 32; k++)
+         hash = (hash ^ cpu.r[k]) * 16777619u;
+      hash    = (hash ^ cpu.ip) * 16777619u;
+      hash    = (hash ^ cpu.pip) * 16777619u;
+      hash    = (hash ^ cpu.ac) * 16777619u;
+      hash    = (hash ^ bus_accesses) * 16777619u;
+      if (i == 5)                   /* the code is another */
+         rom[CODE / 4] = 0x59281803;   /* r5 is 3 */
+      if (i == 8)                   /* what it waits for */
+         ram[0] = 0;
+   }
+   return hash;
+}
+
+/* Loops that wait are not run for all of their iterations, which nothing may show. Of
+ * loops made up of anything, some wait and some do not. */
+static void test_i960_loops(void)
+{
+   static const UINT8 functions[] = { 0x00, 0x00, 0x02, 0x08, 0x0B };
+   UINT32 number  = 1;
+   unsigned wrong = 0, waited = 0;
+   unsigned i;
+
+   for (i = 0; i < 5000; i++)
+   {
+      const unsigned length = 1 + next_random(&number) % 5;
+      const bool inner      = next_random(&number) % 8 == 0;
+      UINT32 code[16];
+      unsigned words = 0, k;
+
+      memset(code, 0, sizeof(code));
+      for (k = 0; k < length; k++)
+      {
+         const UINT32 dst  = (4 + next_random(&number) % 5) << 19;
+         const UINT32 src1 = 4 + next_random(&number) % 5;
+         const UINT32 src2 = (4 + next_random(&number) % 5) << 14;
+
+         switch (next_random(&number) % 8)
+         {
+            case 0:                 /* ld, from memory and the bus */
+            case 1:
+               code[words++] = 0x90003000 | dst;
+               code[words++] = next_random(&number) % 2 ? STATUS : next_random(&number) % 8 ? RAM : STATUS + 4;
+               break;
+            case 2:                 /* ldob, by a register */
+               code[words++] = 0x80003400 | dst | src2;
+               code[words++] = RAM;
+               break;
+            case 3:                 /* addo, a counter */
+               code[words++] = next_random(&number) % 2 ? 0x59000800 | dst | dst >> 5 | (src1 & 3)
+                  : 0x59001000 | dst | src2 % 0x10000 | dst >> 19;
+               break;
+            case 4:                 /* add, subtract, shift */
+               code[words++] = 0x59000000 | dst | src2 | (UINT32)functions[next_random(&number) % sizeof(functions)] << 7 | src1;
+               break;
+            case 5:                 /* and */
+               code[words++] = 0x58000880 | dst | src2 | (src1 & 5);
+               break;
+            case 6:                 /* mov, cmpi */
+               code[words++] = next_random(&number) % 2 ? 0x5C000600 | dst | src1 : 0x5A000080 | src2 | src1;
+               break;
+            default:                /* a branch out of it, or within */
+               code[words]   = 0x3D000000 | dst | src2 | (inner ? 8 : (12 - words) * 4);
+               words++;
+               break;
+         }
+      }
+      switch (next_random(&number) % 3)
+      {
+         case 0:                    /* cmpibe, cmpible */
+            code[words] = (next_random(&number) % 2 ? 0x3A000000 : 0x3E000000) | (4 + next_random(&number) % 5) << 19
+               | (4 + next_random(&number) % 5) << 14 | ((0u - words * 4) & 0x1FFC);
+            break;
+         case 1:                    /* be */
+            code[words] = 0x12000000 | ((0u - words * 4) & 0xFFFFFC);
+            break;
+         default:                   /* b */
+            code[words] = 0x08000000 | ((0u - words * 4) & 0xFFFFFC);
+            break;
+      }
+      for (k = words + 1; k < 16; k++)
+         code[k]     = 0x08000000;  /* b to itself */
+      if (run_loop(code, sizeof(code), true, number) != run_loop(code, sizeof(code), false, number))
+         wrong++;
+      run_loop(code, sizeof(code), true, number);
+      for (k = 0; k < I960_LOOPS; k++)
+         waited     += cpu.loops[k].branch && cpu.loops[k].head == CODE;
+   }
+   CHECK(!wrong);
+   CHECK(waited > 250 && waited < 4000);
+   if (wrong)
+      printf("model2_cpu_test: %u loops of the i960 went wrong\n", wrong);
+}
+
 /******************************************************************************
  MB86233
 ******************************************************************************/
@@ -778,6 +912,7 @@ int main(void)
    test_i960_fifo();
    test_i960_interrupts();
    test_i960_memory();
+   test_i960_loops();
    test_tgp();
    test_sharc_waits();
    test_sharc_loops();

@@ -76,12 +76,27 @@ typedef struct i960_page
    int waits;                       /* cycles that an access takes more, but for opcodes */
 } i960_page_t;
 
+/* A loop that only waits, as far as is known */
+#define I960_LOOPS     32
+#define I960_BRANCHES  256
+#define I960_LOOP_SIZE 64            /* bytes, up to the branch */
+typedef struct i960_loop
+{
+   UINT32 branch;                   /* the address of the one that ends it. 0 if there is nothing here. */
+   UINT32 head;
+   UINT32 counters;                 /* the registers that count the iterations, by bit */
+   UINT32 code[I960_LOOP_SIZE / 4 + 1];   /* of one that waits: it may be in RAM */
+} i960_loop_t;
+
 typedef struct i960
 {
    const bus_t *bus;
    /* Whether instructions that load and store more than one word step through
     * memory there. If not all go to the same address, as with the ports of a FIFO. */
    bool (*burst)(void *object, UINT32 addr);
+   /* Whether what is read there stays what it is for as long as the CPU runs, and reading
+    * does nothing else. NULL if nothing does but for the memory of the pages. */
+   bool (*steady)(void *object, UINT32 addr);
    void (*delayed)(void *object);   /* called after some cycles, NULL if there is nothing to */
 
    double fp[4];
@@ -122,7 +137,10 @@ typedef struct i960
    bool fetching;
    bool delay_armed;                /* by the instruction being executed: counts from the next on */
    bool fatal;
+   bool in_loop;                    /* an iteration is being measured */
 
+   i960_loop_t loops[I960_LOOPS];
+   UINT32 other_branches[I960_BRANCHES];    /* the addresses of short ones back whose loop does something */
    i960_page_t pages[I960_PAGES];
 } i960_t;
 
