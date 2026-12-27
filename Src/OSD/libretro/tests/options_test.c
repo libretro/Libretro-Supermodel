@@ -191,6 +191,16 @@ static void test_game_options(void)
    CHECK(is_shown("supermodel_network_cabinets_scudplus") == 0);
    CHECK(is_shown("supermodel_nvram_scud_country") == 0);
    CHECK(is_shown("supermodel_offscreen_reload_shortcut") == 0);
+   CHECK(is_shown("supermodel_debug_menu") == 0 && is_shown("supermodel_forest_course") == 0);
+   set_game(&game, "srally2");
+   options_set_game(&game);
+   options_update_visibility();
+   CHECK(is_shown("supermodel_debug_menu") == 0 && is_shown("supermodel_forest_course") == 1);
+   set_game(&game, "scud");
+   options_set_game(&game);
+   options_update_visibility();
+   options_visibility_changed();
+   CHECK(is_shown("supermodel_debug_menu") == 0 && is_shown("supermodel_forest_course") == 0);
    CHECK(is_shown("supermodel_link_cable") == -1);
    CHECK(!strcmp(options_nvram_value(NVRAM_COUNTRY), "export"));
    options_update_visibility();

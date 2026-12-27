@@ -216,6 +216,14 @@ static void load_config(void)
  The game
 ******************************************************************************/
 
+/* Those that have an option for one game. A Games.xml of the user may be older. */
+static void choose_patches(const char *game, const char *name, bool active)
+{
+   if (     !strcmp(session.game.name, game)
+         && !rom_set_choose_patches(rom_set, name, active) && active)
+      ErrorLog("There are no patches '%s' in %s.", name, games_path);
+}
+
 bool session_load(const char *path)
 {
    InfoLog("Supermodel Version " SUPERMODEL_VERSION);
@@ -229,6 +237,8 @@ bool session_load(const char *path)
    load_config();
    /* What Model 2 games do when a shot is fired is up to the game's program */
    rom_set_choose_patches(rom_set, "no_white_flash", g_options.no_white_flash);
+   choose_patches("srally2", "forest_course", g_options.forest_course);
+   choose_patches("scudau",  "debug_menu",    g_options.debug_menu);
    session.aa = config_get_int(&config, "Supersampling", 1);
 
    if (!(session.machine = machine_create(&config, &session.game)))

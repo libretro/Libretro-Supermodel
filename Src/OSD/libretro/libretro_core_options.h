@@ -74,6 +74,32 @@ static const struct retro_core_option_v2_definition option_defs[] = {
       },
       "disabled"
    },
+   {
+      "supermodel_forest_course",
+      "Sega Rally 2: Forest Course",
+      NULL,
+      "Adds the unused sixth course of the ROMs to the courses of the Practice mode. It has no picture of its own there and shows that of Mountain. This changes the game's program. Requires restarting the content.",
+      NULL,
+      "system",
+      {
+         { "disabled", NULL },
+         { "enabled",  NULL },
+         { NULL, NULL },
+      },
+      "disabled"
+   },
+   {
+      "supermodel_debug_menu",
+      "Scud Race: Debug Menu",
+      NULL,
+      "The Test button opens a hidden menu with tests of the Model 3's graphics hardware in place of the usual one, which is not available meanwhile. Only for the Australian version. This changes the game's program. Requires restarting the content.",
+      NULL,
+      "system",
+      {
+         { "disabled", NULL },
+         { "enabled",  NULL },
+         { NULL, NULL },
+      },
       "disabled"
    },
    /* Video */

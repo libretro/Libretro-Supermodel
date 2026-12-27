@@ -61,7 +61,8 @@ enum option_kind
 {
    OPTION_LINK_CABINETS = NVRAM_SETTINGS,   /* below are the settings */
    OPTION_LINK_ROLE,
-   OPTION_LOST_WORLD
+   OPTION_LOST_WORLD,
+   OPTION_OF_SET                            /* of one ROM set, not of its variants */
 };
 
 typedef struct option_link
@@ -156,6 +157,8 @@ struct CoreOptions g_options =
    false,                        /* wide_background */
    2,                            /* upscale_mode */
    false,                        /* no_white_flash */
+   false,                        /* forest_course */
+   false,                        /* debug_menu */
    AV_TIMING_60_HZ,
    CROSSHAIRS_AUTOMATIC,
    true,                         /* force_feedback */
@@ -404,10 +407,18 @@ static void build_definitions(void)
    for (i = 0; option_defs[i].key; i++)
    {
       const char *key   = option_defs[i].key;
-      const bool lost_world = !strcmp(key, "supermodel_offscreen_reload_shortcut")
-                           || !strcmp(key, "supermodel_mouse_edge_offscreen_reload");
-      struct retro_core_option_v2_definition *d = add_definition(NULL, lost_world ? OPTION_LOST_WORLD : -1);
+      const char *game  = NULL;
+      int kind          = -1;
+      struct retro_core_option_v2_definition *d;
 
+      if (     !strcmp(key, "supermodel_offscreen_reload_shortcut")
+            || !strcmp(key, "supermodel_mouse_edge_offscreen_reload"))
+         kind = OPTION_LOST_WORLD;
+      else if (!strcmp(key, "supermodel_forest_course"))
+         game = "srally2";
+      else if (!strcmp(key, "supermodel_debug_menu"))
+         game = "scudau";
+      d = add_definition(game, game ? OPTION_OF_SET : kind);
       if (!d)
          return;
       *d = option_defs[i];
@@ -580,6 +591,8 @@ void options_read(void)
    o->supersampling  = option_number("supermodel_supersampling", "1", 1, 8);
 #endif
    o->no_white_flash = option_is("supermodel_no_white_flash", "disabled", "enabled");
+   o->forest_course  = option_is("supermodel_forest_course", "disabled", "enabled");
+   o->debug_menu     = option_is("supermodel_debug_menu", "disabled", "enabled");
    o->upscale_mode   = option_number("supermodel_upscale_mode", "2", 0, 3);
    o->av_timing_mode = option_is("supermodel_av_timing", "60hz", "native")
       ? AV_TIMING_NATIVE : AV_TIMING_60_HZ;
@@ -769,6 +782,8 @@ void options_update_visibility(void)
          continue;
       if (owner->kind == OPTION_LOST_WORLD)
          display.visible = lost_world;
+      else if (owner->kind == OPTION_OF_SET)
+         display.visible = loaded_game && !strcmp(loaded_game->name, owner->game);
       else if (owner->kind >= NVRAM_SETTINGS)
          display.visible = owner->game ? of_game : !linked;
       else

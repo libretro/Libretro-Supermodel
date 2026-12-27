@@ -620,6 +620,8 @@ static void apply_options(void)
       show_message("Renderer/audio engine changes will apply after restarting the content.", 180);
    if (o->av_timing_mode != old.av_timing_mode)
       show_message("Model 3 Timing Mode will apply after restarting the content.", 180);
+   if (o->forest_course != old.forest_course || o->debug_menu != old.debug_menu)
+      show_message("Changes of the game's program will apply after restarting the content.", 180);
    if (o->sound_enable != old.sound_enable)
       show_message("Sound Enable will apply after restarting the content.", 180);
    if (o->emulation_threading != old.emulation_threading)
