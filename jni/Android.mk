@@ -81,6 +81,7 @@ SOURCES_C := \
     $(CORE_DIR)/Src/Model3/Model3.c \
     $(CORE_DIR)/Src/Model3/Real3D.c \
     $(CORE_DIR)/Src/Model3/TileGen.c \
+    $(CORE_DIR)/Src/Model2/Decompressor.c \
     $(CORE_DIR)/Src/Model2/Model1SoundBoard.c \
     $(CORE_DIR)/Src/Model2/Model2.c \
     $(CORE_DIR)/Src/Model2/Model2Comm.c \
@@ -91,6 +92,7 @@ SOURCES_C := \
     $(CORE_DIR)/Src/Model2/UART.c \
     $(CORE_DIR)/Src/CPU/I960/I960.c \
     $(CORE_DIR)/Src/CPU/MB86233/MB86233.c \
+    $(CORE_DIR)/Src/CPU/SHARC/SHARC.c \
     $(CORE_DIR)/Src/OSD/libretro/libretroMachine.c \
     $(CORE_DIR)/Src/Model3/DriveBoard/Z80CTC.c \
     $(CORE_DIR)/Src/Model3/MPC10x.c \

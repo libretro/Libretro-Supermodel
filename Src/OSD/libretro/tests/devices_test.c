@@ -1,5 +1,5 @@
 /* Regression test for the save states of the smaller devices of the machine:
- * the SCSI controller, the decryption of the security board and the drive
+ * the SCSI controller, the chips that decrypt and decompress, and the drive
  * boards. One that a state is loaded into goes on as the one it was made of.
  *
  *   make devices_test && ./devices_test
@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "Model2/Decompressor.h"
 #include "Model3/53C810.h"
 #include "Model3/Crypto.h"
 #include "Model3/DriveBoard/DriveBoard.h"
@@ -263,10 +264,53 @@ static void test_ski(void)
    drive_board_free(&other.board);
 }
 
+/* Codes of 1 to 12 bits, two of the longest ones, and what comes out of words that are not
+ * encrypted text: also that there is none until the tables are complete */
+static void test_decompressor(void)
+{
+   static UINT32 memory[64];
+   static decompressor_t chip, other;
+   blockfile_t file;
+   UINT32 hash = 2166136261u;
+   unsigned i;
+
+   for (i = 0; i < 64; i++)
+      memory[i] = i * 0x9E3779B9u;
+   decompressor_reset(&chip);
+   decompressor_write_table(&chip, false, 0x00);
+   for (i = 1; i <= 12; i++)
+   {
+      decompressor_write_table(&chip, true, (UINT16)(i << 8 | (i - 1)));
+      decompressor_write_table(&chip, true, (UINT16)(0x1000 - (0x2000 >> i)));
+   }
+   decompressor_set_source(&chip, 0, 0xFFFFFFFF);
+   CHECK(decompressor_read(&chip, memory, 63) == 0);
+   CHECK(decompressor_read(&chip, memory, 63) == 0xFFFF);
+   decompressor_write_table(&chip, false, 0x80);
+   for (i = 0; i < 128; i++)
+      decompressor_write_table(&chip, true, (UINT16)(i * 0x0202 + 1));
+
+   decompressor_set_source(&chip, 5, 0xFFFFFFFF);
+   CHECK(decompressor_read(&chip, memory, 63) == 0);
+   for (i = 0; i < 40; i++)
+      hash = (hash ^ decompressor_read(&chip, memory, 63)) * 16777619u;
+   CHECK(hash == 0x535499F9u);
+   open_state(&file, state, true);
+   decompressor_save_state(&chip, &file);
+   CHECK(blockfile_finish(&file));
+   decompressor_reset(&other);
+   open_state(&file, state, false);
+   decompressor_load_state(&other, &file);
+   for (i = 0; i < 40; i++)
+      CHECK(decompressor_read(&chip, memory, 63) == decompressor_read(&other, memory, 63));
+   CHECK(!memcmp(&chip, &other, sizeof(chip)));
+}
+
 int main(void)
 {
    test_scsi();
    test_crypto();
+   test_decompressor();
    test_wheel();
    test_ski();
    printf(failures ? "devices_test: %u failed\n" : "devices_test: ok\n", failures);

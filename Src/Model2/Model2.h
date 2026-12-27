@@ -23,7 +23,7 @@
  * Model2.h
  *
  * A complete Sega Model 2 machine: the first one and the 2A, whose coprocessor
- * is a TGP.
+ * is a TGP, and the 2B with a SHARC.
  *
  * How the boards work is from MAME's model2 (R. Belmont, Olivier Galibert, ElSemi,
  * Angelo Salese), with the corrections of Supermodel's port of it. Portions
@@ -40,10 +40,12 @@
 #include "CPU/Bus.h"
 #include "CPU/I960/I960.h"
 #include "CPU/MB86233/MB86233.h"
+#include "CPU/SHARC/SHARC.h"
 #include "Game.h"
 #include "GameLoader.h"
 #include "Graphics/Render2D.h"
 #include "Inputs/Inputs.h"
+#include "Model2/Decompressor.h"
 #include "Model2/Model2Comm.h"
 #include "Model2/Model2Render.h"
 #include "Model2/Model1SoundBoard.h"
@@ -66,7 +68,8 @@ extern "C" {
 enum model2_board
 {
    MODEL2_ORIGINAL = 0,
-   MODEL2_A
+   MODEL2_A,
+   MODEL2_B
 };
 
 /* The CPUs */
@@ -77,8 +80,8 @@ enum model2_cpu
    MODEL2_NUM_CPUS
 };
 
-/* Words between the two CPUs. The hardware has room for 8: whoever writes more waits,
- * so there are only so many. */
+/* Words between the two CPUs. The hardware has room for 8, on the 2B for 16: whoever
+ * writes more waits, so there are only so many. */
 typedef struct model2_fifo
 {
    UINT32 first, count;
@@ -191,11 +194,14 @@ typedef struct model2
    i960_t main_cpu;
    mb86233_t copro;
    mb86233_ports_t copro_ports;
+   sharc_t *sharc;                    /* instead of it on the 2B, otherwise NULL */
+   sharc_ports_t sharc_ports;
    bus_t bus;
    uart_t uart;
    model2_comm_t comm;
    eeprom_t eeprom;
    crypto_t crypto;
+   decompressor_t decompressor;       /* of Dead or Alive */
    model2_video_t *video;
    model2_tilemap_t tilemap;
    sound_board_t sound_board;
@@ -208,10 +214,12 @@ typedef struct model2
    int running;                       /* the CPU that does */
    int board;                         /* enum model2_board */
    int controls;                      /* how they are wired */
+   UINT32 fifo_words;                 /* that a FIFO has room for */
    int protection;
    bool has_sound;
    bool palette_changed;              /* all of it */
    bool slider;                       /* there is a motion board */
+   bool seat;                         /* and that of Rail Chase 2 */
    bool colours_changed;              /* some of those of the 3D */
 
    /* What the controls are to the game. A pressed button is 0. */

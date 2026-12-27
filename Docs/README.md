@@ -17,10 +17,10 @@ Raspberry Pi and other ARM64 Linux systems.
   120 Hz displays, or the real Model 3 rate of 57.524 Hz for displays that can
   follow it (VRR).
 - **Audio:** stereo at the rate of the game's sound chips, 44.1 kHz or, on the
-  original Model 2, 44,642.857 Hz, and in floating point where the frontend takes
-  that. Resampling it is up to the frontend. Only chips of another rate on the same
-  board are brought to it: the MPEG music and the YM3438. All of it is calculated in
-  integers with 12 bits below a step of 16 bits, and is the same on all machines.
+  original Model 2, 44,642.857 Hz. Resampling it is up to the frontend. Only chips of
+  another rate on the same board are brought to it: the MPEG music and the YM3438. All of
+  it is calculated in integers, with one rounding to the 16 bits of the output, and is the
+  same on all machines.
 - **Save states and NVRAM:** full save-state support (also used by RetroArch
   run-ahead and netplay) and persistent NVRAM in the frontend's `.srm` save.
 - **JIT recompiler:** a dynamic recompiler for the PowerPC, for x86 and ARM of 32 and 64
@@ -29,9 +29,9 @@ Raspberry Pi and other ARM64 Linux systems.
   overlapping PowerPC emulation with graphics processing.
 - **One 3D engine for all APIs:** old and integrated GPUs without OpenGL 4.1
   get the same picture from the ARB2 and Direct3D 9 renderers.
-- **Games of the Model 2 and 2A:** with the same renderers, resolutions and widescreen
+- **Games of the Model 2, 2A and 2B:** with the same renderers, resolutions and widescreen
   hack. ARB2 draws their 3D on the CPU at the resolution of the arcade hardware. Games of
-  the 2B and 2C do not run yet.
+  the 2C do not run yet.
 - **Video options:** internal resolution from half to 8x native, supersampling,
   edge anti-aliasing, CRT colour profiles, a widescreen hack (optionally with a wide background
   layer), 2D upscaling filters and crosshairs.

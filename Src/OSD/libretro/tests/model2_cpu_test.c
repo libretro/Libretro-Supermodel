@@ -1,5 +1,5 @@
 /*
- * The i960 and the MB86233 of the Model 2: what their boards rely on.
+ * The i960, the MB86233 and the SHARC of the Model 2: what their boards rely on.
  */
 
 #include <stdio.h>
@@ -9,6 +9,7 @@
 #include "BlockFile.h"
 #include "CPU/I960/I960.h"
 #include "CPU/MB86233/MB86233.h"
+#include "CPU/SHARC/SHARC.h"
 #include "OSD/Logger.h"
 
 static unsigned failures;
@@ -27,7 +28,7 @@ void DebugLogMessage(const char *fmt, ...)
    (void)fmt;
 }
 
-static UINT8 state[16384];
+static UINT8 state[300 * 1024];
 
 /******************************************************************************
  i960
@@ -449,6 +450,192 @@ static void test_tgp(void)
    CHECK(output == 0xCAFE && tgp.pc == 1 && tgp.d == 1);
 }
 
+/******************************************************************************
+ SHARC
+******************************************************************************/
+
+/* What all machines have to calculate: rounded towards zero, and to the nearest */
+#define SHARC_TRUNCATED 0xDB323243u
+#define SHARC_NEAREST   0x9C52AFF9u
+
+static sharc_t sharc, slow;
+static sharc_ports_t sharc_ports;
+static UINT32 from_host, to_host, num_written;
+
+static UINT32 sharc_read(void *object, UINT32 addr)
+{
+   (void)object;
+   if (addr != 0x400000)
+      return 0;
+   sharc_set_flag(&sharc, 0, true);
+   return from_host;
+}
+
+static void sharc_write(void *object, UINT32 addr, UINT32 data)
+{
+   (void)object;
+   if (addr == 0xC00000)
+   {
+      to_host = data;
+      num_written++;
+   }
+}
+
+/* The host writes instructions as three words of 16 bits, the lowest one first */
+static void start_sharc(const UINT16 (*instructions)[3], unsigned count)
+{
+   unsigned i;
+
+   sharc_ports.read  = sharc_read;
+   sharc_ports.write = sharc_write;
+   sharc_init(&sharc, &sharc_ports);
+   sharc_set_halt(&sharc, true);
+   for (i = 0; i < 3 * (5 + count); i++)
+      sharc_write_host_dma(&sharc, i, i < 15 ? 0 : instructions[i / 3 - 5][2 - i % 3]);
+   CHECK(sharc_run(&sharc, 100) == 100 && sharc.state.pc == 0x20004);
+   sharc_set_halt(&sharc, false);
+}
+
+/* Until there is something it does nothing else than look, which is not done one by one */
+static void test_sharc_waits(void)
+{
+   static const UINT16 instructions[][3] =
+   {
+      { 0x0F10, 0x0040, 0x0000 },     /* I0 = 0x400000 */
+      { 0x0F11, 0x00C0, 0x0000 },     /* I1 = 0xC00000 */
+      { 0x0F20, 0x0000, 0x0000 },     /* M0 = 0 */
+      { 0x0E32, 0x0000, 0x0001 },     /* DO the next one UNTIL NOT FLAG0 */
+      { 0x0000, 0x0000, 0x0000 },
+      { 0x403E, 0x0000, 0x0000 },     /* R0 = DM(M0, I0) */
+      { 0x013E, 0x0002, 0x9000 },     /* R0 = R0 + 1 */
+      { 0x423E, 0x8000, 0x0000 },     /* DM(M0, I1) = R0 */
+      { 0x0612, 0x0002, 0x000D },     /* IF FLAG0 JUMP to this one */
+      { 0x063E, 0x0002, 0x0008 }      /* JUMP to the loop */
+   };
+   blockfile_t file;
+   int i;
+
+   start_sharc(instructions, 10);
+   sharc_set_flag(&sharc, 0, true);
+   slow = sharc;
+   CHECK(sharc_run(&sharc, 1000) == 1000);
+   for (i = 0; i < 1000; i++)
+      CHECK(sharc_run(&slow, 1) == 1);
+   CHECK(!memcmp(&sharc.state, &slow.state, sizeof(sharc.state)));
+   CHECK(sharc.state.pc == 0x20009 && !num_written);
+
+   blockfile_open_write(&file, state, sizeof(state));
+   sharc_save_state(&sharc, &file, "sharc");
+   CHECK(blockfile_finish(&file));
+   sharc_reset(&sharc);
+   blockfile_open_read(&file, state, sizeof(state));
+   sharc_load_state(&sharc, &file, "sharc");
+   CHECK(!memcmp(&sharc.state, &slow.state, sizeof(sharc.state)));
+
+   from_host = 41;
+   sharc_set_flag(&sharc, 0, false);
+   CHECK(sharc_run(&sharc, 5) == 5 && num_written == 1 && to_host == 42);
+   slow = sharc;
+   CHECK(sharc_run(&sharc, 500) == 500 && sharc.state.pc == 0x2000D);
+   for (i = 0; i < 500; i++)
+      sharc_run(&slow, 1);
+   CHECK(!memcmp(&sharc.state, &slow.state, sizeof(sharc.state)));
+}
+
+/* A NOP at the end of an endless loop is no wait */
+static void test_sharc_loops(void)
+{
+   static const UINT16 endless[][3] =
+   {
+      { 0x0E3E, 0x0000, 0x0002 },     /* DO the next two UNTIL FOREVER */
+      { 0x013E, 0x0002, 0x9000 },
+      { 0x0000, 0x0000, 0x0000 }
+   };
+   static const UINT16 counted[][3] =
+   {
+      { 0x0C00, 0x0700, 0x0004 },     /* LCNTR = 7, DO the next four UNTIL LCE */
+      { 0x0C00, 0x0300, 0x0001 },     /* LCNTR = 3, DO the next one UNTIL LCE */
+      { 0x013E, 0x0002, 0x9000 },
+      { 0x013E, 0x0002, 0x9110 },     /* R1 = R1 + 1 */
+      { 0x013E, 0x0002, 0x9220 },
+      { 0x063E, 0x0402, 0x0100 },     /* JUMP after two more */
+      { 0x013E, 0x0002, 0x9330 },
+      { 0x013E, 0x0002, 0x9330 },
+      { 0x013E, 0x0002, 0x9330 }
+   };
+
+   start_sharc(endless, 3);
+   CHECK(sharc_run(&sharc, 1 + 2 * 100) == 201 && sharc.state.r[0] == 100);
+   start_sharc(counted, 9);
+   CHECK(sharc_run(&sharc, 1 + 7 * 6 + 3) == 46);
+   CHECK(sharc.state.r[0] == 21 && sharc.state.r[1] == 7 && sharc.state.r[2] == 7 && sharc.state.r[3] == 2);
+   CHECK(!sharc.state.lstkp && !sharc.state.pcstkp && sharc.state.daddr == 0x20100);
+}
+
+static UINT32 sharc_compute(UINT32 operation, UINT32 x, UINT32 y, UINT32 mode)
+{
+   UINT16 instruction[1][3];
+
+   instruction[0][0]    = 0x013E;
+   instruction[0][1]    = (UINT16)(operation >> 16);
+   instruction[0][2]    = (UINT16)(operation | 0x012);
+   start_sharc((const UINT16 (*)[3])instruction, 1);
+   sharc.state.mode1    = mode;
+   sharc.state.r[1]     = x;
+   sharc.state.r[2]     = y;
+   sharc_run(&sharc, 1);
+   return sharc.state.r[0];
+}
+
+#define FLOAT_ADD      0x081000
+#define FLOAT_SUBTRACT 0x082000
+#define FLOAT_AVERAGE  0x089000
+#define FLOAT_FIX      0x0C9000
+#define FLOAT_FLOAT    0x0CA000
+#define FLOAT_MULTIPLY 0x130000
+#define TRUNCATE       0x8000
+
+static void test_sharc_floats(void)
+{
+   static const UINT32 operations[] = { FLOAT_ADD, FLOAT_SUBTRACT, FLOAT_AVERAGE, FLOAT_MULTIPLY, FLOAT_FIX, FLOAT_FLOAT, 0x0D9000, 0x0DA000 };
+   UINT32 hashes[2];
+   UINT32 number = 1;
+   int i, k, mode;
+
+   CHECK(sharc_compute(FLOAT_ADD, 0x3F800000, 0x33FFFFFF, TRUNCATE) == 0x3F800000);
+   CHECK(sharc_compute(FLOAT_ADD, 0x3F800000, 0x33FFFFFF, 0) == 0x3F800001);
+   CHECK(sharc_compute(FLOAT_SUBTRACT, 0x3F800000, 0x00800000, TRUNCATE) == 0x3F7FFFFF);
+   CHECK(sharc_compute(FLOAT_SUBTRACT, 0x3F800000, 0x3F800000, TRUNCATE) == 0);
+   CHECK(sharc_compute(FLOAT_MULTIPLY, 0x7F000000, 0x40000000, TRUNCATE) == 0x7F7FFFFF);
+   CHECK(sharc_compute(FLOAT_MULTIPLY, 0x7F000000, 0x40000000, 0) == 0x7F800000);
+   CHECK(sharc_compute(FLOAT_MULTIPLY, 0x00800000, 0xBF000000, 0) == 0x80000000);
+   /* Integers are rounded down then, not towards zero */
+   CHECK(sharc_compute(FLOAT_FIX, 0xBF800001, 0, TRUNCATE) == 0xFFFFFFFE);
+   CHECK(sharc_compute(FLOAT_FIX, 0x40200000, 0, 0) == 2);
+   CHECK(sharc_compute(FLOAT_FLOAT, 0x01000003, 0, TRUNCATE) == 0x4B800001);
+
+   for (mode = 0; mode < 2; mode++)
+   {
+      hashes[mode] = 2166136261u;
+      for (i = 0; i < 600; i++)
+         for (k = 0; k < 8; k++)
+         {
+            UINT32 x, y;
+
+            number        = number * 1664525 + 1013904223;
+            x             = (number & 0x807FFFFF) | (112 + (number >> 25 & 31)) << 23;
+            number        = number * 1664525 + 1013904223;
+            y             = k >= 6 ? number >> 28 : (number & 0x807FFFFF) | (112 + (number >> 25 & 31)) << 23;
+            hashes[mode]  = (hashes[mode] ^ sharc_compute(operations[k], x, y, mode ? 0 : TRUNCATE)) * 16777619u;
+            hashes[mode]  = (hashes[mode] ^ sharc.state.astat) * 16777619u;
+         }
+   }
+   CHECK(hashes[0] == SHARC_TRUNCATED);
+   CHECK(hashes[1] == SHARC_NEAREST);
+   if (failures)
+      printf("model2_cpu_test: SHARC %08lX, %08lX\n", (unsigned long)hashes[0], (unsigned long)hashes[1]);
+}
+
 int main(void)
 {
    test_i960_arithmetic();
@@ -458,6 +645,9 @@ int main(void)
    test_i960_interrupts();
    test_i960_memory();
    test_tgp();
+   test_sharc_waits();
+   test_sharc_loops();
+   test_sharc_floats();
    printf("model2_cpu_test: %s\n", failures ? "FAILED" : "ok");
    return failures != 0;
 }
