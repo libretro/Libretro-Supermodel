@@ -219,6 +219,43 @@ static void write32(i960_t *cpu, UINT32 addr, UINT32 data)
 #define READ_WORD(cpu, addr)         read32(cpu, (addr) & ~3u)
 #define WRITE_WORD(cpu, addr, data)  write32(cpu, (addr) & ~3u, data)
 
+/* The 16 local registers of a call, to or from where they are on the stack: a multiple of 64 bytes, so
+ * that all of them are in the same memory if one is */
+static INLINE UINT8 *find_frame(i960_t *cpu, UINT32 fp, bool writes)
+{
+   const i960_page_t *page = PAGE_OF(cpu, fp);
+   const UINT32 offset     = OFFSET_OF(fp);
+
+   if (offset + 64 > page->size || !page->write || (page->mask & 63) != 63)
+      return NULL;
+   cpu->icount            -= page->waits * 16;
+   return writes ? page->write + (offset & page->mask) : (UINT8*)page->read + (offset & page->mask);
+}
+
+static void write_frame(i960_t *cpu, UINT32 fp, const UINT32 *registers)
+{
+   UINT8 *memory = find_frame(cpu, fp, true);
+   int i;
+
+   if (memory)
+      memcpy(memory, registers, 64);
+   else
+      for (i = 0; i < 16; i++)
+         WRITE_WORD(cpu, fp + i * 4, registers[i]);
+}
+
+static void read_frame(i960_t *cpu, UINT32 fp, UINT32 *registers)
+{
+   const UINT8 *memory = find_frame(cpu, fp, false);
+   int i;
+
+   if (memory)
+      memcpy(registers, memory, 64);
+   else
+      for (i = 0; i < 16; i++)
+         registers[i] = READ_WORD(cpu, fp + i * 4);
+}
+
 /* Instructions are said to come out of the cache, and wait for nothing */
 static INLINE UINT32 fetch(i960_t *cpu)
 {
@@ -290,7 +327,6 @@ static void call(i960_t *cpu, UINT32 address, UINT32 kind, UINT32 stack)
 {
    UINT32 *r         = cpu->r;
    const UINT32 fp   = r[I960_FP] & ~63u;
-   int i;
 
    cpu->icount      -= 9;
    r[I960_RIP]       = cpu->ip;
@@ -300,10 +336,7 @@ static void call(i960_t *cpu, UINT32 address, UINT32 kind, UINT32 stack)
       cpu->frame_addresses[cpu->depth] = fp;
    }
    else
-   {
-      for (i = 0; i < 16; i++)
-         WRITE_WORD(cpu, fp + i * 4, r[i]);
-   }
+      write_frame(cpu, fp, r);
    cpu->depth++;
 
    cpu->ip           = address;
@@ -316,7 +349,6 @@ static void call(i960_t *cpu, UINT32 address, UINT32 kind, UINT32 stack)
 static void leave_frame(i960_t *cpu)
 {
    UINT32 *r = cpu->r;
-   int i;
 
    r[I960_FP] = r[I960_PFP] & ~63u;
    cpu->depth--;
@@ -324,10 +356,7 @@ static void leave_frame(i960_t *cpu)
       memcpy(r, cpu->frames[cpu->depth], sizeof(cpu->frames[0]));
    else
    {
-      const UINT32 fp = r[I960_FP];
-
-      for (i = 0; i < 16; i++)
-         r[i] = READ_WORD(cpu, fp + i * 4);
+      read_frame(cpu, r[I960_FP], r);
       /* The cached ones have been written to memory by then */
       if (cpu->depth < 0)
          cpu->depth = 0;
@@ -1017,13 +1046,10 @@ static void execute_reg(i960_t *cpu, UINT32 op)
          break;
       case 0x66D:                   /* flushreg */
       {
-         int frame, i;
+         int frame;
 
          for (frame = 0; frame < cpu->depth && frame < I960_CACHED_FRAMES; frame++)
-         {
-            for (i = 0; i < 16; i++)
-               WRITE_WORD(cpu, cpu->frame_addresses[frame] + i * 4, cpu->frames[frame][i]);
-         }
+            write_frame(cpu, cpu->frame_addresses[frame], cpu->frames[frame]);
          cpu->depth = 0;
          break;
       }
