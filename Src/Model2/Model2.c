@@ -667,7 +667,13 @@ static void update_colour(model2_t *m, unsigned index)
    const UINT32 green    = m->gamma[tables[0x2040 + (((colour >> 5) & 31) << 8)] & 0xFF];
    const UINT32 blue     = m->gamma[tables[0x4040 + (((colour >> 10) & 31) << 8)] & 0xFF];
 
-   m->palette[index]     = 0xFF000000 | (blue << 16) | (green << 8) | red;
+   const UINT32 pixel    = 0xFF000000 | (blue << 16) | (green << 8) | red;
+
+   if (m->palette[index] != pixel)
+   {
+      m->palette[index]  = pixel;
+      model2_tilemap_wrote_colour(&m->tilemap, index);
+   }
 }
 
 static void write_palette(model2_t *m, UINT32 index, UINT32 data, UINT32 mask)
@@ -689,6 +695,23 @@ static void write_palette(model2_t *m, UINT32 index, UINT32 data, UINT32 mask)
       m->colour_changed[index - 0x1000 + 1] = true;
       m->colours_changed                    = true;
    }
+}
+
+/* The memory of the tilemaps */
+static void write_tilemap(model2_t *m, UINT32 addr, UINT32 data, UINT32 mask)
+{
+   const bool is_pattern = (addr & 0x80000) != 0;
+   const UINT32 index    = (is_pattern ? addr & 0x7FFFF : addr & 0xFFFF) / 2;
+   UINT16 *words         = is_pattern ? &m->char_ram[index] : &m->tile_ram[index];
+   const UINT32 before   = read_pair(words);
+
+   write_pair(words, data, mask);
+   if (read_pair(words) == before)
+      return;
+   if (is_pattern)
+      model2_tilemap_wrote_pattern(&m->tilemap, index);
+   else
+      model2_tilemap_wrote_tile(&m->tilemap, index);
 }
 
 static void all_colours_changed(model2_t *m)
@@ -1363,10 +1386,8 @@ static void write_word(model2_t *m, UINT32 addr, UINT32 data, UINT32 mask)
          break;
       case 0x010:
       case 0x011:
-         if (addr & 0x80000)
-            write_pair(&m->char_ram[(addr & 0x7FFFF) / 2], data, mask);
-         else if (!(addr & 0xE0000))
-            write_pair(&m->tile_ram[(addr & 0xFFFF) / 2], data, mask);
+         if ((addr & 0x80000) || !(addr & 0xE0000))
+            write_tilemap(m, addr, data, mask);
          /* They tell where the 3D is, too */
          else if ((addr & 0xFFFFF) == 0x40000 && (mask & 0xFFFF))
             model2_video_set_hsync(m->video, (UINT16)data);
@@ -1939,7 +1960,8 @@ static void draw_line(model2_t *m, unsigned line)
          update_colour(m, i);
       m->palette_changed = false;
    }
-   model2_tilemap_draw_line(&m->tilemap, line, behind, front);
+   if (!model2_tilemap_draw_line(&m->tilemap, line, behind, front))
+      return;
    if (!m->render3d || memcmp(LAYER_ROW(m, 0, line), behind, sizeof(behind)))
    {
       memcpy(LAYER_ROW(m, 0, line), behind, sizeof(behind));
@@ -2000,6 +2022,7 @@ static void draw_frame_buffer(model2_t *m)
    }
    m->first_changed[0] = 2;
    m->last_changed[0]  = MODEL2_HEIGHT + 1;
+   model2_tilemap_forget(&m->tilemap);
 }
 
 /* Without a GPU: the 3D, and the tilemaps in front of it, over what is behind */
@@ -2007,6 +2030,7 @@ static void draw_picture(model2_t *m)
 {
    int x, y;
 
+   model2_tilemap_forget(&m->tilemap);
    if (!(m->state.render_mode & 1))
       model2_video_draw(m->video, LAYER_ROW(m, 0, 0), TILEGEN_WIDTH);
    for (y = 0; y < MODEL2_HEIGHT; y++)
@@ -2067,6 +2091,7 @@ void model2_attach_renderers(model2_t *m, render2d_t *render2d, void *render3d, 
    m->render2d         = render2d;
    m->render3d         = render3d;
    m->super_aa         = super_aa;
+   model2_tilemap_forget(&m->tilemap);
    if (render3d)
       model2_render_attach(render3d, m->video, &m->tables);
    all_colours_changed(m);
@@ -2258,6 +2283,7 @@ void model2_load_state(model2_t *m, blockfile_t *file)
    m->tables.lumas_changed = true;
    m->palette_changed      = true;
    all_colours_changed(m);
+   model2_tilemap_forget(&m->tilemap);
 
    /* The frame that is shown */
    begin_layers(m);
@@ -2387,6 +2413,7 @@ void model2_reset(model2_t *m)
    m->tables.lumas_changed = true;
    m->palette_changed      = true;
    all_colours_changed(m);
+   model2_tilemap_forget(&m->tilemap);
 }
 
 /* A byte for the sound board, in the frame that it runs next */

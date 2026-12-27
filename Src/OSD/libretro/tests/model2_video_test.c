@@ -445,7 +445,7 @@ static UINT16 tile_ram[MODEL2_TILE_RAM_WORDS], char_ram[MODEL2_CHAR_RAM_WORDS];
 static void test_tilemaps(void)
 {
    static UINT32 colours[0x1000], behind[MODEL2_WIDTH], front[MODEL2_WIDTH];
-   model2_tilemap_t tilemap;
+   static model2_tilemap_t tilemap;
    int i;
 
    for (i = 0; i < 0x1000; i++)
@@ -504,6 +504,98 @@ static void test_tilemaps(void)
    tile_ram[0x5000]        = 100;
    model2_tilemap_draw_line(&tilemap, 3, behind, front);
    CHECK(behind[99] == colours[2] && behind[101] == colours[3] && front[108] == colours[1]);
+}
+
+static UINT32 next_random(UINT32 *number)
+{
+   *number = *number * 1664525 + 1013904223;
+   return *number >> 8;
+}
+
+/* Lines that are said to be the same have to be, with writes to anything in between */
+static void test_same_lines(void)
+{
+   static UINT32 colours[0x1000], shown[2][MODEL2_TILEMAP_LINES][MODEL2_WIDTH], all[2][MODEL2_WIDTH];
+   static model2_tilemap_t tilemap, fresh;
+   UINT32 number  = 1;
+   unsigned wrong = 0, same = 0, frame, y, i;
+
+   memset(tile_ram, 0, sizeof(tile_ram));
+   for (i = 0; i < 0x4000; i++)
+      tile_ram[i] = (UINT16)next_random(&number);
+   for (i = 0; i < 0x1000; i++)
+      tile_ram[0x6000 + i] = (UINT16)(next_random(&number) & next_random(&number));
+   for (i = 0; i < MODEL2_CHAR_RAM_WORDS; i++)
+      char_ram[i] = (UINT16)next_random(&number);
+   for (i = 0; i < 0x1000; i++)
+      colours[i]  = 0xFF000000 | next_random(&number);
+   tilemap.tile_ram  = tile_ram;
+   tilemap.char_ram  = char_ram;
+   tilemap.palette   = colours;
+   tilemap.tile_mask = 0x3FFF;
+   tilemap.now       = 0xFFFFFFFFu - 5000;   /* it starts again on the way */
+   for (frame = 0; frame < 150; frame++)
+      for (y = 0; y < MODEL2_TILEMAP_LINES; y++)
+      {
+         if (next_random(&number) % 200 == 0)
+         {
+            /* mostly to something that the line before has, which was only just drawn */
+            const UINT32 value = next_random(&number);
+            const unsigned row = tilemap.lines[y ? y - 1 : 0].rows[value & 1] * 64;
+            const bool nearby  = (value & 6) != 0;
+            const UINT32 tile  = tile_ram[row + (next_random(&number) & 63)];
+
+            switch (next_random(&number) % 8)
+            {
+               case 0:
+               case 1:
+                  i           = nearby ? row + (next_random(&number) & 63) : next_random(&number) & 0x3FFF;
+                  tile_ram[i] = (UINT16)value;
+                  model2_tilemap_wrote_tile(&tilemap, i);
+                  break;
+               case 2:              /* the registers, which nothing is told of */
+                  if (next_random(&number) % 8 == 0)
+                     tile_ram[0x5000 + (value & 7)] = (UINT16)(next_random(&number) & ((value & 4) ? 0xE1FF : 0x83FF));
+                  else if (value & 1)              /* only the background, or not */
+                     for (i = 0; i < 4; i++)
+                        tile_ram[0x5004 + i]       = (UINT16)((value & 0x10) << 11);
+                  break;
+               case 3:              /* line scrolling and masks */
+                  tile_ram[0x4000 + (value & 0x7FF)] = (UINT16)next_random(&number);
+                  tile_ram[0x6000 + (value & 0xFFF)] = (UINT16)next_random(&number);
+                  break;
+               case 4:
+               case 5:
+                  i           = nearby ? (tile & 0x3FFF) * 16 + (next_random(&number) & 15)
+                     : next_random(&number) & (MODEL2_CHAR_RAM_WORDS - 1);
+                  char_ram[i] = (UINT16)value;
+                  model2_tilemap_wrote_pattern(&tilemap, i);
+                  break;
+               default:
+                  i           = (value & 0x18) == 0 ? 0 : nearby ? (tile >> 7 & 0xFF) * 16 + (next_random(&number) & 15)
+                     : next_random(&number) & 0xFFF;
+                  colours[i]  = 0xFF000000 | value;
+                  model2_tilemap_wrote_colour(&tilemap, i);
+                  break;
+            }
+         }
+         if (!model2_tilemap_draw_line(&tilemap, y, shown[0][y], shown[1][y]))
+            same++;
+         fresh.tile_ram  = tile_ram;
+         fresh.char_ram  = char_ram;
+         fresh.palette   = colours;
+         fresh.tile_mask = 0x3FFF;
+         model2_tilemap_forget(&fresh);
+         model2_tilemap_draw_line(&fresh, y, all[0], all[1]);
+         if (memcmp(shown[0][y], all[0], sizeof(all[0])) || memcmp(shown[1][y], all[1], sizeof(all[1])))
+            wrong++;
+      }
+   CHECK(!wrong);
+   CHECK(same > 5000);
+   if (wrong || same <= 5000)
+      printf("model2_video_test: %u lines wrong, %u the same\n", wrong, same);
+   memset(tile_ram, 0, sizeof(tile_ram));
+   memset(char_ram, 0, sizeof(char_ram));
 }
 
 static model2_point_t pieces[1024][3];
@@ -623,6 +715,7 @@ int main(void)
    test_garbage();
    test_quads();
    test_tilemaps();
+   test_same_lines();
    model2_video_free(video);
    printf("model2_video_test: %s\n", failures ? "FAILED" : "ok");
    return failures != 0;

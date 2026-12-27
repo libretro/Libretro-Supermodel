@@ -61,6 +61,8 @@ typedef struct layer
    UINT32 scroll;
    UINT32 *behind;
    UINT32 *front;
+   UINT32 *patterns;                  /* the groups that it has, by bit */
+   UINT32 *colours;
    bool opaque;                       /* there is nothing behind it */
    bool split;
 } layer_t;
@@ -91,8 +93,11 @@ static void draw_span(const layer_t *layer, int x, int end)
       const UINT32 *colours = &layer->tilemap->palette[((tile >> 7) & 0xFF) * 16];
       const bool front      = (tile & 0x8000) != 0;
       UINT32 pixels         = ((UINT32)char_ram[address] << 16) | char_ram[address + 1];
+      const UINT32 group    = (tile >> 9) & 63;      /* of 4 times 16 colours */
       int count             = 8 - (int)(column & 7);
 
+      layer->patterns[address >> 17] |= 1u << ((address >> 12) & 31);
+      layer->colours[group >> 5]     |= 1u << (group & 31);
       pixels              <<= (column & 7) * 4;
       if (count > end - x)
          count              = end - x;
@@ -116,11 +121,81 @@ static void draw_span(const layer_t *layer, int x, int end)
    }
 }
 
-void model2_tilemap_draw_line(const model2_tilemap_t *tilemap, unsigned y, UINT32 *behind, UINT32 *front)
+/* Whether any of the groups has been written to since */
+static bool is_written(const UINT32 *written, const UINT32 *groups, UINT32 since)
 {
-   const UINT16 *ram = tilemap->tile_ram;
+   unsigned i;
+
+   for (i = 0; i < MODEL2_TILE_GROUPS; i++)
+      if (written[i] >= since && (groups[i >> 5] >> (i & 31) & 1))
+         return true;
+   return false;
+}
+
+/* Whether a line is as it was drawn the last time */
+static bool is_same(const model2_tilemap_t *tilemap, const model2_tilemap_line_t *line, const UINT16 *scroll,
+      const UINT16 *masks)
+{
+   const UINT32 since = line->drawn;
+   unsigned i;
+
+   if (!since || memcmp(line->registers, &tilemap->tile_ram[SCROLL_X], sizeof(line->registers))
+         || memcmp(line->scroll, scroll, sizeof(line->scroll)) || memcmp(line->masks, masks, sizeof(line->masks)))
+      return false;
+   for (i = 0; i < line->num_rows; i++)
+      if (tilemap->tiles_written[line->rows[i]] >= since)
+         return false;
+   return (tilemap->last_pattern < since || !is_written(tilemap->patterns_written, line->patterns, since))
+       && (tilemap->last_colour < since || !is_written(tilemap->colours_written, line->colours, since));
+}
+
+void model2_tilemap_forget(model2_tilemap_t *tilemap)
+{
+   unsigned i;
+
+   for (i = 0; i < MODEL2_TILEMAP_LINES; i++)
+      tilemap->lines[i].drawn = 0;
+   memset(tilemap->tiles_written, 0, sizeof(tilemap->tiles_written));
+   memset(tilemap->patterns_written, 0, sizeof(tilemap->patterns_written));
+   memset(tilemap->colours_written, 0, sizeof(tilemap->colours_written));
+   tilemap->last_pattern = 0;
+   tilemap->last_colour  = 0;
+   tilemap->now          = 0;
+}
+
+bool model2_tilemap_draw_line(model2_tilemap_t *tilemap, unsigned y, UINT32 *behind, UINT32 *front)
+{
+   const UINT16 *ram           = tilemap->tile_ram;
+   model2_tilemap_line_t *line = &tilemap->lines[y];
+   UINT16 scroll[4], masks[8];
    layer_t layer;
    int number, x;
+
+   /* What is written from here on is newer than this line */
+   if (!++tilemap->now)
+   {
+      model2_tilemap_forget(tilemap);
+      tilemap->now   = 1;
+   }
+   for (x = 0; x < 4; x++)
+   {
+      scroll[x]      = ram[LINE_SCROLL + (x << 9) + y];
+      masks[x]       = ram[MASKS + y * 4 + x];
+      masks[4 + x]   = ram[MASKS + 0x800 + y * 4 + x];
+   }
+   if (is_same(tilemap, line, scroll, masks))
+   {
+      line->drawn    = tilemap->now;
+      return false;
+   }
+   line->drawn       = tilemap->now;
+   line->num_rows    = 0;
+   line->patterns[0] = line->patterns[1] = 0;
+   line->colours[0]  = 1;                         /* that of the background */
+   line->colours[1]  = 0;
+   memcpy(line->registers, &ram[SCROLL_X], sizeof(line->registers));
+   memcpy(line->scroll, scroll, sizeof(scroll));
+   memcpy(line->masks, masks, sizeof(masks));
 
    for (x = 0; x < WIDTH; x++)
       behind[x]      = tilemap->palette[0];
@@ -129,6 +204,8 @@ void model2_tilemap_draw_line(const model2_tilemap_t *tilemap, unsigned y, UINT3
    layer.tilemap     = tilemap;
    layer.behind      = behind;
    layer.front       = front;
+   layer.patterns    = line->patterns;
+   layer.colours     = line->colours;
    for (number = 3; number >= 0; number--)
    {
       const UINT32 scroll_y = ram[SCROLL_Y + number];
@@ -140,7 +217,7 @@ void model2_tilemap_draw_line(const model2_tilemap_t *tilemap, unsigned y, UINT3
       if ((scroll_y & 0x8000) || (mode && (number & 1)))
          continue;
       if (scroll_x & 0x8000)
-         scroll_x           = ram[LINE_SCROLL + (number << 9) + y];
+         scroll_x           = scroll[number];
       layer.row             = (row & 7) * 2;
       layer.scroll          = 0u - scroll_x;
       layer.opaque          = number >= 2;
@@ -148,12 +225,13 @@ void model2_tilemap_draw_line(const model2_tilemap_t *tilemap, unsigned y, UINT3
 
       if (!mode)
       {
-         const UINT16 *masks = &ram[MASKS + ((number & 2) << 10) + y * 4];
+         const UINT16 *mask  = &masks[(number & 2) * 2];
          const UINT32 want   = number & 1;
          int cell            = 0;
 
+         line->rows[line->num_rows++] = (UINT8)((number << 6) | (row >> 3));
          layer.tiles         = &ram[(number << 12) | ((row >> 3) << 6)];
-#define IS_MINE(cell) ((((UINT32)masks[(cell) >> 4] >> (~(cell) & 15)) & 1) == want)
+#define IS_MINE(cell) ((((UINT32)mask[(cell) >> 4] >> (~(cell) & 15)) & 1) == want)
          while (cell < CELLS)
          {
             const int start  = cell;
@@ -183,9 +261,12 @@ void model2_tilemap_draw_line(const model2_tilemap_t *tilemap, unsigned y, UINT3
          if (split > WIDTH)
             split           = WIDTH;
       }
+      line->rows[line->num_rows++] = (UINT8)((first << 6) | (row >> 3));
+      line->rows[line->num_rows++] = (UINT8)(((first ^ 1) << 6) | (row >> 3));
       layer.tiles           = &ram[(first << 12) | ((row >> 3) << 6)];
       draw_span(&layer, 0, split);
       layer.tiles           = &ram[((first ^ 1) << 12) | ((row >> 3) << 6)];
       draw_span(&layer, split, WIDTH);
    }
+   return true;
 }
