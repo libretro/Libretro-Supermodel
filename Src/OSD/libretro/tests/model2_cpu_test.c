@@ -592,10 +592,21 @@ static void test_tgp(void)
 /* What all machines have to calculate: rounded towards zero, and to the nearest */
 #define SHARC_TRUNCATED 0xDB323243u
 #define SHARC_NEAREST   0x9C52AFF9u
+#define SHARC_ALL       0xC0041CD2u   /* with numbers of all sizes, 0 and those that are none */
 
 static sharc_t sharc, slow;
 static sharc_ports_t sharc_ports;
 static UINT32 from_host, to_host, num_written;
+
+static UINT32 sharc_random(void)
+{
+   static UINT32 number = 1;
+
+   number ^= number << 13;
+   number ^= number >> 17;
+   number ^= number << 5;
+   return number;
+}
 
 static UINT32 sharc_read(void *object, UINT32 addr)
 {
@@ -769,6 +780,254 @@ static void test_sharc_floats(void)
    CHECK(hashes[1] == SHARC_NEAREST);
    if (failures)
       printf("model2_cpu_test: SHARC %08lX, %08lX\n", (unsigned long)hashes[0], (unsigned long)hashes[1]);
+
+   hashes[0] = 2166136261u;
+   for (i = 0; i < 6000; i++)
+      for (k = 0; k < 8; k++)
+      {
+         static const UINT32 exponents[8] = { 0, 1, 2, 126, 127, 253, 254, 255 };
+         UINT32 x, y;
+
+         x         = sharc_random();
+         y         = sharc_random();
+         if (i & 1)
+            x      = (x & 0x807FFFFF) | exponents[sharc_random() & 7] << 23;
+         if (i & 2)                   /* nearby, where most of a difference is gone */
+            y      = (y & 0x807FFFFF) | ((((x >> 23) & 255) + (sharc_random() & 3)) & 255) << 23;
+         if (i & 4)                   /* and few bits, so that there are halves */
+         {
+            x     &= 0xFFFC0001;
+            y     &= 0xFFFC0001;
+         }
+         hashes[0] = (hashes[0] ^ sharc_compute(operations[k & 3], x, y, k & 4 ? 0 : TRUNCATE)) * 16777619u;
+         hashes[0] = (hashes[0] ^ sharc.state.astat) * 16777619u;
+         hashes[0] = (hashes[0] ^ sharc.state.stky) * 16777619u;
+      }
+   CHECK(hashes[0] == SHARC_ALL);
+   if (hashes[0] != SHARC_ALL)
+      printf("model2_cpu_test: SHARC %08lX\n", (unsigned long)hashes[0]);
+}
+
+/* An instruction, of what does not stop the chip */
+static void random_instruction(UINT32 *hi, UINT32 *lo)
+{
+   static const UINT16 calculations[] =
+   {
+      0x001, 0x002, 0x005, 0x00A, 0x021, 0x022, 0x029, 0x02A, 0x030, 0x040, 0x041, 0x042, 0x061, 0x074, 0x081, 0x082, 0x089,
+      0x08A, 0x091, 0x0A1, 0x0A2, 0x0B0, 0x0C4, 0x0C5, 0x0C9, 0x0CA, 0x0E1, 0x0F3, 0x130, 0x140, 0x170, 0x1B0
+   };
+   static const UINT8 with_multiplier[] = { 0x04, 0x05, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x30, 0x35, 0x3F };
+   static const UINT8 bits[]            = { 0x0, 0x1, 0xC, 0xE };
+   static const UINT8 changes[]         = { 0x00, 0x20, 0x40, 0x80 };
+   const UINT32 number = sharc_random();
+   const UINT32 what   = sharc_random();
+   const UINT32 always = number & 0x70000 ? 0x3E : number >> 20 & 0x3E;
+   UINT32 calculation  = number & 0xFFF;
+
+   if (what & 0x100)
+      calculation     |= (UINT32)calculations[what >> 9 & 31] << 12;
+   else
+      calculation      = (number & 0xFFFF) | 0x400000 | (UINT32)with_multiplier[(what >> 9) % 12] << 16;
+   if (what & 0xC0)
+      *lo              = calculation;
+   else
+      *lo              = 0;
+   *lo                |= what & 0x78000000;
+   switch (what & 15)
+   {
+      case 0:
+         *hi           = 0;
+         *lo           = 0;
+         break;
+      case 1:
+      case 2:
+         *hi           = 0x0100 | always;
+         break;
+      case 3:
+         *hi           = 0x2000 | (what >> 14 & 0x1FFF);
+         *lo           = (*lo & 0x7FFFFF) | (sharc_random() & 0xFF800000);
+         break;
+      case 4:
+      case 5:
+         *hi           = 0x4000 | always | (what >> 14 & 0x1FC1);
+         *lo           = (*lo & 0x7FFFFF) | (number & 0x87800000);
+         break;
+      case 6:
+      case 7:
+         *hi           = 0x6000 | always | (what >> 14 & 0x0FC1);
+         *lo           = (*lo & 0x7FFFFF) | (number & 0xFF800000);
+         break;
+      case 8:                         /* a register gets a number, or an address */
+         *hi           = 0x0F00 | (what >> 16 & (what & 0x20 ? 0x1F : 0x0F));
+         *lo           = *hi & 0x10 ? 0x30000 | (number & 0xFFF) : number;
+         break;
+      case 9:                         /* other registers are selected, and other ways to round */
+         *hi           = 0x0F7B;
+         *lo           = number & 0xE4F8;
+         break;
+      case 10:
+         *hi           = 0xA000 | (what >> 14 & 0x1F0F);
+         *lo           = number & 63;
+         break;
+      case 11:
+         *hi           = 0x9000 | (what >> 14 & 0x0FE0);
+         *lo           = number;
+         break;
+      case 12:
+         *hi           = 0x1400 | changes[what >> 14 & 3] | bits[what >> 16 & 3];
+         *lo           = number & 0x3FFF;
+         break;
+      case 13:                        /* to and from I and M, now and then */
+         *hi           = 0x7000 | (what >> 14 & (what & 0x20 ? 0x2F0 : 0x0F0)) | 0xF;
+         *lo           = (*lo & 0x7FFFFF) | 0x80000000 | (number >> 8 & 0x07800000);
+         break;
+      case 14:
+         *hi           = 0x0200 | always;
+         *lo           = (number & 0x0100FFFF) | (UINT32)(what & 0x20 ? 0x08 : what & 0x40 ? 0x10 : 0x31) << 16;
+         break;
+      default:                        /* 0x1D starts a DMA, if the number is odd */
+         *hi           = 0x1100 | (what >> 16 & 15);
+         *lo           = 0x1D;
+         if (what & 0xE0)
+         {
+            *hi        = 0x1000 | (what >> 16 & 0x30F);
+            *lo        = 0x30000 | (number & 0x1FFF);
+         }
+         break;
+   }
+}
+
+/* Most is executed without the whole pipeline, and with functions that are made for some instructions.
+ * That has to do the same as with it, which is what it needs if there is an interrupt, even one that
+ * is masked, and as with the functions that are for all. */
+static void test_sharc_programs(void)
+{
+   /* IF NOT AC R0 = R0 * R0 + MRF, of which there are not many */
+   static const UINT16 rare[1][3] = { { 0x0126, 0x001B, 0x0000 } };
+   static sharc_op_t ops[60];
+   const UINT32 masked = 0x80000000;
+   UINT32 executed     = 0;
+   sharc_op_t any;
+   int program, i, k;
+
+   start_sharc(rare, 1);
+   sharc_run(&sharc, 1);
+   any = sharc.ops[5];
+   CHECK(any.hi == 0x0126 && any.execute && any.calculate);
+   for (program = 0; program < 1500; program++)
+   {
+      /* Some are at the end of a column of the memory */
+      const UINT32 start = 0x20000 + (sharc_random() & 3 ? 0x100 : 0xFE0) + (sharc_random() & 15);
+      UINT32 words       = 0;
+      UINT32 in_loop     = 0;
+
+      start_sharc(NULL, 0);
+      sharc.state.dma[0].int_index = start;
+      for (i = 0; i < 60; i++)
+      {
+         const UINT32 number = sharc_random();
+         UINT32 hi, lo;
+
+         random_instruction(&hi, &lo);
+         ops[i]              = any;
+         ops[i].hi           = hi;
+         ops[i].lo           = lo;
+         if (in_loop)
+            in_loop--;
+         else if (!(number & 7) && i < 50)
+         {
+            in_loop          = 1 + (number >> 8) % 6;
+            hi               = 0x0C00;
+            lo               = (1 + (number >> 16 & 3)) << 24 | in_loop;
+            if ((number & 0x70) == 0x10)
+            {
+               hi            = 0x0E00 | (number >> 20 & 15) << 1;
+               lo            = in_loop;
+            }
+         }
+         else if ((number & 7) == 1 && i < 50)
+         {
+            hi               = 0x0600 | (number >> 8 & 0x3E);
+            lo               = (start + i + 1 + (number >> 16 & 3)) | (number & 0x800 ? 0x04000000 : 0);
+         }
+         if (i == 59)
+         {
+            hi               = 0x063E;
+            lo               = start;
+         }
+         if (hi != ops[i].hi || lo != ops[i].lo)
+            ops[i].hi        = 0xFFFFFFFF;
+         sharc_write_host_dma(&sharc, words++, lo & 0xFFFF);
+         sharc_write_host_dma(&sharc, words++, lo >> 16);
+         sharc_write_host_dma(&sharc, words++, hi);
+      }
+      sharc.state.daddr      = start;
+      sharc.state.faddr      = start + 1;
+      sharc.state.nfaddr     = start + 2;
+      for (k = 0; k < 2; k++)
+         for (i = 0; i < 8; i++)
+         {
+            sharc.state.dag[k].i[i] = sharc.state.other_dag[k].i[i] = 0x30000 + (sharc_random() & 0xFFF);
+            sharc.state.dag[k].m[i] = sharc.state.other_dag[k].m[i] = (sharc_random() & 7) - 3;
+            if (!(sharc_random() & 3))
+            {
+               sharc.state.dag[k].b[i] = sharc.state.dag[k].i[i];
+               sharc.state.dag[k].l[i] = 1 + (sharc_random() & 15);
+            }
+         }
+      /* Now and then the program is written over, with itself or with something else */
+      sharc.state.dag[1].i[program & 7] = start + (sharc_random() & 63);
+      for (i = 0; i < 0x5000; i++)
+         sharc.state.ram[1][i]       = (sharc_random() & 0x807FFFFF) | 0x3F000000;
+      for (i = 0; i < 4; i++)
+         sharc.state.flags[i]        = 1;
+      sharc.state.dma[1].int_index    = 0x30000;
+      sharc.state.dma[1].int_modifier = 1;
+      sharc.state.dma[1].int_count    = 5;
+      sharc.state.dma[1].ext_index    = 0x30800;
+      sharc.state.dma[1].ext_modifier = 1;
+      sharc.state.dma[1].ext_count    = 5;
+      slow                            = sharc;
+      slow.state.irqs                 = masked;
+      for (i = 0; i < 60; i++)
+         slow.ops[(start + i) & (SHARC_OPS - 1)] = ops[i];
+      for (i = 0; i < 40 && !sharc.state.failed && !sharc.state.idle; i++)
+      {
+         const int cycles = 1 + (int)(sharc_random() & (i & 1 ? 7 : 127));
+         const int ran    = sharc_run(&sharc, cycles);
+
+         CHECK(sharc_run(&slow, cycles) == ran);
+         executed        += ran;
+         slow.state.irqs &= ~masked;
+         if (memcmp(&sharc.state, &slow.state, sizeof(sharc.state)))
+         {
+            CHECK(!"a program does the same with the whole pipeline");
+            printf("model2_cpu_test: program %d after %d runs, at %05lX\n", program, i, (unsigned long)sharc.state.pc);
+            return;
+         }
+         slow.state.irqs |= masked;
+      }
+   }
+   CHECK(executed > 500000);
+}
+
+/* An instruction may be another one the next time */
+static void test_sharc_overwritten(void)
+{
+   static const UINT16 instructions[][3] =
+   {
+      { 0x013E, 0x0002, 0x9000 },     /* R0 = R0 + 1 */
+      { 0x063E, 0x0002, 0x0005 }
+   };
+   static const UINT16 other[3] = { 0xA110, 0x0002, 0x013E };
+   int i;
+
+   start_sharc(instructions, 2);
+   CHECK(sharc_run(&sharc, 2 * 10) == 20 && sharc.state.r[0] == 10);
+   sharc.state.dma[0].int_index = 0x20005;
+   for (i = 0; i < 3; i++)            /* R1 = R1 - 1 */
+      sharc_write_host_dma(&sharc, i, other[i]);
+   CHECK(sharc_run(&sharc, 2 * 10) == 20 && sharc.state.r[0] == 10 && sharc.state.r[1] == 0xFFFFFFF6u);
 }
 
 /******************************************************************************
@@ -917,6 +1176,8 @@ int main(void)
    test_sharc_waits();
    test_sharc_loops();
    test_sharc_floats();
+   test_sharc_programs();
+   test_sharc_overwritten();
    test_tgpx4_fifos();
    test_tgpx4_floats();
    printf("model2_cpu_test: %s\n", failures ? "FAILED" : "ok");

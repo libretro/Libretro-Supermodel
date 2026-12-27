@@ -100,25 +100,13 @@
 /* Kinds of instructions */
 enum
 {
-   OP_UNKNOWN = 0,
-   OP_NOP,
-   OP_IDLE,
+   OP_NOP = 0,
    OP_COMPUTE,
    OP_SHIFT,
    OP_COMPUTE_MODIFY,
-   OP_JUMP,                           /* or call: to an address, */
-   OP_JUMP_RELATIVE,
-   OP_JUMP_INDIRECT,                  /* I + M, or nearby, with a calculation */
-   OP_JUMP_NEAR,
-   OP_RTS,
-   OP_RTI,
-   OP_DO_COUNT,
-   OP_DO_COUNT_UREG,
-   OP_DO_UNTIL,
    OP_MOVE_DIRECT,
    OP_BIT_SYSTEM,
    OP_MODIFY,
-   OP_STACKS,
    OP_LOAD_UREG,
    OP_DUAL_MOVE,
    OP_MOVE_UREG,                      /* memory and a register, */
@@ -127,8 +115,30 @@ enum
    OP_SHIFT_MOVE,
    OP_STORE_IMMEDIATE,
    OP_MOVE_INDIRECT,
-   OP_JUMP_OR_MOVE
+   /* These have to do with what is executed next */
+   OP_JUMP,                           /* or call: to an address, */
+   OP_JUMP_RELATIVE,
+   OP_JUMP_INDIRECT,                  /* I + M, or nearby, with a calculation */
+   OP_JUMP_NEAR,
+   OP_JUMP_OR_MOVE,
+   OP_RTS,
+   OP_RTI,
+   OP_DO_COUNT,
+   OP_DO_COUNT_UREG,
+   OP_DO_UNTIL,
+   OP_STACKS,
+   OP_IDLE,
+   OP_UNKNOWN
 };
+
+/* What is made for several constants has to be inlined, large or not */
+#if defined(_MSC_VER)
+#define ALWAYS_INLINE __forceinline
+#elif defined(__GNUC__)
+#define ALWAYS_INLINE __inline__ __attribute__((always_inline))
+#else
+#define ALWAYS_INLINE INLINE
+#endif
 
 #define SIGN_EXTEND(value, bits) ((UINT32)((INT32)((UINT32)(value) << (32 - (bits))) >> (32 - (bits))))
 
@@ -273,6 +283,80 @@ static INLINE UINT32 multiply_floats(UINT32 a, UINT32 b, bool truncate, unsigned
       return sign;
    return make_float(sign, ea + eb - 126, (UINT64)((a & 0x7FFFFF) | 0x800000) * (((b & 0x7FFFFF) | 0x800000) << 7) << 8,
          truncate, was);
+}
+
+/* Of a number that is not 0 */
+static INLINE unsigned leading_zeros(UINT64 value)
+{
+#if defined(__GNUC__)
+   return (unsigned)__builtin_clzll(value);
+#else
+   unsigned count = 0;
+   unsigned step;
+
+   for (step = 32; step; step >>= 1)
+      if (!(value >> (64 - step)))
+      {
+         value <<= step;
+         count  += step;
+      }
+   return count;
+#endif
+}
+
+/* The same for the usual numbers: 0 if it is not one of those, or the result might not be. @exponent is
+ * that of the upper bit of @mantissa. */
+static INLINE UINT32 make_usual_float(UINT32 sign, int exponent, UINT64 mantissa, bool truncate)
+{
+   UINT32 bits = (UINT32)(mantissa >> 40);
+
+   if ((unsigned)(exponent - 1) >= 253)
+      return 0;
+   if (!truncate)
+   {
+      const UINT64 rest = mantissa & (((UINT64)1 << 40) - 1);
+      const UINT64 half = (UINT64)1 << 39;
+
+      bits += rest > half || (rest == half && (bits & 1));
+   }
+   return sign | (((UINT32)(exponent - 1) << 23) + bits);
+}
+
+#define IS_USUAL(bits) (((bits) >> 23 & 255) - 1u < 254u)
+
+static INLINE UINT32 add_usual_floats(UINT32 a, UINT32 b, int scale, bool truncate)
+{
+   const bool swapped     = (a & ~SIGN_BIT) < (b & ~SIGN_BIT);
+   const UINT32 larger    = swapped ? b : a;
+   const UINT32 smaller   = swapped ? a : b;
+   const UINT64 subtracts = (UINT64)0 - ((a ^ b) >> 31);
+   const int exponent     = (int)(larger >> 23) & 255;
+   int distance           = exponent - ((int)(smaller >> 23) & 255);
+   const UINT64 other     = (UINT64)((smaller & 0x7FFFFF) | 0x800000) << 38;
+   UINT64 sum;
+   unsigned zeros;
+
+   if (!IS_USUAL(a) || !IS_USUAL(b))
+      return 0;
+   /* The lowest bit is set for what is shifted out. From that far on it is all the same. */
+   distance = distance > 40 ? 40 : distance;
+   sum      = (other >> distance) | ((other & (((UINT64)1 << distance) - 1)) != 0);
+   sum      = ((UINT64)((larger & 0x7FFFFF) | 0x800000) << 38) + ((sum ^ subtracts) - subtracts);
+   if (!sum)
+      return 0;
+   zeros    = leading_zeros(sum);
+   return make_usual_float(larger & SIGN_BIT, exponent + 2 - (int)zeros + scale, sum << zeros, truncate);
+}
+
+static INLINE UINT32 multiply_usual_floats(UINT32 a, UINT32 b, bool truncate)
+{
+   const UINT64 product = (UINT64)((a & 0x7FFFFF) | 0x800000) * ((b & 0x7FFFFF) | 0x800000);
+   const unsigned upper = (unsigned)(product >> 47);
+
+   if (!IS_USUAL(a) || !IS_USUAL(b))
+      return 0;
+   return make_usual_float((a ^ b) & SIGN_BIT, ((int)(a >> 23) & 255) + ((int)(b >> 23) & 255) - 127 + (int)upper,
+         product << (17 - upper), truncate);
 }
 
 /* In the order of the numbers, for those that are not NaN */
@@ -1159,9 +1243,15 @@ static INLINE UINT32 alu_float(sharc_state_t *s, UINT32 result, unsigned was)
 
 static UINT32 alu_add_floats(sharc_state_t *s, UINT32 a, UINT32 b, int scale)
 {
-   unsigned was        = 0;
-   const UINT32 result = add_floats(a, b, scale, TRUNCATES(s), &was);
+   unsigned was  = 0;
+   UINT32 result = add_usual_floats(a, b, scale, TRUNCATES(s));
 
+   if (result)
+   {
+      s->astat  |= result & SIGN_BIT ? AF | AN : AF;
+      return result;
+   }
+   result        = add_floats(a, b, scale, TRUNCATES(s), &was);
    return alu_float(s, result, was);
 }
 
@@ -1281,10 +1371,16 @@ static UINT32 alu_reciprocal_root(sharc_state_t *s, UINT32 bits)
 
 static UINT32 multiply(sharc_state_t *s, UINT32 a, UINT32 b)
 {
-   unsigned was        = 0;
-   const UINT32 result = multiply_floats(a, b, TRUNCATES(s), &was);
+   unsigned was     = 0;
+   UINT32 result    = multiply_usual_floats(a, b, TRUNCATES(s));
 
-   s->astat           &= ~MUL_FLAGS;
+   if (result)
+   {
+      s->astat      = (s->astat & ~MUL_FLAGS) | (result & SIGN_BIT ? MN : 0);
+      return result;
+   }
+   result           = multiply_floats(a, b, TRUNCATES(s), &was);
+   s->astat        &= ~MUL_FLAGS;
    if (was & WAS_INVALID)
    {
       s->astat        |= MI;
@@ -1398,7 +1494,7 @@ static void shift(sharc_t *sharc, unsigned operation, unsigned rn, UINT32 x, UIN
 }
 
 /* Of the ALU, the multiplier or the shifter alone */
-static void compute_one(sharc_t *sharc, UINT32 opcode)
+static ALWAYS_INLINE void compute_one(sharc_t *sharc, UINT32 opcode)
 {
    sharc_state_t *s     = &sharc->state;
    const unsigned unit  = opcode >> 20 & 3;
@@ -1612,7 +1708,7 @@ static void compute_one(sharc_t *sharc, UINT32 opcode)
 }
 
 /* The multiplier and the ALU at the same time, each with registers of its own */
-static void compute_both(sharc_t *sharc, UINT32 opcode)
+static ALWAYS_INLINE void compute_both(sharc_t *sharc, UINT32 opcode)
 {
    sharc_state_t *s   = &sharc->state;
    const unsigned op  = opcode >> 16 & 0x3F;
@@ -1695,13 +1791,37 @@ static void compute_both(sharc_t *sharc, UINT32 opcode)
    s->r[ra]           = result;
 }
 
-static INLINE void compute(sharc_t *sharc, UINT32 opcode)
+static void compute(sharc_t *sharc, UINT32 opcode)
 {
    opcode &= 0x7FFFFF;
    if (opcode & 0x400000)
       compute_both(sharc, opcode);
    else if (opcode)
       compute_one(sharc, opcode);
+}
+
+/* Those that there are most of have a function each */
+#define CALCULATIONS(ONE, BOTH) \
+   ONE(0x001) ONE(0x002) ONE(0x00A) ONE(0x021) ONE(0x029) ONE(0x02A) ONE(0x040) ONE(0x041) \
+   ONE(0x081) ONE(0x082) ONE(0x08A) ONE(0x0A1) ONE(0x0A2) ONE(0x130) BOTH(0x18) BOTH(0x19)
+
+#define ONE_FUNCTION(op)  static void compute_ ## op(sharc_t *sharc, UINT32 opcode) { compute_one(sharc, (opcode & 0xFFF) | (UINT32)op << 12); }
+#define BOTH_FUNCTION(op) static void compute_both_ ## op(sharc_t *sharc, UINT32 opcode) { compute_both(sharc, (opcode & 0xFFFF) | (UINT32)op << 16 | 0x400000); }
+#define ONE_CASE(op)      case op: return compute_ ## op;
+#define BOTH_CASE(op)     case 0x400 | op: return compute_both_ ## op;
+
+CALCULATIONS(ONE_FUNCTION, BOTH_FUNCTION)
+
+typedef void (*calculation_t)(sharc_t *sharc, UINT32 opcode);
+
+static calculation_t find_calculation(UINT32 opcode)
+{
+   switch (opcode & 0x400000 ? 0x400 | (opcode >> 16 & 0x3F) : opcode >> 12 & 0x7FF)
+   {
+      CALCULATIONS(ONE_CASE, BOTH_CASE)
+      default:
+         return compute;
+   }
 }
 
 /******************************************************************************
@@ -1850,7 +1970,7 @@ static void bit_of_system(sharc_t *sharc, UINT32 hi, UINT32 data)
    write_ureg(sharc, reg, value);
 }
 
-static void move_ureg(sharc_t *sharc, int bus, UINT32 addr, unsigned reg, bool store, UINT32 data)
+static ALWAYS_INLINE void move_ureg(sharc_t *sharc, int bus, UINT32 addr, unsigned reg, bool store, UINT32 data)
 {
    sharc_state_t *s = &sharc->state;
 
@@ -1881,21 +2001,23 @@ static void move_ureg(sharc_t *sharc, int bus, UINT32 addr, unsigned reg, bool s
    }
 }
 
-/* @hi: the upper 16 bits of the instruction */
-static void execute(sharc_t *sharc, UINT32 hi, UINT32 lo)
+#define CALCULATE() do { if (lo & 0x7FFFFF) calculate(sharc, lo); } while (0)
+
+/* What an instruction before OP_JUMP does. @hi: its upper 16 bits. */
+static ALWAYS_INLINE void execute_plain(sharc_t *sharc, unsigned kind, UINT32 hi, UINT32 lo, calculation_t calculate)
 {
    sharc_state_t *s     = &sharc->state;
    const unsigned index = hi >> 9 & 7; /* of the first DAG that there is, */
    const unsigned mod   = hi >> 6 & 7; /* and what is added */
    const unsigned code  = hi >> 1 & 31;
 
-   switch (sharc->kinds[hi >> 7])
+   switch (kind)
    {
       case OP_NOP:
          break;
       case OP_COMPUTE:
          if (if_condition(s, code))
-            compute(sharc, lo);
+            CALCULATE();
          break;
       case OP_DUAL_MOVE:              /* both memories */
       {
@@ -1907,7 +2029,7 @@ static void execute(sharc_t *sharc, UINT32 hi, UINT32 lo)
          const UINT32 pm_data  = s->r[pm_r];
          const UINT32 dm_data  = s->r[dm_r];
 
-         compute(sharc, lo);
+         CALCULATE();
          if (hi & 0x20)
             write_pm(sharc, pm->i[pm_i], pm_data);
          else
@@ -1934,7 +2056,7 @@ static void execute(sharc_t *sharc, UINT32 hi, UINT32 lo)
          /* The memory gets what was there before the calculation */
          data                  = store ? read_ureg(sharc, reg) : 0;
          addr                  = dag->i[index] + (after ? 0 : dag->m[mod]);
-         compute(sharc, lo);
+         CALCULATE();
          move_ureg(sharc, bus, addr, reg, store, data);
          if (after)
             modify_index(dag, index, dag->m[mod]);
@@ -1952,7 +2074,7 @@ static void execute(sharc_t *sharc, UINT32 hi, UINT32 lo)
 
          if (!if_condition(s, code))
             break;
-         compute(sharc, lo);
+         CALCULATE();
          if (hi & 0x80)
             write_memory(sharc, bus, addr, data);
          else
@@ -1968,7 +2090,7 @@ static void execute(sharc_t *sharc, UINT32 hi, UINT32 lo)
          if (!if_condition(s, (hi & 15) << 1 | lo >> 31))
             break;
          data                  = read_ureg(sharc, hi >> 4 & 0xFF);
-         compute(sharc, lo);
+         CALCULATE();
          write_ureg(sharc, lo >> 23 & 0xFF, data);
          break;
       }
@@ -1998,17 +2120,120 @@ static void execute(sharc_t *sharc, UINT32 hi, UINT32 lo)
 
          if (!if_condition(s, code))
             break;
-         compute(sharc, lo);
+         CALCULATE();
          modify_index(dag, (hi & 1) << 2 | lo >> 30, dag->m[lo >> 27 & 7]);
          break;
       }
+      case OP_MOVE_DIRECT:
+         move_ureg(sharc, hi >> 9 & 1, lo, hi & 0xFF, (hi & 0x100) != 0, hi & 0x100 ? read_ureg(sharc, hi & 0xFF) : 0);
+         break;
+      case OP_MOVE_INDIRECT:
+         move_ureg(sharc, hi >> 12 & 1, s->dag[hi >> 12 & 1].i[index] + lo, hi & 0xFF, (hi & 0x100) != 0,
+               hi & 0x100 ? read_ureg(sharc, hi & 0xFF) : 0);
+         break;
+      case OP_STORE_IMMEDIATE:
+      {
+         const int bus         = hi >> 5 & 1;
+
+         write_memory(sharc, bus, s->dag[bus].i[index], lo);
+         modify_index(&s->dag[bus], index, s->dag[bus].m[mod]);
+         break;
+      }
+      case OP_LOAD_UREG:
+         write_ureg(sharc, hi & 0xFF, lo);
+         break;
+      case OP_BIT_SYSTEM:
+         bit_of_system(sharc, hi, lo);
+         break;
+      case OP_MODIFY:
+         modify_index(&s->dag[hi >> 6 & 1], hi & 7, lo);
+         break;
+      default:
+         break;
+   }
+}
+
+static void execute_any(sharc_t *sharc, const sharc_op_t *op)
+{
+   execute_plain(sharc, sharc->kinds[op->hi >> 7], op->hi, op->lo, op->calculate);
+}
+
+/* Again those that there are most of, by the bits that are known. All are done always, and not on a condition. */
+#define INSTRUCTIONS(X) \
+   X(nop,          OP_NOP,           0x0000, 0x0000, 0x00000000, 0x00000000) \
+   X(calculate,    OP_COMPUTE,       0x003E, 0x003E, 0x00000000, 0x00000000) \
+   X(load_direct,  OP_MOVE_DIRECT,   0x03F0, 0x0000, 0x00000000, 0x00000000) \
+   X(load,         OP_MOVE_INDIRECT, 0x11F0, 0x0000, 0x00000000, 0x00000000) \
+   X(load_pm,      OP_MOVE_INDIRECT, 0x11F0, 0x1000, 0x00000000, 0x00000000) \
+   X(store,        OP_MOVE_INDIRECT, 0x11F0, 0x0100, 0x00000000, 0x00000000) \
+   X(store_value,  OP_STORE_IMMEDIATE, 0x0020, 0x0000, 0x00000000, 0x00000000) \
+   X(set,          OP_LOAD_UREG,     0x00F0, 0x0000, 0x00000000, 0x00000000) \
+   X(near_load,    OP_MOVE_NEAR,     0x01FE, 0x003E, 0x00000000, 0x00000000) \
+   X(near_load_after,  OP_MOVE_NEAR, 0x01FE, 0x007E, 0x00000000, 0x00000000) \
+   X(near_store,   OP_MOVE_NEAR,     0x01FE, 0x00BE, 0x00000000, 0x00000000) \
+   X(near_store_after, OP_MOVE_NEAR, 0x01FE, 0x00FE, 0x00000000, 0x00000000) \
+   X(move_load,    OP_MOVE_UREG,     0x103F, 0x003E, 0xF87FFFFF, 0x00000000) \
+   X(move_load_after,  OP_MOVE_UREG, 0x103F, 0x103E, 0xF87FFFFF, 0x00000000) \
+   X(move_store,   OP_MOVE_UREG,     0x103F, 0x003E, 0xF87FFFFF, 0x80000000) \
+   X(move_store_after, OP_MOVE_UREG, 0x103F, 0x103E, 0xF87FFFFF, 0x80000000) \
+   X(calculate_load,   OP_MOVE_UREG, 0x103F, 0x103E, 0xF8000000, 0x00000000) \
+   X(calculate_store,  OP_MOVE_UREG, 0x103F, 0x103E, 0xF8000000, 0x80000000) \
+   X(from_r,       OP_UREG_TO_UREG,  0x0F0F, 0x000F, 0x807FFFFF, 0x80000000) \
+   X(shift,        OP_SHIFT,         0x003E, 0x003E, 0x00000000, 0x00000000) \
+   X(dual_move,    OP_DUAL_MOVE,     0x0000, 0x0000, 0x00000000, 0x00000000)
+
+#define INSTRUCTION_FUNCTION(name, kind, hi_mask, hi_bits, lo_mask, lo_bits) \
+static void execute_ ## name(sharc_t *sharc, const sharc_op_t *op) \
+{ \
+   execute_plain(sharc, kind, (op->hi & ~(UINT32)hi_mask) | hi_bits, (op->lo & ~(UINT32)lo_mask) | lo_bits, op->calculate); \
+}
+#define INSTRUCTION_ENTRY(name, kind, hi_mask, hi_bits, lo_mask, lo_bits) { execute_ ## name, hi_mask, hi_bits, lo_mask, lo_bits, kind },
+
+INSTRUCTIONS(INSTRUCTION_FUNCTION)
+
+/* For an instruction that is executed the first time, or after another one was in its place */
+static void decode(sharc_t *sharc, sharc_op_t *op, UINT32 hi, UINT32 lo)
+{
+   static const struct
+   {
+      void (*execute)(sharc_t *sharc, const sharc_op_t *op);
+      UINT32 hi_mask, hi_bits, lo_mask, lo_bits;
+      unsigned kind;
+   } instructions[] = { INSTRUCTIONS(INSTRUCTION_ENTRY) };
+   const unsigned kind = sharc->kinds[hi >> 7];
+   unsigned i;
+
+   op->hi        = hi;
+   op->lo        = lo;
+   op->calculate = find_calculation(lo & 0x7FFFFF);
+   op->execute   = kind < OP_JUMP ? execute_any : NULL;
+   for (i = 0; i < sizeof(instructions) / sizeof(instructions[0]); i++)
+      if (kind == instructions[i].kind && (hi & instructions[i].hi_mask) == instructions[i].hi_bits
+            && (lo & instructions[i].lo_mask) == instructions[i].lo_bits)
+      {
+         op->execute = instructions[i].execute;
+         break;
+      }
+}
+
+/* And the others */
+static void execute_jump(sharc_t *sharc, UINT32 hi, UINT32 lo)
+{
+   sharc_state_t *s     = &sharc->state;
+   const unsigned index = hi >> 9 & 7; /* of the first DAG that there is, */
+   const unsigned mod   = hi >> 6 & 7; /* and what is added */
+   const unsigned code  = hi >> 1 & 31;
+   const unsigned kind  = sharc->kinds[hi >> 7];
+
+   switch (kind)
+   {
       case OP_JUMP:
       case OP_JUMP_RELATIVE:
          if (!if_condition(s, code))
             break;
          if ((lo >> 24 & 1) && !(hi & 0x80))
             finish_irq(sharc);
-         jump(sharc, hi, lo, sharc->kinds[hi >> 7] == OP_JUMP ? lo & ADDR_MASK : s->pc + SIGN_EXTEND(lo, 24));
+         jump(sharc, hi, lo, kind == OP_JUMP ? lo & ADDR_MASK : s->pc + SIGN_EXTEND(lo, 24));
          break;
       case OP_JUMP_INDIRECT:
       case OP_JUMP_NEAR:
@@ -2039,7 +2264,7 @@ static void execute(sharc_t *sharc, UINT32 hi, UINT32 lo)
       case OP_RTS:
       case OP_RTI:
       {
-         const bool from_irq   = sharc->kinds[hi >> 7] == OP_RTI;
+         const bool from_irq   = kind == OP_RTI;
 
          if (from_irq)
             s->irptl          &= ~(1u << s->active_irq);
@@ -2069,30 +2294,6 @@ static void execute(sharc_t *sharc, UINT32 hi, UINT32 lo)
          break;
       case OP_DO_UNTIL:
          begin_loop(sharc, lo, code, false);
-         break;
-      case OP_MOVE_DIRECT:
-         move_ureg(sharc, hi >> 9 & 1, lo, hi & 0xFF, (hi & 0x100) != 0, hi & 0x100 ? read_ureg(sharc, hi & 0xFF) : 0);
-         break;
-      case OP_MOVE_INDIRECT:
-         move_ureg(sharc, hi >> 12 & 1, s->dag[hi >> 12 & 1].i[index] + lo, hi & 0xFF, (hi & 0x100) != 0,
-               hi & 0x100 ? read_ureg(sharc, hi & 0xFF) : 0);
-         break;
-      case OP_STORE_IMMEDIATE:
-      {
-         const int bus         = hi >> 5 & 1;
-
-         write_memory(sharc, bus, s->dag[bus].i[index], lo);
-         modify_index(&s->dag[bus], index, s->dag[bus].m[mod]);
-         break;
-      }
-      case OP_LOAD_UREG:
-         write_ureg(sharc, hi & 0xFF, lo);
-         break;
-      case OP_BIT_SYSTEM:
-         bit_of_system(sharc, hi, lo);
-         break;
-      case OP_MODIFY:
-         modify_index(&s->dag[hi >> 6 & 1], hi & 7, lo);
          break;
       case OP_STACKS:
          if (hi & 0x80)
@@ -2145,6 +2346,86 @@ static void end_pass(sharc_t *sharc)
       go_to(s, s->pcstk);
 }
 
+/* Executes what comes one after another, with nothing else going on: only the program counter is
+ * kept, and not all of the pipeline. Counted loops belong to it. Stops at whatever is different. */
+static void run_straight(sharc_t *sharc)
+{
+   sharc_state_t *s  = &sharc->state;
+   UINT32 pc         = s->daddr;
+   unsigned executed = 3;
+   UINT32 before[4];                  /* ASTAT, before the last instructions */
+
+   before[0] = s->old_astat[2];
+   before[1] = s->old_astat[1];
+   before[2] = s->old_astat[0];
+   do
+   {
+      /* Up to the end of the column, or of the loop */
+      const UINT32 offset  = pc & 0x7FFF;
+      const unsigned shift = offset & 0x1000 ? 0 : 16;
+      const UINT32 last    = s->laddr & ADDR_MASK;
+      const UINT32 *upper, *lower;
+      sharc_op_t *op       = &sharc->ops[pc & (SHARC_OPS - 1)];
+      UINT32 end           = pc | 0xFFF;
+      UINT32 next;
+
+      if (!IS_PM(pc))
+         break;
+      upper = &s->ram[BLOCK(pc)][UPPER_WORD(offset)];
+      lower = &s->ram[BLOCK(pc)][LOWER_WORD(offset)];
+      if (last >= pc && last < end)
+         end = last;
+      for (;;)
+      {
+         const UINT32 word = *upper++;
+         const UINT32 lo   = word << 16 | (*lower++ >> shift & 0xFFFF);
+         if (op->hi != word >> 16 || op->lo != lo)
+            decode(sharc, op, word >> 16, lo);
+         if (!op->execute)
+            goto done;
+         before[executed & 3] = s->astat;
+         s->pc                = pc;
+         next                 = pc + 1;
+         if (pc == end && pc == last)
+         {
+            if (!(s->laddr >> 30))    /* it has a condition */
+               goto done;
+            if (--s->curlcntr)
+               s->pc = next = s->pcstk;
+            else
+            {
+               pop_loop(sharc);
+               pop_pc(sharc);
+            }
+         }
+         executed++;
+         op->execute(sharc, op);
+         op++;
+         sharc->icount--;
+         if (s->mode1_delay | s->dma_delay)
+         {
+            /* It has started something */
+            pc = next;
+            if (s->mode1_delay && !--s->mode1_delay)
+               apply_mode1(sharc);
+            count_dma_delay(sharc, 1);
+            goto done;
+         }
+         if (pc == end || sharc->icount <= 0)
+            break;
+         pc = next;
+      }
+      pc = next;
+   } while (sharc->icount > 0);
+done:
+   s->daddr        = pc;
+   s->faddr        = pc + 1;
+   s->nfaddr       = pc + 2;
+   s->old_astat[0] = before[(executed - 1) & 3];
+   s->old_astat[1] = before[(executed - 2) & 3];
+   s->old_astat[2] = before[(executed - 3) & 3];
+}
+
 int sharc_run(sharc_t *sharc, int cycles)
 {
    sharc_state_t *s = &sharc->state;
@@ -2180,7 +2461,16 @@ int sharc_run(sharc_t *sharc, int cycles)
    while (sharc->icount > 0 && !s->idle)
    {
       UINT32 offset, hi, lo;
+      sharc_op_t *op;
 
+      /* The last instruction of a loop with a condition is often one that waits */
+      if (s->faddr == s->daddr + 1 && s->nfaddr == s->daddr + 2 && (s->laddr >> 30 || s->daddr != (s->laddr & ADDR_MASK))
+            && !(s->dma_busy | s->dma_delay | s->irqs))
+      {
+         run_straight(sharc);
+         if (sharc->icount <= 0)
+            break;
+      }
       s->pc           = s->daddr;
       s->daddr        = s->faddr;
       s->faddr        = s->nfaddr++;
@@ -2208,7 +2498,13 @@ int sharc_run(sharc_t *sharc, int cycles)
          if (!(hi | lo) && s->daddr == addr && !(s->laddr >> 30))
             wait_for_pin(sharc);
       }
-      execute(sharc, hi, lo);
+      op              = &sharc->ops[s->pc & (SHARC_OPS - 1)];
+      if (op->hi != hi || op->lo != lo)
+         decode(sharc, op, hi, lo);
+      if (op->execute)
+         op->execute(sharc, op);
+      else
+         execute_jump(sharc, hi, lo);
       if (s->mode1_delay && !--s->mode1_delay)
          apply_mode1(sharc);
       if (s->dma_busy)
@@ -2369,6 +2665,8 @@ void sharc_init(sharc_t *sharc, const sharc_ports_t *ports)
    sharc->ports = ports;
    for (i = 0; i < 512; i++)
       sharc->kinds[i] = kind_of(i << 7);
+   /* None is of an instruction */
+   memset(sharc->ops, 0xFF, sizeof(sharc->ops));
    sharc_reset(sharc);
 }
 

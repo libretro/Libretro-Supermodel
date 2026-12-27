@@ -120,12 +120,26 @@ typedef struct sharc_state
    UINT32 ram[2][SHARC_BLOCK_WORDS];
 } sharc_state_t;
 
+struct sharc;
+
+/* An instruction, and what executes it. They are compared with the memory each time, so that
+ * whatever writes there does not have to know of them. */
+typedef struct sharc_op
+{
+   UINT32 hi, lo;                   /* 16 bits, and 32 */
+   void (*execute)(struct sharc *sharc, const struct sharc_op *op);
+   void (*calculate)(struct sharc *sharc, UINT32 opcode);
+} sharc_op_t;
+
+#define SHARC_OPS 0x2000
+
 typedef struct sharc
 {
    const sharc_ports_t *ports;
    int icount;
    int requested;                   /* by sharc_run(), what was given up not included */
    UINT8 kinds[512];                /* of the instructions, by their upper 9 bits */
+   sharc_op_t ops[SHARC_OPS];       /* by the lower bits of their address */
    sharc_state_t state;
 } sharc_t;
 
