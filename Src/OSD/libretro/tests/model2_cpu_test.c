@@ -44,6 +44,10 @@ static UINT8 state[300 * 1024];
 #define STACK     (RAM + 0x2000)
 #define CODE      0x1000
 
+/* What is on the stack after calls, and how long they took */
+#define I960_FLUSHED 0x25279C1Eu
+#define I960_FRAMES  0x8647C441u
+
 static UINT32 rom[ROM_SIZE / 4], ram[RAM_SIZE / 4];
 static i960_t cpu;
 static bus_t bus;
@@ -227,6 +231,68 @@ static void test_i960_calls(void)
 }
 
 /* A load of four words from a FIFO that has not got them all yet */
+/* More calls than the chip has registers for: the others are on the stack */
+static void test_i960_frames(void)
+{
+   static const UINT32 code[] =
+   {
+      0x09000008,                                               /* call .+8 */
+      0x08000000,                                               /* b . */
+      0x59840801 | (16u << 14),                                 /* addo 1, g0, g0 */
+      0x59000000 | (5u << 19) | 0x800 | (16u << 14),            /* addo 0, g0, r5 */
+      0x59000000 | (14u << 19) | 0x800 | (16u << 14) | 2,       /* addo 2, g0, r14 */
+      0x59000000 | (15u << 19) | 0x800 | (16u << 14) | 3,       /* addo 3, g0, r15 */
+      0x3A000000 | (12u << 19) | 0x2000 | (16u << 14) | 8,      /* cmpibe 12, g0, .+8 */
+      0x09FFFFEC,                                               /* call .-20 */
+      0x66000680,                                               /* flushreg */
+      0x59000000 | (17u << 19) | (17u << 14) | 5,               /* addo r5, g1, g1 */
+      0x59000000 | (18u << 19) | (18u << 14) | 15,              /* addo r15, g2, g2 */
+      0x0A000000                                                /* ret */
+   };
+   UINT32 results[2];
+   UINT32 hash;
+   int run, i;
+
+   for (run = 0; run < 2; run++)
+   {
+      int cycles = 0;
+
+      start_i960(code, sizeof(code));
+      if (run)                                                  /* no flushreg */
+         rom[CODE / 4 + 8] = 0x59000000 | (6u << 19) | 0x800 | (5u << 14) | 1;
+      i960_set_waits(&cpu, RAM, RAM_SIZE, 3);
+      for (i = 0; i < 2000 && cpu.ip != CODE + 4; i++)
+         cycles += i960_run(&cpu, 1);
+      CHECK(cpu.r[16] == 12 && cpu.r[17] == 78 && cpu.r[18] == 78 + 12 * 3 && cpu.ip == CODE + 4 && !bus_accesses);
+      CHECK(cpu.depth == 0 && cpu.r[I960_FP] == STACK);
+      hash = 2166136261u;
+      for (i = 0; i < 0x1000 / 4; i++)
+         hash = (hash ^ ram[(STACK - RAM) / 4 + i]) * 16777619u;
+      results[run] = hash ^ (UINT32)cycles;
+   }
+   if (results[0] != I960_FLUSHED || results[1] != I960_FRAMES)
+      printf("model2_cpu_test: i960 %08lX, %08lX\n", (unsigned long)results[0], (unsigned long)results[1]);
+   CHECK(results[0] == I960_FLUSHED && results[1] == I960_FRAMES);
+
+   /* A frame that is in memory only in part, and one where nothing can be written */
+   start_i960(code, sizeof(code));
+   i960_map(&cpu, RAM, 0x3000 + 32, ~0u, ram, ram);
+   for (i = 0; i < 16; i++)
+      ram[0x3000 / 4 + i] = 99;
+   cpu.depth       = 99;
+   cpu.r[I960_FP]  = RAM + 0x3000;
+   cpu.r[5]        = 55;
+   cpu.r[15]       = 1515;
+   i960_run(&cpu, 1);
+   CHECK(cpu.ip == CODE + 8 && cpu.depth == 100 && ram[0x3000 / 4 + 5] == 55 && ram[0x3000 / 4 + 15] == 99);
+   start_i960(code, sizeof(code));
+   cpu.depth       = 99;
+   cpu.r[I960_FP]  = 0x8000;
+   cpu.r[5]        = 55;
+   i960_run(&cpu, 1);
+   CHECK(cpu.depth == 100 && !rom[0x8000 / 4 + 5]);
+}
+
 static void test_i960_fifo(void)
 {
    static const UINT32 code[] =
@@ -1163,11 +1229,166 @@ static void test_tgpx4_floats(void)
       printf("model2_cpu_test: MB86235 %08lX\n", (unsigned long)hash);
 }
 
+typedef struct tgpx4_world
+{
+   mb86235_t chip;
+   mb86235_ports_t ports;
+   UINT32 accesses, hash;
+} tgpx4_world_t;
+
+static tgpx4_world_t worlds[2];
+
+static UINT32 world_access(tgpx4_world_t *world, UINT32 what, UINT32 value)
+{
+   world->hash = ((world->hash ^ what) * 16777619u ^ value) * 16777619u;
+   world->hash = (world->hash ^ (UINT32)mb86235_ran(&world->chip)) * 16777619u;
+   world->accesses++;
+   return world->hash ^ world->hash >> 15;
+}
+
+static UINT32 world_read(void *object, UINT32 addr)
+{
+   return world_access((tgpx4_world_t*)object, 1, addr);
+}
+
+static void world_write(void *object, UINT32 addr, UINT32 data)
+{
+   world_access((tgpx4_world_t*)object, addr, data);
+}
+
+static UINT32 world_read_fifo(void *object)
+{
+   tgpx4_world_t *world = (tgpx4_world_t*)object;
+   const UINT32 word    = world_access(world, 2, 0);
+
+   if (!(word & 3))
+      mb86235_stall(&world->chip);
+   return word;
+}
+
+static void world_write_fifo(void *object, UINT32 data)
+{
+   tgpx4_world_t *world = (tgpx4_world_t*)object;
+
+   if (!(world_access(world, 3, data) & 7))
+      mb86235_end_run(&world->chip);
+}
+
+static UINT32 world_test_fifos(void *object)
+{
+   return world_access((tgpx4_world_t*)object, 4, 0);
+}
+
+static void world_clear_fifos(void *object, bool input, bool output)
+{
+   world_access((tgpx4_world_t*)object, 5, input * 2 + output);
+}
+
+/* Some instructions have functions of their own. Those that are for all have to do the same. */
+static void test_tgpx4_programs(void)
+{
+   /* A move of two words, and an absolute value */
+   static const UINT32 rare[2] = { 0, 0x85000200 };
+   mb86235_op_t any;
+   int program, i, k;
+
+   start_tgpx4(rare, 2);
+   mb86235_run(&tgpx4, 1);
+   any = tgpx4.ops[0];
+   CHECK(any.hi == rare[1] && any.execute && any.compute);
+   for (i = 0; i < 2; i++)
+   {
+      worlds[i].ports.object      = &worlds[i];
+      worlds[i].ports.read        = world_read;
+      worlds[i].ports.write       = world_write;
+      worlds[i].ports.read_fifo   = world_read_fifo;
+      worlds[i].ports.write_fifo  = world_write_fifo;
+      worlds[i].ports.test_fifos  = world_test_fifos;
+      worlds[i].ports.clear_fifos = world_clear_fifos;
+   }
+   for (program = 0; program < 60; program++)
+   {
+      mb86235_t *chip = &worlds[0].chip;
+
+      mb86235_init(chip, &worlds[0].ports);
+      for (i = 0; i < MB86235_PROGRAM_WORDS; i += 2)
+      {
+         const UINT32 what = sharc_random();
+         UINT32 lo         = sharc_random();
+         UINT32 hi         = sharc_random();
+
+         /* Mostly from and to registers and memory that there are, and nothing else at the same time */
+         if (what & 1)
+            hi            &= ~0x40u;
+         if ((what & 6) && hi >> 30 & 1 && hi >> 29 != 7)
+            lo            &= what & 8 ? ~0x07C00000u : ~0x05800000u;
+         if (what & 0x10)
+            hi             = (hi & ~0x01000000u) | 0x200;
+         chip->state.program[i]     = lo;
+         chip->state.program[i + 1] = hi;
+      }
+      for (i = 0; i < MB86235_RAM_WORDS; i++)
+      {
+         chip->state.ram[0][i]      = (sharc_random() & 0x807FFFFF) | (120 + (sharc_random() & 15)) << 23;
+         chip->state.ram[1][i]      = sharc_random();
+      }
+      for (i = 0; i < 8; i++)
+         for (k = 0; k < 2; k++)
+         {
+            chip->state.inputs[k][i]  = (sharc_random() & 0x807FFFFF) | (120 + (sharc_random() & 15)) << 23;
+            chip->state.factors[k][i] = (sharc_random() & 0x807FFFFF) | (120 + (sharc_random() & 15)) << 23;
+         }
+      worlds[1].chip        = *chip;
+      worlds[1].chip.ports  = &worlds[1].ports;
+      for (i = 0; i < MB86235_PROGRAM_WORDS / 2; i++)
+      {
+         worlds[1].chip.ops[i]    = any;
+         worlds[1].chip.ops[i].lo = chip->state.program[i * 2];
+         worlds[1].chip.ops[i].hi = chip->state.program[i * 2 + 1];
+      }
+      for (i = 0; i < 5000; i++)
+      {
+         const int cycles = 1 + (int)(sharc_random() & 7);
+         const int ran    = mb86235_run(chip, cycles);
+
+         CHECK(mb86235_run(&worlds[1].chip, cycles) == ran);
+         if (     worlds[0].hash != worlds[1].hash || worlds[0].accesses != worlds[1].accesses
+               || memcmp(&chip->state, &worlds[1].chip.state, 512))
+            break;
+         /* What stops it is no reason to stop here */
+         chip->state.failed         = worlds[1].chip.state.failed = false;
+      }
+      if (i < 5000 || memcmp(&chip->state, &worlds[1].chip.state, sizeof(chip->state)))
+      {
+         CHECK(!"all functions of an instruction do the same");
+         printf("model2_cpu_test: program %d after %d runs, %08lX %08lX\n", program, i,
+               (unsigned long)chip->ops[chip->at].hi, (unsigned long)chip->ops[chip->at].lo);
+         return;
+      }
+   }
+   CHECK(worlds[0].accesses > 10000);
+
+   /* The host writes another program */
+   tgpx4.state.pc         = 0;
+   tgpx4.state.program[0] = 0x00000000;
+   tgpx4.state.program[1] = 0xD0004A00;                         /* AA2 = AA0 + AA0, of integers */
+   tgpx4.state.inputs[0][0] = 21;
+   CHECK(mb86235_run(&tgpx4, 1) == 1 && tgpx4.state.inputs[0][2] == 42);
+   tgpx4.state.pc         = 0;
+   tgpx4.state.program[1] = 0xE0000000;                         /* a number goes to AA0, and then another one */
+   tgpx4.state.program[0] = 0x08400000;
+   CHECK(mb86235_run(&tgpx4, 1) == 1 && tgpx4.state.inputs[0][0] == 1);
+   tgpx4.state.pc         = 0;
+   tgpx4.state.program[0] = 0x10400000;
+   CHECK(mb86235_run(&tgpx4, 1) == 1 && tgpx4.state.inputs[0][0] == 2);
+}
+
 int main(void)
 {
    test_i960_arithmetic();
    test_i960_extended();
    test_i960_calls();
+   test_i960_frames();
    test_i960_fifo();
    test_i960_interrupts();
    test_i960_memory();
@@ -1180,6 +1401,7 @@ int main(void)
    test_sharc_overwritten();
    test_tgpx4_fifos();
    test_tgpx4_floats();
+   test_tgpx4_programs();
    printf("model2_cpu_test: %s\n", failures ? "FAILED" : "ok");
    return failures != 0;
 }

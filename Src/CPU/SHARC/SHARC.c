@@ -30,6 +30,7 @@
 #include <retro_inline.h>
 
 #include "SHARC.h"
+#include "CPU/AlwaysInline.h"
 #include "OSD/Logger.h"
 
 /* ASTAT */
@@ -130,15 +131,6 @@ enum
    OP_IDLE,
    OP_UNKNOWN
 };
-
-/* What is made for several constants has to be inlined, large or not */
-#if defined(_MSC_VER)
-#define ALWAYS_INLINE __forceinline
-#elif defined(__GNUC__)
-#define ALWAYS_INLINE __inline__ __attribute__((always_inline))
-#else
-#define ALWAYS_INLINE INLINE
-#endif
 
 #define SIGN_EXTEND(value, bits) ((UINT32)((INT32)((UINT32)(value) << (32 - (bits))) >> (32 - (bits))))
 

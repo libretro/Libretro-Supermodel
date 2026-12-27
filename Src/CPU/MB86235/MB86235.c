@@ -31,6 +31,7 @@
 #include <retro_inline.h>
 
 #include "MB86235.h"
+#include "CPU/AlwaysInline.h"
 #include "OSD/Logger.h"
 
 /* The flags that are used. Those of the ALU, except where only some operations have them, */
@@ -366,7 +367,7 @@ static UINT32 read_param(mb86235_t *chip, unsigned which)
 }
 
 /* What is calculated with: a register of @registers, a parameter or a constant */
-static INLINE UINT32 read_operand(mb86235_t *chip, UINT32 (*registers)[8], unsigned which, bool is_float)
+static ALWAYS_INLINE UINT32 read_operand(mb86235_t *chip, UINT32 (*registers)[8], unsigned which, bool is_float)
 {
    /* -1, 0, 0.5, 1, 1.5, 2, 3 and 5 */
    static const UINT32 floats[8] =
@@ -410,7 +411,7 @@ static INLINE bool has_two_operands(unsigned operation)
    return operation < 0x08 ? operation != 0x05 : operation >= 0x10 && operation < 0x1C && (operation < 0x15 || operation > 0x17);
 }
 
-static void calculate(mb86235_t *chip, unsigned operation, UINT32 x, UINT32 y, unsigned number, unsigned to)
+static ALWAYS_INLINE void calculate(mb86235_t *chip, unsigned operation, UINT32 x, UINT32 y, unsigned number, unsigned to)
 {
    mb86235_state_t *s = &chip->state;
    UINT32 result;
@@ -555,7 +556,7 @@ static void calculate(mb86235_t *chip, unsigned operation, UINT32 x, UINT32 y, u
    write_result(s, to, to_bits(f));
 }
 
-static void multiply(mb86235_state_t *s, bool is_float, UINT32 x, UINT32 y, unsigned to)
+static ALWAYS_INLINE void multiply(mb86235_state_t *s, bool is_float, UINT32 x, UINT32 y, unsigned to)
 {
    UINT32 flags = 0;
    UINT32 result;
@@ -588,7 +589,7 @@ static void multiply(mb86235_state_t *s, bool is_float, UINT32 x, UINT32 y, unsi
 
 /* The operations of an instruction: of the ALU and the multiplier, or of the one that a bit
  * says. All operands are read before there is a result. */
-static void compute(mb86235_t *chip, UINT32 hi, UINT32 lo)
+static ALWAYS_INLINE void compute_inline(mb86235_t *chip, UINT32 hi, UINT32 lo)
 {
    mb86235_state_t *s       = &chip->state;
    const unsigned operation = UPPER(56, 5);
@@ -621,6 +622,59 @@ static void compute(mb86235_t *chip, UINT32 hi, UINT32 lo)
    }
 }
 
+static void compute(mb86235_t *chip, UINT32 hi, UINT32 lo)
+{
+   compute_inline(chip, hi, lo);
+}
+
+static void compute_nothing(mb86235_t *chip, UINT32 hi, UINT32 lo)
+{
+   (void)chip;
+   (void)hi;
+   (void)lo;
+}
+
+/* Those that there are most of have a function each. Of the ALU, of the multiplier, and of both
+ * with floats, by the operation of the former. */
+#define OPERATION_BITS(operation) ((UINT32)(operation) << 24)
+#define ONE_BIT                   0x80000000u
+#define FLOAT_BIT                 0x00000200u     /* or, if there is one operation, that of the ALU */
+
+#define CALCULATIONS(ALU, MUL, BOTH) \
+   ALU(0x00) ALU(0x02) ALU(0x04) ALU(0x0A) ALU(0x0D) ALU(0x0E) ALU(0x10) ALU(0x12) ALU(0x14) ALU(0x16) ALU(0x18) ALU(0x1C) \
+   MUL(0) MUL(1) BOTH(0x00) BOTH(0x02) BOTH(0x07) BOTH(0x1C) BOTH(0x1D)
+
+#define ALU_FUNCTION(op)  COMPUTE_FUNCTION(compute_alu_ ## op, ONE_BIT | FLOAT_BIT | OPERATION_BITS(op))
+#define MUL_FUNCTION(op)  COMPUTE_FUNCTION(compute_mul_ ## op, ONE_BIT | OPERATION_BITS(op))
+#define BOTH_FUNCTION(op) COMPUTE_FUNCTION(compute_both_ ## op, FLOAT_BIT | OPERATION_BITS(op))
+#define COMPUTE_BITS      (ONE_BIT | FLOAT_BIT | OPERATION_BITS(0x1F))
+#define COMPUTE_FUNCTION(name, bits) \
+static void name(mb86235_t *chip, UINT32 hi, UINT32 lo) \
+{ \
+   compute_inline(chip, (hi & ~COMPUTE_BITS) | (bits), lo); \
+}
+
+CALCULATIONS(ALU_FUNCTION, MUL_FUNCTION, BOTH_FUNCTION)
+
+typedef void (*compute_t)(mb86235_t *chip, UINT32 hi, UINT32 lo);
+
+#define ALU_CASE(op)      case ONE_BIT | FLOAT_BIT | OPERATION_BITS(op): return compute_alu_ ## op;
+#define MUL_CASE(op)      case ONE_BIT | OPERATION_BITS(op): return compute_mul_ ## op;
+#define BOTH_CASE(op)     case FLOAT_BIT | OPERATION_BITS(op): return compute_both_ ## op;
+
+static compute_t find_compute(UINT32 hi)
+{
+   /* It would read a parameter */
+   if ((hi & COMPUTE_BITS) == (ONE_BIT | FLOAT_BIT | OPERATION_BITS(0x07)) && UPPER(47, 5) < 0x10)
+      return compute_nothing;
+   switch (hi & COMPUTE_BITS)
+   {
+      CALCULATIONS(ALU_CASE, MUL_CASE, BOTH_CASE)
+      default:
+         return compute;
+   }
+}
+
 /******************************************************************************
  Moves
 ******************************************************************************/
@@ -648,7 +702,7 @@ static void write_place(mb86235_t *chip, unsigned place, UINT32 lo, UINT32 offse
 
 /* A word goes between @place and the external memory, whose address then changes. That within
  * the chip has 10 bits, so that it is there also on bus A. */
-static void move_external(mb86235_t *chip, UINT32 hi, UINT32 lo, bool is_load, unsigned place, UINT32 offset, UINT32 step)
+static void move_external(mb86235_t *chip, const mb86235_op_t *op, UINT32 hi, UINT32 lo, bool is_load, unsigned place, UINT32 offset, UINT32 step)
 {
    mb86235_state_t *s = &chip->state;
    UINT32 data        = 0;
@@ -663,7 +717,7 @@ static void move_external(mb86235_t *chip, UINT32 hi, UINT32 lo, bool is_load, u
       data = read_register(chip, place);
    if (chip->stalled)
       return;
-   compute(chip, hi, lo);
+   op->compute(chip, hi, lo);
    if (!is_load)
       chip->ports->write(chip->ports->object, (s->eb + s->eo) & 0xFFFFFF, data);
    else if (IS_MEMORY(place))
@@ -674,7 +728,7 @@ static void move_external(mb86235_t *chip, UINT32 hi, UINT32 lo, bool is_load, u
 }
 
 /* A word: from one place to another, which may both be memory */
-static void move_one(mb86235_t *chip, UINT32 hi, UINT32 lo)
+static ALWAYS_INLINE void move_one(mb86235_t *chip, const mb86235_op_t *op, UINT32 hi, UINT32 lo)
 {
    const bool is_short   = !(hi >> 31);      /* with both operations there is less room */
    const unsigned from   = is_short ? LOWER(19, 7) : BOTH(31, 7);
@@ -685,14 +739,14 @@ static void move_one(mb86235_t *chip, UINT32 hi, UINT32 lo)
 
    if (is_external)
    {
-      move_external(chip, hi, lo, is_short ? LOWER(25, 1) != 0 : UPPER(37, 1) != 0, to, offset,
+      move_external(chip, op, hi, lo, is_short ? LOWER(25, 1) != 0 : UPPER(37, 1) != 0, to, offset,
             is_short ? LOWER(19, 6) : BOTH(31, 6));
       return;
    }
    data = IS_IMMEDIATE(from) ? lo & (is_short ? 0xFFFu : 0xFFFFFFu) : read_place(chip, from, lo, offset);
    if (chip->stalled)
       return;
-   compute(chip, hi, lo);
+   op->compute(chip, hi, lo);
    if (IS_IMMEDIATE(to))
       fail(chip, "writes to a number", to);
    else
@@ -708,7 +762,7 @@ typedef struct move
    UINT32 offset;
 } move_t;
 
-static void move_two(mb86235_t *chip, UINT32 hi, UINT32 lo, const move_t *moves)
+static ALWAYS_INLINE void move_two(mb86235_t *chip, const mb86235_op_t *op, UINT32 hi, UINT32 lo, const move_t *moves)
 {
    UINT32 data[2];
    int bus;
@@ -732,7 +786,7 @@ static void move_two(mb86235_t *chip, UINT32 hi, UINT32 lo, const move_t *moves)
    }
    if (chip->state.failed)
       return;
-   compute(chip, hi, lo);
+   op->compute(chip, hi, lo);
    for (bus = 0; bus < 2; bus++)
    {
       const move_t *m = &moves[bus];
@@ -744,7 +798,7 @@ static void move_two(mb86235_t *chip, UINT32 hi, UINT32 lo, const move_t *moves)
    }
 }
 
-static void move_two_short(mb86235_t *chip, UINT32 hi, UINT32 lo)
+static ALWAYS_INLINE void move_two_short(mb86235_t *chip, const mb86235_op_t *op, UINT32 hi, UINT32 lo)
 {
    move_t moves[2];
 
@@ -757,11 +811,11 @@ static void move_two_short(mb86235_t *chip, UINT32 hi, UINT32 lo)
    moves[0].y      = LOWER(14, 3);
    moves[1].x      = LOWER(7, 3);
    moves[1].y      = LOWER(4, 3);
-   move_two(chip, hi, lo, moves);
+   move_two(chip, op, hi, lo, moves);
 }
 
 /* The registers of a move that has memory at one end are in the same bits for both directions */
-static void move_two_long(mb86235_t *chip, UINT32 hi, UINT32 lo)
+static ALWAYS_INLINE void move_two_long(mb86235_t *chip, const mb86235_op_t *op, UINT32 hi, UINT32 lo)
 {
    move_t moves[2];
 
@@ -779,7 +833,7 @@ static void move_two_long(mb86235_t *chip, UINT32 hi, UINT32 lo)
    moves[1].y      = LOWER(7, 3);
    moves[1].offset = LOWER(4, 3);
    moves[1].mode   = lo & 15;
-   move_two(chip, hi, lo, moves);
+   move_two(chip, op, hi, lo, moves);
 }
 
 /******************************************************************************
@@ -851,7 +905,7 @@ static INLINE void set_mode(mb86235_state_t *s, UINT32 mask, UINT32 bits)
    s->mod = (s->mod & ~mask) | (bits & 0xFFFF);
 }
 
-static void control(mb86235_t *chip, UINT32 hi, UINT32 lo)
+static ALWAYS_INLINE void control(mb86235_t *chip, const mb86235_op_t *op, UINT32 hi, UINT32 lo)
 {
    mb86235_state_t *s       = &chip->state;
    const unsigned operation = LOWER(22, 5);
@@ -949,12 +1003,89 @@ static void control(mb86235_t *chip, UINT32 hi, UINT32 lo)
          fail(chip, "an operation that there is not", operation);
          return;
    }
-   compute(chip, hi, lo);
+   op->compute(chip, hi, lo);
    if (operation == 0x05)
    {
       write_register(chip, reg, s->ram[BUS_B][s->sp & (MB86235_RAM_WORDS - 1)]);
       s->sp          = (s->sp + 1) & (MB86235_RAM_WORDS - 1);
    }
+}
+
+/******************************************************************************
+ Instructions
+******************************************************************************/
+
+static ALWAYS_INLINE void execute(mb86235_t *chip, const mb86235_op_t *op, UINT32 hi, UINT32 lo)
+{
+   switch (hi >> 29)
+   {
+      case 0:
+         move_two_short(chip, op, hi, lo);
+         break;
+      case 1:
+      case 5:
+         move_one(chip, op, hi, lo);
+         break;
+      case 2:
+      case 6:
+         control(chip, op, hi, lo);
+         break;
+      case 4:
+         move_two_long(chip, op, hi, lo);
+         break;
+      case 7:                      /* a number of 32 bits */
+         write_place(chip, LOWER(19, 7), lo, LOWER(7, 12), hi << 5 | lo >> 27);
+         break;
+      default:
+         fail(chip, "an instruction that there is not", hi);
+         break;
+   }
+}
+
+static void execute_any(mb86235_t *chip, const mb86235_op_t *op)
+{
+   execute(chip, op, op->hi, op->lo);
+}
+
+/* Again those that there are most of, by the bits that are known */
+#define INSTRUCTIONS(X) \
+   X(calculate,          0xE0000000, 0xC0000000, 0x07C00000, 0x00000000)     /* and nothing else */ \
+   X(registers,          0xE0000060, 0xA0000000, 0x40000000, 0x00000000)     /* of one word: from a register to one, */ \
+   X(load,               0xE0000060, 0xA0000020, 0x40000000, 0x00000000)     /* from memory, or a number, */ \
+   X(store,              0xE0000060, 0xA0000000, 0x40000000, 0x40000000)     /* and to memory */ \
+   X(both_registers,     0xE0000000, 0x00000000, 0x06000000, 0x00000000)     /* of two */ \
+   X(both_store,         0xE0000000, 0x00000000, 0x06000000, 0x02000000) \
+   X(both_load,          0xE0000000, 0x00000000, 0x06000000, 0x04000000)
+
+#define INSTRUCTION_FUNCTION(name, hi_mask, hi_bits, lo_mask, lo_bits) \
+static void execute_ ## name(mb86235_t *chip, const mb86235_op_t *op) \
+{ \
+   execute(chip, op, (op->hi & ~(UINT32)hi_mask) | hi_bits, (op->lo & ~(UINT32)lo_mask) | lo_bits); \
+}
+#define INSTRUCTION_ENTRY(name, hi_mask, hi_bits, lo_mask, lo_bits) { execute_ ## name, hi_mask, hi_bits, lo_mask, lo_bits },
+
+INSTRUCTIONS(INSTRUCTION_FUNCTION)
+
+/* For an instruction that is executed the first time, or after another one was in its place */
+static void decode(mb86235_op_t *op, UINT32 hi, UINT32 lo)
+{
+   static const struct
+   {
+      void (*execute)(mb86235_t *chip, const mb86235_op_t *op);
+      UINT32 hi_mask, hi_bits, lo_mask, lo_bits;
+   } instructions[] = { INSTRUCTIONS(INSTRUCTION_ENTRY) };
+   unsigned i;
+
+   op->hi      = hi;
+   op->lo      = lo;
+   op->compute = find_compute(hi);
+   op->execute = execute_any;
+   for (i = 0; i < sizeof(instructions) / sizeof(instructions[0]); i++)
+      if ((hi & instructions[i].hi_mask) == instructions[i].hi_bits && (lo & instructions[i].lo_mask) == instructions[i].lo_bits)
+      {
+         op->execute = instructions[i].execute;
+         break;
+      }
 }
 
 int mb86235_run(mb86235_t *chip, int cycles)
@@ -978,6 +1109,10 @@ int mb86235_run(mb86235_t *chip, int cycles)
       const UINT32 lo         = s->program[(pc & PC_MASK) * 2];
       const UINT32 hi         = s->program[(pc & PC_MASK) * 2 + 1];
 
+      mb86235_op_t *op        = &chip->ops[pc & PC_MASK];
+
+      if (op->hi != hi || op->lo != lo)
+         decode(op, hi, lo);
       if (is_delayed)
       {
          s->pc         = s->delayed_pc;
@@ -990,29 +1125,7 @@ int mb86235_run(mb86235_t *chip, int cycles)
 
       chip->at         = pc & PC_MASK;
       chip->stalled    = false;
-      switch (hi >> 29)
-      {
-         case 0:
-            move_two_short(chip, hi, lo);
-            break;
-         case 1:
-         case 5:
-            move_one(chip, hi, lo);
-            break;
-         case 2:
-         case 6:
-            control(chip, hi, lo);
-            break;
-         case 4:
-            move_two_long(chip, hi, lo);
-            break;
-         case 7:                      /* a number of 32 bits */
-            write_place(chip, LOWER(19, 7), lo, LOWER(7, 12), hi << 5 | lo >> 27);
-            break;
-         default:
-            fail(chip, "an instruction that there is not", hi);
-            break;
-      }
+      op->execute(chip, op);
       chip->icount--;
       if (chip->stalled)
       {
@@ -1036,8 +1149,12 @@ int mb86235_run(mb86235_t *chip, int cycles)
 
 void mb86235_init(mb86235_t *chip, const mb86235_ports_t *ports)
 {
+   unsigned i;
+
    memset(chip, 0, sizeof(*chip));
    chip->ports = ports;
+   for (i = 0; i < MB86235_PROGRAM_WORDS / 2; i++)
+      decode(&chip->ops[i], 0, 0);
 }
 
 void mb86235_save_state(const mb86235_t *chip, blockfile_t *file, const char *name)

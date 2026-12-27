@@ -94,6 +94,17 @@ typedef struct mb86235_state
    UINT32 program[MB86235_PROGRAM_WORDS];
 } mb86235_state_t;
 
+struct mb86235;
+
+/* An instruction, and what executes it. They are compared with the program each time, so that
+ * the host may write it as it likes. */
+typedef struct mb86235_op
+{
+   UINT32 hi, lo;
+   void (*execute)(struct mb86235 *chip, const struct mb86235_op *op);
+   void (*compute)(struct mb86235 *chip, UINT32 hi, UINT32 lo);
+} mb86235_op_t;
+
 typedef struct mb86235
 {
    const mb86235_ports_t *ports;
@@ -101,6 +112,7 @@ typedef struct mb86235
    int requested;                     /* by mb86235_run() */
    UINT32 at;                         /* the instruction that is executed */
    bool stalled, ends;
+   mb86235_op_t ops[MB86235_PROGRAM_WORDS / 2];
    mb86235_state_t state;
 } mb86235_t;
 
