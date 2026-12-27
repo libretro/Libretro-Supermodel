@@ -65,7 +65,7 @@
 
 static void send(drive_board_t *board, unsigned axis, int effect, float force)
 {
-   if (board->host.effect)
+   if (board->host.effect && (board->force_feedback || effect == DRIVE_EFFECT_STOP))
       board->host.effect(board->host.object, axis, effect, force);
 }
 
@@ -734,9 +734,9 @@ void drive_board_run_frame(drive_board_t *board)
 /* Of the emulated boards' first block, after the two flags */
 #define BASE_SIZE  (RAM_SIZE + 5 + sizeof(int) + sizeof(z80ctc_t))
 
-/* Whether the board is one that runs: without force feedback the ones with motors do not */
-#define can_run(board) ((board)->attached \
-      && ((board)->force_feedback || (board)->type == DRIVE_BOARD_TYPE_BILLBOARD))
+/* Whether the board is one that runs. The games with a wheel do without if there is no force
+ * feedback. The others wait for an answer or stop with an error, so only the motors are off. */
+#define can_run(board) ((board)->attached && ((board)->force_feedback || !is_wheel(board)))
 
 /* The size is the same whether the board is running or not */
 static void save_base(drive_board_t *board, blockfile_t *file)
@@ -1066,7 +1066,7 @@ void drive_board_reset(drive_board_t *board)
          board->last_vibrate       = 0;
          board->simulated          = false;   /* TODO: make this run-time configurable when simulation mode is supported */
 
-         if (!board->force_feedback)
+         if (!can_run(board))
             disable(board);
          /* Stop any effects that may still be playing */
          if (!is_disabled(board))
@@ -1074,8 +1074,6 @@ void drive_board_reset(drive_board_t *board)
          break;
       case DRIVE_BOARD_TYPE_SKI:
          board->last_vibrate = 0;
-         if (!board->force_feedback)
-            disable(board);
          if (!is_disabled(board))
             send_vibrate(board, 0);
          break;

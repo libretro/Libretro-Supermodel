@@ -264,6 +264,31 @@ static void test_ski(void)
    drive_board_free(&other.board);
 }
 
+/* The boards that games wait for answer without force feedback too, and only do not move */
+static void test_no_forces(void)
+{
+   static cabinet_t cabinet;
+   unsigned i;
+
+   start(&cabinet, DRIVE_BOARD_TYPE_SKI, false);
+   for (i = 0; i < 40; i++)
+   {
+      drive_board_read(&cabinet.board);
+      drive_board_run_frame(&cabinet.board);
+   }
+   drive_board_write(&cabinet.board, 0xD1);
+   drive_board_write(&cabinet.board, 0x47);
+   CHECK(drive_board_read(&cabinet.board) == 0xCF && cabinet.forces[DRIVE_EFFECT_VIBRATE] == 0.0f);
+   drive_board_free(&cabinet.board);
+
+   memcpy(rom, wheel_program, sizeof(wheel_program));
+   start(&cabinet, DRIVE_BOARD_TYPE_JOYSTICK, false);
+   drive_board_write(&cabinet.board, 0x50);
+   drive_board_run_frame(&cabinet.board);
+   CHECK(drive_board_read(&cabinet.board) == 0x50 && cabinet.forces[DRIVE_EFFECT_CONSTANT_FORCE] == 0.0f);
+   drive_board_free(&cabinet.board);
+}
+
 /* Codes of 1 to 12 bits, two of the longest ones, and what comes out of words that are not
  * encrypted text: also that there is none until the tables are complete */
 static void test_decompressor(void)
@@ -313,6 +338,7 @@ int main(void)
    test_decompressor();
    test_wheel();
    test_ski();
+   test_no_forces();
    printf(failures ? "devices_test: %u failed\n" : "devices_test: ok\n", failures);
    return failures != 0;
 }
