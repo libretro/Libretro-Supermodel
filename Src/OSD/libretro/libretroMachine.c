@@ -105,7 +105,15 @@ void machine_detach_renderers(machine_t *machine)
       model3_detach_renderers(machine->model3);
 }
 
-void machine_run_frame(machine_t *machine, bool skip_render, INT16 *audio, unsigned audio_frames)
+void machine_audio_rate(const machine_t *machine, unsigned *rate, unsigned *part)
+{
+   *rate    = 44100;                  /* the SCSP's */
+   *part    = 1;
+   if (machine->model2)
+      model2_audio_rate(machine->model2, rate, part);
+}
+
+void machine_run_frame(machine_t *machine, bool skip_render, INT32 *audio, unsigned audio_frames)
 {
    if (machine->model2)
       model2_run_frame(machine->model2, skip_render, audio, audio_frames);

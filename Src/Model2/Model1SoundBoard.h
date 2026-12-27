@@ -39,6 +39,7 @@
 #include "CPU/68K/68K.h"
 #include "CPU/Bus.h"
 #include "Sound/MultiPCM.h"
+#include "Sound/Resampler.h"
 #include "Sound/YM3438.h"
 #include "Types.h"
 #include "UART.h"
@@ -47,20 +48,23 @@
 extern "C" {
 #endif
 
-#define MODEL1_SOUND_MAX_FRAMES 1024
+/* The rate that the MultiPCMs have, and so the output: it needs no resampling but for the
+ * YM3438. 312500 / 7 Hz. */
+#define MODEL1_SOUND_RATE       312500
+#define MODEL1_SOUND_RATE_PART  7
+
+#define MODEL1_SOUND_MAX_FRAMES 1040  /* what 1024 at 44.1 kHz are, and some more */
 #define MODEL1_SOUND_QUEUE      256   /* bytes that are on their way */
 #define MODEL1_SOUND_SAMPLES    1536  /* of a chip for a frame, and some more */
 #define MODEL1_SOUND_RAM        0x10000
-#define MODEL1_SOUND_CHIPS      3     /* the YM3438 first */
+#define MODEL1_SOUND_YM_ROWS    45    /* of the filter for the YM3438, whose rate is 56 / 45 of the output's */
 
-/* What a chip has made, at the rate of its own */
-typedef struct model1_sound_stream
+/* What a chip has made and is not in the output yet */
+typedef struct model1_sound_queue
 {
    UINT64 first;                      /* the number of the first sample that is here */
-   UINT32 count;
-   UINT32 part;                       /* how far the next one of the output is after the first */
-   INT32 samples[2][MODEL1_SOUND_SAMPLES];
-} model1_sound_stream_t;
+   UINT64 count;
+} model1_sound_queue_t;
 
 typedef struct model1_sound_state
 {
@@ -75,7 +79,9 @@ typedef struct model1_sound_state
    UINT32 queued;
    UINT8 banks[2];                    /* of the samples */
    UINT8 irq;
-   UINT8 unused;
+   UINT8 unused[5];
+   model1_sound_queue_t ym;
+   model1_sound_queue_t pcm[2];
 } model1_sound_state_t;
 
 typedef struct model1_sound
@@ -93,7 +99,10 @@ typedef struct model1_sound
    UINT64 slice;                      /* when it was given time last */
    unsigned sent;                     /* bytes of the queue that are on the link */
    model1_sound_state_t state;
-   model1_sound_stream_t streams[MODEL1_SOUND_CHIPS];
+   INT32 ym_samples[2][MODEL1_SOUND_SAMPLES];
+   INT32 pcm_samples[2][2][MODEL1_SOUND_SAMPLES];
+   resampler_t resampler;             /* of the YM3438 */
+   INT32 filter[MODEL1_SOUND_YM_ROWS][RESAMPLER_TAPS];
    UINT8 ram[MODEL1_SOUND_RAM];
 } model1_sound_t;
 
@@ -108,9 +117,9 @@ void model1_sound_reset(model1_sound_t *board);
 /* A byte from the main board that is sent at @time of 65536 of the next frame */
 void model1_sound_write(model1_sound_t *board, UINT8 data, UINT32 time);
 
-/* Runs for @frames samples at 44.1 kHz and adds as many stereo frames to @out, which are
- * clipped. @volume: percents, 0 to 200. */
-void model1_sound_run_frame(model1_sound_t *board, INT16 *out, unsigned frames, int volume, bool flip_stereo);
+/* Runs for @frames samples at MODEL1_SOUND_RATE and writes as many stereo frames to @out,
+ * as OSD/Audio.h has them. @volume: percents, 0 to 200. */
+void model1_sound_run_frame(model1_sound_t *board, INT32 *out, unsigned frames, int volume, bool flip_stereo);
 
 void model1_sound_save_state(model1_sound_t *board, blockfile_t *file);
 void model1_sound_load_state(model1_sound_t *board, blockfile_t *file);

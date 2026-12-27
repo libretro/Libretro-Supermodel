@@ -36,13 +36,14 @@
 #include <string.h>
 
 #include "SoundBoard.h"
+#include "OSD/Audio.h"
 #include "OSD/Logger.h"
 
 /* Offsets of memory regions within sound board's pool */
 #define OFFSET_RAM1             0           /* 1 MB SCSP1 RAM */
 #define OFFSET_RAM2             0x100000    /* 1 MB SCSP2 RAM */
 #define OFFSET_MUSIC            0x200000    /* a frame of stereo music */
-#define LENGTH_MUSIC            (2*sizeof(float)*SOUND_BOARD_MAX_FRAMES)
+#define LENGTH_MUSIC            (2*sizeof(INT32)*SOUND_BOARD_MAX_FRAMES)
 #define OFFSET_OUTPUT           (OFFSET_MUSIC + LENGTH_MUSIC)
 #define LENGTH_OUTPUT           (2*sizeof(INT16)*SOUND_BOARD_MAX_FRAMES)    /* of each SCSP */
 
@@ -52,7 +53,7 @@
 #define CYCLES_PER_SAMPLE       256
 /* Of the SCSPs compared to the music. There is an analog mixer behind them on the board, this
  * is by ear. */
-#define SCSP_LEVEL              4.0f
+#define SCSP_LEVEL              4
 /* The most samples the 68K is ahead of what the SCSPs read of its RAM */
 #define MAX_SLICE               32
 
@@ -464,21 +465,11 @@ static void run_board(sound_board_t *board, int frames)
       board->queue[sent].time = board->queue[sent].time > 65536 ? board->queue[sent].time - 65536 : 0;
 }
 
-/* To the nearest, away from 0, and within 16 bits */
-static INT16 to_output(float value)
-{
-   if (value >= 32767.0f)
-      return 32767;
-   if (value <= -32768.0f)
-      return -32768;
-   return (INT16)(value + (value < 0.0f ? -0.5f : 0.5f));
-}
-
-void sound_board_run_frame(sound_board_t *board, INT16 *out, unsigned frames,
+void sound_board_run_frame(sound_board_t *board, INT32 *out, unsigned frames,
       int sound_volume, int music_volume, bool flip_stereo)
 {
    /* The sound volume setting is for the SCSPs only, the DSB has its own */
-   const float volume = (float)(sound_volume < 0 ? 0 : (sound_volume > 200 ? 200 : sound_volume)) * (SCSP_LEVEL / 100.0f);
+   const int volume   = sound_volume < 0 ? 0 : (sound_volume > 200 ? 200 : sound_volume);
    const int first    = flip_stereo != board->flip_game ? 1 : 0;
    const INT16 *front = board->output[0];
    const INT16 *rear  = board->output[1];
@@ -497,22 +488,33 @@ void sound_board_run_frame(sound_board_t *board, INT16 *out, unsigned frames,
    /* The four channels and the music become the stereo output */
    for (side = 0; side < 2; side++)
    {
-      const float from_front = board->gains[SOUND_GAIN_FRONT + side] * volume;
-      const float from_rear  = board->gains[SOUND_GAIN_REAR + side] * volume;
-      const float from_music = board->gains[SOUND_GAIN_MUSIC + side];
-      INT16 *to              = out + (side ^ first);
+      /* The SCSPs' samples have 16 bits, the 12 that they lack are in the factor */
+      const INT64 from_front = (INT64)board->gains[SOUND_GAIN_FRONT + side] * volume * SCSP_LEVEL * 4096;
+      const INT64 from_rear  = (INT64)board->gains[SOUND_GAIN_REAR + side] * volume * SCSP_LEVEL * 4096;
+      const INT64 front_factor = AUDIO_FACTOR(from_front, 65536 * 100);
+      const INT64 rear_factor  = AUDIO_FACTOR(from_rear, 65536 * 100);
+      const INT64 music_factor = AUDIO_FACTOR(board->gains[SOUND_GAIN_MUSIC + side], 65536);
+      INT32 *to                = out + (side ^ first);
       unsigned i;
 
       if (board->dsb)
       {
          for (i = 0; i < frames; i++)
-            to[2 * i] = to_output((float)front[2 * i + side] * from_front + (float)rear[2 * i + side] * from_rear
-                  + board->music[2 * i + side] * from_music);
+         {
+            const INT64 sum = AUDIO_PRODUCT(front[2 * i + side] * front_factor + rear[2 * i + side] * rear_factor
+                  + board->music[2 * i + side] * music_factor);
+
+            to[2 * i]       = AUDIO_CLIP(sum);
+         }
       }
       else
       {
          for (i = 0; i < frames; i++)
-            to[2 * i] = to_output((float)front[2 * i + side] * from_front + (float)rear[2 * i + side] * from_rear);
+         {
+            const INT64 sum = AUDIO_PRODUCT(front[2 * i + side] * front_factor + rear[2 * i + side] * rear_factor);
+
+            to[2 * i]       = AUDIO_CLIP(sum);
+         }
       }
    }
 }
@@ -641,6 +643,12 @@ void sound_board_load_state(sound_board_t *board, blockfile_t *file)
       dsb_load_state(board->dsb, file);
 }
 
+/* The balances are settings, which are not that exact */
+static INT32 to_gain(float gain)
+{
+   return (INT32)(gain * 65536.0f + 0.5f);
+}
+
 bool sound_board_init(sound_board_t *board, const UINT8 *sound_rom, const UINT8 *sample_rom,
       float balance, float balance_left_right, float balance_front_rear)
 {
@@ -658,7 +666,7 @@ bool sound_board_init(sound_board_t *board, const UINT8 *sound_rom, const UINT8 
 
    board->ram1  = &board->memory_pool[OFFSET_RAM1];
    board->ram2  = &board->memory_pool[OFFSET_RAM2];
-   board->music = (float *)&board->memory_pool[OFFSET_MUSIC];
+   board->music = (INT32 *)&board->memory_pool[OFFSET_MUSIC];
    board->output[0] = (INT16 *)&board->memory_pool[OFFSET_OUTPUT];
    board->output[1] = (INT16 *)&board->memory_pool[OFFSET_OUTPUT + LENGTH_OUTPUT];
 
@@ -671,12 +679,12 @@ bool sound_board_init(sound_board_t *board, const UINT8 *sound_rom, const UINT8 
    right = 0.5f * (balance_left_right > 0.f ? 1.f - balance_left_right : 1.f);
    front = balance_front_rear < 0.f ? 1.f + balance_front_rear : 1.f;
    rear  = balance_front_rear > 0.f ? 1.f - balance_front_rear : 1.f;
-   board->gains[SOUND_GAIN_MUSIC]     = left * front;
-   board->gains[SOUND_GAIN_MUSIC + 1] = right * front;
-   board->gains[SOUND_GAIN_FRONT]     = left * front * (1.0f + balance);
-   board->gains[SOUND_GAIN_FRONT + 1] = right * front * (1.0f + balance);
-   board->gains[SOUND_GAIN_REAR]      = left * rear * (1.0f - balance);
-   board->gains[SOUND_GAIN_REAR + 1]  = right * rear * (1.0f - balance);
+   board->gains[SOUND_GAIN_MUSIC]     = to_gain(left * front);
+   board->gains[SOUND_GAIN_MUSIC + 1] = to_gain(right * front);
+   board->gains[SOUND_GAIN_FRONT]     = to_gain(left * front * (1.0f + balance));
+   board->gains[SOUND_GAIN_FRONT + 1] = to_gain(right * front * (1.0f + balance));
+   board->gains[SOUND_GAIN_REAR]      = to_gain(left * rear * (1.0f - balance));
+   board->gains[SOUND_GAIN_REAR + 1]  = to_gain(right * rear * (1.0f - balance));
 
    bus_init(&board->bus, board);
    board->bus.read8   = sound_read8;

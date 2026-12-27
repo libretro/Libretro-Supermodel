@@ -1122,7 +1122,7 @@ void retro_get_system_av_info(struct retro_system_av_info *info)
 {
    get_geometry(&info->geometry);
    info->timing.fps         = session.frame_rate / 1000000.0;
-   info->timing.sample_rate = AUDIO_SAMPLE_RATE;
+   info->timing.sample_rate = (double)session.audio_rate / session.audio_rate_part;
 }
 
 unsigned retro_get_region(void)

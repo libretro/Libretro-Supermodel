@@ -254,7 +254,7 @@ bool mpeg_audio_next_frame(mpeg_audio_t *dec)
       if (!in_sync(dec))
          rmp3dec_init(&dec->mp3d);
 
-      dec->num_samples = rmp3dec_decode_f32(&dec->mp3d, dec->buffer + dec->pos,
+      dec->num_samples = rmp3dec_decode_s32(&dec->mp3d, dec->buffer + dec->pos,
             dec->size - dec->pos, dec->pcm, &dec->info);
       dec->pos        += dec->info.frame_bytes;
 

@@ -102,17 +102,17 @@ static UINT32 time_of(int i)
    return (UINT32)words[0] << 16 | words[1];
 }
 
-static UINT32 sum(UINT32 hash, const INT16 *data, unsigned count)
+static UINT32 sum(UINT32 hash, const INT32 *data, unsigned count)
 {
    while (count--)
-      hash = (hash ^ (UINT16)*data++) * 16777619u;
+      hash = (hash ^ (UINT32)*data++) * 16777619u;
    return hash;
 }
 
 /* Bytes come at the time they are sent for, in this frame or the next */
 static void test_times(void)
 {
-   static INT16 out[2 * 735];
+   static INT32 out[2 * 735];
    UINT32 step;
    int i;
 
@@ -137,7 +137,7 @@ static void test_times(void)
 /* None is lost when many come at once, more than the chip can hold */
 static void test_many(void)
 {
-   static INT16 out[2 * 735];
+   static INT32 out[2 * 735];
    int i;
 
    start();
@@ -154,7 +154,7 @@ static void test_many(void)
 static void test_frames(void)
 {
    static const unsigned counts[6] = { 735, 1, 766, 767, 64, 1024 };
-   static INT16 out[2 * SOUND_BOARD_MAX_FRAMES + 2];
+   static INT32 out[2 * SOUND_BOARD_MAX_FRAMES + 2];
    static UINT8 state[STATE_SIZE];
    UINT32 hashes[3];
    int way, i, k, sounds = 0;
@@ -170,15 +170,15 @@ static void test_frames(void)
 
          for (k = 0; k < i % 5; k++)
             sound_board_write_midi(&board, (UINT8)(i + k), (UINT32)k * 21000);
-         out[2 * count] = 0x1234;
+         out[2 * count] = 1234;
          sound_board_run_frame(&board, out, count, 100, 100, way == 2);
-         CHECK(out[2 * count] == 0x1234);
+         CHECK(out[2 * count] == 1234);
          for (k = 0; k < (int)count; k++)
          {
             sounds += out[2 * k] != 0;
             if (way == 2)
             {
-               const INT16 left = out[2 * k];
+               const INT32 left = out[2 * k];
                out[2 * k]       = out[2 * k + 1];
                out[2 * k + 1]   = left;
             }

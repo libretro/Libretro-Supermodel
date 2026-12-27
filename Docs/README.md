@@ -15,8 +15,12 @@ Raspberry Pi and other ARM64 Linux systems.
 - **Timing:** `Model 3 Timing Mode` offers 60 Hz, the default of standalone
   Supermodel, which runs smoothly with correct audio pitch on ordinary 60 Hz and
   120 Hz displays, or the real Model 3 rate of 57.524 Hz for displays that can
-  follow it (VRR). Audio is always exactly 44.1 kHz stereo, delivered
-  synchronously through `audio_batch_cb`.
+  follow it (VRR).
+- **Audio:** stereo at the rate of the game's sound chips, 44.1 kHz or, on the
+  original Model 2, 44,642.857 Hz, and in floating point where the frontend takes
+  that. Resampling it is up to the frontend. Only chips of another rate on the same
+  board are brought to it: the MPEG music and the YM3438. All of it is calculated in
+  integers with 12 bits below a step of 16 bits, and is the same on all machines.
 - **Save states and NVRAM:** full save-state support (also used by RetroArch
   run-ahead and netplay) and persistent NVRAM in the frontend's `.srm` save.
 - **JIT recompiler:** a dynamic recompiler for the PowerPC, for x86 and ARM of 32 and 64

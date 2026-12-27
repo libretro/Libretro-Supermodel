@@ -142,6 +142,16 @@ enum model2_area
    MODEL2_AREAS
 };
 
+/* The sound board of a deluxe cabinet that is there in addition to the other one, whose rate
+ * the output has. Its ROMs are after this. */
+#define MODEL2_SOUND_ROWS 3087        /* 44100 / 14 1/7, and MODEL1_SOUND_RATE's are 3125 of that */
+typedef struct model2_second_sound
+{
+   resampler_t resampler;
+   INT32 filter[MODEL2_SOUND_ROWS][RESAMPLER_TAPS];
+   INT32 samples[2 * MODEL1_SOUND_MAX_FRAMES];
+} model2_second_sound_t;
+
 typedef struct model2
 {
    const config_t *config;
@@ -190,7 +200,7 @@ typedef struct model2
    model2_tilemap_t tilemap;
    sound_board_t sound_board;
    model1_sound_t *model1_sound;      /* NULL if there is none */
-   UINT8 *second_sound_rom;           /* and its ROMs, if there is another board */
+   model2_second_sound_t *second_sound;   /* if there is another board as well */
    model2_state_t state;
    game_t game;
 
@@ -241,7 +251,9 @@ void model2_reset(model2_t *m);
 void model2_attach_renderers(model2_t *m, render2d_t *render2d, void *render3d, super_aa_t *super_aa);
 
 /* Runs a frame, and draws it unless it is skipped. The audio is stereo. */
-void model2_run_frame(model2_t *m, bool skip_render, INT16 *audio, unsigned audio_frames);
+/* The rate of the audio is @rate / @part, in Hz */
+void model2_audio_rate(const model2_t *m, unsigned *rate, unsigned *part);
+void model2_run_frame(model2_t *m, bool skip_render, INT32 *audio, unsigned audio_frames);
 
 /* Draws the last frame again */
 void model2_render_frame(model2_t *m);

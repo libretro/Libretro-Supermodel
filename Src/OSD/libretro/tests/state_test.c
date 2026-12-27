@@ -119,6 +119,7 @@ int main(void)
 
    /* What is saved is what is loaded, and the same moment gives the same bytes */
    with_new                = true;
+   session.audio_rate_part = 1;
    session.audio_remainder = 1234567;
    session.skip_counter    = 2;
    inputs.num_terms        = 77;

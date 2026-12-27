@@ -41,7 +41,7 @@ SCSP_SOURCES := $(ROOT)/Src/Sound/SCSP.c $(ROOT)/Src/Sound/SCSPKernels.c $(COMMO
 scsp_test$(EXE): scsp_test.c $(SCSP_SOURCES) $(ROOT)/Src/Sound/SCSP.h $(ROOT)/Src/Sound/SCSPKernels.h $(ROOT)/Src/Sound/SCSPVector.h $(ROOT)/Src/BlockFile.c
 	$(CC) $(CFLAGS) scsp_test.c $(SCSP_SOURCES) $(ROOT)/Src/BlockFile.c $(LDFLAGS) $(LIBS) -lm -o $@
 
-DSB_SOURCES := dsb_test.c $(ROOT)/Src/Model3/DSB.c $(ROOT)/Src/Sound/MPEG/MpegAudio.c $(ROOT)/Src/CPU/Z80/Z80.c \
+DSB_SOURCES := dsb_test.c $(ROOT)/Src/Model3/DSB.c $(ROOT)/Src/Sound/Resampler.c $(ROOT)/Src/Sound/MPEG/MpegAudio.c $(ROOT)/Src/CPU/Z80/Z80.c \
                $(ROOT)/Src/CPU/Bus.c $(ROOT)/Src/BlockFile.c $(COMMON)/formats/mp3/rmp3.c
 
 # The test includes DSB.c
@@ -99,7 +99,7 @@ MODEL2_VIDEO_SOURCES := model2_video_test.c $(ROOT)/Src/Model2/Model2Video.c $(R
 model2_video_test$(EXE): $(MODEL2_VIDEO_SOURCES) $(ROOT)/Src/Model2/Model2Video.h $(ROOT)/Src/Model2/Model2Tilemap.h
 	$(CC) $(CFLAGS) $(MODEL2_VIDEO_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
 
-SOUND_CHIPS_SOURCES := sound_chips_test.c $(ROOT)/Src/Sound/YM3438.c $(ROOT)/Src/Sound/MultiPCM.c $(ROOT)/Src/BlockFile.c
+SOUND_CHIPS_SOURCES := sound_chips_test.c $(ROOT)/Src/Sound/Resampler.c $(ROOT)/Src/Sound/YM3438.c $(ROOT)/Src/Sound/MultiPCM.c $(ROOT)/Src/BlockFile.c
 
 sound_chips_test$(EXE): $(SOUND_CHIPS_SOURCES) $(ROOT)/Src/Sound/YM3438.h $(ROOT)/Src/Sound/MultiPCM.h
 	$(CC) $(CFLAGS) $(SOUND_CHIPS_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@

@@ -139,9 +139,9 @@ static enum state_layout find_layout(machine_t *machine, const blockfile_t *file
       "Sega 315-5881 Stream", "DriveBoard Z80", "DriveBoard.3", SESSION_BLOCK, INPUTS_STATE_BLOCK, NULL
    };
    /* No longer written, or not with these settings */
-   static const char *const former[]   = { "SCSP x 2", TILEGEN_FRAME_BLOCK, NULL };
+   static const char *const former[]   = { "SCSP x 2", TILEGEN_FRAME_BLOCK, "DSB Music", NULL };
    /* These had only a flag while the board was off, and one size for each word size */
-   static const char *const resized[]  = { "DriveBoard.2", "DSB Music", NULL };
+   static const char *const resized[]  = { "DriveBoard.2", "DSB Music 2", NULL };
    int layout;
 
    for (layout = LAYOUT_LIBRETRO; layout >= LAYOUT_BARE; layout--)
@@ -224,7 +224,7 @@ bool state_load(machine_t *machine, const void *data, size_t size)
    if (blockfile_find_block(&file, SESSION_BLOCK))
    {
       transfer_session(&file);
-      session.audio_remainder %= session.frame_rate;
+      session.audio_remainder %= (uint64_t)session.frame_rate * session.audio_rate_part;
    }
    inputs_load_state(session.inputs, &file);
    if (file.error)

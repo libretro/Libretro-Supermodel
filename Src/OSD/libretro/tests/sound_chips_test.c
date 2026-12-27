@@ -24,7 +24,10 @@
  *
  * Writes random values to the YM3438 and the MultiPCM, and stores and loads states in
  * between. The expected hashes are from when both had been compared with ymfm and MAME
- * over such writes, and had made the same samples.
+ * over such writes. The former was the same, and the latter within what the tables of its
+ * original are rounded by. The hash of the resampler is of music of 32 kHz.
+ *
+ * All machines have to have these: the audio is part of save states and network play.
  */
 
 #include <stdarg.h>
@@ -34,6 +37,7 @@
 
 #include "OSD/Logger.h"
 #include "Sound/MultiPCM.h"
+#include "Sound/Resampler.h"
 #include "Sound/YM3438.h"
 
 #define WRITES      20000
@@ -41,8 +45,9 @@
 #define ROM_SIZE    (3 * MULTIPCM_PAGE)
 #define STATE_SIZE  0x10000
 
-#define YM_EXPECTED  0xB2BE6B88u
-#define PCM_EXPECTED 0x0DC0F0D7u
+#define YM_EXPECTED        0xD5854075u
+#define PCM_EXPECTED       0x9120D021u
+#define RESAMPLER_EXPECTED 0x72162CABu
 
 static UINT32 seed = 1;
 static INT32 left[MAX_SAMPLES], right[MAX_SAMPLES];
@@ -70,8 +75,8 @@ static UINT32 hash_of(UINT32 hash, unsigned count)
 
    for (i = 0; i < count; i++)
    {
-      hash = (hash ^ ((UINT32)left[i] & 0xFFFFFF)) * 16777619u;
-      hash = (hash ^ ((UINT32)right[i] & 0xFFFFFF)) * 16777619u;
+      hash = (hash ^ (UINT32)left[i]) * 16777619u;
+      hash = (hash ^ (UINT32)right[i]) * 16777619u;
    }
    return hash;
 }
@@ -190,14 +195,49 @@ static UINT32 run_pcm(void)
    return hash;
 }
 
+static UINT32 run_resampler(void)
+{
+   static INT32 filter[441][RESAMPLER_TAPS];
+   resampler_t r;
+   UINT32 hash = 2166136261u;
+   unsigned i, k, next;
+
+   memset(&r, 0, sizeof(r));
+   r.filter = filter;
+   r.rows   = 441;
+   resampler_set_rates(&r, 32000, 44100);
+   for (i = 0; i < 100; i++)
+   {
+      for (k = 0; k < MAX_SAMPLES; k++)
+      {
+         INT32 both[2];
+
+         resampler_get(&r, both);
+         left[k]  = both[0];
+         right[k] = both[1];
+         for (next = resampler_advance(&r); next; next--)
+         {
+            const INT32 l = (INT32)(next_random() & 0xFFFF) - 32768;
+            const INT32 c = (INT32)(next_random() & 0xFFFF) - 32768;
+
+            resampler_put(&r, l * 4096, c * 4096);
+         }
+      }
+      hash = hash_of(hash, MAX_SAMPLES);
+   }
+   return hash;
+}
+
 int main(void)
 {
+   const UINT32 res = run_resampler();
    const UINT32 ym  = run_ym();
    const UINT32 pcm = run_pcm();
 
-   if (ym != YM_EXPECTED || pcm != PCM_EXPECTED)
+   if (ym != YM_EXPECTED || pcm != PCM_EXPECTED || res != RESAMPLER_EXPECTED)
    {
-      printf("sound_chips_test: YM3438 %08lX, MultiPCM %08lX\n", (unsigned long)ym, (unsigned long)pcm);
+      printf("sound_chips_test: YM3438 %08lX, MultiPCM %08lX, resampler %08lX\n", (unsigned long)ym, (unsigned long)pcm,
+            (unsigned long)res);
       return 1;
    }
    printf("sound_chips_test: ok\n");

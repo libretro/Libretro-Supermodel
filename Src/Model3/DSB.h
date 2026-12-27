@@ -62,9 +62,9 @@ void dsb_send_command(dsb_t *dsb, UINT8 data, UINT32 time);
 
 /*
  * Runs the board for the time of @frames samples at 44.1 kHz and writes as
- * many stereo frames of its music to @music. @music_volume: percent, 0 to 200.
+ * many stereo frames of its music to @music, as OSD/Audio.h has them. @music_volume: percent, 0 to 200.
  */
-void dsb_run_frame(dsb_t *dsb, float *music, int frames, int music_volume);
+void dsb_run_frame(dsb_t *dsb, INT32 *music, int frames, int music_volume);
 
 void dsb_save_state(dsb_t *dsb, blockfile_t *file);
 void dsb_load_state(dsb_t *dsb, blockfile_t *file);

@@ -19,7 +19,7 @@
 static int failures;
 static UINT8 prog_rom[0x8000];
 static UINT8 mpeg_rom[0x80000];
-static float music[2 * MAX_SAMPLES_PER_FRAME + 1];
+static INT32 music[2 * MAX_SAMPLES_PER_FRAME + 1];
 
 #define CHECK(x) \
    do { if (!(x)) { printf("line %d: %s\n", __LINE__, #x); failures++; } } while (0)
@@ -177,10 +177,10 @@ static void test_rate(int rate_index, int rate, int count)
       memset(music, 0x55, sizeof(music));
       dsb_run_frame(dsb, music, frames, 100);
       for (j = 0; j < 2 * frames; j++)
-         if (music[j] != 0.0f)
+         if (music[j] != 0)
             break;
       CHECK(j == 2 * frames);
-      CHECK(music[2 * frames] != 0.0f);         /* nothing is written past the frame */
+      CHECK(music[2 * frames] != 0);         /* nothing is written past the frame */
       samples += frames;
    }
 
@@ -382,7 +382,7 @@ static int find_onset(UINT32 time)
    {
       dsb_run_frame(dsb, music, 735, 100);
       for (j = 0; j < 735 && onset < 0; j++)
-         if (music[2 * j] != 0.0f || music[2 * j + 1] != 0.0f)
+         if (music[2 * j] != 0.0f || music[2 * j + 1] != 0)
             onset = 735 * i + j;
    }
    CHECK(onset >= 0);
@@ -407,7 +407,7 @@ static void test_command_time(void)
 /* A board that a state is loaded into after every frame plays the same as one that runs on */
 static void test_state(void)
 {
-   static float other_music[2 * MAX_SAMPLES_PER_FRAME + 1];
+   static INT32 other_music[2 * MAX_SAMPLES_PER_FRAME + 1];
    dsb_t *dsb   = create_waiting();
    dsb_t *other = create_waiting();
    bool silent  = true;
@@ -425,7 +425,7 @@ static void test_state(void)
          dsb_run_frame(other, other_music, 735, 100);
          CHECK(!memcmp(music, other_music, 2 * 735 * sizeof(music[0])));
          for (j = 0; j < 2 * 735; j++)
-            if (music[j] != 0.0f)
+            if (music[j] != 0)
                silent = false;
 
          blockfile_open_write(&file, state, sizeof(state));
@@ -449,7 +449,7 @@ static void test_state(void)
 static void test_frame_lengths(void)
 {
    static const int lengths[4] = { 735, 1, 767, 400 };
-   static float samples[4][2 * 12000 + 2 * MAX_SAMPLES_PER_FRAME];
+   static INT32 samples[4][2 * 12000 + 2 * MAX_SAMPLES_PER_FRAME];
    int i;
 
    for (i = 0; i < 4; i++)
@@ -466,7 +466,7 @@ static void test_frame_lengths(void)
       dsb_reset(dsb);
       for (; done < 12000; done += lengths[i])
          dsb_run_frame(dsb, samples[i] + 2 * done, lengths[i], 100);
-      CHECK(!memcmp(samples[0], samples[i], 2 * 12000 * sizeof(float)));
+      CHECK(!memcmp(samples[0], samples[i], 2 * 12000 * sizeof(INT32)));
       free(dsb);
    }
 }
@@ -519,14 +519,14 @@ static double measure(int rate, double frequency)
       dsb->mpeg.num_samples = 1152;
       dsb->mpeg.pcm_pos     = 0;
       for (j = 0; j < 1152; j++)
-         dsb->mpeg.pcm[2 * j] = dsb->mpeg.pcm[2 * j + 1] = (float)sin(step * (double)(made + j) / rate);
-      resample(dsb, music, 200, 0, 1, 1.0f, 1.0f);
+         dsb->mpeg.pcm[2 * j] = dsb->mpeg.pcm[2 * j + 1] = (INT32)floor(sin(step * (double)(made + j) / rate) * AUDIO_ONE / 2 + 0.5);
+      resample(dsb, music, 200, 0, 1, AUDIO_FACTOR(1, 1), AUDIO_FACTOR(1, 1));
       made += dsb->mpeg.pcm_pos / 2;
       for (j = 0; j < 200 && i; j++)
       {
-         /* The middle of the filter is TAPS / 2 + 1 samples behind the newest */
-         const double at       = (double)(i * 200 + j) / OUTPUT_RATE - (double)(TAPS / 2 + 1) / rate;
-         const double expected = sin(step * at);
+         /* The middle of the filter is RESAMPLER_TAPS / 2 + 1 samples behind the newest */
+         const double at       = (double)(i * 200 + j) / OUTPUT_RATE - (double)(RESAMPLER_TAPS / 2 + 1) / rate;
+         const double expected = sin(step * at) * AUDIO_ONE / 2;
 
          error += (music[2 * j] - expected) * (music[2 * j] - expected);
          power += expected * expected;

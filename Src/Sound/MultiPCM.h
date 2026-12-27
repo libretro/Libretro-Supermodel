@@ -49,8 +49,8 @@ extern "C" {
 
 typedef struct multipcm_voice
 {
-   UINT32 position;                   /* in the sample, 12 bits are a fraction */
-   UINT32 step;
+   UINT64 position;                   /* in the sample, 24 bits are a fraction */
+   UINT64 step;
    UINT32 level;                      /* attenuation, 12 bits are a fraction */
    UINT32 target_level;
    INT32 level_step;
@@ -60,10 +60,10 @@ typedef struct multipcm_voice
    UINT32 start;                      /* the sample's address, and in samples: */
    UINT32 loop;
    UINT32 end;
-   UINT32 vibrato_step;
+   UINT32 vibrato_step;               /* of a period of 2^32 */
    UINT32 tremolo_step;
-   UINT16 vibrato_phase;
-   UINT16 tremolo_phase;
+   UINT32 vibrato_phase;
+   UINT32 tremolo_phase;
    UINT8 regs[11];
    UINT8 phase;                       /* of the envelope */
    UINT8 decay_end;
@@ -85,16 +85,16 @@ typedef struct multipcm
    multipcm_state_t state;
    const UINT8 *pages[4];             /* NULL reads as 0 */
 
-   /* Volumes: 4096 is 1 */
-   INT32 left[16][128];               /* by the pan and the level */
-   INT32 right[16][128];
-   INT32 volume[1024];                /* of the envelope */
+   /* Factors, 1 << 30 is 1: */
+   UINT32 left[16][128];              /* by the pan and the level */
+   UINT32 right[16][128];
+   UINT32 volume[1024];               /* of the envelope */
    INT32 attack_steps[64];
    INT32 decay_steps[64];
    INT32 level_down, level_up;
    UINT32 lfo_steps[8];
-   INT32 vibrato[8][256];             /* by its depth and phase */
-   INT32 tremolo[8][256];
+   UINT32 vibrato[8][256];            /* by its depth and phase */
+   UINT32 tremolo[8][256];
 } multipcm_t;
 
 /* @clock: its own, in Hz */
@@ -105,7 +105,7 @@ void multipcm_reset(multipcm_t *chip);
 void multipcm_write(multipcm_t *chip, unsigned port, UINT8 data);
 void multipcm_set_page(multipcm_t *chip, unsigned page, const UINT8 *rom);
 
-/* Samples of 16 bits */
+/* Samples of 16 bits, and 12 more below */
 void multipcm_generate(multipcm_t *chip, INT32 *left, INT32 *right, unsigned count);
 
 void multipcm_save_state(const multipcm_t *chip, blockfile_t *file, const char *name);

@@ -39,7 +39,6 @@
 
 RETRO_BEGIN_DECLS
 
-#define AUDIO_SAMPLE_RATE   44100
 
 /* In millionths of a hertz. 60 Hz is what displays have, the other is the Model 3's. */
 #define FRAME_RATE_60_HZ    60000000
@@ -61,6 +60,7 @@ typedef struct session
    /* Between frames: what is left of a sample, in the units of next_audio_frames(), and how
     * many frames were skipped since the last one that was shown */
    uint64_t  audio_remainder;
+   unsigned  audio_rate, audio_rate_part;     /* the rate is one by the other, in Hz */
    unsigned  skip_counter;
 
    /* What the last frame took, while the timing overlay is on */

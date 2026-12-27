@@ -64,7 +64,7 @@
 #include <android/log.h>
 #endif
 
-session_t session = { NULL, NULL, { 0 }, FRAME_RATE_60_HZ, 0, 0, 0, 0, 1, 0, 0, 0, 0 };
+session_t session = { NULL, NULL, { 0 }, FRAME_RATE_60_HZ, 0, 0, 0, 0, 1, 0, 44100, 1, 0, 0, 0 };
 
 static config_t    config;
 static inputs_t    inputs;
@@ -209,7 +209,7 @@ static void load_config(void)
    frames             = (float)(session.frame_rate / 1000000.0);
    config_set_float(&config, "RefreshRate", frames);
    config_set_float(&config, "SoundFreq",   frames);
-   InfoLog("Libretro timing: %.6f Hz video, %u Hz audio", session.frame_rate / 1000000.0, AUDIO_SAMPLE_RATE);
+   InfoLog("Libretro timing: %.6f Hz video", session.frame_rate / 1000000.0);
 }
 
 /******************************************************************************
@@ -252,6 +252,9 @@ bool session_start(void)
    rom_set_close(rom_set);
    rom_set = NULL;
    load_custom_music(music_path, &session.game);
+   machine_audio_rate(session.machine, &session.audio_rate, &session.audio_rate_part);
+   InfoLog("Libretro audio: %.3f Hz", (double)session.audio_rate / session.audio_rate_part);
+   OpenAudio();
 
    session.view_width  = config_get_unsigned(&config, "XResolution", 0);
    session.view_height = config_get_unsigned(&config, "YResolution", 0);
@@ -601,15 +604,15 @@ static void handle_ui(void)
       take_screenshot();
 }
 
-/* 735 frames of audio at 60 Hz. Natively it is 766 or 767, for exactly the sample rate
- * in the long run. */
+/* 735 frames of audio at 60 Hz and 44.1 kHz. Natively it is 766 or 767, for exactly the
+ * sample rate in the long run. */
 static unsigned next_audio_frames(void)
 {
    unsigned frames;
 
-   session.audio_remainder += (uint64_t)AUDIO_SAMPLE_RATE * 1000000;
-   frames                   = (unsigned)(session.audio_remainder / session.frame_rate);
-   session.audio_remainder %= session.frame_rate;
+   session.audio_remainder += (uint64_t)session.audio_rate * 1000000;
+   frames                   = (unsigned)(session.audio_remainder / ((uint64_t)session.frame_rate * session.audio_rate_part));
+   session.audio_remainder %= (uint64_t)session.frame_rate * session.audio_rate_part;
    return MIN(frames, AUDIO_MAX_FRAMES);
 }
 

@@ -522,8 +522,8 @@ void ym3438_generate(ym3438_t *chip, INT32 *left, INT32 *right, unsigned count)
                r  += value;
          }
       }
-      left[n]  = l * 128 / YM3438_CHANNELS;
-      right[n] = r * 128 / YM3438_CHANNELS;
+      left[n]  = l;
+      right[n] = r;
    }
 }
 

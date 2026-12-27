@@ -93,6 +93,7 @@ SOURCES_C := $(CORE_DIR)/Src/CPU/68K/Musashi/m68kcpu.c \
              $(CORE_DIR)/Src/CPU/Bus.c \
              $(CORE_DIR)/Src/Network/net_board.c \
              $(CORE_DIR)/Src/Sound/MultiPCM.c \
+             $(CORE_DIR)/Src/Sound/Resampler.c \
              $(CORE_DIR)/Src/Sound/SCSP.c \
              $(CORE_DIR)/Src/Sound/YM3438.c \
              $(CORE_DIR)/Src/Sound/SCSPKernels.c \
@@ -742,6 +743,11 @@ $(CORE_DIR)/Src/CPU/PowerPC/ppc.o: CFLAGS += -Wno-unused-parameter
 # The same for the CPUs of the Model 2, its geometry and the tables of its sound chip
 MODEL2_FLOAT := $(CORE_DIR)/Src/CPU/I960/I960.o $(CORE_DIR)/Src/CPU/MB86233/MB86233.o $(CORE_DIR)/Src/Model2/Model2Video.o $(CORE_DIR)/Src/Sound/MultiPCM.o
 $(MODEL2_FLOAT): CFLAGS := $(filter-out -ffast-math -funsafe-math-optimizations,$(CFLAGS))
+
+# The sound is the same on all machines: the MPEG decoder has some floating point before it
+# goes on with integers, and the resampler makes its filter with it
+SOUND_FLOAT := $(LIBRETRO_COMM_DIR)/formats/mp3/rmp3.o $(CORE_DIR)/Src/Sound/Resampler.o
+$(SOUND_FLOAT): CFLAGS := $(filter-out -ffast-math -funsafe-math-optimizations,$(CFLAGS)) -ffp-contract=off
 
 # The 3D renderer explicitly sanitizes NaN/Inf fog values used by Star Wars
 # Trilogy. -ffinite-math-only (part of -ffast-math) removes those checks, so

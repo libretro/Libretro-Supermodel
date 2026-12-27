@@ -58,6 +58,7 @@
 #include <retro_miscellaneous.h>
 
 #include "Model2.h"
+#include "OSD/Audio.h"
 #include "OSD/Logger.h"
 #include "OSD/Video.h"
 #include "OSD/libretro/CoreOptionsTypes.h"
@@ -1654,7 +1655,33 @@ void model2_attach_renderers(model2_t *m, render2d_t *render2d, void *render3d, 
    all_colours_changed(m);
 }
 
-static void run_sound(model2_t *m, INT16 *audio, unsigned audio_frames)
+/* The second board of a deluxe cabinet, for a frame of the first one's */
+static void add_second_board(model2_t *m, INT32 *audio, unsigned audio_frames, int volume, bool flip)
+{
+   model2_second_sound_t *s = m->second_sound;
+   /* As many samples as the output takes */
+   const unsigned count     = (s->resampler.phase + audio_frames * s->resampler.from) / s->resampler.to;
+   const INT32 *next        = s->samples;
+   unsigned i;
+
+   model1_sound_run_frame(m->model1_sound, s->samples, count, volume, flip);
+   for (i = 0; i < audio_frames * 2; i += 2)
+   {
+      INT64 l, r;
+      INT32 both[2];
+      unsigned k;
+
+      resampler_get(&s->resampler, both);
+      l                     = (INT64)audio[i] + both[0];
+      r                     = (INT64)audio[i + 1] + both[1];
+      audio[i]              = AUDIO_CLIP(l);
+      audio[i + 1]          = AUDIO_CLIP(r);
+      for (k = resampler_advance(&s->resampler); k; k--, next += 2)
+         resampler_put(&s->resampler, next[0], next[1]);
+   }
+}
+
+static void run_sound(model2_t *m, INT32 *audio, unsigned audio_frames)
 {
    /* Set when content is loaded. Without it the frame is silent. */
    const bool emulate = config_get_bool(m->config, "EmulateSound", false);
@@ -1663,13 +1690,23 @@ static void run_sound(model2_t *m, INT16 *audio, unsigned audio_frames)
 
    if (emulate && m->has_sound)
       sound_board_run_frame(&m->sound_board, audio, audio_frames, volume, config_get_int(m->config, "MusicVolume", 0), flip);
+   else if (emulate && m->model1_sound && !m->second_sound)
+      model1_sound_run_frame(m->model1_sound, audio, audio_frames, volume, flip);
    else
       memset(audio, 0, audio_frames * 2 * sizeof(*audio));
-   if (emulate && m->model1_sound)
-      model1_sound_run_frame(m->model1_sound, audio, audio_frames, volume, flip);
+   if (emulate && m->second_sound)
+      add_second_board(m, audio, audio_frames, volume, flip);
 }
 
-void model2_run_frame(model2_t *m, bool skip_render, INT16 *audio, unsigned audio_frames)
+void model2_audio_rate(const model2_t *m, unsigned *rate, unsigned *part)
+{
+   const bool is_first = m->model1_sound && !m->second_sound;
+
+   *rate = is_first ? MODEL1_SOUND_RATE : 44100;
+   *part = is_first ? MODEL1_SOUND_RATE_PART : 1;
+}
+
+void model2_run_frame(model2_t *m, bool skip_render, INT32 *audio, unsigned audio_frames)
 {
    model2_state_t *s  = &m->state;
    const UINT64 start = timing_ticks();
@@ -1727,6 +1764,15 @@ void model2_save_state(model2_t *m, blockfile_t *file)
       sound_board_save_state(&m->sound_board, file);
    if (m->model1_sound)
       model1_sound_save_state(m->model1_sound, file);
+   if (m->second_sound)
+   {
+      const resampler_t *r = &m->second_sound->resampler;
+
+      blockfile_new_block(file, "Model 2 Second Sound", "");
+      blockfile_write(file, r->history, sizeof(r->history));
+      blockfile_write(file, &r->newest, sizeof(r->newest));
+      blockfile_write(file, &r->phase, sizeof(r->phase));
+   }
 }
 
 void model2_load_state(model2_t *m, blockfile_t *file)
@@ -1760,6 +1806,16 @@ void model2_load_state(model2_t *m, blockfile_t *file)
       sound_board_load_state(&m->sound_board, file);
    if (m->model1_sound)
       model1_sound_load_state(m->model1_sound, file);
+   if (m->second_sound && blockfile_find_block(file, "Model 2 Second Sound"))
+   {
+      resampler_t *r = &m->second_sound->resampler;
+
+      blockfile_read(file, r->history, sizeof(r->history));
+      blockfile_read(file, &r->newest, sizeof(r->newest));
+      blockfile_read(file, &r->phase, sizeof(r->phase));
+      r->newest     &= RESAMPLER_TAPS - 1;
+      r->phase      %= r->to;
+   }
    update_waits(m);
    memset(m->tables.sheet_changed, 1, sizeof(m->tables.sheet_changed));
    m->tables.lumas_changed = true;
@@ -1837,6 +1893,12 @@ void model2_reset(model2_t *m)
       sound_board_reset(&m->sound_board);
    if (m->model1_sound)
       model1_sound_reset(m->model1_sound);
+   if (m->second_sound)
+   {
+      memset(m->second_sound->resampler.history, 0, sizeof(m->second_sound->resampler.history));
+      m->second_sound->resampler.newest = 0;
+      m->second_sound->resampler.phase  = 0;
+   }
    update_waits(m);
    update_irqs(m);
    memset(m->tables.sheet_changed, 1, sizeof(m->tables.sheet_changed));
@@ -2054,14 +2116,20 @@ static bool init_model1_sound(model2_t *m, rom_set_t *roms, const char *region, 
 
 static bool init_sound(model2_t *m, rom_set_t *roms)
 {
+   UINT8 *program;
+
    if (m->board == MODEL2_ORIGINAL)
       return init_model1_sound(m, roms, "sound_program", m->sound_rom, m->sample_rom);
    if (rom_set_region_size(roms, "m1_sound_program"))
    {
       /* A deluxe cabinet, which has both */
-      if (!(m->second_sound_rom = (UINT8*)calloc(1, SOUND_SIZE + 2 * PCM_SIZE)))
+      if (!(m->second_sound = (model2_second_sound_t*)calloc(1, sizeof(*m->second_sound) + SOUND_SIZE + 2 * PCM_SIZE)))
          return false;
-      if (!init_model1_sound(m, roms, "m1_sound_program", m->second_sound_rom, m->second_sound_rom + SOUND_SIZE))
+      m->second_sound->resampler.filter = m->second_sound->filter;
+      m->second_sound->resampler.rows   = MODEL2_SOUND_ROWS;
+      resampler_set_rates(&m->second_sound->resampler, 3125, MODEL2_SOUND_ROWS);
+      program                           = (UINT8*)(m->second_sound + 1);
+      if (!init_model1_sound(m, roms, "m1_sound_program", program, program + SOUND_SIZE))
          return false;
    }
    if (!rom_set_region_size(roms, "sound_program"))
@@ -2154,7 +2222,7 @@ void model2_free(model2_t *m)
    if (m->has_sound)
       free(m->sound_board.memory_pool);
    free(m->model1_sound);
-   free(m->second_sound_rom);
+   free(m->second_sound);
    model2_video_free(m->video);
    free(m->protection_rom);
    free(m->memory);

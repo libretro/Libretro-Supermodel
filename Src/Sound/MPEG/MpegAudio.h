@@ -44,7 +44,7 @@ typedef struct mpeg_audio
    const uint8_t *custom;       /* the custom track's file, NULL when playing from the ROM */
    rmp3dec mp3d;
    rmp3dec_frame_info info;     /* of the frame in pcm */
-   float pcm[RMP3_MAX_SAMPLES_PER_FRAME];
+   int32_t pcm[RMP3_MAX_SAMPLES_PER_FRAME];   /* 16 bits, and 12 below */
    int size;
    int pos;                     /* in the stream, of the next frame */
    int num_samples;             /* in pcm, per channel */

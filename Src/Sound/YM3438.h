@@ -112,7 +112,8 @@ void ym3438_write(ym3438_t *chip, unsigned port, UINT8 data, UINT64 now);
 UINT64 ym3438_next_timer(const ym3438_t *chip);
 void ym3438_run_timers(ym3438_t *chip, UINT64 now);
 
-/* Samples of 16 bits. They are not clipped, as they can't be larger. */
+/* The sums of what the channels make, each of 9 bits. The chip has them one after the other
+ * at its output, so that a sixth of this is what is heard. */
 void ym3438_generate(ym3438_t *chip, INT32 *left, INT32 *right, unsigned count);
 
 void ym3438_save_state(const ym3438_t *chip, blockfile_t *file, const char *name);

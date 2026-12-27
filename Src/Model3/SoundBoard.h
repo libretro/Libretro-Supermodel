@@ -71,8 +71,8 @@ typedef struct sound_board
    UINT8 *memory_pool;          /* all that follows; freed with free() */
    UINT8 *ram1;                 /* RAM of the SCSPs */
    UINT8 *ram2;
-   float *music;                /* a frame of the DSB's */
-   float gains[SOUND_GAINS];    /* of the mix, before the volume settings */
+   INT32 *music;                /* a frame of the DSB's */
+   INT32 gains[SOUND_GAINS];    /* of the mix, before the volume settings. 65536 is 1 */
    INT16 *output[2];            /* a frame of each SCSP */
 
    /* Within the frame, in samples. The 68K is ahead of the chips, which catch up with it
@@ -114,10 +114,11 @@ void sound_board_write_midi(sound_board_t *board, UINT8 data, UINT32 time);
 
 /*
  * Runs the board for the time of @frames samples at 44.1 kHz, which is what a
- * video frame has of them, and writes as many stereo frames to @out. The
+ * video frame has of them, and writes as many stereo frames to @out, as
+ * OSD/Audio.h has them. The
  * volumes are percents, 0 to 200.
  */
-void sound_board_run_frame(sound_board_t *board, INT16 *out, unsigned frames,
+void sound_board_run_frame(sound_board_t *board, INT32 *out, unsigned frames,
       int sound_volume, int music_volume, bool flip_stereo);
 
 /* The DSB is part of the state */

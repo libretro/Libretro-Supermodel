@@ -29,11 +29,8 @@
  *
  * Resampling
  * ----------
- * The music is brought to 44.1 kHz by linear interpolation between the last
- * two samples that were taken from the decoder. The position between them is
- * counted in units of 1/44100 of an input sample: each output sample adds the
- * stream's own rate to it, and every 44100 of it take the next input sample.
- * So streams of any rate play at their speed, and exactly.
+ * The board has a DAC of its own, whose output was mixed with that of the sound
+ * board. Here the music is brought to the rate of the SCSPs, 44.1 kHz.
  */
 
 #include <math.h>
@@ -45,8 +42,10 @@
 #include "CPU/Bus.h"
 #include "CPU/68K/68K.h"
 #include "CPU/Z80/Z80.h"
+#include "OSD/Audio.h"
 #include "OSD/Logger.h"
 #include "Sound/MPEG/MpegAudio.h"
+#include "Sound/Resampler.h"
 
 #define FIFO_STACK_SIZE      0x100
 #define FIFO_STACK_SIZE_MASK (FIFO_STACK_SIZE - 1)
@@ -63,8 +62,6 @@
 #define DSB2_TIMER_PERIOD    (DSB2_CLOCK/1000)  /* 1 kHz timer */
 #define MAX_SLICE            500     /* cycles with commands that wait for the CPU */
 
-/* The resampler makes a sample of this many of the music's, half of them before it */
-#define TAPS                 32
 /* The most different places between two samples, which is at 32 and 16 kHz */
 #define MAX_PHASES           441
 
@@ -117,14 +114,8 @@ struct dsb
 
    enum dsb_type type;
 
-   /* Resampler: the last samples of each channel, twice, where the oldest is, and where the
-    * output is between the two in the middle (in 1/44100) */
-   float history[2][2 * TAPS];
-   int newest;
-   UINT32 phase;
-   int filter_rate;             /* of the music that @filter is for */
-   UINT32 filter_step;          /* of the phase from one of its rows to the next */
-   float filter[MAX_PHASES][TAPS];
+   resampler_t resampler;
+   INT32 filter[MAX_PHASES][RESAMPLER_TAPS];
 
    /* From the main board, in the order they were sent */
    struct
@@ -140,10 +131,10 @@ struct dsb
    int fifo_idx_r;
 
    /* The frame that is running */
-   float *music;
+   INT32 *music;
    int rendered;                /* samples of it that are there */
    int frames;
-   float level;                 /* of the music volume setting */
+   int level;                   /* the music volume setting, in percent */
    int slice_start;             /* the cycle that the CPU was given time at last */
    int overrun;                 /* cycles that it has run of the next frame */
 
@@ -182,53 +173,11 @@ struct dsb
  Resampler
 ******************************************************************************/
 
-/*
- * The filter for music of a rate: what a sample between two others is with all that is below
- * half of the lower rate. A row for each place in between that there is, normalized.
- */
-static void make_filter(dsb_t *dsb, int rate)
-{
-   const double pi     = 3.14159265358979323846;
-   const double cutoff = rate > OUTPUT_RATE ? (double)OUTPUT_RATE / rate : 1.0;
-   int step            = OUTPUT_RATE;
-   int rest            = rate;
-   int row, i;
-
-   while (rest)
-   {
-      const int next = step % rest;
-      step = rest;
-      rest = next;
-   }
-   dsb->filter_rate = rate;
-   dsb->filter_step = (UINT32)step;
-   dsb->phase      -= dsb->phase % dsb->filter_step;
-   for (row = 0; row < OUTPUT_RATE / step && row < MAX_PHASES; row++)
-   {
-      const double at = (double)row * step / OUTPUT_RATE + (TAPS / 2 - 1);
-      double sum      = 0.0;
-      double values[TAPS];
-
-      for (i = 0; i < TAPS; i++)
-      {
-         const double x      = (i - at) * pi;
-         const double angle  = x / (TAPS / 2);
-         /* Blackman's window, 0 at the ends */
-         const double window = 0.42 + 0.5 * cos(angle) + 0.08 * cos(2.0 * angle);
-
-         values[i] = fabs(x) < 1e-9 ? 1.0 : (fabs(i - at) >= TAPS / 2 ? 0.0 : sin(x * cutoff) / (x * cutoff) * window);
-         sum      += values[i];
-      }
-      for (i = 0; i < TAPS; i++)
-         dsb->filter[row][i] = (float)(values[i] / sum);
-   }
-}
-
 static void next_sample(dsb_t *dsb)
 {
    mpeg_audio_t *mpeg = &dsb->mpeg;
-   float left         = 0.0f;
-   float right        = 0.0f;
+   INT32 left         = 0;
+   INT32 right        = 0;
 
    /* Straight from the decoder's frame, which is refilled when it has been played */
    if (!mpeg->stopped && (mpeg->pcm_pos < mpeg->num_samples * mpeg->info.channels || mpeg_audio_next_frame(mpeg)))
@@ -237,46 +186,32 @@ static void next_sample(dsb_t *dsb)
       right          = mpeg->pcm[mpeg->pcm_pos + mpeg->info.channels - 1];
       mpeg->pcm_pos += mpeg->info.channels;
    }
-   dsb->history[0][dsb->newest] = dsb->history[0][dsb->newest + TAPS] = left;
-   dsb->history[1][dsb->newest] = dsb->history[1][dsb->newest + TAPS] = right;
-   dsb->newest                  = (dsb->newest + 1) % TAPS;
+   resampler_put(&dsb->resampler, left, right);
 }
 
 /*
  * Writes @count stereo frames of music. @left and @right say which channel of
- * the stream goes to which side, and the volumes are factors.
+ * the stream goes to which side, and the volumes are factors of OSD/Audio.h.
  */
-static void resample(dsb_t *dsb, float *out, int count,
-      int left, int right, float volumeL, float volumeR)
+static void resample(dsb_t *dsb, INT32 *out, int count,
+      int left, int right, INT64 volumeL, INT64 volumeR)
 {
    const mpeg_audio_t *mpeg = &dsb->mpeg;
-   int i, k;
+   int i;
 
    for (i = 0; i < count; i++)
    {
       const int rate = (mpeg->num_samples > 0 && mpeg->info.hz > 0) ? mpeg->info.hz : MPEG_RATE;
-      const float *filter, *l, *r;
-      float sumL = 0.0f, sumR = 0.0f;
+      INT32 both[2];
+      unsigned next;
 
-      if (rate != dsb->filter_rate)
-         make_filter(dsb, rate);
-      filter = dsb->filter[dsb->phase / dsb->filter_step];
-      l      = dsb->history[left] + dsb->newest;
-      r      = dsb->history[right] + dsb->newest;
-      for (k = 0; k < TAPS; k++)
-      {
-         sumL += l[k] * filter[k];
-         sumR += r[k] * filter[k];
-      }
-      *out++ = sumL * volumeL;
-      *out++ = sumR * volumeR;
-
-      dsb->phase += (UINT32)rate;
-      while (dsb->phase >= OUTPUT_RATE)
-      {
-         dsb->phase -= OUTPUT_RATE;
+      if ((UINT32)rate != dsb->resampler.from)
+         resampler_set_rates(&dsb->resampler, (UINT32)rate, OUTPUT_RATE);
+      resampler_get(&dsb->resampler, both);
+      *out++ = (INT32)AUDIO_PRODUCT(both[left] * volumeL);
+      *out++ = (INT32)AUDIO_PRODUCT(both[right] * volumeR);
+      for (next = resampler_advance(&dsb->resampler); next; next--)
          next_sample(dsb);
-      }
    }
 }
 
@@ -284,23 +219,22 @@ static void resample(dsb_t *dsb, float *out, int count,
 static void render(dsb_t *dsb, int to)
 {
    const int count = MIN(to, dsb->frames) - dsb->rendered;
-   float *out      = dsb->music + 2 * dsb->rendered;
+   INT32 *out      = dsb->music + 2 * dsb->rendered;
 
    if (count <= 0)
       return;
    dsb->rendered += count;
    if (dsb->type == DSB_TYPE_1)
    {
-      const float volume = dsb->level * (float)dsb->volume[0] * (1.0f / 127.0f);
+      const INT64 volume = AUDIO_FACTOR(dsb->level * dsb->volume[0], 100 * 127);
       resample(dsb, out, count, 0, 1, volume, volume);
    }
    else
    {
       const int left     = dsb->stereo == DSB2_MONO_RIGHT ? 1 : 0;
       const int right    = dsb->stereo == DSB2_MONO_LEFT ? 0 : 1;
-      const float volume = dsb->level * (1.0f / 255.0f);
       resample(dsb, out, count, left, right,
-            volume * (float)dsb->volume[left], volume * (float)dsb->volume[right]);
+            AUDIO_FACTOR(dsb->level * dsb->volume[left], 100 * 255), AUDIO_FACTOR(dsb->level * dsb->volume[right], 100 * 255));
    }
 }
 
@@ -969,7 +903,7 @@ void dsb_send_command(dsb_t *dsb, UINT8 data, UINT32 time)
  * The CPU runs up to the next command or timer interrupt. The music is made up to where it
  * changes something about it, and to the end of the frame.
  */
-void dsb_run_frame(dsb_t *dsb, float *music, int frames, int music_volume)
+void dsb_run_frame(dsb_t *dsb, INT32 *music, int frames, int music_volume)
 {
    const bool is_z80 = dsb->type == DSB_TYPE_1;
    const int period  = (int)(((INT64)(is_z80 ? DSB1_CLOCK : DSB2_CLOCK) * frames) / OUTPUT_RATE);
@@ -987,7 +921,7 @@ void dsb_run_frame(dsb_t *dsb, float *music, int frames, int music_volume)
    dsb->music    = music;
    dsb->frames   = frames;
    dsb->rendered = 0;
-   dsb->level    = (float)(music_volume < 0 ? 0 : (music_volume > 200 ? 200 : music_volume)) * (32768.0f / 100.0f);
+   dsb->level    = music_volume < 0 ? 0 : (music_volume > 200 ? 200 : music_volume);
    dsb2_running  = dsb;
    if (!is_z80)
       M68KSetContext(&dsb->cpu.m68k);
@@ -1053,9 +987,9 @@ void dsb_run_frame(dsb_t *dsb, float *music, int frames, int music_volume)
 void dsb_reset(dsb_t *dsb)
 {
    dsb->mpeg.stopped     = true;
-   dsb->phase            = 0;
-   dsb->newest           = 0;
-   memset(dsb->history, 0, sizeof(dsb->history));
+   dsb->resampler.phase  = 0;
+   dsb->resampler.newest = 0;
+   memset(dsb->resampler.history, 0, sizeof(dsb->resampler.history));
 
    memset(dsb->fifo, 0, sizeof(dsb->fifo));
    dsb->fifo_idx_r = 0;
@@ -1112,9 +1046,9 @@ static void transfer_music(dsb_t *dsb, blockfile_t *file, transfer_t transfer)
 {
    UINT8 padding[MP3D_STATE_SIZE - MP3D_SIZE] = { 0 };
 
-   TRANSFER(dsb->history);
-   TRANSFER(dsb->newest);
-   TRANSFER(dsb->phase);
+   TRANSFER(dsb->resampler.history);
+   TRANSFER(dsb->resampler.newest);
+   TRANSFER(dsb->resampler.phase);
    TRANSFER(dsb->queue);
    TRANSFER(dsb->queued);
    TRANSFER(dsb->overrun);
@@ -1139,7 +1073,7 @@ static bool is_music_valid(const dsb_t *dsb)
    for (i = 0; i < sizeof(rates) / sizeof(rates[0]) && rates[i] != mpeg->info.hz; i++);
    if (mpeg->num_samples && i == sizeof(rates) / sizeof(rates[0]))
       return false;
-   return (unsigned)dsb->newest < TAPS && dsb->phase < OUTPUT_RATE && (unsigned)dsb->queued <= QUEUE_SIZE
+   return (unsigned)dsb->resampler.newest < RESAMPLER_TAPS && dsb->resampler.phase < OUTPUT_RATE && (unsigned)dsb->queued <= QUEUE_SIZE
       && (unsigned)dsb->overrun < 0x10000 && (unsigned)dsb->next_timer <= 2 * DSB2_TIMER_PERIOD
       && mpeg->num_samples >= 0 && mpeg->pcm_pos >= 0 && (mpeg->num_samples == 0
             || ((mpeg->info.channels == 1 || mpeg->info.channels == 2)
@@ -1159,9 +1093,9 @@ static size_t music_size(dsb_t *dsb)
 
 static void reset_music(dsb_t *dsb)
 {
-   memset(dsb->history, 0, sizeof(dsb->history));
-   dsb->newest           = 0;
-   dsb->phase            = 0;
+   memset(dsb->resampler.history, 0, sizeof(dsb->resampler.history));
+   dsb->resampler.newest = 0;
+   dsb->resampler.phase  = 0;
    dsb->queued           = 0;
    dsb->overrun          = 0;
    dsb->next_timer       = DSB2_TIMER_PERIOD;
@@ -1177,7 +1111,7 @@ void dsb_save_state(dsb_t *dsb, blockfile_t *file)
       dsb1_save_state(dsb, file);
    else
       dsb2_save_state(dsb, file);
-   blockfile_new_block(file, "DSB Music", "Src/Model3/DSB.c");
+   blockfile_new_block(file, "DSB Music 2", "Src/Model3/DSB.c");
    transfer_music(dsb, file, write_state);
 }
 
@@ -1189,7 +1123,7 @@ void dsb_load_state(dsb_t *dsb, blockfile_t *file)
       dsb2_load_state(dsb, file);
    reset_music(dsb);
    /* Older states have none: the music goes on with the next frame of the stream */
-   if (blockfile_find_block(file, "DSB Music"))
+   if (blockfile_find_block(file, "DSB Music 2"))
    {
       if (blockfile_left(file) == music_size(dsb))
          transfer_music(dsb, file, read_state);
@@ -1210,7 +1144,9 @@ dsb_t *dsb_create(enum dsb_type type, const UINT8 *prog_rom, const UINT8 *mpeg_r
    dsb->mpeg_rom = mpeg_rom;
    dsb->emulate  = emulate;
    /* The usual one is there when the music starts */
-   make_filter(dsb, MPEG_RATE);
+   dsb->resampler.filter = dsb->filter;
+   dsb->resampler.rows   = MAX_PHASES;
+   resampler_set_rates(&dsb->resampler, MPEG_RATE, OUTPUT_RATE);
 
    bus_init(&dsb->bus, dsb);
    if (type == DSB_TYPE_1)

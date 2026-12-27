@@ -70,8 +70,11 @@ void machine_wait(machine_t *machine);
 void machine_attach_renderers(machine_t *machine, render2d_t *render2d, render3d_t *render3d, super_aa_t *super_aa);
 void machine_detach_renderers(machine_t *machine);
 
-/* The audio is stereo */
-void machine_run_frame(machine_t *machine, bool skip_render, INT16 *audio, unsigned audio_frames);
+/* The rate of the audio is @rate / @part, in Hz: that of the chips of the game, for the
+ * frontend to resample. Known once it has started. */
+void machine_audio_rate(const machine_t *machine, unsigned *rate, unsigned *part);
+/* The audio is stereo, see OSD/Audio.h */
+void machine_run_frame(machine_t *machine, bool skip_render, INT32 *audio, unsigned audio_frames);
 /* The last one again */
 void machine_render_frame(machine_t *machine);
 const frame_timings_t *machine_timings(const machine_t *machine);

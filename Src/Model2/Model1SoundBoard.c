@@ -42,28 +42,27 @@
 #include <retro_inline.h>
 
 #include "Model1SoundBoard.h"
+#include "OSD/Audio.h"
 #include "OSD/Logger.h"
 
-#define TICKS        40000000u         /* in a second */
 #define CPU_CYCLE    4                 /* 10 MHz */
 #define YM_CLOCK     5                 /* 8 MHz */
 #define PCM_RATE     10000000          /* Hz */
 #define PCM_CLOCK    4
 #define UART_CLOCK   80                /* 500 kHz */
 #define SLICE        (16 * UART_CLOCK) /* the time of a bit on the link */
-#define OUTPUT_RATE  44100
+#define YM_PERIOD    (YM3438_CLOCKS * YM_CLOCK)       /* of a sample */
+#define PCM_PERIOD   (MULTIPCM_CLOCKS * PCM_CLOCK)
 
 #define IRQ_UART     2
 
-/* Of the mix, 1 << 14 is 1 */
-#define YM_LEVEL     4915              /* 0.3 */
-#define PCM_LEVEL    8192
-
-/* How long a sample takes */
-static const UINT32 periods[MODEL1_SOUND_CHIPS] =
-{
-   YM3438_CLOCKS * YM_CLOCK, MULTIPCM_CLOCKS * PCM_CLOCK, MULTIPCM_CLOCKS * PCM_CLOCK
-};
+/* The mix is 0.3 of the YM3438 and half of each MultiPCM. A sixth of 9 bits is what the former
+ * has, and goes through the resampler with 16 bits below, so that this makes 0.4 of it. */
+#define YM_FRACTION  65536
+#define YM_LEVEL     4
+#define YM_OF        10
+#define PCM_LEVEL    1
+#define PCM_OF       2
 
 /******************************************************************************
  The chips
@@ -80,28 +79,36 @@ static UINT64 time_of(const model1_sound_t *board)
    return board->state.now;
 }
 
-/* Has a chip make all samples before number @end */
-static void generate(model1_sound_t *board, unsigned chip, UINT64 end)
+/* How many samples a chip has to make for all that begin before @now to be there. Returns
+ * where they go to. */
+static unsigned claim(model1_sound_queue_t *queue, UINT64 now, unsigned period, unsigned *count)
 {
-   model1_sound_stream_t *s = &board->streams[chip];
-   const UINT64 have        = s->first + s->count;
-   INT32 *left              = &s->samples[0][s->count];
-   INT32 *right             = &s->samples[1][s->count];
-   unsigned count;
+   const UINT64 end  = (now + period - 1) / period;
+   const UINT64 have = queue->first + queue->count;
+   const UINT64 room = MODEL1_SOUND_SAMPLES - queue->count;
+   const unsigned at = (unsigned)queue->count;
 
-   if (end <= have)
-      return;
-   count = end - have > MODEL1_SOUND_SAMPLES - s->count ? MODEL1_SOUND_SAMPLES - s->count : (unsigned)(end - have);
-   if (chip == 0)
-      ym3438_generate(&board->ym, left, right, count);
-   else
-      multipcm_generate(&board->pcm[chip - 1], left, right, count);
-   s->count += count;
+   *count            = end <= have ? 0 : (unsigned)(end - have > room ? room : end - have);
+   queue->count     += *count;
+   return at;
 }
 
-static void catch_up(model1_sound_t *board, unsigned chip, UINT64 now)
+static void catch_up_ym(model1_sound_t *board, UINT64 now)
 {
-   generate(board, chip, (now + periods[chip] - 1) / periods[chip]);
+   unsigned count;
+   const unsigned at = claim(&board->state.ym, now, YM_PERIOD, &count);
+
+   if (count)
+      ym3438_generate(&board->ym, board->ym_samples[0] + at, board->ym_samples[1] + at, count);
+}
+
+static void catch_up_pcm(model1_sound_t *board, unsigned chip, UINT64 now)
+{
+   unsigned count;
+   const unsigned at = claim(&board->state.pcm[chip], now, PCM_PERIOD, &count);
+
+   if (count)
+      multipcm_generate(&board->pcm[chip], board->pcm_samples[chip][0] + at, board->pcm_samples[chip][1] + at, count);
 }
 
 static void set_bank(model1_sound_t *board, unsigned chip, unsigned bank)
@@ -191,11 +198,11 @@ static void write_device(model1_sound_t *board, UINT32 a, UINT8 data)
          break;
       case 0xC40000:
       case 0xC60000:
-         catch_up(board, a & 0x20000 ? 2 : 1, now);
+         catch_up_pcm(board, a & 0x20000 ? 1 : 0, now);
          multipcm_write(&board->pcm[a & 0x20000 ? 1 : 0], port, data);
          break;
       case 0xD00000:
-         catch_up(board, 0, now);
+         catch_up_ym(board, now);
          ym3438_write(&board->ym, port, data, now);
          break;
    }
@@ -208,7 +215,7 @@ static bool write_bank(model1_sound_t *board, UINT32 a, unsigned bank)
 
    if ((a & 0xFDFFFE) != 0xC50000)
       return false;
-   catch_up(board, 1 + chip, time_of(board));
+   catch_up_pcm(board, chip, time_of(board));
    set_bank(board, chip, bank);
    return true;
 }
@@ -333,7 +340,7 @@ static void run_board(model1_sound_t *board, UINT64 end)
 
       if (ym3438_next_timer(&board->ym) <= s->now)
       {
-         catch_up(board, 0, s->now);
+         catch_up_ym(board, s->now);
          ym3438_run_timers(&board->ym, s->now);
       }
       timer                = ym3438_next_timer(&board->ym);
@@ -353,65 +360,58 @@ static void run_board(model1_sound_t *board, UINT64 end)
    s->queued               = 0;
 }
 
-/* The rates of the chips become that of the output, with what is between their samples */
-static void mix_stream(model1_sound_t *board, unsigned chip, INT32 (*mix)[2], unsigned frames)
+/* Takes what is in the output from a queue of two channels */
+static void take(model1_sound_queue_t *queue, void *left, void *right, unsigned count)
 {
-   model1_sound_stream_t *s = &board->streams[chip];
-   const UINT32 length      = periods[chip] * OUTPUT_RATE;       /* of a sample, in ticks / 44100 */
-   const UINT32 scale       = (UINT32)(((UINT64)1 << 46) / length);
-   const INT32 level        = chip ? PCM_LEVEL : YM_LEVEL;
-   const INT32 *left        = s->samples[0];
-   const INT32 *right       = s->samples[1];
-   UINT32 part              = s->part;
-   unsigned at              = 0;
-   unsigned i;
-
-   generate(board, chip, s->first + (part + (UINT64)TICKS * frames) / length + 2);
-   for (i = 0; i < frames; i++)
-   {
-      const INT32 weight    = (INT32)(((UINT64)part * scale) >> 32);
-
-      mix[i][0]            += (left[at] + (((left[at + 1] - left[at]) * weight) >> 14)) * level;
-      mix[i][1]            += (right[at] + (((right[at + 1] - right[at]) * weight) >> 14)) * level;
-      for (part += TICKS; part >= length; part -= length)
-         at++;
-   }
-   s->part                  = part;
-   s->first                += at;
-   s->count                -= at;
-   memmove(s->samples[0], s->samples[0] + at, s->count * sizeof(INT32));
-   memmove(s->samples[1], s->samples[1] + at, s->count * sizeof(INT32));
+   count         = count > queue->count ? (unsigned)queue->count : count;
+   queue->first += count;
+   queue->count -= count;
+   memmove(left, (const UINT8*)left + count * 4, (size_t)queue->count * 4);
+   memmove(right, (const UINT8*)right + count * 4, (size_t)queue->count * 4);
 }
 
-static INLINE INT16 clip(INT32 value)
+/* The chips have DACs of their own, which the board mixes */
+void model1_sound_run_frame(model1_sound_t *board, INT32 *out, unsigned frames, int volume, bool flip_stereo)
 {
-   return (INT16)(value > 32767 ? 32767 : (value < -32768 ? -32768 : value));
-}
-
-void model1_sound_run_frame(model1_sound_t *board, INT16 *out, unsigned frames, int volume, bool flip_stereo)
-{
-   INT32 mix[MODEL1_SOUND_MAX_FRAMES][2];
-   const unsigned left     = flip_stereo ? 1 : 0;
+   const INT32 (*ym)[MODEL1_SOUND_SAMPLES]    = (const INT32 (*)[MODEL1_SOUND_SAMPLES])board->ym_samples;
+   const INT32 (*pcm1)[MODEL1_SOUND_SAMPLES]  = (const INT32 (*)[MODEL1_SOUND_SAMPLES])board->pcm_samples[0];
+   const INT32 (*pcm2)[MODEL1_SOUND_SAMPLES]  = (const INT32 (*)[MODEL1_SOUND_SAMPLES])board->pcm_samples[1];
+   const unsigned left = flip_stereo ? 1 : 0;
+   INT64 ym_level, pcm_level;
+   unsigned taken      = 0;
    unsigned i;
 
    if (frames > MODEL1_SOUND_MAX_FRAMES)
-      frames               = MODEL1_SOUND_MAX_FRAMES;
-   volume                  = volume < 0 ? 0 : (volume > 200 ? 200 : volume);
+      frames           = MODEL1_SOUND_MAX_FRAMES;
+   volume              = volume < 0 ? 0 : (volume > 200 ? 200 : volume);
+   ym_level            = AUDIO_FACTOR(volume * YM_LEVEL, 100 * YM_OF);
+   pcm_level           = AUDIO_FACTOR(volume * PCM_LEVEL, 100 * PCM_OF);
 
    M68KSetContext(&board->m68k);
-   run_board(board, (board->state.frames + frames) * TICKS / OUTPUT_RATE);
+   run_board(board, (board->state.frames + frames) * PCM_PERIOD);
    M68KGetContext(&board->m68k);
-   board->state.frames    += frames;
+   board->state.frames += frames;
 
-   memset(mix, 0, frames * sizeof(mix[0]));
-   for (i = 0; i < MODEL1_SOUND_CHIPS; i++)
-      mix_stream(board, i, mix, frames);
+   catch_up_ym(board, board->state.now);
+   catch_up_pcm(board, 0, board->state.now);
+   catch_up_pcm(board, 1, board->state.now);
    for (i = 0; i < frames; i++)
    {
-      /* 7 bits are a fraction */
-      out[2 * i + left]    = clip(out[2 * i + left] + (((mix[i][0] >> 7) * volume / 100 + 64) >> 7));
-      out[2 * i + 1 - left] = clip(out[2 * i + 1 - left] + (((mix[i][1] >> 7) * volume / 100 + 64) >> 7));
+      INT64 l, r;
+      INT32 fm[2];
+      unsigned next;
+
+      resampler_get(&board->resampler, fm);
+      for (next = resampler_advance(&board->resampler); next; next--, taken++)
+         resampler_put(&board->resampler, ym[0][taken] * YM_FRACTION, ym[1][taken] * YM_FRACTION);
+      l = AUDIO_PRODUCT(fm[0] * ym_level + ((INT64)pcm1[0][i] + pcm2[0][i]) * pcm_level);
+      r = AUDIO_PRODUCT(fm[1] * ym_level + ((INT64)pcm1[1][i] + pcm2[1][i]) * pcm_level);
+      out[2 * i + left]     = AUDIO_CLIP(l);
+      out[2 * i + 1 - left] = AUDIO_CLIP(r);
    }
+   take(&board->state.ym, board->ym_samples[0], board->ym_samples[1], taken);
+   for (i = 0; i < 2; i++)
+      take(&board->state.pcm[i], board->pcm_samples[i][0], board->pcm_samples[i][1], frames);
 }
 
 /******************************************************************************
@@ -421,7 +421,9 @@ void model1_sound_run_frame(model1_sound_t *board, INT16 *out, unsigned frames, 
 void model1_sound_reset(model1_sound_t *board)
 {
    memset(&board->state, 0, sizeof(board->state));
-   memset(board->streams, 0, sizeof(board->streams));
+   board->resampler.phase  = 0;
+   board->resampler.newest = 0;
+   memset(board->resampler.history, 0, sizeof(board->resampler.history));
    memset(board->ram, 0, sizeof(board->ram));
    M68KSetContext(&board->m68k);
    uart_reset(&board->uart);
@@ -455,6 +457,9 @@ void model1_sound_init(model1_sound_t *board, const UINT8 *rom, const UINT8 *sam
    ym3438_init(&board->ym, YM_CLOCK);
    multipcm_init(&board->pcm[0], PCM_RATE);
    multipcm_init(&board->pcm[1], PCM_RATE);
+   board->resampler.filter = board->filter;
+   board->resampler.rows   = MODEL1_SOUND_YM_ROWS;
+   resampler_set_rates(&board->resampler, 56, 45);
    multipcm_set_page(&board->pcm[0], 0, samples1);
    multipcm_set_page(&board->pcm[1], 0, samples2);
    M68KInit(&board->bus, irq_ack);
@@ -463,13 +468,14 @@ void model1_sound_init(model1_sound_t *board, const UINT8 *rom, const UINT8 *sam
 
 void model1_sound_save_state(model1_sound_t *board, blockfile_t *file)
 {
-   unsigned i;
-
    blockfile_new_block(file, "Model 1 Sound", "");
    blockfile_write(file, board->ram, sizeof(board->ram));
    blockfile_write(file, &board->state, sizeof(board->state));
-   for (i = 0; i < MODEL1_SOUND_CHIPS; i++)
-      blockfile_write(file, &board->streams[i], sizeof(board->streams[i]));
+   blockfile_write(file, board->ym_samples, sizeof(board->ym_samples));
+   blockfile_write(file, board->pcm_samples, sizeof(board->pcm_samples));
+   blockfile_write(file, board->resampler.history, sizeof(board->resampler.history));
+   blockfile_write(file, &board->resampler.newest, sizeof(board->resampler.newest));
+   blockfile_write(file, &board->resampler.phase, sizeof(board->resampler.phase));
    M68KSetContext(&board->m68k);
    M68KSaveState(file, "Model 1 Sound 68K");
    uart_save_state(&board->uart, file, "Model 1 Sound UART");
@@ -491,15 +497,18 @@ void model1_sound_load_state(model1_sound_t *board, blockfile_t *file)
    blockfile_read(file, &board->state, sizeof(board->state));
    if (board->state.queued > MODEL1_SOUND_QUEUE)
       board->state.queued = 0;
-   for (i = 0; i < MODEL1_SOUND_CHIPS; i++)
-   {
-      model1_sound_stream_t *s = &board->streams[i];
-
-      blockfile_read(file, s, sizeof(*s));
-      if (s->count > MODEL1_SOUND_SAMPLES)
-         s->count   = 0;
-      s->part      %= periods[i] * OUTPUT_RATE;
-   }
+   if (board->state.ym.count > MODEL1_SOUND_SAMPLES)
+      board->state.ym.count      = 0;
+   for (i = 0; i < 2; i++)
+      if (board->state.pcm[i].count > MODEL1_SOUND_SAMPLES)
+         board->state.pcm[i].count = 0;
+   blockfile_read(file, board->ym_samples, sizeof(board->ym_samples));
+   blockfile_read(file, board->pcm_samples, sizeof(board->pcm_samples));
+   blockfile_read(file, board->resampler.history, sizeof(board->resampler.history));
+   blockfile_read(file, &board->resampler.newest, sizeof(board->resampler.newest));
+   blockfile_read(file, &board->resampler.phase, sizeof(board->resampler.phase));
+   board->resampler.newest      &= RESAMPLER_TAPS - 1;
+   board->resampler.phase       %= board->resampler.to;
    set_bank(board, 0, board->state.banks[0]);
    set_bank(board, 1, board->state.banks[1]);
    M68KSetContext(&board->m68k);   /* the context's callbacks are kept */
