@@ -102,6 +102,7 @@
 #define TEXTURE_ROM     (16 * MB)
 #define SOUND_SIZE      (512 * KB)
 #define SAMPLE_SIZE     (16 * MB)
+#define PCM_SIZE        (4 * MB)      /* of samples for each chip of the first sound board */
 #define PROTECTION_SIZE (2 * MB)
 #define MEMORY_SIZE     (STATE_SIZE + PROGRAM_SIZE + DATA_SIZE + COPRO_TABLES + COPRO_DATA + POLYGON_SIZE + TEXTURE_ROM \
       + SOUND_SIZE + SAMPLE_SIZE)
@@ -1656,13 +1657,16 @@ void model2_attach_renderers(model2_t *m, render2d_t *render2d, void *render3d, 
 static void run_sound(model2_t *m, INT16 *audio, unsigned audio_frames)
 {
    /* Set when content is loaded. Without it the frame is silent. */
-   if (!m->has_sound || !config_get_bool(m->config, "EmulateSound", false))
-   {
+   const bool emulate = config_get_bool(m->config, "EmulateSound", false);
+   const int volume   = config_get_int(m->config, "SoundVolume", 0);
+   const bool flip    = config_get_bool(m->config, "FlipStereo", false);
+
+   if (emulate && m->has_sound)
+      sound_board_run_frame(&m->sound_board, audio, audio_frames, volume, config_get_int(m->config, "MusicVolume", 0), flip);
+   else
       memset(audio, 0, audio_frames * 2 * sizeof(*audio));
-      return;
-   }
-   sound_board_run_frame(&m->sound_board, audio, audio_frames, config_get_int(m->config, "SoundVolume", 0),
-         config_get_int(m->config, "MusicVolume", 0), config_get_bool(m->config, "FlipStereo", false));
+   if (emulate && m->model1_sound)
+      model1_sound_run_frame(m->model1_sound, audio, audio_frames, volume, flip);
 }
 
 void model2_run_frame(model2_t *m, bool skip_render, INT16 *audio, unsigned audio_frames)
@@ -1714,13 +1718,15 @@ void model2_save_state(model2_t *m, blockfile_t *file)
    i960_save_state(&m->main_cpu, file, "Model 2 i960");
    mb86233_save_state(&m->copro, file, "Model 2 TGP");
    model2_video_save_state(m->video, file);
-   uart_save_state(&m->uart, file);
+   uart_save_state(&m->uart, file, "UART");
    model2_comm_save_state(&m->comm, file);
    eeprom_save_state(&m->eeprom, file);
    if (m->protection == PROTECTION_5881)
       crypto_save_state(&m->crypto, file);
    if (m->has_sound)
       sound_board_save_state(&m->sound_board, file);
+   if (m->model1_sound)
+      model1_sound_save_state(m->model1_sound, file);
 }
 
 void model2_load_state(model2_t *m, blockfile_t *file)
@@ -1745,13 +1751,15 @@ void model2_load_state(model2_t *m, blockfile_t *file)
    i960_load_state(&m->main_cpu, file, "Model 2 i960");
    mb86233_load_state(&m->copro, file, "Model 2 TGP");
    model2_video_load_state(m->video, file);
-   uart_load_state(&m->uart, file);
+   uart_load_state(&m->uart, file, "UART");
    model2_comm_load_state(&m->comm, file);
    eeprom_load_state(&m->eeprom, file);
    if (m->protection == PROTECTION_5881)
       crypto_load_state(&m->crypto, file);
    if (m->has_sound)
       sound_board_load_state(&m->sound_board, file);
+   if (m->model1_sound)
+      model1_sound_load_state(m->model1_sound, file);
    update_waits(m);
    memset(m->tables.sheet_changed, 1, sizeof(m->tables.sheet_changed));
    m->tables.lumas_changed = true;
@@ -1827,6 +1835,8 @@ void model2_reset(model2_t *m)
       crypto_reset(&m->crypto);
    if (m->has_sound)
       sound_board_reset(&m->sound_board);
+   if (m->model1_sound)
+      model1_sound_reset(m->model1_sound);
    update_waits(m);
    update_irqs(m);
    memset(m->tables.sheet_changed, 1, sizeof(m->tables.sheet_changed));
@@ -1838,10 +1848,19 @@ void model2_reset(model2_t *m)
 /* A byte for the sound board, in the frame that it runs next */
 static void send_to_sound(void *object, UINT8 data)
 {
-   model2_t *m = (model2_t*)object;
+   model2_t *m       = (model2_t*)object;
+   const UINT32 time = (UINT32)(((m->state.line * 2 + 1) << 15) / LINES);
 
    if (m->has_sound)
-      sound_board_write_midi(&m->sound_board, data, (UINT32)(((m->state.line * 2 + 1) << 15) / LINES));
+      sound_board_write_midi(&m->sound_board, data, time);
+   if (m->model1_sound)
+      model1_sound_write(m->model1_sound, data, time);
+}
+
+/* and what it answers */
+static void receive_from_sound(void *object, UINT8 data)
+{
+   uart_receive(&((model2_t*)object)->uart, data);
 }
 
 /* ROMs are in the order that a little endian CPU has bytes in */
@@ -2019,11 +2038,33 @@ static bool init_protection(model2_t *m, rom_set_t *roms)
    return true;
 }
 
-static bool init_sound(model2_t *m, const rom_set_t *roms)
+static bool init_model1_sound(model2_t *m, rom_set_t *roms, const char *region, UINT8 *program, UINT8 *samples)
+{
+   if (!rom_set_region_size(roms, region))
+      return true;
+   if (     !load_region(roms, region, program, SOUND_SIZE, 2)
+         || !load_region(roms, "mpcm1", samples, PCM_SIZE, 1)
+         || !load_region(roms, "mpcm2", samples + PCM_SIZE, PCM_SIZE, 1))
+      return false;
+   if (!(m->model1_sound = (model1_sound_t*)malloc(sizeof(*m->model1_sound))))
+      return false;
+   model1_sound_init(m->model1_sound, program, samples, samples + PCM_SIZE, m, receive_from_sound);
+   return true;
+}
+
+static bool init_sound(model2_t *m, rom_set_t *roms)
 {
    if (m->board == MODEL2_ORIGINAL)
-      InfoLog("The sound board of the first Model 2 is not emulated yet.");
-   if (m->board == MODEL2_ORIGINAL || !rom_set_region_size(roms, "sound_program"))
+      return init_model1_sound(m, roms, "sound_program", m->sound_rom, m->sample_rom);
+   if (rom_set_region_size(roms, "m1_sound_program"))
+   {
+      /* A deluxe cabinet, which has both */
+      if (!(m->second_sound_rom = (UINT8*)calloc(1, SOUND_SIZE + 2 * PCM_SIZE)))
+         return false;
+      if (!init_model1_sound(m, roms, "m1_sound_program", m->second_sound_rom, m->second_sound_rom + SOUND_SIZE))
+         return false;
+   }
+   if (!rom_set_region_size(roms, "sound_program"))
       return true;
    m->has_sound = sound_board_init(&m->sound_board, m->sound_rom, m->sample_rom, config_get_float(m->config, "Balance", 0.0f),
          config_get_float(m->config, "BalanceLeftRight", 0.0f), config_get_float(m->config, "BalanceFrontRear", 0.0f));
@@ -2112,6 +2153,8 @@ void model2_free(model2_t *m)
       return;
    if (m->has_sound)
       free(m->sound_board.memory_pool);
+   free(m->model1_sound);
+   free(m->second_sound_rom);
    model2_video_free(m->video);
    free(m->protection_rom);
    free(m->memory);

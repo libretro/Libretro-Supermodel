@@ -46,6 +46,7 @@
 #include "Inputs/Inputs.h"
 #include "Model2/Model2Comm.h"
 #include "Model2/Model2Render.h"
+#include "Model2/Model1SoundBoard.h"
 #include "Model2/Model2Tilemap.h"
 #include "Model2/Model2Video.h"
 #include "Model2/UART.h"
@@ -188,6 +189,8 @@ typedef struct model2
    model2_video_t *video;
    model2_tilemap_t tilemap;
    sound_board_t sound_board;
+   model1_sound_t *model1_sound;      /* NULL if there is none */
+   UINT8 *second_sound_rom;           /* and its ROMs, if there is another board */
    model2_state_t state;
    game_t game;
 

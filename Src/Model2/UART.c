@@ -221,17 +221,17 @@ void uart_init(uart_t *uart, void *object, void (*transmit)(void *object, UINT8 
    uart->ready    = ready;
 }
 
-void uart_save_state(const uart_t *uart, blockfile_t *file)
+void uart_save_state(const uart_t *uart, blockfile_t *file, const char *name)
 {
-   blockfile_new_block(file, "UART", "");
+   blockfile_new_block(file, name, "");
    blockfile_write(file, &uart->state, sizeof(uart->state));
 }
 
-void uart_load_state(uart_t *uart, blockfile_t *file)
+void uart_load_state(uart_t *uart, blockfile_t *file, const char *name)
 {
    uart_state_t *s = &uart->state;
 
-   if (!blockfile_find_block(file, "UART"))
+   if (!blockfile_find_block(file, name))
    {
       ErrorLog("Unable to load UART state. Save state file is corrupt.");
       return;

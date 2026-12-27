@@ -49,7 +49,9 @@ SOURCES_C := \
     $(CORE_DIR)/Src/OSD/libretro/libretroInput.c \
     $(CORE_DIR)/Src/CPU/Bus.c \
     $(CORE_DIR)/Src/Network/net_board.c \
+    $(CORE_DIR)/Src/Sound/MultiPCM.c \
     $(CORE_DIR)/Src/Sound/SCSP.c \
+    $(CORE_DIR)/Src/Sound/YM3438.c \
     $(CORE_DIR)/Src/Sound/SCSPKernels.c \
     $(CORE_DIR)/Src/Sound/MPEG/MpegAudio.c \
     $(CORE_DIR)/Src/Model3/DSB.c \
@@ -78,6 +80,7 @@ SOURCES_C := \
     $(CORE_DIR)/Src/Model3/Model3.c \
     $(CORE_DIR)/Src/Model3/Real3D.c \
     $(CORE_DIR)/Src/Model3/TileGen.c \
+    $(CORE_DIR)/Src/Model2/Model1SoundBoard.c \
     $(CORE_DIR)/Src/Model2/Model2.c \
     $(CORE_DIR)/Src/Model2/Model2Comm.c \
     $(CORE_DIR)/Src/Model2/Model2Render.c \

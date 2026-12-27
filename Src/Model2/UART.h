@@ -22,7 +22,7 @@
 /*
  * UART.h
  *
- * Intel 8251, the serial link to the sound board of the Sega Model 2.
+ * Intel 8251. A pair of them is the serial link to the sound board of the Sega Model 2.
  *
  * How it works is from MAME's i8251. Portions Copyright (c) smf and Robbbert,
  * used under the BSD 3-Clause License: see Docs/THIRD_PARTY_NOTICES.txt.
@@ -96,8 +96,8 @@ void uart_receive(uart_t *uart, UINT8 data);
 
 void uart_run(uart_t *uart, unsigned clocks);
 
-void uart_save_state(const uart_t *uart, blockfile_t *file);
-void uart_load_state(uart_t *uart, blockfile_t *file);
+void uart_save_state(const uart_t *uart, blockfile_t *file, const char *name);
+void uart_load_state(uart_t *uart, blockfile_t *file, const char *name);
 
 #ifdef __cplusplus
 }
