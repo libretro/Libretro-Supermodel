@@ -35,6 +35,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <retro_inline.h>
+
 #include "SoundBoard.h"
 #include "OSD/Audio.h"
 #include "OSD/Logger.h"
@@ -95,11 +97,18 @@ static int position(const sound_board_t *board)
    return board->slice_start + (board->overrun + m68k_cycles_run()) / CYCLES_PER_SAMPLE;
 }
 
+/* And the one that the chips have to get to for it, which is not after the end of the slice */
+static int rendered_position(const sound_board_t *board)
+{
+   const int now = position(board);
+
+   return now < board->slice_end ? now : board->slice_end;
+}
+
 /* The 68K accesses a register: the chips get to the sample that it is at */
 static void catch_up(sound_board_t *board)
 {
-   const int now = position(board);
-   render(board, now < board->slice_end ? now : board->slice_end);
+   render(board, rendered_position(board));
 }
 
 /* It may have changed when the next interrupt comes, or whether there is one. */
@@ -129,6 +138,17 @@ static UINT16 read_scsp(sound_board_t *board, int chip, UINT32 addr, UINT16 mask
 {
    UINT16 data;
 
+   if ((addr & 0xFFE) == SCSP_MONITOR)
+   {
+      /* Some sound programs look at it all the time. That takes no more than the slot. */
+      const int now   = rendered_position(board);
+      const int count = now - board->rendered;
+      const int at    = board->monitor[chip].at;
+
+      if (count > 0 && scsp_look_ahead(&board->scsp[chip],
+               at >= 0 && at < now ? board->monitor[chip].data >> 11 : board->scsp[chip].monitor_slot, count, &data))
+         return data;
+   }
    catch_up(board);
    data = scsp_read(&board->scsp[chip], addr, mask);
    if (chip == 0)
@@ -139,11 +159,13 @@ static UINT16 read_scsp(sound_board_t *board, int chip, UINT32 addr, UINT16 mask
 static void write_scsp(sound_board_t *board, int chip, UINT32 addr, UINT16 data, UINT16 mask)
 {
    /* The sound programs do this all the time, and seldom look at what it shows. There is no
-    * need to run the chips for it. */
-   if ((addr & 0xFFF) == SCSP_MONITOR && mask == 0xFFFF)
+    * need to run the chips for it. The slot is in the upper byte, most write only that one. */
+   if ((addr & 0xFFE) == SCSP_MONITOR)
    {
-      const int now = position(board);
+      const int now = rendered_position(board);
 
+      if (!(mask & 0xFF00))
+         return;
       if (board->monitor[chip].at >= 0 && board->monitor[chip].at < now)
          scsp_write(&board->scsp[chip], SCSP_MONITOR, board->monitor[chip].data, 0xFFFF);
       board->monitor[chip].at   = now;
@@ -154,6 +176,39 @@ static void write_scsp(sound_board_t *board, int chip, UINT32 addr, UINT16 data,
    scsp_write(&board->scsp[chip], addr, data, mask);
    if (chip == 0 && (addr & 0xFC0) == 0x400)
       interrupts_changed(board);
+}
+
+/* The RAM of the chips is that of the 68K, too: samples may be written while they are played, and
+ * the ring buffers of the effects cleared or looked at */
+static void share_ram(sound_board_t *board, int chip, unsigned uses)
+{
+   catch_up(board);
+   if (uses & SCSP_PAGE_EFFECTS)
+      scsp_flush(&board->scsp[chip]);
+}
+
+static INLINE void before_read(sound_board_t *board, int chip, UINT32 addr)
+{
+   const unsigned uses = SCSP_PAGE_USES(&board->scsp[chip], addr);
+
+   if (uses & SCSP_PAGE_WRITES)
+      share_ram(board, chip, uses);
+}
+
+static INLINE void before_write(sound_board_t *board, int chip, UINT32 addr)
+{
+   const unsigned uses = SCSP_PAGE_USES(&board->scsp[chip], addr);
+
+   if (uses)
+   {
+      const int count = rendered_position(board) - board->rendered;
+
+      /* Music is written long before it is played */
+      if (count > 0 && ((uses & SCSP_PAGE_EFFECTS) || SCSP_PLAYS_SOON(&board->scsp[chip], addr, count)))
+         share_ram(board, chip, uses);
+      else if (count <= 0 && (uses & SCSP_PAGE_EFFECTS))
+         scsp_flush(&board->scsp[chip]);
+   }
 }
 
 /******************************************************************************
@@ -167,12 +222,14 @@ static UINT8 sound_read8(void *object, UINT32 a)
    switch ((a>>20)&0xF)
    {
    case 0x0:   /* SCSP RAM 1 (master): 000000-0FFFFF */
+      before_read(board, 0, a);
       return board->ram1[a^1];
 
    case 0x1:   /* SCSP registers (master): 100000-10FFFF, mirrored up to 1FFFFF */
       return (UINT8)(a & 1 ? read_scsp(board, 0, a, 0x00FF) : read_scsp(board, 0, a, 0xFF00) >> 8);
 
    case 0x2:   /* SCSP RAM 2 (slave): 200000-2FFFFF */
+      before_read(board, 1, a);
       return board->ram2[(a&0x0FFFFF)^1];
 
    case 0x3:   /* SCSP registers (slave): 300000-30FFFF, mirrored up to 3FFFFF */
@@ -203,6 +260,7 @@ static UINT16 sound_read16(void *object, UINT32 a)
    switch ((a>>20)&0xF)
    {
    case 0x0:
+      before_read(board, 0, a);
       memcpy(&d, &board->ram1[a], sizeof(d));
       break;
 
@@ -210,6 +268,7 @@ static UINT16 sound_read16(void *object, UINT32 a)
       return read_scsp(board, 0, a, 0xFFFF);
 
    case 0x2:
+      before_read(board, 1, a);
       memcpy(&d, &board->ram2[a&0x0FFFFF], sizeof(d));
       break;
 
@@ -243,6 +302,8 @@ static UINT32 sound_read32(void *object, UINT32 a)
    switch ((a>>20)&0xF)
    {
    case 0x0:
+      before_read(board, 0, a);
+      before_read(board, 0, a + 2);
       memcpy(&hi, &board->ram1[a], sizeof(hi));
       memcpy(&lo, &board->ram1[a+2], sizeof(lo));
       break;
@@ -253,6 +314,8 @@ static UINT32 sound_read32(void *object, UINT32 a)
       break;
 
    case 0x2:
+      before_read(board, 1, a);
+      before_read(board, 1, a + 2);
       memcpy(&hi, &board->ram2[a&0x0FFFFF], sizeof(hi));
       memcpy(&lo, &board->ram2[(a+2)&0x0FFFFF], sizeof(lo));
       break;
@@ -290,6 +353,7 @@ static void sound_write8(void *object, UINT32 a, UINT8 d)
    switch ((a>>20)&0xF)
    {
    case 0x0:
+      before_write(board, 0, a);
       board->ram1[a^1] = d;
       break;
 
@@ -301,6 +365,7 @@ static void sound_write8(void *object, UINT32 a, UINT8 d)
       break;
 
    case 0x2:
+      before_write(board, 1, a);
       board->ram2[(a&0x0FFFFF)^1] = d;
       break;
 
@@ -328,6 +393,7 @@ static void sound_write16(void *object, UINT32 a, UINT16 d)
    switch ((a>>20)&0xF)
    {
    case 0x0:
+      before_write(board, 0, a);
       memcpy(&board->ram1[a], &d, sizeof(d));
       break;
 
@@ -336,6 +402,7 @@ static void sound_write16(void *object, UINT32 a, UINT16 d)
       break;
 
    case 0x2:
+      before_write(board, 1, a);
       memcpy(&board->ram2[a&0x0FFFFF], &d, sizeof(d));
       break;
 
@@ -353,6 +420,8 @@ static void sound_write32(void *object, UINT32 a, UINT32 d)
    switch ((a>>20)&0xF)
    {
    case 0x0:
+      before_write(board, 0, a);
+      before_write(board, 0, a + 2);
       memcpy(&board->ram1[a], &hi, sizeof(hi));
       memcpy(&board->ram1[a+2], &lo, sizeof(lo));
       break;
@@ -363,6 +432,8 @@ static void sound_write32(void *object, UINT32 a, UINT32 d)
       break;
 
    case 0x2:
+      before_write(board, 1, a);
+      before_write(board, 1, a + 2);
       memcpy(&board->ram2[a&0x0FFFFF], &hi, sizeof(hi));
       memcpy(&board->ram2[(a+2)&0x0FFFFF], &lo, sizeof(lo));
       break;
@@ -409,6 +480,9 @@ static void run_board(sound_board_t *board, int frames)
    int i;
 
    board->rendered      = 0;
+   /* An interrupt that is pending already puts its frame on the stack before there is a slice */
+   board->slice_start   = 0;
+   board->slice_end     = 0;
    board->monitor[0].at = -1;
    board->monitor[1].at = -1;
    while (board->rendered < frames)

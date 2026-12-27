@@ -117,9 +117,17 @@ typedef struct scsp_part
 #define SCSP_PLAN_TERMS   192
 #define SCSP_PLAN_ARENA   0x4000
 
+/* What the chip does with a page of its RAM, see SCSP_PAGE_USES() */
+#define SCSP_PAGE_PLAYS   1      /* a slot may read it, */
+#define SCSP_PAGE_EFFECTS 2      /* the DSP may read or write it, */
+#define SCSP_PAGE_WRITES  4      /* and it may write it */
+
 typedef struct scsp
 {
    UINT16 *ram;                  /* 1 MB of 68K words in host order */
+   UINT8  page_uses[256];        /* of 4 KB, */
+   UINT8  pages_known;           /* unless a register has changed since */
+   UINT32 quiet_at[256];         /* the sample, plus 1, that no slot gets to a page soon after */
    scsp_slot_t slots[SCSP_SLOTS];
 
    UINT32 samples;               /* since the reset */
@@ -227,6 +235,22 @@ bool   scsp_midi_in(scsp_t *chip, UINT8 data);
 
 /* How many samples it takes until a timer or the sample clock may change @irq, at most @count */
 int    scsp_until_irq(const scsp_t *chip, int count);
+
+/* What register 408 will show of slot @number after @count samples, 1 or more. The chip stays where it
+ * is. False if all of it has to be run for that. */
+bool   scsp_look_ahead(scsp_t *chip, unsigned number, int count, UINT16 *monitor);
+
+/* What may be done with the RAM at @addr as the registers are. Before the 68K writes where something
+ * is read, or reads where something is written, the chip has to have been run up to the sample it is
+ * at. If that is the DSP, scsp_flush() too. */
+#define SCSP_PAGE_USES(chip, addr) \
+   ((chip)->pages_known ? (unsigned)(chip)->page_uses[((addr) >> 12) & 0xFF] : scsp_find_pages(chip, addr))
+unsigned scsp_find_pages(scsp_t *chip, UINT32 addr);
+/* Whether a slot might read @addr in the next @count samples. If not, there is no hurry. That is
+ * after SCSP_PAGE_USES(), and most often known for all of the page. */
+#define SCSP_PLAYS_SOON(chip, addr, count) \
+   (((chip)->quiet_at[((addr) >> 12) & 0xFF] != (chip)->samples + 1 || !((chip)->samples + 1)) && scsp_plays_soon(chip, addr, count))
+bool   scsp_plays_soon(scsp_t *chip, UINT32 addr, int count);
 
 /* Runs the chip for @count samples: stereo, 16 bits, @count frames to @out. They are all there
  * after scsp_flush(), until when @out has to stay. */

@@ -497,6 +497,211 @@ static void test_until_irq(void)
    CHECK(came > 200);
 }
 
+static scsp_t before;
+
+/* As games have it: samples of some length, no noise, and seldom one slot that modulates another or
+ * plays backward */
+static void calm_slot(int slot)
+{
+   const UINT32 base = (UINT32)slot * 0x20;
+
+   random_slot(slot, !rnd(5));
+   put(base + 0x06, chip.slots[slot].loop_start + 2000 + rnd(20000));
+   put(base + 0x12, chip.slots[slot].regs[9] & 0xFCE7);
+   put(base, (chip.slots[slot].regs[0] & (rnd(4) ? 0xFE3F : 0xFE7F)) | 0x1000);
+}
+
+static void calm_scene(unsigned scene)
+{
+   int i;
+
+   random_scene(scene);
+   for (i = 0; i < SCSP_SLOTS; i++)
+      calm_slot(i);
+}
+
+static size_t state_of(UINT8 *state)
+{
+   blockfile_t file;
+
+   blockfile_open_write(&file, state, STATE_SIZE);
+   scsp_save_state(&chip, &file, "scsp");
+   blockfile_finish(&file);
+   return file.offset;
+}
+
+/* What a slot will show is known without running the others, and nothing has changed after that */
+static void test_look_ahead(void)
+{
+   static UINT8 states[2][STATE_SIZE];
+   static INT16 out[2 * SCSP_MAX_BLOCK];
+   unsigned known = 0;
+   unsigned scene;
+   int round;
+
+   for (scene = 0; scene < SCENES; scene++)
+   {
+      seed = scene * 7919 + 3;
+      init();
+      calm_scene(scene);
+      for (round = 0; round < 60; round++)
+      {
+         const int count     = 1 + (int)rnd(SCSP_MAX_BLOCK);
+         const UINT32 number = rnd(SCSP_SLOTS);
+         UINT16 monitor;
+         size_t size;
+
+         scsp_flush(&chip);
+         size = state_of(states[0]);
+         if (scsp_look_ahead(&chip, number, count, &monitor))
+         {
+            CHECK(state_of(states[1]) == size && !memcmp(states[0], states[1], size));
+            put(0x408, number << 11);
+            scsp_run(&chip, out, count);
+            CHECK(scsp_read(&chip, 0x408, 0xFFFF) == monitor);
+            known++;
+         }
+         else
+            scsp_run(&chip, out, count);
+         scsp_flush(&chip);
+         if (!rnd(4))
+            calm_slot((int)rnd(SCSP_SLOTS));
+      }
+   }
+   CHECK(known > 500);
+}
+
+/* The 68K does not have to wait where nothing is said to be read or written: that is so */
+static void test_shared_ram(void)
+{
+   static INT16 out[2][2 * SCSP_MAX_BLOCK];
+   UINT16 *copy   = (UINT16 *)malloc(SCSP_RAM_SIZE);
+   unsigned tried = 0, near_ones = 0, needed = 0;
+   unsigned scene;
+   const scsp_slot_t *slot = &chip.slots[0];
+   int round, i;
+
+   if (!copy)
+      return;
+   for (scene = 0; scene < SCENES; scene++)
+   {
+      seed = scene * 104729 + 7;
+      init();
+      calm_scene(scene);
+      for (round = 0; round < 120; round++)
+      {
+         const int count         = 1 + (int)rnd(rnd(2) ? 4 : SCSP_MAX_BLOCK);
+         UINT32 word             = rnd(SCSP_RAM_SIZE / 2);
+         UINT32 at;
+         UINT16 value;
+         unsigned uses;
+         bool waits;
+
+         scsp_flush(&chip);
+         /* The same one for a while, which gets to where it was not before */
+         if (!rnd(8))
+            slot = &chip.slots[rnd(SCSP_SLOTS)];
+         for (i = 0; i < 40 && !(chip.key_execute ? slot->key : slot->playing); i++)
+            slot = &chip.slots[rnd(SCSP_SLOTS)];
+         at     = chip.key_execute ? 0 : slot->address;
+         if (rnd(4))                  /* where one plays */
+            word = (slot->is_8bit ? (slot->start + at) >> 1 : (slot->start >> 1) + at) + (rnd(3) ? rnd(((UINT32)count << slot->octave >> 6) + 3) : rnd(4000));
+         else if (rnd(2))             /* or the DSP */
+            word = ((UINT32)chip.ring_base << 12) + rnd(0x2000);
+         word  &= SCSP_RAM_SIZE / 2 - 1;
+         uses   = SCSP_PAGE_USES(&chip, word * 2);
+         waits  = uses && (uses != SCSP_PAGE_PLAYS || SCSP_PLAYS_SOON(&chip, word * 2, count));
+         value  = ram[word];
+
+         before = chip;
+         memcpy(copy, ram, SCSP_RAM_SIZE);
+         scsp_run(&chip, out[0], count);
+         scsp_flush(&chip);
+         if (!(uses & SCSP_PAGE_WRITES))
+            CHECK(ram[word] == value);
+         if (!waits)
+         {
+            chip      = before;
+            memcpy(ram, copy, SCSP_RAM_SIZE);
+            ram[word] = (UINT16)(value ^ 0x5555);
+            scsp_run(&chip, out[1], count);
+            scsp_flush(&chip);
+            CHECK(!memcmp(out[0], out[1], 4 * (size_t)count));
+            tried++;
+            near_ones += uses != 0;
+         }
+         else
+            needed++;
+         if (!rnd(12))
+            calm_slot((int)rnd(SCSP_SLOTS));
+      }
+   }
+   CHECK(tried > 300 && near_ones > 100 && needed > 100);
+   free(copy);
+}
+
+/* The same with one slot in each way to play, maybe with another one that modulates it, over the end
+ * of a page and back */
+static void test_shared_wave(void)
+{
+   static INT16 out[2][2 * SCSP_MAX_BLOCK];
+   static UINT16 copy[0x2000];
+   unsigned waits = 0, others = 0;
+   int kind, round, i, k;
+
+   for (kind = 0; kind < 32; kind++)
+   {
+      seed = (UINT32)kind * 31 + 5;
+      init();
+      for (i = 0; i < 0x2000; i++)
+         ram[i] = (UINT16)rnd(0x10000);
+      /* The loop, 8 bits, and twice as fast */
+      play(1, (UINT32)(kind & 3) << 5 | (kind & 4 ? 0x10 : 0), 0x700 * 2, 0x80, kind & 4 ? 0x900 : 0x480, kind & 8 ? 0x0800 : 0x0123);
+      if (kind & 16)
+      {
+         play(0, 0x20, 0x1800 * 2, 0, 0x100, 0x0321);
+         put(0x00C, 0x0100);
+         put(0x02E, 0xFFFF);          /* by the slot before it */
+      }
+      for (round = 0; round < 220; round++)
+      {
+         const int count = 1 + (int)rnd(rnd(2) ? 3 : 24);
+
+         scsp_flush(&chip);
+         SCSP_PAGE_USES(&chip, 0);
+         before = chip;
+         memcpy(copy, ram, sizeof(copy));
+         scsp_run(&chip, out[0], count);
+         scsp_flush(&chip);
+         for (k = 0; k < 12; k++)
+         {
+            const UINT32 word = (k & 1 ? 0x780 : 0x680) + rnd(k & 1 ? 0x100 : 0x500);
+            const scsp_t after = chip;
+            bool differs;
+
+            chip = before;
+            if (SCSP_PAGE_USES(&chip, word * 2) && SCSP_PLAYS_SOON(&chip, word * 2, count))
+               waits++;
+            else
+            {
+               ram[word] ^= 0x5555;
+               scsp_run(&chip, out[1], count);
+               scsp_flush(&chip);
+               ram[word] ^= 0x5555;
+               differs    = memcmp(out[0], out[1], 4 * (size_t)count) != 0;
+               CHECK(!differs);
+               others++;
+            }
+            /* What is known of the pages stays */
+            memcpy(before.quiet_at, chip.quiet_at, sizeof(before.quiet_at));
+            chip = after;
+            memcpy(chip.quiet_at, before.quiet_at, sizeof(chip.quiet_at));
+         }
+      }
+   }
+   CHECK(waits > 5000 && others > 5000);
+}
+
 int main(void)
 {
    ram = (UINT16 *)malloc(SCSP_RAM_SIZE);
@@ -509,6 +714,9 @@ int main(void)
    test_bounds();
    test_midi();
    test_until_irq();
+   test_look_ahead();
+   test_shared_ram();
+   test_shared_wave();
 
    free(ram);
    if (failures)

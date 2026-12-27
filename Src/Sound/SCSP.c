@@ -553,6 +553,8 @@ void scsp_write(scsp_t *chip, UINT32 addr, UINT16 data, UINT16 mask)
    INT32 *number;
 
    addr &= 0xFFE;
+   if (addr < 0x404 || (addr >= 0x800 && addr < 0xC00))
+      chip->pages_known = 0;
    if (addr < 0x400)
    {
       /* How loud the effects are */
@@ -1396,8 +1398,9 @@ static INLINE void mix_slot(scsp_t *chip, int number, const INT16 *samples, int 
 }
 
 /* A block of a slot that has nothing to do with the others. Samples go by one after the
- * other where something is about to happen, and else all up to there. */
-static void run_slot(scsp_t *chip, int number, int count)
+ * other where something is about to happen, and else all up to there. Unless it @mixes them
+ * nobody hears it. */
+static void run_slot(scsp_t *chip, int number, int count, bool mixes)
 {
    scsp_slot_t *slot = &chip->slots[number];
    INT16 *samples    = chip->made[number] + 4;
@@ -1562,7 +1565,7 @@ static void run_slot(scsp_t *chip, int number, int count)
       done += stays;
    }
 
-   if (heard)
+   if (heard && mixes)
       mix_slot(chip, number, samples, count, chip->queue.count);
    for (done = MAX(0, count - 4); done < count; done++)
       chip->history[(chip->samples + (UINT32)done) & 3][number] = samples[done];
@@ -2927,7 +2930,7 @@ static void run_slots(scsp_t *chip, INT16 *out, int count)
       const UINT32 done = group | chip->asleep;
       for (i = 0; i < SCSP_SLOTS; i++)
          if (!(done >> i & 1))
-            run_slot(chip, i, count);
+            run_slot(chip, i, count, true);
       chip->noise_behind = (chip->noise_behind + (UINT32)count * SCSP_SLOTS) % NOISE_PERIOD;
    }
    if (group)
@@ -2939,11 +2942,103 @@ static void run_slots(scsp_t *chip, INT16 *out, int count)
    chip->queue.count += count;
 }
 
+bool scsp_look_ahead(scsp_t *chip, unsigned number, int count, UINT16 *monitor)
+{
+   const scsp_slot_t *slot = &chip->slots[number];
+   const UINT8 watched     = chip->monitor_slot;
+   const UINT16 shown      = chip->monitor;
+   scsp_slot_t before;
+   INT16 history[4];
+   int i;
+
+   if (count > SCSP_MAX_BLOCK || chip->key_execute || slot->source == 1 || (find_group(chip) >> number & 1))
+      return false;
+   wake_slot(chip, (int)number);
+   before             = *slot;
+   for (i = 0; i < 4; i++)
+      history[i]      = chip->history[i][number];
+   chip->monitor_slot = (UINT8)number;
+   run_slot(chip, (int)number, count, false);
+   *monitor           = chip->monitor;
+
+   chip->slots[number] = before;
+   for (i = 0; i < 4; i++)
+      chip->history[i][number] = history[i];
+   chip->asleep      &= ~((UINT32)1 << number);
+   chip->monitor_slot = watched;
+   chip->monitor      = shown;
+   return true;
+}
+
 static void clear_queue(scsp_t *chip)
 {
    memset(chip->queue.left, 0, sizeof(chip->queue.left));
    memset(chip->queue.right, 0, sizeof(chip->queue.right));
    chip->queue.used = 0;
+}
+
+/* The words of RAM that a slot may read until its registers are changed: @length from @start on, which
+ * can go around the end of it. False if there are none. */
+static bool find_wave(const scsp_slot_t *slot, UINT32 *start, UINT32 *length)
+{
+   UINT32 around, step, last;
+   bool escapes;
+
+   if (slot->source != 0 || !(slot->playing || slot->key))
+      return false;
+   around     = slot->mod_level > 4 ? 0x401 : 0;
+   /* The most that a sample takes it further. It gets past the end of a loop that is shorter,
+    * or that it plays the other way around, or if the end is behind it already. */
+   step       = ((0x1000u << slot->octave) >> 18) + 1;
+   escapes    = slot->loop_mode >= 2 || slot->backward
+         || slot->loop_end < slot->loop_start + step || slot->address >= slot->loop_end + (slot->in_loop ? step : 0);
+   /* The last sample is between the end and the one before */
+   last       = escapes ? 0x10000 : slot->loop_end;
+   *start     = ((slot->start >> 1) - around) & RAM_MASK;
+   *length    = ((slot->start + (slot->is_8bit ? last : last * 2)) >> 1) - (slot->start >> 1) + 1 + 2 * around;
+   return true;
+}
+
+#define PAGE_WORDS 0x800
+
+/* The same for the next @count samples only: all of it if it is not simple */
+static bool find_next(const scsp_slot_t *slot, int count, UINT32 *start, UINT32 *length)
+{
+   UINT32 reach;
+
+   if (!slot->playing || !find_wave(slot, start, length))
+      return false;
+   /* The sample after that is read as well */
+   reach      = (UINT32)count * (((0x1000u << slot->octave) >> 18) + 1) + 1;
+   if (     slot->mod_level > 4 || slot->backward || slot->loop_mode >= 2 || slot->wave_mask != 0xFFFFFFFF
+         || slot->address + reach > 0xFFFF || slot->address + reach >= (slot->in_loop ? slot->loop_end : slot->loop_start))
+      return true;
+   *length    = reach + 1;
+   *start     = slot->is_8bit ? (slot->start + slot->address) >> 1 : (slot->start >> 1) + slot->address;
+   return true;
+}
+
+bool scsp_plays_soon(scsp_t *chip, UINT32 addr, int count)
+{
+   const UINT32 word = (addr >> 1) & RAM_MASK;
+   const UINT32 page = word & ~(UINT32)(PAGE_WORDS - 1);
+   UINT32 start, length;
+   bool is_near      = false;
+   int i;
+
+   if (chip->key_execute || count > SCSP_MAX_BLOCK)
+      return true;
+   for (i = 0; i < SCSP_SLOTS; i++)
+      if (     find_next(&chip->slots[i], SCSP_MAX_BLOCK, &start, &length)
+            && (((page - start) & RAM_MASK) < length || ((start - page) & RAM_MASK) < PAGE_WORDS))
+      {
+         is_near     = true;
+         if (find_next(&chip->slots[i], count, &start, &length) && ((word - start) & RAM_MASK) < length)
+            return true;
+      }
+   if (!is_near)
+      chip->quiet_at[word / PAGE_WORDS] = chip->samples + 1;
+   return false;
 }
 
 /* Whether the DSP writes to where a slot may be playing from. Then they have to take turns. */
@@ -2957,29 +3052,57 @@ static bool shares_ram(const scsp_t *chip)
       return false;
    for (i = 0; i < SCSP_SLOTS; i++)
    {
-      const scsp_slot_t *slot = &chip->slots[i];
-      UINT32 start, around, step, last, length;
-      bool escapes;
-
-      if (slot->source != 0 || !(slot->playing || slot->key))
-         continue;
-      start      = slot->start >> 1;
-      around     = slot->mod_level > 4 ? 0x401 : 0;
-      /* The most that a sample takes it further. It gets past the end of a loop that is shorter,
-       * or that it plays the other way around, or if the end is behind it already. */
-      step       = ((0x1000u << slot->octave) >> 18) + 1;
-      escapes      = slot->loop_mode >= 2 || slot->backward
-            || slot->loop_end < slot->loop_start + step || slot->address >= slot->loop_end + (slot->in_loop ? step : 0);
-      /* The last sample is between the end and the one before */
-      last       = escapes ? 0x10000 : slot->loop_end;
-      length     = ((slot->start + (slot->is_8bit ? last : last * 2)) >> 1) - start + 1 + 2 * around;
+      UINT32 start, length;
 
       /* Both can go around the end of the RAM */
-      if (     ((start - around - base) & RAM_MASK) < size
-            || ((base - (start - around)) & RAM_MASK) < length)
+      if (find_wave(&chip->slots[i], &start, &length) && (((start - base) & RAM_MASK) < size || ((base - start) & RAM_MASK) < length))
          return true;
    }
    return false;
+}
+
+static void add_pages(scsp_t *chip, UINT32 start, UINT32 length, unsigned uses)
+{
+   const UINT32 last = (start + length - 1) / PAGE_WORDS;
+   UINT32 page;
+
+   for (page = start / PAGE_WORDS; page <= last; page++)
+      chip->page_uses[page & 0xFF] |= (UINT8)uses;
+}
+
+unsigned scsp_find_pages(scsp_t *chip, UINT32 addr)
+{
+   UINT32 reads = 0, writes = 0;
+   UINT32 start, length;
+   int i;
+
+   if (chip->dsp.changed)
+      decode_program(chip);
+   memset(chip->page_uses, 0, sizeof(chip->page_uses));
+   memset(chip->quiet_at, 0, sizeof(chip->quiet_at));
+   for (i = 0; i < SCSP_SLOTS; i++)
+      if (find_wave(&chip->slots[i], &start, &length))
+         add_pages(chip, start, length, SCSP_PAGE_PLAYS);
+
+   for (i = 0; i < chip->dsp.num_steps; i++)
+   {
+      const UINT32 flags = chip->dsp.steps[i].flags;
+
+      length = flags & DSP_TABLE ? 0x10000 : 0x2000u << chip->ring_length;
+      if (flags & DSP_MRT)
+         reads  = MAX(reads, length);
+      if (flags & DSP_MWT)
+         writes = MAX(writes, length);
+   }
+   if (reads)
+      add_pages(chip, (UINT32)chip->ring_base << 12, reads, SCSP_PAGE_EFFECTS);
+   if (writes)
+      add_pages(chip, (UINT32)chip->ring_base << 12, writes, SCSP_PAGE_EFFECTS | SCSP_PAGE_WRITES);
+   /* What the last step has begun, before the registers were changed */
+   if (chip->dsp.read_pending | chip->dsp.write_pending)
+      add_pages(chip, chip->dsp.address, 1, SCSP_PAGE_EFFECTS | SCSP_PAGE_WRITES);
+   chip->pages_known = 1;
+   return chip->page_uses[(addr >> 12) & 0xFF];
 }
 
 void scsp_run(scsp_t *chip, INT16 *out, int count)
@@ -3136,6 +3259,7 @@ bool scsp_load_state(scsp_t *chip, blockfile_t *file, const char *name)
    if (!blockfile_find_block(file, name))
       return false;
    chip->asleep      = 0;
+   chip->pages_known = 0;
    chip->queue.count = 0;
    chip->noise_behind = 0;
    forget_plan(chip);

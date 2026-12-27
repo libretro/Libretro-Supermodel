@@ -65,6 +65,32 @@ static const UINT16 handler[] =
    0x4E73                              /* rte */
 };
 
+/* It looks at one slot after the other, and changes samples that are played at the same time */
+static const UINT16 busy_program[] =
+{
+   0x21FC, 0x0060, 0x0140, 0x0064,     /* as above */
+   0x33FC, 0x0008, 0x0010, 0x0424,
+   0x33FC, 0x0008, 0x0010, 0x041E,
+   0x41F8, BYTES,
+   0x43F8, TIMES,
+   0x45F9, 0x0001, 0x0000,             /* lea     $10000,a2 */
+   0x7200,
+   0x7600,                             /* moveq   #0,d3 */
+   0x7400,                             /* moveq   #0,d2 */
+   0x027C, 0xF8FF,
+   0x5281,                             /* loop: addq.l #1,d1 */
+   0x13C1, 0x0010, 0x0408,             /* move.b  d1,$100408 */
+   0x3439, 0x0010, 0x0408,             /* move.w  $100408,d2 */
+   0xD682,                             /* add.l   d2,d3 */
+   0x21C3, 0x3000,                     /* move.l  d3,$3000 */
+   0x3801,                             /* move.w  d1,d4 */
+   0x0244, 0x07FE,                     /* andi.w  #$7FE,d4 */
+   0x3583, 0x4000,                     /* move.w  d3,(a2,d4.w) */
+   0x60E0                              /* bra     loop */
+};
+
+#define BUSY_HASH 0x7769D139u          /* if the chips are run up to each access of the 68K */
+
 static void start(void)
 {
    int i;
@@ -205,6 +231,42 @@ static void test_frames(void)
    CHECK(sounds > 1000);
 }
 
+static void test_shared_ram(void)
+{
+   static INT16 out[2 * 735];
+   UINT32 hash = 2166136261u;
+   int i;
+
+   memcpy(rom + 0xC0, busy_program, sizeof(busy_program));
+   rom[3] = 0x0180;
+   start();
+   for (i = 2; i < 12; i++)            /* slot 2 plays the stack over and over */
+   {
+      const UINT32 base = (UINT32)i * 0x20;
+      scsp_t *chip      = &board.scsp[0];
+
+      scsp_write(chip, base + 0x02, i == 2 ? 0 : (UINT16)(i * 64), 0xFFFF);
+      scsp_write(chip, base + 0x04, i == 2 ? 0x7E0 : 0x100, 0xFFFF);
+      scsp_write(chip, base + 0x06, i == 2 ? 0x800 : 0x900, 0xFFFF);
+      scsp_write(chip, base + 0x08, 0x003F, 0xFFFF);
+      scsp_write(chip, base + 0x0A, 0x001F, 0xFFFF);
+      scsp_write(chip, base + 0x0C, 0x0300, 0xFFFF);
+      scsp_write(chip, base + 0x10, (UINT16)(i * 0x30 | (i & 1) << 11), 0xFFFF);
+      scsp_write(chip, base + 0x16, 0x5F00, 0xFFFF);
+      scsp_write(chip, base, i == 2 ? 0x1820 : 0x1821, 0xFFFF);
+   }
+   for (i = 0; i < 40; i++)
+   {
+      sound_board_write_midi(&board, (UINT8)i, i & 1 ? 0 : 20000);
+      sound_board_run_frame(&board, out, 735, 100, 100, false);
+      hash = sum(hash, out, 2 * 735);
+   }
+   hash = sum(hash, (const INT16 *)(board.ram1 + 0x3000), 2);
+   if (hash != BUSY_HASH)
+      printf("sound_board_test: %08lX\n", (unsigned long)hash);
+   CHECK(hash == BUSY_HASH);
+}
+
 int main(void)
 {
    rom     = (UINT16 *)calloc(1, ROM_SIZE);
@@ -220,6 +282,7 @@ int main(void)
    test_times();
    test_many();
    test_frames();
+   test_shared_ram();
 
    free(board.memory_pool);
    free(samples);
