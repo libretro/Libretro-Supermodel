@@ -375,7 +375,8 @@ static bool create_render3d(void)
 
    if (session.machine->model2)
    {
-      if (!model2_render_create(&render3d, g_rhi, config_get_bool(&config, "WideScreen", false)))
+      if (!model2_render_create(&render3d, g_rhi, config_get_bool(&config, "WideScreen", false),
+               config_get_bool(&config, "QuadRendering", false)))
          InfoLog("The 3D of the Model 2 is drawn without the GPU here, at its own resolution.");
       return true;
    }

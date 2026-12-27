@@ -2,11 +2,13 @@
  * The 3D and the tilemaps of the Model 2.
  */
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "BlockFile.h"
+#include "Model2/Model2Quad.h"
 #include "Model2/Model2Tilemap.h"
 #include "Model2/Model2Video.h"
 #include "OSD/Logger.h"
@@ -504,6 +506,91 @@ static void test_tilemaps(void)
    CHECK(behind[99] == colours[2] && behind[101] == colours[3] && front[108] == colours[1]);
 }
 
+/* Twice the area of a triangle */
+static double area_of(const model2_point_t *a, const model2_point_t *b, const model2_point_t *c)
+{
+   return (b->x - a->x) * (c->y - a->y) - (c->x - a->x) * (b->y - a->y);
+}
+
+/* The markings on a road: a texture that is wider at one end */
+static void test_quads(void)
+{
+   static const float view[4]       = { 0.0f, 0.0f, 495.0f, 383.0f };
+   static const float flat[4][5]    =
+   {
+      { 100.0f, 100.0f, 1.0f, 0.0f, 0.0f }, { 300.0f, 100.0f, 1.0f, 64.0f, 0.0f },
+      { 300.0f, 300.0f, 1.0f, 64.0f, 64.0f }, { 100.0f, 300.0f, 1.0f, 0.0f, 64.0f }
+   };
+   static const float bent[4][5]    =
+   {
+      { 200.0f, 100.0f, 1.0f, 0.0f, 0.0f }, { 240.0f, 100.0f, 1.0f, 64.0f, 0.0f },
+      { 420.0f, 300.0f, 1.0f, 64.0f, 64.0f }, { 20.0f, 300.0f, 1.0f, 0.0f, 64.0f }
+   };
+   static model2_point_t pieces[1024][3];
+   model2_quad_t quad;
+   model2_point_t corners[4];
+   double area  = 0.0;
+   double worst = 0.0;
+   unsigned count, i;
+   int j, k, y;
+
+   CHECK(!model2_quad_init(&quad, flat, view));
+   CHECK(model2_quad_init(&quad, bent, view));
+   /* Its middle is straight, and its edges are as those of triangles */
+   for (y = 101; y < 300; y += 11)
+   {
+      corners[0].x = 220.0;
+      corners[0].y = y;
+      model2_quad_at(&quad, &corners[0]);
+      CHECK(fabs(corners[0].p[0] - 1.0) < 1e-9 && fabs(corners[0].p[1] - 32.0) < 1e-9);
+      corners[0].x = 200.0 - (y - 100) * 0.9;
+      model2_quad_at(&quad, &corners[0]);
+      CHECK(fabs(corners[0].p[1]) < 1e-6 && fabs(corners[0].p[2] - (y - 100) * 0.32) < 1e-6);
+   }
+
+   for (i = 0; i < 4; i++)
+   {
+      corners[i].x    = bent[i][0];
+      corners[i].y    = bent[i][1];
+      corners[i].p[0] = 1.0;
+      corners[i].p[1] = bent[i][3];
+      corners[i].p[2] = bent[i][4];
+   }
+   for (k = 0; k < 2; k++)
+   {
+      model2_point_t half[3];
+
+      half[0] = corners[0];
+      half[1] = corners[1 + k];
+      half[2] = corners[2 + k];
+      count   = model2_quad_divide(&quad, half, pieces, 1024);
+      CHECK(count > 1 && count < 400);
+      for (i = 0; i < count; i++)
+      {
+         model2_point_t middle;
+
+         /* All of them the same way round: there are no gaps if they are as large as the quad */
+         CHECK(area_of(&pieces[i][0], &pieces[i][1], &pieces[i][2]) > 0.0);
+         area       += area_of(&pieces[i][0], &pieces[i][1], &pieces[i][2]);
+         middle.x    = (pieces[i][0].x + pieces[i][1].x + pieces[i][2].x) / 3.0;
+         middle.y    = (pieces[i][0].y + pieces[i][1].y + pieces[i][2].y) / 3.0;
+         model2_quad_at(&quad, &middle);
+         for (j = 1; j < 3; j++)
+         {
+            const double off = fabs(middle.p[j] - (pieces[i][0].p[j] + pieces[i][1].p[j] + pieces[i][2].p[j]) / 3.0);
+
+            if (off > worst)
+               worst = off;
+         }
+      }
+   }
+   CHECK(fabs(area - 2.0 * 200.0 * (40.0 + 400.0) / 2.0) < 1e-6);
+   CHECK(worst < 0.5);
+   /* Little room */
+   CHECK(model2_quad_divide(&quad, corners, pieces, 5) <= 5);
+   CHECK(model2_quad_divide(&quad, corners, pieces, 1) == 1);
+}
+
 int main(void)
 {
    setup();
@@ -513,6 +600,9 @@ int main(void)
    test_state();
    test_push();
    test_garbage();
+   model2_video_set_quads(video, true);
+   test_garbage();
+   test_quads();
    test_tilemaps();
    model2_video_free(video);
    printf("model2_video_test: %s\n", failures ? "FAILED" : "ok");

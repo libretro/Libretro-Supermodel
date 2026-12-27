@@ -35,6 +35,7 @@
 
 #include <retro_miscellaneous.h>
 
+#include "Model2Quad.h"
 #include "Model2Render.h"
 #include "Model2RenderGL.h"
 
@@ -47,6 +48,9 @@
 
 #define NEAREST      (1.0f / 16384.0f)    /* as close to the eye as anything is drawn */
 #define MAX_CORNERS  5                    /* of a polygon that has what is closer cut off */
+#define MOST_VERTICES (3 * (MAX_CORNERS - 2))
+#define MORE_VERTICES 24576               /* for quads that are divided */
+#define MAX_PIECES    1024                /* that one is divided into */
 
 typedef struct model2_render
 {
@@ -58,8 +62,10 @@ typedef struct model2_render
    int extension;                         /* pixels of the machine that are seen at each side of its own */
    rhi_rect_t viewport;                   /* y up */
    bool wide_screen;
+   bool quads;                            /* are not two triangles */
    bool logs_sent;
    uint16_t logs[RHI_BANK_WIDTH];
+   model2_point_t pieces[MAX_PIECES][3];
 } model2_render_t;
 
 static void upload(model2_render_t *r, unsigned page, unsigned row, unsigned count, const void *data)
@@ -162,12 +168,86 @@ static rhi_vertex_t *put_corner(rhi_vertex_t *out, const model2_vertex_t *corner
    return out + 1;
 }
 
-static rhi_vertex_t *put_polygon(rhi_vertex_t *out, const model2_vertex_t *corners, float depth)
+/* A quad that is not flat, in pieces that are close to it. @room: vertices beyond those of
+ * three triangles. */
+static rhi_vertex_t *put_quad(model2_render_t *r, rhi_vertex_t *out, const model2_quad_t *quad, const model2_vertex_t *corners,
+      const model2_vertex_t *cut, unsigned count, float depth, unsigned room)
+{
+   const unsigned most = MIN(room / 3, MAX_PIECES);
+   model2_vertex_t corner = corners[0];
+   unsigned i, j, k;
+
+   for (i = 2; i < count; i++)
+   {
+      model2_point_t points[3];
+      unsigned num;
+
+      for (j = 0; j < 3; j++)
+      {
+         const model2_vertex_t *from = &cut[j ? i - 2 + j : 0];
+
+         points[j].x    = (double)from->x / from->w;
+         points[j].y    = (double)from->y / from->w;
+         points[j].p[0] = 1.0 / from->w;
+         points[j].p[1] = (double)from->u / from->w;
+         points[j].p[2] = (double)from->v / from->w;
+      }
+      num    = model2_quad_divide(quad, points, r->pieces, most / (count - 2));
+      if (!num)
+      {
+         out = put_corner(out, &cut[0], depth);
+         out = put_corner(out, &cut[i - 1], depth);
+         out = put_corner(out, &cut[i], depth);
+      }
+      for (j = 0; j < num; j++)
+         for (k = 0; k < 3; k++)
+         {
+            const model2_point_t *point = &r->pieces[j][k];
+            const model2_vertex_t *same = &corner;
+            unsigned l;
+
+            /* The corners it had stay what they are to its neighbours */
+            for (l = 0; l < 3 && !(point->x == points[l].x && point->y == points[l].y); l++);
+            if (l < 3)
+               same     = &cut[l ? i - 2 + l : 0];
+            else
+            {
+               corner.w = (float)(1.0 / point->p[0]);
+               corner.x = (float)(point->x / point->p[0]);
+               corner.y = (float)(point->y / point->p[0]);
+               corner.u = (float)(point->p[1] / point->p[0]);
+               corner.v = (float)(point->p[2] / point->p[0]);
+            }
+            out         = put_corner(out, same, depth);
+         }
+   }
+   return out;
+}
+
+static rhi_vertex_t *put_polygon(model2_render_t *r, rhi_vertex_t *out, const model2_vertex_t *corners, float depth, unsigned room)
 {
    const model2_vertex_t *last = &corners[3];
    model2_vertex_t cut[MAX_CORNERS];
    unsigned count = last->x == corners[2].x && last->y == corners[2].y && last->w == corners[2].w ? 3 : 4;
+   const model2_vertex_t *all = corners;
+   bool is_bent   = false;
+   model2_quad_t quad;
    unsigned i;
+
+   if (count == 4 && r->quads && (corners->header01 & 0x4000))
+   {
+      float places[4][5];
+
+      for (i = 0; i < 4; i++)
+      {
+         places[i][0] = corners[i].x;
+         places[i][1] = corners[i].y;
+         places[i][2] = corners[i].w;
+         places[i][3] = corners[i].u;
+         places[i][4] = corners[i].v;
+      }
+      is_bent     = model2_quad_init(&quad, (const float (*)[5])places, corners->clip);
+   }
 
    for (i = 0; i < count && corners[i].w >= NEAREST; i++);
    if (i < count)
@@ -175,6 +255,8 @@ static rhi_vertex_t *put_polygon(rhi_vertex_t *out, const model2_vertex_t *corne
       count       = cut_off(corners, count, cut);
       corners     = cut;
    }
+   if (is_bent)
+      return put_quad(r, out, &quad, all, corners, count, depth, room);
    for (i = 2; i < count; i++)
    {
       out = put_corner(out, &corners[0], depth);
@@ -191,14 +273,17 @@ void model2_render_draw(void *object)
    const model2_vertex_t *corners;
    rhi_vertex_t *vertices, *end;
    rhi_view_t view;
-   unsigned count, i;
+   unsigned count, room, i;
    bool changed;
 
    count = model2_video_build(r->video, &corners, &changed) / 4;
    if (!count)
       return;
    /* A quad that has a corner cut off is of three triangles */
-   vertices = r->rhi ? (rhi_vertex_t*)r->rhi->ram_map() : model2_gl_map(&r->gl, count * 3 * (MAX_CORNERS - 2));
+   room     = count * MOST_VERTICES + MORE_VERTICES;
+   if (r->rhi && room > RHI_RAM_VERTS)
+      room  = RHI_RAM_VERTS;
+   vertices = r->rhi ? (rhi_vertex_t*)r->rhi->ram_map() : model2_gl_map(&r->gl, room);
    if (!vertices)
       return;
    end      = vertices;
@@ -206,7 +291,9 @@ void model2_render_draw(void *object)
    {
       const unsigned number = r->rhi ? count - 1 - i : i;
 
-      end   = put_polygon(end, &corners[number * 4], (float)(number + 1) / (float)(count + 1));
+      const unsigned used   = (unsigned)(end - vertices) + (count - i - 1) * MOST_VERTICES;
+
+      end   = put_polygon(r, end, &corners[number * 4], (float)(number + 1) / (float)(count + 1), room - used);
    }
    count    = (unsigned)(end - vertices);
 
@@ -286,7 +373,7 @@ static void free_render(void *object)
    free(r);
 }
 
-bool model2_render_create(render3d_t *render, const rhi_backend_t *rhi, bool wide_screen)
+bool model2_render_create(render3d_t *render, const rhi_backend_t *rhi, bool wide_screen, bool quads)
 {
    model2_render_t *r;
    unsigned i;
@@ -297,6 +384,7 @@ bool model2_render_create(render3d_t *render, const rhi_backend_t *rhi, bool wid
       return false;
    r->rhi                    = rhi;
    r->wide_screen            = wide_screen;
+   r->quads                  = quads;
    if (!rhi && !model2_gl_init(&r->gl, ROWS))
    {
       free(r);

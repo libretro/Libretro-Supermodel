@@ -95,9 +95,10 @@ model2_cpu_test$(EXE): $(MODEL2_CPU_SOURCES) $(ROOT)/Src/CPU/I960/I960.h $(ROOT)
                        $(ROOT)/Src/CPU/MB86235/MB86235.h $(ROOT)/Src/CPU/SHARC/SHARC.h
 	$(CC) $(CFLAGS) $(MODEL2_CPU_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
 
-MODEL2_VIDEO_SOURCES := model2_video_test.c $(ROOT)/Src/Model2/Model2Video.c $(ROOT)/Src/Model2/Model2Tilemap.c $(ROOT)/Src/BlockFile.c
+MODEL2_VIDEO_SOURCES := model2_video_test.c $(ROOT)/Src/Model2/Model2Video.c $(ROOT)/Src/Model2/Model2Quad.c \
+                        $(ROOT)/Src/Model2/Model2Tilemap.c $(ROOT)/Src/BlockFile.c
 
-model2_video_test$(EXE): $(MODEL2_VIDEO_SOURCES) $(ROOT)/Src/Model2/Model2Video.h $(ROOT)/Src/Model2/Model2Tilemap.h
+model2_video_test$(EXE): $(MODEL2_VIDEO_SOURCES) $(ROOT)/Src/Model2/Model2Video.h $(ROOT)/Src/Model2/Model2Quad.h $(ROOT)/Src/Model2/Model2Tilemap.h
 	$(CC) $(CFLAGS) $(MODEL2_VIDEO_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
 
 SOUND_CHIPS_SOURCES := sound_chips_test.c $(ROOT)/Src/Sound/Resampler.c $(ROOT)/Src/Sound/YM3438.c $(ROOT)/Src/Sound/MultiPCM.c $(ROOT)/Src/BlockFile.c

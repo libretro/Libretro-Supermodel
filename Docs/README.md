@@ -125,8 +125,9 @@ the Model 3's quadrilaterals as quads, as the arcade hardware did, and is on by
 default. Disabled, and with the other renderers, each is split into two
 triangles, which is faster but can bend its texture and shading along the
 diagonal, most visibly on large polygons. OpenGL needs a geometry shader for it,
-which can be noticeably slow, in particular on macOS. It takes effect after
-restarting the content.
+which can be noticeably slow, in particular on macOS. Quads of the Model 2 are divided on the
+CPU where that shows, with all of the renderers. It takes effect after restarting
+the content.
 
 `2D Layer Upscaling Filter` (Nearest, Biquintic, Bilinear or Bicubic) is
 Supermodel's own filter for the 2D tile layers at internal resolutions above

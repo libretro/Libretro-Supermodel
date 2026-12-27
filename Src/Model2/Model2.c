@@ -2512,6 +2512,8 @@ static bool init_video(model2_t *m, const rom_set_t *roms)
    m->video                = model2_video_new(&memory, features);
    if (!m->video)
       ErrorLog("Insufficient memory for the video of the Model 2.");
+   else
+      model2_video_set_quads(m->video, config_get_bool(m->config, "QuadRendering", false));
    return m->video != NULL;
 }
 

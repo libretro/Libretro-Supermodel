@@ -67,8 +67,9 @@ typedef struct model2_tables
  * does not have RHI_CAP_MODEL2, or there is no memory.
  *
  * @wide_screen: the 3D is drawn over all of the display.
+ * @quads: see Model2Quad.h. Without them, all is of triangles.
  */
-bool model2_render_create(render3d_t *render, const rhi_backend_t *rhi, bool wide_screen);
+bool model2_render_create(render3d_t *render, const rhi_backend_t *rhi, bool wide_screen, bool quads);
 
 /* Once, before a frame. All of the tables count as changed then. */
 void model2_render_attach(void *object, model2_video_t *video, model2_tables_t *tables);
