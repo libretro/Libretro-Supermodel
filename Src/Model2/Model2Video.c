@@ -391,13 +391,16 @@ static int clip_polygon(const planes_t *planes, const corner_t *corners, int cou
  The rasterizer's input
 ******************************************************************************/
 
+/* One that turned out to not be seen has been where the next would be */
+#define NUM_TOUCHED(raster) ((raster)->num_polygons < MAX_POLYGONS ? (raster)->num_polygons + 1 : MAX_POLYGONS)
+
 /* A frame begins */
 static void begin_frame(model2_video_t *video)
 {
    rasterizer_t *raster     = &video->rasterizer;
 
-   if (video->num_written < raster->num_polygons)
-      video->num_written    = raster->num_polygons;
+   if (video->num_written < NUM_TOUCHED(raster))
+      video->num_written    = NUM_TOUCHED(raster);
    if (raster->num_windows)
       video->windows[0]     = video->windows[raster->num_windows];
    raster->num_windows      = 0;
@@ -1566,8 +1569,8 @@ static void setup_colours(const model2_video_t *video, const polygon_t *polygon,
    int i;
 
    for (i = 0; i < 64; i++)
-      surface->colours[i] = 0xFF000000 | ((UINT32)memory->gamma[red[i] & 0xFF] << 16)
-         | ((UINT32)memory->gamma[green[i] & 0xFF] << 8) | memory->gamma[blue[i] & 0xFF];
+      surface->colours[i] = 0xFF000000 | ((UINT32)memory->gamma[blue[i] & 0xFF] << 16)
+         | ((UINT32)memory->gamma[green[i] & 0xFF] << 8) | memory->gamma[red[i] & 0xFF];
    surface->have_colours  = true;
 }
 
@@ -1886,6 +1889,7 @@ model2_video_t *model2_video_new(const model2_memory_t *memory, unsigned feature
    video->engine.mesh_texture_next  = 0x80C000;
    video->engine.mesh_texture_end   = 0x80C000;
    model2_video_reset(video);
+   compute_planes(video, &video->windows[0]);
    return video;
 }
 
@@ -1898,11 +1902,14 @@ void model2_video_free(model2_video_t *video)
  * from others is cleared, for the same moment to always give the same state. */
 void model2_video_save_state(model2_video_t *video, blockfile_t *file)
 {
-   const unsigned count = video->rasterizer.num_polygons;
+   const unsigned count   = video->rasterizer.num_polygons;
+   const unsigned touched = NUM_TOUCHED(&video->rasterizer);
 
+   if (video->num_written < touched)
+      video->num_written  = touched;
    if (video->num_written > count)
       memset(&video->polygons[count], 0, (video->num_written - count) * sizeof(video->polygons[0]));
-   video->num_written   = count;
+   video->num_written     = count;
    blockfile_new_block(file, "Model 2 Video", "");
    blockfile_write(file, &video->engine, sizeof(video->engine));
    blockfile_write(file, &video->rasterizer, sizeof(video->rasterizer));

@@ -116,7 +116,7 @@ void model2_video_get_offset(const model2_video_t *video, int *x, int *y);
 void model2_video_set_extension(model2_video_t *video, int pixels);
 
 /* Draws the polygons over a picture of MODEL2_WIDTH by MODEL2_HEIGHT pixels of
- * 8 bits a colour, with 0xFF in the upper ones. @pitch: pixels from row to row. */
+ * 8 bits a colour, red in the lowest and 0xFF in the upper ones. @pitch: pixels from row to row. */
 void model2_video_draw(model2_video_t *video, UINT32 *picture, unsigned pitch);
 
 /* The polygons from back to front, four vertices each: a triangle has the last one

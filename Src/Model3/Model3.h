@@ -56,19 +56,9 @@
 #include "OSD/Outputs.h"
 #include "OSD/libretro/board_thread.h"
 #include "Util/Config.h"
+#include "Util/FrameTimings.h"
 
 RETRO_BEGIN_DECLS
-
-/* What the last frame took, in ticks of the CPU's performance counter. All 0 unless
- * the timing overlay is on. */
-typedef struct frame_timings
-{
-   UINT64 ppc;
-   UINT64 sync;       /* handing the frame to the renderers */
-   UINT64 render;
-   UINT64 sound;
-   UINT64 frame;
-} frame_timings_t;
 
 typedef struct model3
 {

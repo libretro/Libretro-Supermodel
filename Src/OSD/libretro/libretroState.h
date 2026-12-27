@@ -33,22 +33,22 @@
 #include <boolean.h>
 #include <retro_common_api.h>
 
-#include "Model3/Model3.h"
+#include "libretroMachine.h"
 
 RETRO_BEGIN_DECLS
 
 /* Always the same for a game. 0 if there is something wrong. */
-size_t state_size(model3_t *machine);
+size_t state_size(machine_t *machine);
 /* The checksum takes about as long as the rest. Without it a state is loaded unchecked. */
-bool   state_save(model3_t *machine, void *data, size_t size, bool checksum);
+bool   state_save(machine_t *machine, void *data, size_t size, bool checksum);
 
 /* Checks all of it first. The machine is only changed by a state that is whole and of
  * the same game. */
-bool   state_load(model3_t *machine, const void *data, size_t size);
+bool   state_load(machine_t *machine, const void *data, size_t size);
 
 /* Both log how it went */
-void   state_save_file(model3_t *machine, const char *path);
-void   state_load_file(model3_t *machine, const char *path);
+void   state_save_file(machine_t *machine, const char *path);
+void   state_load_file(machine_t *machine, const char *path);
 
 RETRO_END_DECLS
 

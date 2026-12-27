@@ -49,7 +49,7 @@
 #define NVRAM_FILE_BLOCK   "Supermodel NVRAM State"
 
 static uint8_t   nvram_file[NVRAM_FILE_SIZE];
-static model3_t *machine;        /* NULL before the first frame */
+static machine_t *machine;       /* NULL before the first frame */
 static bool      saved;          /* it has its NVRAM, and the file is what is in it */
 static uint32_t  selected;       /* a checksum of the settings that were written last */
 
@@ -68,12 +68,12 @@ static void nvram_write(void)
    const int32_t version = NVRAM_FILE_VERSION;
    blockfile_t file;
 
-   model3_wait(machine);
+   machine_wait(machine);
    blockfile_open_write(&file, nvram_file, sizeof(nvram_file));
    blockfile_new_block(&file, NVRAM_FILE_BLOCK, "Supermodel Version " SUPERMODEL_VERSION);
    blockfile_write(&file, &version, sizeof(version));
-   blockfile_write_string(&file, machine->game.name);
-   model3_save_nvram(machine, &file);
+   blockfile_write_string(&file, machine->game->name);
+   machine_save_nvram(machine, &file);
    blockfile_finish(&file);
    memset(nvram_file + file.offset, 0, sizeof(nvram_file) - file.offset);
 }
@@ -117,8 +117,8 @@ static bool nvram_read(const char *source, bool allow_old)
       ErrorLog("[Supermodel] Invalid NVRAM container in %s", source);
       return false;
    }
-   model3_wait(machine);
-   model3_load_nvram(machine, &file);
+   machine_wait(machine);
+   machine_load_nvram(machine, &file);
    return true;
 }
 
@@ -127,14 +127,14 @@ static bool nvram_find_native(const char *save_directory, bool read)
 {
    /* The second is where earlier builds looked for it */
    static const char *const directories[] = { "", "supermodel/Saves" };
-   char name[sizeof(machine->game.name) + 4];
+   char name[sizeof(machine->game->name) + 4];
    char directory[PATH_MAX_LENGTH];
    char path[PATH_MAX_LENGTH];
    RFILE *file = NULL;
    int64_t size;
    unsigned i;
 
-   strlcpy(name, machine->game.name, sizeof(name));
+   strlcpy(name, machine->game->name, sizeof(name));
    strlcat(name, ".nv", sizeof(name));
    for (i = 0; i < ARRAY_SIZE(directories) && !file; i++)
    {
@@ -176,12 +176,12 @@ static enum nvram_result nvram_select(const nvram_selection_t *selection, const 
 {
    enum nvram_result result;
 
-   if (!nvram_selection_any(selection))
+   if (!nvram_selection_any(selection) || !machine->model3)
       return NVRAM_UNSUPPORTED;
-   model3_wait(machine);
-   result = nvram_apply(&machine->game, machine->eeprom.regs, machine->backup_ram, selection);
+   machine_wait(machine);
+   result = nvram_apply(machine->game, machine->model3->eeprom.regs, machine->model3->backup_ram, selection);
    if (result == NVRAM_INVALID)
-      log_cb(RETRO_LOG_WARN, "[Supermodel] %s skipped: unexpected NVRAM layout for %s\n", source, machine->game.name);
+      log_cb(RETRO_LOG_WARN, "[Supermodel] %s skipped: unexpected NVRAM layout for %s\n", source, machine->game->name);
    return result;
 }
 
@@ -196,16 +196,16 @@ static void nvram_create(void)
    {
       "lamachin", "lostwsga", "oceanhun", "oceanhuna", "swtrilgy", "swtrilgya"
    };
-   const game_t *game     = &machine->game;
+   const game_t *game     = machine->game;
    const uint16_t *eeprom = nvram_factory_eeprom(game->name);
    nvram_selection_t selection;
    enum nvram_result result;
    unsigned i;
 
-   if (!g_options.initial_nvram_setup || !eeprom)
+   if (!g_options.initial_nvram_setup || !eeprom || !machine->model3)
       return;
-   model3_wait(machine);
-   memcpy(machine->eeprom.regs, eeprom, sizeof(machine->eeprom.regs));
+   machine_wait(machine);
+   memcpy(machine->model3->eeprom.regs, eeprom, sizeof(machine->model3->eeprom.regs));
 
    memset(&selection, 0, sizeof(selection));
    if (nvram_setting_find(game, NVRAM_COUNTRY))
@@ -238,7 +238,7 @@ static uint32_t selection_checksum(const nvram_selection_t *selection)
 /* The settings and the role that the options have */
 static bool nvram_set_up(bool always)
 {
-   const game_t *game = &machine->game;
+   const game_t *game = machine->game;
    const char *role   = options_link_role();
    nvram_selection_t selection;
    uint32_t checksum;
@@ -261,7 +261,7 @@ static bool nvram_set_up(bool always)
    return true;
 }
 
-void nvram_start(model3_t *m, const char *save_directory)
+void nvram_start(machine_t *m, const char *save_directory)
 {
    bool filled = false;
    unsigned i;
@@ -306,13 +306,13 @@ void nvram_changed(void)
       nvram_write();
    if (!machine || !options_game_is("swtrilgy"))
       return;
-   model3_wait(machine);
-   if (!nvram_is_star_wars(machine->eeprom.regs))
+   machine_wait(machine);
+   if (!nvram_is_star_wars(machine->model3->eeprom.regs))
    {
       log_cb(RETRO_LOG_WARN, "[Supermodel] Unable to read Star Wars cabinet type\n");
       return;
    }
-   g_star_wars_invert_x = nvram_star_wars_upright(machine->eeprom.regs);
+   g_star_wars_invert_x = nvram_star_wars_upright(machine->model3->eeprom.regs);
    if (g_star_wars_invert_x == inverted)
       return;      /* states can be loaded in every frame */
    InfoLog("[Supermodel] Star Wars cabinet: %s; analog X %s", g_star_wars_invert_x ? "Upright" : "Deluxe",

@@ -83,6 +83,7 @@ struct rom_region
    int         last_file;
    int         next;            /* of the game's, or NONE */
    bool        byte_swap;       /* swap the bytes of each half-word */
+   bool        replaces;        /* has nothing of the parent's. Without files there is none. */
    bool        required;
 };
 
@@ -410,6 +411,8 @@ static const struct name_value input_types[] = {
    { "gun1",            GAME_INPUT_GUN1 },
    { "gun2",            GAME_INPUT_GUN2 },
    { "analog_joystick", GAME_INPUT_ANALOG_JOYSTICK },
+   { "height_lever",    GAME_INPUT_ANALOG_JOYSTICK },   /* its vertical axis, */
+   { "desert_tank",     GAME_INPUT_ANALOG_JOYSTICK },   /* and its two triggers */
    { "twin_joysticks",  GAME_INPUT_TWIN_JOYSTICKS },
    { "soccer",          GAME_INPUT_SOCCER },
    { "spikeout",        GAME_INPUT_SPIKEOUT },
@@ -492,6 +495,7 @@ static int read_region(rom_set_t *set, rxml_node_t *node)
    const char *swap      = rxml_node_attrib(node, "byte_swap");
    const char *layout    = rxml_node_attrib(node, "byte_layout");
    const char *is_needed = rxml_node_attrib(node, "required");
+   const char *is_merged = rxml_node_attrib(node, "merge");
    struct rom_region *region;
    size_t stride;
    size_t chunk_size;
@@ -528,6 +532,7 @@ static int read_region(rom_set_t *set, rxml_node_t *node)
    region->byte_layout = layout;
    region->byte_swap   = swap && config_parse_bool(swap);
    region->required    = !is_needed || config_parse_bool(is_needed);
+   region->replaces    = is_merged && !config_parse_bool(is_merged);
    region->stride      = stride;
    region->chunk_size  = chunk_size;
    return index;
@@ -565,6 +570,9 @@ static void read_patches(rom_set_t *set, int game, rxml_node_t *node)
       unsigned bits;
       int index;
 
+      /* A set of them that the user can choose: none is on by default */
+      if (!strcmp(node->name, "patchset"))
+         continue;
       if (     missing_attribute(set, node, "region")
             || missing_attribute(set, node, "bits")
             || missing_attribute(set, node, "offset")
@@ -649,7 +657,7 @@ static void read_game(rom_set_t *set, rxml_node_t *node)
             if (region == NONE)
                continue;
             read_files(set, region, child);
-            if (set->regions[region].first_file == NONE)
+            if (set->regions[region].first_file == NONE && !set->regions[region].replaces)
                ErrorLog("%s: No files defined in region '%s' of '%s'.", set->xml_name,
                      region_name, name);
             else if (is_new)
@@ -722,8 +730,11 @@ static void merge_with_parent(rom_set_t *set, int index)
    {
       const char *name = set->regions[region].name;
       const int own    = find_region(set, game->first_region, name);
-      const int merged = copy_region(set, region);
+      int merged;
 
+      if (own != NONE && set->regions[own].replaces)
+         continue;
+      merged = copy_region(set, region);
       if (merged == NONE)
          return;
       if (own != NONE)
@@ -741,7 +752,8 @@ static void merge_with_parent(rom_set_t *set, int index)
    }
    for (region = game->first_region; region != NONE; region = set->regions[region].next)
    {
-      if (find_region(set, game->first_merged, set->regions[region].name) == NONE)
+      if (     set->regions[region].first_file != NONE
+            && find_region(set, game->first_merged, set->regions[region].name) == NONE)
       {
          const int merged = copy_region(set, region);
          if (merged == NONE)
@@ -922,9 +934,30 @@ static void log_missing_files(rom_set_t *set, const struct game_definition *game
 }
 
 /*
- * First choice is a variant that is there with all it needs of its parent, then
- * one whose parent has to be opened too, then any other game. NONE if there is
- * no game.
+ * The complete game that the archive is named after: one with a game and all its
+ * variants has the name of the game, and that of a variant has its own
+ */
+static int find_named_game(const rom_set_t *set, const char *zip_path)
+{
+   char name[64];
+   size_t i;
+
+   strlcpy(name, path_basename(zip_path), sizeof(name));
+   path_remove_extension(name);
+   for (i = 0; i < set->game_array.count; i++)
+   {
+      const struct game_definition *game = &set->games[i];
+      if (     !strcasecmp(game->info.name, name)
+            && (game->merged.complete || (game->own.complete && !*game->info.parent)))
+         return (int)i;
+   }
+   return NONE;
+}
+
+/*
+ * First choice is the game that the archive is named after, then a variant that is
+ * there with all it needs of its parent, then one whose parent has to be opened too,
+ * then any other game. NONE if there is no game.
  */
 static int choose_game(rom_set_t *set, const char *zip_path, bool *needs_parent)
 {
@@ -940,6 +973,9 @@ static int choose_game(rom_set_t *set, const char *zip_path, bool *needs_parent)
    *needs_parent = false;
    identify_games(set, false);
    identify_games(set, true);
+   chosen        = find_named_game(set, zip_path);
+   if (chosen != NONE)
+      return chosen;
 
    for (i = 0; i < count; i++)
    {
@@ -990,7 +1026,7 @@ static int choose_game(rom_set_t *set, const char *zip_path, bool *needs_parent)
       chosen = complete;
 
    if (chosen == NONE)
-      ErrorLog("No complete Model 3 games found in '%s'.", zip_path);
+      ErrorLog("No complete game found in '%s'.", zip_path);
    else if (candidates > 1)
       ErrorLog("Multiple games found in '%s' (%s). Loading '%s'.", zip_path, names,
             set->games[chosen].info.name);

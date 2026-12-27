@@ -35,7 +35,7 @@
 
 #include "Game.h"
 #include "Inputs/Inputs.h"
-#include "Model3/Model3.h"
+#include "libretroMachine.h"
 
 RETRO_BEGIN_DECLS
 
@@ -47,7 +47,7 @@ RETRO_BEGIN_DECLS
 
 typedef struct session
 {
-   model3_t *machine;            /* NULL without a game */
+   machine_t *machine;           /* NULL without a game */
    inputs_t *inputs;             /* the same */
    game_t    game;
    unsigned  frame_rate;         /* FRAME_RATE_*, from the game being loaded on */

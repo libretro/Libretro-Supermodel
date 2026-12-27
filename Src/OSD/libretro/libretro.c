@@ -272,7 +272,7 @@ static void context_reset(void)
    gpu_ms        = 0.0f;
    if (!session.machine)
       return;
-   model3_wait(session.machine);
+   machine_wait(session.machine);
 
    if (g_rhi)
    {
@@ -669,7 +669,7 @@ static void begin_timing(uint64_t start)
 /* @present is the frontend's part: its shaders, and waiting for the display */
 static void add_timing(uint64_t core, uint64_t overlay, uint64_t present)
 {
-   const frame_timings_t *frame = &session.machine->timings;
+   const frame_timings_t *frame = machine_timings(session.machine);
    core_timings_t *a            = &averages;
    double interval, scale;
 
@@ -754,7 +754,7 @@ static void draw_frame(uint64_t start)
 
    overlay = timing_now();
    if (g_options.timing_overlay)
-      overlay_draw(&session.machine->timings, &averages, gpu_ms, session.width, session.height);
+      overlay_draw(machine_timings(session.machine), &averages, gpu_ms, session.width, session.height);
    overlay = timing_now() - overlay;
 
    if (g_rhi)

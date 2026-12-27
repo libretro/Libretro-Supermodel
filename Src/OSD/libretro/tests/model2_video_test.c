@@ -217,8 +217,8 @@ static void test_order(void)
    model2_video_parse(video, 0);
    draw();
    CHECK(model2_video_num_polygons(video) == 2);
-   CHECK(picture[192][248] == 0xFFFF0000);
-   CHECK(picture[192][248 - 20] == 0xFFFF0000 && picture[192][248 - 21] == WHITE);
+   CHECK(picture[192][248] == 0xFF0000FF);
+   CHECK(picture[192][248 - 20] == 0xFF0000FF && picture[192][248 - 21] == WHITE);
    CHECK(picture[192 - 50][248 - 50] == WHITE && picture[192 + 49][248 + 49] == WHITE);
    CHECK(picture[192 - 51][248] == 0 && picture[192 + 50][248] == 0);
    CHECK(picture[192][248 - 51] == 0 && picture[192][248 + 50] == 0);
@@ -248,7 +248,7 @@ static void test_order(void)
    end_list();
    model2_video_parse(video, 0);
    draw();
-   CHECK(picture[185][250] == WHITE && picture[195][250] == 0xFFFF0000 && picture[185][235] == 0xFFFF0000);
+   CHECK(picture[185][250] == WHITE && picture[195][250] == 0xFF0000FF && picture[185][235] == 0xFF0000FF);
    CHECK(picture[185][290] == WHITE && picture[195][290] == 0);
 }
 
@@ -348,6 +348,7 @@ static void test_state(void)
    begin_list();
    put_square(50.0f, 100.0f, QUAD, 0);
    put_square(10.0f, 50.0f, QUAD, 1);
+   put_square(10.0f, 50.0f, QUAD & ~(UINT32)0x300, 1);     /* one that is not seen */
    end_list();
    model2_video_parse(video, 0);
    draw();

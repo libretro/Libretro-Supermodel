@@ -33,7 +33,7 @@
 #include <boolean.h>
 #include <retro_common_api.h>
 
-#include "Model3/Model3.h"
+#include "libretroMachine.h"
 
 RETRO_BEGIN_DECLS
 
@@ -53,7 +53,7 @@ void nvram_stop(void);
 /* On the first frame, when the frontend has loaded its file: gives it to the
  * machine, or a .nv file of the standalone emulator, or a new one. Then what the
  * options have. */
-void nvram_start(model3_t *machine, const char *save_directory);
+void nvram_start(machine_t *machine, const char *save_directory);
 
 /* Writes the settings that the options have into the NVRAM, or only if they are others than
  * the last ones: a state can have an NVRAM of its own. True if that changed anything, which

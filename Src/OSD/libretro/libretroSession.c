@@ -141,26 +141,35 @@ void session_set_paths(const char *system_directory, const char *save_directory)
    InfoLog("[Supermodel] Supermodel.ini: %s", ini_path);
 }
 
+/* Looks for the game in the text of a Games.xml, which is freed */
+static bool find_game(char *xml, size_t size, const char *name, const char *path)
+{
+   rom_set = rom_set_open(&session.game, xml, size, name, path);
+   return rom_set != NULL;
+}
+
 static bool open_game(const char *path)
 {
    char *xml    = NULL;
    int64_t size = 0;
 
    if (filestream_read_file(games_path, (void **)&xml, &size) && size > 0)
-      InfoLog("Loaded Games.xml (%s)", games_path);
-   else
    {
-      /* A copy, as reading it changes it */
-      free(xml);
-      InfoLog("Using bundled Games.xml");
-      size = bundled_games_xml_len;
-      if (!(xml = (char *)malloc((size_t)size + 1)))
-         return false;
-      memcpy(xml, bundled_games_xml, (size_t)size);
-      xml[size] = '\0';
+      InfoLog("Loaded Games.xml (%s)", games_path);
+      if (find_game(xml, (size_t)size, games_path, path))
+         return true;
+      /* The file can be of an older build, which had fewer games */
    }
-   rom_set = rom_set_open(&session.game, xml, (size_t)size, games_path, path);
-   return rom_set != NULL;
+   else
+      free(xml);
+
+   /* A copy, as reading it changes it */
+   InfoLog("Using bundled Games.xml");
+   if (!(xml = (char *)malloc((size_t)bundled_games_xml_len + 1)))
+      return false;
+   memcpy(xml, bundled_games_xml, bundled_games_xml_len);
+   xml[bundled_games_xml_len] = '\0';
+   return find_game(xml, bundled_games_xml_len, "Games.xml", path);
 }
 
 /* The defaults, what Supermodel.ini has for all games and for this one, and then the
@@ -220,7 +229,7 @@ bool session_load(const char *path)
    load_config();
    session.aa = config_get_int(&config, "Supersampling", 1);
 
-   if (!(session.machine = model3_create(&config)))
+   if (!(session.machine = machine_create(&config, &session.game)))
       return false;
    inputs_init(&inputs);
    inputs_load(&inputs, &config);
@@ -235,7 +244,10 @@ bool session_start(void)
    paused                  = false;
    session.audio_remainder = 0;
    session.skip_counter    = 0;
-   if (!model3_load(session.machine, &session.game, rom_set))
+   if (environ_cb(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble))
+      inputs.devices.set_rumble = rumble.set_rumble_state;
+   memset(&outputs, 0, sizeof(outputs));
+   if (!machine_start(session.machine, rom_set, &inputs, &outputs))
       return false;
    rom_set_close(rom_set);
    rom_set = NULL;
@@ -245,13 +257,6 @@ bool session_start(void)
    session.view_height = config_get_unsigned(&config, "YResolution", 0);
    session.width       = session.view_width;
    session.height      = session.view_height;
-
-   if (environ_cb(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble))
-      inputs.devices.set_rumble = rumble.set_rumble_state;
-   memset(&outputs, 0, sizeof(outputs));
-   session.machine->inputs  = &inputs;
-   session.machine->outputs = &outputs;
-   model3_reset(session.machine);
    return true;
 }
 
@@ -267,12 +272,12 @@ void session_end(void)
 {
    if (session.machine)
    {
-      model3_wait(session.machine);
+      machine_wait(session.machine);
       /* While the frontend still takes them */
       if (session.inputs)
          input_devices_stop_effects(&inputs.devices);
       CloseAudio();
-      model3_free(session.machine);
+      machine_free(session.machine);
       session.machine = NULL;
    }
    if (session.inputs)
@@ -289,12 +294,12 @@ void session_reset(void)
 {
    if (!session.machine)
       return;
-   model3_wait(session.machine);
+   machine_wait(session.machine);
    /* The motors do not stop by themselves */
    input_devices_stop_effects(&inputs.devices);
-   model3_reset(session.machine);
+   machine_reset(session.machine);
    session.audio_remainder = 0;
-   InfoLog("Model 3 reset.");
+   InfoLog("The machine has been reset.");
 }
 
 /******************************************************************************
@@ -309,10 +314,10 @@ void session_free_renderers(void)
 {
    if (!have_renderers)
       return;
-   model3_wait(session.machine);
+   machine_wait(session.machine);
    render2d_free(&render2d);
    if (session.machine)
-      model3_detach_renderers(session.machine);
+      machine_detach_renderers(session.machine);
    if (render3d.free)
       render3d.free(render3d.real3d.object);
    memset(&render3d, 0, sizeof(render3d));
@@ -411,7 +416,7 @@ bool session_create_renderers(void)
    if (!render3d.configure(render3d.real3d.object, x, y, session.view_width * aa, session.view_height * aa,
          session.width * aa, session.height * aa, target))
       return false;
-   model3_attach_renderers(session.machine, &render2d, &render3d.real3d, &super_aa);
+   machine_attach_renderers(session.machine, &render2d, &render3d, &super_aa);
 
    /* The game does not write its textures again just because these are new */
    if (textures_lost)
@@ -548,7 +553,7 @@ static void handle_ui(void)
    else if (INPUT_PRESSED(inputs.ui_pause))
    {
       paused = !paused;
-      model3_wait(session.machine);
+      machine_wait(session.machine);
       outputs.values[OUTPUT_PAUSE] = paused;
    }
    else if (INPUT_PRESSED(inputs.ui_save_state))
@@ -579,8 +584,8 @@ static void handle_ui(void)
       crosshairs = (crosshairs + 1) & 3;
    else if (INPUT_PRESSED(inputs.ui_clear_nvram))
    {
-      model3_wait(session.machine);
-      model3_clear_nvram(session.machine);
+      machine_wait(session.machine);
+      machine_clear_nvram(session.machine);
       InfoLog("NVRAM cleared.");
    }
    else if (INPUT_PRESSED(inputs.ui_screenshot))
@@ -614,11 +619,11 @@ void session_run(bool skip_render)
    if (paused)
    {
       if (!skip_render)
-         model3_render_frame(session.machine);
+         machine_render_frame(session.machine);
       memset(audio_frames, 0, frames * 2 * sizeof(*audio_frames));
    }
    else
-      model3_run_frame(session.machine, skip_render, audio_frames, frames);
+      machine_run_frame(session.machine, skip_render, audio_frames, frames);
    audio                = timing_now();
    session.engine_ticks = audio - start;
    PlayAudio(frames);
@@ -652,7 +657,7 @@ void session_set_driving_layout(void)
    config_apply_driving_layout(&config);
    if (!session.inputs)
       return;
-   model3_wait(session.machine);
+   machine_wait(session.machine);
    inputs_load(&inputs, &config);
 }
 

@@ -41,6 +41,11 @@ static const char xml[] =
    "   </region>\n"
    "  </roms>\n"
    " </game>\n"
+   /* one whose region takes the place of the parent's, and that has not all of them */
+   " <game name=\"other\" parent=\"base\">\n"
+   "  <roms><region name=\"code\" stride=\"1\" chunk_size=\"1\" merge=\"false\"><file offset=\"0\" name=\"own\" crc32=\"0x31\"/></region>\n"
+   "  <region name=\"layout\" stride=\"4\" chunk_size=\"4\" merge=\"false\"/>\n"
+   "  <patches><patchset name=\"a\"><patch region=\"code\" bits=\"8\" offset=\"0\" value=\"0\"/></patchset></patches></roms></game>\n"
    "</games>\n";
 
 struct test_file
@@ -55,6 +60,8 @@ static const struct test_file code1   = { "code1", "01234567", 0x11 };
 static const struct test_file layout  = { "LAYOUT", "ABCDEFGH", 0x12 };
 static const struct test_file extra   = { "extra", "xyz", 0x13 };
 static const struct test_file variant = { "code1", "stuvwxyz", 0x21 };
+
+static const struct test_file own     = { "own", "OWN", 0x31 };
 
 static unsigned failures;
 static unsigned tracks;
@@ -172,6 +179,8 @@ int main(void)
    static const struct test_file *const variant_files[] = { &variant, NULL };
    /* two files of one name, the CRC says which it is */
    static const struct test_file *const both[]          = { &code1, &code0, &layout, &variant, NULL };
+   static const struct test_file *const own_files[]     = { &own, NULL };
+   static const struct test_file *const all_files[]     = { &code0, &code1, &layout, &extra, &variant, &own, NULL };
    static const char music[] =
       "<games><game name=\"other\"><track mpeg_rom_start_offset=\"0\" filepath=\"b\"/></game>"
       "<game name=\"base\"><track filepath=\"c\"/>"
@@ -203,6 +212,30 @@ int main(void)
       CHECK(region_is(set, "none", 32, "", 0));
    }
    rom_set_close(set);
+
+   write_zip("test_any.zip", own_files);
+   write_zip("base.zip", base_files);
+   set = open_set(&game, "test_any.zip");
+   CHECK(set && !strcmp(game.name, "other"));
+   if (set)
+   {
+      CHECK(rom_set_region_size(set, "code") == 3 && !rom_set_region_size(set, "layout"));
+      CHECK(region_is(set, "code", 32, "OWN", 3));
+      CHECK(!rom_set_region_size(set, "extra"));   /* nothing that it needs is the parent's */
+   }
+   rom_set_close(set);
+
+   /* One with all of them is for the game that it has the name of */
+   write_zip("base.zip", all_files);
+   set = open_set(&game, "base.zip");
+   CHECK(set && !strcmp(game.name, "base"));
+   rom_set_close(set);
+   remove("base.zip");
+   write_zip("Variant.zip", all_files);
+   set = open_set(&game, "Variant.zip");
+   CHECK(set && !strcmp(game.name, "variant"));
+   rom_set_close(set);
+   remove("Variant.zip");
 
    write_zip("test_any.zip", no_extra);
    set = open_set(&game, "test_any.zip");

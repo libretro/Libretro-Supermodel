@@ -30,7 +30,8 @@ static void quiet(enum retro_log_level level, const char *format, ...) { (void)l
 retro_log_printf_t log_cb = quiet;
 
 session_t session;
-static model3_t machine;
+static game_t game;
+static machine_t machine;
 static inputs_t inputs;
 static UINT8 memory[200], other[4];
 static unsigned loads;
@@ -38,9 +39,9 @@ static bool with_new;                  /* blocks that older states do not have *
 
 /* A machine with one block that has always been there, one of a size that is not what it was
  * and one that was added */
-void model3_wait(model3_t *m) { (void)m; }
+void machine_wait(machine_t *m) { (void)m; }
 
-void model3_save_state(model3_t *m, blockfile_t *file)
+void machine_save_state(machine_t *m, blockfile_t *file)
 {
    (void)m;
    blockfile_new_block(file, "Model 3", "");
@@ -54,7 +55,7 @@ void model3_save_state(model3_t *m, blockfile_t *file)
    }
 }
 
-void model3_load_state(model3_t *m, blockfile_t *file)
+void machine_load_state(machine_t *m, blockfile_t *file)
 {
    (void)m;
    loads++;
@@ -110,10 +111,11 @@ int main(void)
    size_t size, old_size, i;
    unsigned bit, accepted = 0;
 
+   machine.game       = &game;
    session.machine    = &machine;
    session.inputs     = &inputs;
    session.frame_rate = FRAME_RATE_NATIVE;
-   strcpy(machine.game.name, "first");
+   strcpy(game.name, "first");
 
    /* What is saved is what is loaded, and the same moment gives the same bytes */
    with_new                = true;
@@ -156,11 +158,11 @@ int main(void)
    CHECK(refuses(again, size));
 
    /* Another game, with a name as long and with another one */
-   strcpy(machine.game.name, "third");
+   strcpy(game.name, "third");
    CHECK(refuses(data, size));
-   strcpy(machine.game.name, "second");
+   strcpy(game.name, "second");
    CHECK(refuses(data, size));
-   strcpy(machine.game.name, "first");
+   strcpy(game.name, "first");
 
    /* An older one, without the blocks that have been added */
    with_new = false;
@@ -177,10 +179,10 @@ int main(void)
    state_load_file(&machine, "file");
    CHECK(memory[0] == 4);
    fill(5);
-   strcpy(machine.game.name, "third");
+   strcpy(game.name, "third");
    state_load_file(&machine, "file");
    CHECK(memory[0] == 5);
-   strcpy(machine.game.name, "first");
+   strcpy(game.name, "first");
    stored_size -= 3;
    state_load_file(&machine, "file");
    CHECK(memory[0] == 5);

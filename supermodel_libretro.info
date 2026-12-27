@@ -32,5 +32,5 @@ needs_fullpath = "true"
 is_experimental = "true"
 
 # Description & Notes
-description = "A port of the Supermodel emulator to the Libretro API, enabling high-fidelity Sega Model 3 arcade emulation."
+description = "A port of the Supermodel emulator to the Libretro API, enabling high-fidelity Sega Model 3 arcade emulation. Games of the Model 2 and 2A run as well."
 notes = "(!) L.A. Machineguns and other gun games require calibration in the Test Menu (Service/Test buttons). | Supports Lightgun and Force Feedback (Rumble)."

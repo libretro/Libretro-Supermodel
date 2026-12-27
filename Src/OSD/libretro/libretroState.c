@@ -64,7 +64,7 @@ static void transfer_session(blockfile_t *file)
    blockfile_transfer(file, &session.skip_counter, sizeof(session.skip_counter));
 }
 
-static void write_state(model3_t *machine, blockfile_t *file, enum state_layout layout)
+static void write_state(machine_t *machine, blockfile_t *file, enum state_layout layout)
 {
    if (layout >= LAYOUT_STANDALONE)
    {
@@ -72,9 +72,9 @@ static void write_state(model3_t *machine, blockfile_t *file, enum state_layout 
 
       blockfile_new_block(file, STATE_BLOCK, "Supermodel Version " SUPERMODEL_VERSION);
       blockfile_write(file, &version, sizeof(version));
-      blockfile_write_string(file, machine->game.name);
+      blockfile_write_string(file, machine->game->name);
    }
-   model3_save_state(machine, file);
+   machine_save_state(machine, file);
    if (layout == LAYOUT_LIBRETRO)
    {
       const uint32_t version  = INTEGRITY_VERSION;
@@ -95,24 +95,24 @@ static uint32_t state_checksum(const void *data, size_t size)
    return encoding_crc32(0, (const uint8_t *)data, size);
 }
 
-size_t state_size(model3_t *machine)
+size_t state_size(machine_t *machine)
 {
    blockfile_t file;
 
-   model3_wait(machine);
+   machine_wait(machine);
    blockfile_measure(&file);
    write_state(machine, &file, LAYOUT_LIBRETRO);
    return file.error ? 0 : file.offset;
 }
 
-bool state_save(model3_t *machine, void *data, size_t size, bool checked)
+bool state_save(machine_t *machine, void *data, size_t size, bool checked)
 {
    blockfile_t file;
    uint32_t checksum = UNCHECKED_VALUE;
    uint32_t version  = UNCHECKED_VERSION;
    size_t end;
 
-   model3_wait(machine);
+   machine_wait(machine);
    blockfile_open_write(&file, data, size);
    write_state(machine, &file, LAYOUT_LIBRETRO);
    if (!blockfile_finish(&file))
@@ -129,7 +129,7 @@ bool state_save(model3_t *machine, void *data, size_t size, bool checked)
    return true;
 }
 
-static enum state_layout find_layout(model3_t *machine, const blockfile_t *file)
+static enum state_layout find_layout(machine_t *machine, const blockfile_t *file)
 {
    /* States from before these were added are complete without them */
    static const char *const optional[] =
@@ -156,15 +156,15 @@ static enum state_layout find_layout(model3_t *machine, const blockfile_t *file)
    return LAYOUT_NONE;
 }
 
-static bool check_game(model3_t *machine, blockfile_t *file)
+static bool check_game(machine_t *machine, blockfile_t *file)
 {
-   const size_t length = strlen(machine->game.name) + 1;
-   char name[sizeof(machine->game.name)];
+   const size_t length = strlen(machine->game->name) + 1;
+   char name[sizeof(machine->game->name)];
    int32_t version = -1;
 
    if (  !blockfile_find_block(file, STATE_BLOCK)
       || !blockfile_read(file, &version, sizeof(version)) || version != STATE_VERSION
-      || !blockfile_read(file, name, length) || memcmp(name, machine->game.name, length))
+      || !blockfile_read(file, name, length) || memcmp(name, machine->game->name, length))
    {
       ErrorLog("[Supermodel] Save State version or ROM set does not match the running content");
       return false;
@@ -195,11 +195,11 @@ static bool check_integrity(blockfile_t *file)
    return true;
 }
 
-bool state_load(model3_t *machine, const void *data, size_t size)
+bool state_load(machine_t *machine, const void *data, size_t size)
 {
    blockfile_t file;
 
-   model3_wait(machine);
+   machine_wait(machine);
    blockfile_open_read(&file, data, size);
    switch (find_layout(machine, &file))
    {
@@ -220,7 +220,7 @@ bool state_load(model3_t *machine, const void *data, size_t size)
          ErrorLog("[Supermodel] Save State has an invalid or incompatible block layout");
          return false;
    }
-   model3_load_state(machine, &file);
+   machine_load_state(machine, &file);
    if (blockfile_find_block(&file, SESSION_BLOCK))
    {
       transfer_session(&file);
@@ -235,14 +235,14 @@ bool state_load(model3_t *machine, const void *data, size_t size)
    return true;
 }
 
-void state_save_file(model3_t *machine, const char *path)
+void state_save_file(machine_t *machine, const char *path)
 {
    blockfile_t file;
    size_t size;
    void *data;
    bool ok = false;
 
-   model3_wait(machine);
+   machine_wait(machine);
    blockfile_measure(&file);
    write_state(machine, &file, LAYOUT_STANDALONE);
    size = file.offset;
@@ -259,7 +259,7 @@ void state_save_file(model3_t *machine, const char *path)
       ErrorLog("Unable to save state to '%s'.", path);
 }
 
-void state_load_file(model3_t *machine, const char *path)
+void state_load_file(machine_t *machine, const char *path)
 {
    int64_t size = 0;
    void *data   = NULL;
