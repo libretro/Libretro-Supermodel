@@ -80,7 +80,7 @@ Copyright (C) 2011-2017 - Daniel De Matteis
 Distributed under GPLv3+, as the emulator is.
 
 The Sega Model 2, from MAME
-Source: Src/CPU/I960, Src/CPU/MB86233, Src/CPU/SHARC, Src/Model2, Src/Sound/MultiPCM.c, Src/Sound/YM3438.c
+Source: Src/CPU/I960, Src/CPU/MB86233, Src/CPU/MB86235, Src/CPU/SHARC, Src/Model2, Src/Sound/MultiPCM.c, Src/Sound/YM3438.c
 Copyright (c) Farfetch'd
 Copyright (c) Olivier Galibert
 Copyright (c) R. Belmont

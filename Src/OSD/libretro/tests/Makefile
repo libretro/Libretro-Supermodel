@@ -89,9 +89,10 @@ state_test$(EXE): $(STATE_SOURCES) ../libretroState.h ../libretroSession.h
 	$(CC) $(CFLAGS) $(STATE_SOURCES) $(LDFLAGS) $(LIBS) -o $@
 
 MODEL2_CPU_SOURCES := model2_cpu_test.c $(ROOT)/Src/CPU/I960/I960.c $(ROOT)/Src/CPU/MB86233/MB86233.c \
-                      $(ROOT)/Src/CPU/SHARC/SHARC.c $(ROOT)/Src/CPU/Bus.c $(ROOT)/Src/BlockFile.c
+                      $(ROOT)/Src/CPU/MB86235/MB86235.c $(ROOT)/Src/CPU/SHARC/SHARC.c $(ROOT)/Src/CPU/Bus.c $(ROOT)/Src/BlockFile.c
 
-model2_cpu_test$(EXE): $(MODEL2_CPU_SOURCES) $(ROOT)/Src/CPU/I960/I960.h $(ROOT)/Src/CPU/MB86233/MB86233.h $(ROOT)/Src/CPU/SHARC/SHARC.h
+model2_cpu_test$(EXE): $(MODEL2_CPU_SOURCES) $(ROOT)/Src/CPU/I960/I960.h $(ROOT)/Src/CPU/MB86233/MB86233.h \
+                       $(ROOT)/Src/CPU/MB86235/MB86235.h $(ROOT)/Src/CPU/SHARC/SHARC.h
 	$(CC) $(CFLAGS) $(MODEL2_CPU_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
 
 MODEL2_VIDEO_SOURCES := model2_video_test.c $(ROOT)/Src/Model2/Model2Video.c $(ROOT)/Src/Model2/Model2Tilemap.c $(ROOT)/Src/BlockFile.c

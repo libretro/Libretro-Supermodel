@@ -23,7 +23,7 @@
  * Model2.h
  *
  * A complete Sega Model 2 machine: the first one and the 2A, whose coprocessor
- * is a TGP, and the 2B with a SHARC.
+ * is a TGP, the 2B with a SHARC, and the 2C with a TGPx4.
  *
  * How the boards work is from MAME's model2 (R. Belmont, Olivier Galibert, ElSemi,
  * Angelo Salese), with the corrections of Supermodel's port of it. Portions
@@ -40,6 +40,7 @@
 #include "CPU/Bus.h"
 #include "CPU/I960/I960.h"
 #include "CPU/MB86233/MB86233.h"
+#include "CPU/MB86235/MB86235.h"
 #include "CPU/SHARC/SHARC.h"
 #include "Game.h"
 #include "GameLoader.h"
@@ -54,6 +55,7 @@
 #include "Model2/UART.h"
 #include "Model3/93C46.h"
 #include "Model3/Crypto.h"
+#include "Model3/DSB.h"
 #include "Model3/SoundBoard.h"
 #include "OSD/Outputs.h"
 #include "Util/Config.h"
@@ -69,7 +71,8 @@ enum model2_board
 {
    MODEL2_ORIGINAL = 0,
    MODEL2_A,
-   MODEL2_B
+   MODEL2_B,
+   MODEL2_C
 };
 
 /* The CPUs */
@@ -126,10 +129,11 @@ typedef struct model2_state
    UINT8 port_b_eeprom;
    UINT8 gear;
    UINT8 io_board_boot;               /* frames until the I/O board of the first Model 2 is there */
-   UINT8 slider_commands;             /* that the motion board of the Manx TT has got */
+   UINT8 slider_commands;             /* that a motion board has got */
    UINT8 crypto_first;                /* the next word of the protection chip is not one */
    UINT8 protection;                  /* the state of others */
-   UINT8 unused[2];
+   UINT8 ski_command;                 /* what the board of the skis is asked for */
+   UINT8 unused;
 } model2_state_t;
 
 /* Where the memories are that have to wait, as the program sets it */
@@ -190,12 +194,15 @@ typedef struct model2
    UINT8 *sound_rom;                  /* 512 KB */
    UINT8 *sample_rom;                 /* 16 MB */
    UINT8 *protection_rom;             /* 2 MB */
+   UINT8 *music_rom;                  /* of the MPEG board: 16 MB, and 128 KB of its program */
 
    i960_t main_cpu;
    mb86233_t copro;
    mb86233_ports_t copro_ports;
    sharc_t *sharc;                    /* instead of it on the 2B, otherwise NULL */
    sharc_ports_t sharc_ports;
+   mb86235_t *tgpx4;                  /* and on the 2C */
+   mb86235_ports_t tgpx4_ports;
    bus_t bus;
    uart_t uart;
    model2_comm_t comm;
@@ -205,6 +212,7 @@ typedef struct model2
    model2_video_t *video;
    model2_tilemap_t tilemap;
    sound_board_t sound_board;
+   dsb_t *dsb;                        /* the MPEG board, or NULL */
    model1_sound_t *model1_sound;      /* NULL if there is none */
    model2_second_sound_t *second_sound;   /* if there is another board as well */
    model2_state_t state;
@@ -219,6 +227,7 @@ typedef struct model2
    bool has_sound;
    bool palette_changed;              /* all of it */
    bool slider;                       /* there is a motion board */
+   bool skis;                         /* one with skis */
    bool seat;                         /* and that of Rail Chase 2 */
    bool colours_changed;              /* some of those of the 3D */
 

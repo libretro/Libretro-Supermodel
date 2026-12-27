@@ -92,6 +92,7 @@ SOURCES_C := \
     $(CORE_DIR)/Src/Model2/UART.c \
     $(CORE_DIR)/Src/CPU/I960/I960.c \
     $(CORE_DIR)/Src/CPU/MB86233/MB86233.c \
+    $(CORE_DIR)/Src/CPU/MB86235/MB86235.c \
     $(CORE_DIR)/Src/CPU/SHARC/SHARC.c \
     $(CORE_DIR)/Src/OSD/libretro/libretroMachine.c \
     $(CORE_DIR)/Src/Model3/DriveBoard/Z80CTC.c \

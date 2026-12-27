@@ -67,6 +67,7 @@
 #define MAIN_CYCLE      32            /* 25 MHz */
 #define TGP_CYCLE       48            /* 50 / 3 MHz */
 #define SHARC_CYCLE     25            /* 32 MHz */
+#define TGPX4_CYCLE     40            /* 20 MHz */
 #define UART_CLOCK      1600          /* 500 kHz */
 #define LINE_TIME       32800         /* 656 pixels at 16 MHz */
 #define LINES           424
@@ -105,6 +106,7 @@
 #define SAMPLE_SIZE     (16 * MB)
 #define PCM_SIZE        (4 * MB)      /* of samples for each chip of the first sound board */
 #define PROTECTION_SIZE (2 * MB)
+#define MUSIC_PROGRAM_SIZE (128 * KB)
 #define MEMORY_SIZE     (STATE_SIZE + PROGRAM_SIZE + DATA_SIZE + COPRO_TABLES + COPRO_DATA + POLYGON_SIZE + TEXTURE_ROM \
       + SOUND_SIZE + SAMPLE_SIZE)
 
@@ -167,6 +169,8 @@ static INT64 time_of(const model2_t *m, int cpu)
          time += (INT64)i960_ran(&m->main_cpu) * MAIN_CYCLE;
       else if (m->sharc)
          time += (INT64)sharc_ran(m->sharc) * SHARC_CYCLE;
+      else if (m->tgpx4)
+         time += (INT64)mb86235_ran(m->tgpx4) * TGPX4_CYCLE;
       else
          time += (INT64)mb86233_ran(&m->copro) * TGP_CYCLE;
    }
@@ -301,7 +305,9 @@ static INLINE UINT32 fifo_read(model2_t *m, int which)
    {
       if (reader == MODEL2_COPRO && m->sharc)
          return 0;
-      if (reader == MODEL2_COPRO)
+      if (reader == MODEL2_COPRO && m->tgpx4)
+         mb86235_stall(m->tgpx4);
+      else if (reader == MODEL2_COPRO)
          mb86233_stall(&m->copro);
       else
          i960_stall(&m->main_cpu);
@@ -334,7 +340,9 @@ static INLINE void fifo_write(model2_t *m, int which, UINT32 word)
       {
          fifo->writer_waits      = true;
          m->state.halted[writer] = true;
-         if (writer == MODEL2_COPRO)
+         if (writer == MODEL2_COPRO && m->tgpx4)
+            mb86235_end_run(m->tgpx4);
+         else if (writer == MODEL2_COPRO)
             mb86233_end_run(&m->copro);
       }
    }
@@ -356,7 +364,9 @@ static void write_copro_control(model2_t *m, UINT32 data, UINT32 mask)
       if (data & 0x80000000)
       {
          s->copro_count = 0;
-         s->copro_held  = true;
+         /* The TGPx4 goes on */
+         if (!m->tgpx4)
+            s->copro_held = true;
          if (m->sharc)
             sharc_set_halt(m->sharc, true);
       }
@@ -367,7 +377,7 @@ static void write_copro_control(model2_t *m, UINT32 data, UINT32 mask)
          s->copro_held   = false;
          if (m->sharc)
             sharc_set_halt(m->sharc, false);
-         else
+         else if (!m->tgpx4)
             mb86233_reset(&m->copro);
          if (s->time[MODEL2_COPRO] < now)
             s->time[MODEL2_COPRO] = now;
@@ -382,6 +392,8 @@ static INLINE void write_copro(model2_t *m, UINT32 data)
       fifo_write(m, TO_COPRO, data);
    else if (m->sharc)
       sharc_write_host_dma(m->sharc, m->state.copro_count++, data & 0xFFFF);
+   else if (m->tgpx4)
+      m->tgpx4->state.program[m->state.copro_count++ & (MB86235_PROGRAM_WORDS - 1)] = data;
    else
       m->copro_program[m->state.copro_count++ & (COPRO_RAM_SIZE / 4 - 1)] = data;
 }
@@ -549,6 +561,62 @@ static void sharc_write(void *object, UINT32 addr, UINT32 data)
       m->buffer_ram[addr & (BUFFER_RAM_SIZE / 4 - 1)] = data;
 }
 
+/* And what is around the TGPx4 */
+static UINT32 tgpx4_read(void *object, UINT32 addr)
+{
+   const model2_t *m = (const model2_t*)object;
+
+   if (addr >= 0x400000 && addr < 0x800000)
+      return m->buffer_ram[addr & (BUFFER_RAM_SIZE / 4 - 1)];
+   return addr >= 0x800000 && addr < 0xA00000 ? m->copro_data[addr & (COPRO_DATA / 4 - 1)] : 0;
+}
+
+static void tgpx4_write(void *object, UINT32 addr, UINT32 data)
+{
+   if (addr >= 0x400000 && addr < 0x800000)
+      ((model2_t*)object)->buffer_ram[addr & (BUFFER_RAM_SIZE / 4 - 1)] = data;
+}
+
+static UINT32 tgpx4_read_fifo(void *object)
+{
+   return fifo_read((model2_t*)object, TO_COPRO);
+}
+
+static void tgpx4_write_fifo(void *object, UINT32 data)
+{
+   fifo_write((model2_t*)object, FROM_COPRO, data);
+}
+
+static UINT32 tgpx4_test_fifos(void *object)
+{
+   const model2_t *m   = (const model2_t*)object;
+   const UINT32 input  = m->state.fifos[TO_COPRO].count;
+   const UINT32 output = m->state.fifos[FROM_COPRO].count;
+
+   return (input ? 0 : MB86235_INPUT_EMPTY) | (input >= m->fifo_words ? MB86235_INPUT_FULL : 0)
+      | (output ? 0 : MB86235_OUTPUT_EMPTY) | (output >= m->fifo_words ? MB86235_OUTPUT_FULL : 0);
+}
+
+static void tgpx4_clear_fifos(void *object, bool input, bool output)
+{
+   model2_t *m = (model2_t*)object;
+   int i;
+
+   for (i = 0; i < 2; i++)
+   {
+      model2_fifo_t *fifo = &m->state.fifos[i];
+
+      if (!(i == TO_COPRO ? input : output))
+         continue;
+      fifo->count           = 0;
+      if (fifo->writer_waits)
+      {
+         fifo->writer_waits = false;
+         wake(m, i == TO_COPRO ? MODEL2_MAIN : MODEL2_COPRO, MODEL2_COPRO);
+      }
+   }
+}
+
 /******************************************************************************
  The geometry engine
 ******************************************************************************/
@@ -654,10 +722,15 @@ static void set_lamps(model2_t *m, UINT8 lamps)
 }
 
 /* The motion board of the Manx TT is only asked whether it is there. It is slow to
- * start, which goes by the commands it gets. */
+ * start, which goes by the commands it gets. That of the skis then tells about its DIP
+ * switches, or that somebody stands on them and that there is no error. */
 static UINT8 read_slider(const model2_t *m)
 {
-   return m->state.slider_commands < 10 ? 0xCF : m->state.slider_commands < 20 ? 0xCE : 0xCD;
+   if (m->state.slider_commands < 20)
+      return m->state.slider_commands < 10 ? 0xCF : 0xCE;
+   if (m->skis)
+      return m->state.ski_command == 1 ? 0xCF : 0xFF;
+   return 0xCD;
 }
 
 /* The board of Rail Chase 2 that moves the seat: of the last command, which has a digit in
@@ -730,6 +803,8 @@ static void write_io(model2_t *m, unsigned reg, UINT8 data)
       case 4:
          if (s->slider_commands < 20)
             s->slider_commands++;
+         if (data >> 4 == 0x0D)
+            s->ski_command = data & 7;
          if (m->outputs)
             m->outputs->values[OUTPUT_RAW_DRIVE] = data;
          break;
@@ -927,7 +1002,7 @@ static UINT32 read_gtx(model2_t *m, UINT32 addr, UINT32 mask)
 /* Whether a burst goes through memory there, and not all of it to the same port */
 static bool is_burst(void *object, UINT32 addr)
 {
-   const bool is_b = ((const model2_t*)object)->board == MODEL2_B;
+   const bool is_b = ((const model2_t*)object)->board >= MODEL2_B;
 
    if (addr < 0x00900000)
       return addr < 0x00800000 || (!is_b && addr >= 0x00804000 && addr < 0x00884000);
@@ -944,12 +1019,13 @@ static bool is_burst(void *object, UINT32 addr)
  * written at once */
 static UINT32 *texture_word(model2_t *m, UINT32 addr)
 {
-   return &m->texture_ram[(addr >> 21) & 1][(addr & (TEXTURE_SIZE / 2 - 1)) / 4];
+   /* The 2B has half of the memory */
+   return &m->texture_ram[(addr >> 21) & 1][(addr & (m->board == MODEL2_B ? TEXTURE_SIZE / 2 - 1 : TEXTURE_SIZE - 1)) / 4];
 }
 
 static UINT32 read_texture_memory(model2_t *m, UINT32 addr)
 {
-   if (m->board != MODEL2_B || addr >= 0x11410000)
+   if (m->board < MODEL2_B || addr >= 0x11410000)
       return 0;
    if (addr < 0x11400000)
       return *texture_word(m, addr);
@@ -967,7 +1043,7 @@ static void write_luma(model2_t *m, unsigned index, UINT8 data)
 
 static void write_texture_memory(model2_t *m, UINT32 addr, UINT32 data, UINT32 mask)
 {
-   if (m->board != MODEL2_B || addr >= 0x11410000)
+   if (m->board < MODEL2_B || addr >= 0x11410000)
       return;
    if (addr < 0x11400000)
    {
@@ -976,7 +1052,7 @@ static void write_texture_memory(model2_t *m, UINT32 addr, UINT32 data, UINT32 m
 
       *word               = COMBINE(before, data, mask);
       if (*word != before)
-         m->tables.sheet_changed[(addr >> 21) & 1][(addr & (TEXTURE_SIZE / 2 - 1)) / 4 / (MODEL2_ROW / 4)] = true;
+         m->tables.sheet_changed[(addr >> 21) & 1][(word - m->texture_ram[(addr >> 21) & 1]) / (MODEL2_ROW / 4)] = true;
       return;
    }
    addr = (addr & 0xFFFC) / 2;
@@ -996,8 +1072,8 @@ static UINT32 read_control(model2_t *m, UINT32 addr, UINT32 mask)
          return s->copro_control;
       case 0x00980004:
          return s->fifos[FROM_COPRO].count ? 0 : 1;
-      case 0x00980014:                /* the 2B: the program is there */
-         return m->sharc && !s->copro_count ? 0xFFFFFFFF : 0;
+      case 0x00980014:                /* the 2B and 2C: the program is there */
+         return m->board >= MODEL2_B && !s->copro_count ? 0xFFFFFFFF : 0;
       case 0x009C0000:
       case 0x009C0004:
          return m->board == MODEL2_B && (mask & 0xFF) ? uart_read(&m->uart, (addr >> 2) & 1) : 0;
@@ -1142,11 +1218,11 @@ static UINT32 read_word(model2_t *m, UINT32 addr, UINT32 mask)
       case 0x125:
       case 0x126:
       case 0x127:
-         if (m->board == MODEL2_B)
+         if (m->board >= MODEL2_B)
             return 0;
          return m->texture_ram[(addr >> 22) & 1][(addr & (TEXTURE_SIZE - 1)) / 4];
       case 0x128:
-         return addr < 0x12820000 && m->board != MODEL2_B ? m->luma_ram[(addr & 0x1FFFF) / 4] : 0;
+         return addr < 0x12820000 && m->board < MODEL2_B ? m->luma_ram[(addr & 0x1FFFF) / 4] : 0;
       default:
          DebugLog("Model 2: %08X: no memory at %08X\n", m->main_cpu.pip, addr);
          return 0;
@@ -1380,7 +1456,7 @@ static void write_word(model2_t *m, UINT32 addr, UINT32 data, UINT32 mask)
          UINT32 *word         = &m->texture_ram[sheet][offset >> 1];
          const UINT32 before  = *word;
 
-         if (m->board == MODEL2_B)
+         if (m->board >= MODEL2_B)
             break;
          *word                = offset & 1 ? (before & 0x0000FFFF) | (data << 16) : (before & 0xFFFF0000) | (data & 0xFFFF);
          if (*word != before)
@@ -1388,7 +1464,7 @@ static void write_word(model2_t *m, UINT32 addr, UINT32 data, UINT32 mask)
          break;
       }
       case 0x128:
-         if (addr < 0x12820000 && (mask & 0xFF) && m->board != MODEL2_B)
+         if (addr < 0x12820000 && (mask & 0xFF) && m->board < MODEL2_B)
             write_luma(m, (addr & 0x1FFFF) / 4, (UINT8)data);
          break;
       default:
@@ -1477,7 +1553,11 @@ enum controls
    CONTROLS_TWIN_STICKS,
    CONTROLS_RACING,                   /* two views, and gears up and down */
    CONTROLS_MOUNTED_GUN,
-   CONTROLS_SLED
+   CONTROLS_SLED,
+   CONTROLS_SKI,
+   CONTROLS_JET_SKI,
+   CONTROLS_WATER_SKI,
+   CONTROLS_SKATEBOARD
 };
 
 static const struct
@@ -1501,7 +1581,14 @@ static const struct
    { "overrev",   CONTROLS_RACING },
    { "gunblade",  CONTROLS_MOUNTED_GUN },
    { "rchase2",   CONTROLS_MOUNTED_GUN },
-   { "powsled",   CONTROLS_SLED }
+   { "powsled",   CONTROLS_SLED },
+   { "hotd",      CONTROLS_GUN },
+   { "stcc",      CONTROLS_RACING },
+   { "bel",       CONTROLS_MOUNTED_GUN },
+   { "skisuprg",  CONTROLS_SKI },
+   { "waverunr",  CONTROLS_JET_SKI },
+   { "segawski",  CONTROLS_WATER_SKI },
+   { "topskatr",  CONTROLS_SKATEBOARD }
 };
 
 static int clamped(int value, int low, int high)
@@ -1538,9 +1625,13 @@ static void read_guns(model2_t *m, UINT8 *buttons)
    static const struct
    {
       INT16 left[2], right[2], top[2], bottom;
-   } ranges[2] = { { { 131, 128 }, { 630, 627 }, { 36, 39 }, 425 }, { { 137, 134 }, { 630, 627 }, { 36, 36 }, 425 } };
+   } ranges[3] =
+   {
+      { { 131, 128 }, { 630, 627 }, { 36, 39 }, 425 }, { { 137, 134 }, { 630, 627 }, { 36, 36 }, 425 },
+      { { 173, 163 }, { 596, 596 }, { 87, 87 }, 380 }
+   };
    const inputs_t *in = m->inputs;
-   const int which    = is_game(m, "vcop2");
+   const int which    = is_game(m, "vcop2") ? 1 : is_game(m, "hotd") ? 2 : 0;
    int i;
 
    for (i = 0; i < 2; i++)
@@ -1693,6 +1784,35 @@ static void read_controls(model2_t *m)
          buttons[0]  |= pressed(&in->escape[0], 7);
          buttons[1]  |= pressed(&in->punch[0], 0) | pressed(&in->kick[0], 1) | pressed(&in->punch[1], 2) | pressed(&in->kick[1], 3);
          break;
+      case CONTROLS_SKI:              /* there is no button to start, that is one of the three */
+         m->analog[0] = (UINT8)in->ski_y.value;
+         m->analog[1] = (UINT8)in->ski_x.value;
+         buttons[0]   = (UINT8)((buttons[0] & ~0x10) | pressed(&in->ski_select1, 6) | pressed(&in->ski_select2, 7)
+               | pressed(&in->ski_select3, 4) | pressed(&in->ski_poll_right, 5));
+         buttons[1]  |= pressed(&in->ski_poll_left, 0);
+         break;
+      case CONTROLS_JET_SKI:          /* the handle bar, how the machine leans, throttle and pitch */
+         m->analog[0] = (UINT8)in->steering.value;
+         m->analog[1] = (UINT8)in->analog_joy_x.value;
+         m->analog[2] = (UINT8)(0xFF - in->accelerator.value);
+         m->analog[3] = (UINT8)(0xFF - in->analog_joy_y.value);
+         move_start(buttons, 6);
+         buttons[1]  |= pressed(&in->view_change, 0);
+         buttons[2]  |= 0x08;         /* a sensor for safety */
+         break;
+      case CONTROLS_WATER_SKI:
+         m->analog[0] = (UINT8)in->analog_joy_x.value;
+         buttons[0]   = (UINT8)((buttons[0] & ~0x10) | pressed(&in->down[0], 6));
+         buttons[1]  |= pressed(&in->guard[0], 0) | pressed(&in->start[0], 0) | pressed(&in->up[0], 1) | pressed(&in->punch[0], 2)
+            | pressed(&in->kick[0], 3);
+         break;
+      case CONTROLS_SKATEBOARD:       /* jumps are with the front or the tail */
+         m->analog[0] = (UINT8)in->analog_joy_x.value;
+         m->analog[1] = (UINT8)in->analog_joy_y.value;
+         buttons[0]   = (UINT8)((buttons[0] & ~0x10) | pressed(&in->start[0], 6) | pressed(&in->right[0], 4) | pressed(&in->left[0], 7)
+               | pressed(&in->punch[0], 5));
+         buttons[1]  |= pressed(&in->kick[0], 0);
+         break;
       default:
          buttons[0]  |= pressed(&in->start[1], 5);
          for (i = 0; i < 2; i++)
@@ -1733,7 +1853,7 @@ static void run_cpus(model2_t *m)
       const bool copro_ready = !s->halted[MODEL2_COPRO] && !s->copro_held && s->time[MODEL2_COPRO] < s->line_end;
       const bool is_main     = main_ready && (!copro_ready || s->time[MODEL2_MAIN] <= s->time[MODEL2_COPRO]);
       const int cpu          = is_main ? MODEL2_MAIN : MODEL2_COPRO;
-      const int cycle        = is_main ? MAIN_CYCLE : m->sharc ? SHARC_CYCLE : TGP_CYCLE;
+      const int cycle        = is_main ? MAIN_CYCLE : m->sharc ? SHARC_CYCLE : m->tgpx4 ? TGPX4_CYCLE : TGP_CYCLE;
       INT64 end              = s->line_end;
       int cycles, ran;
 
@@ -1745,7 +1865,8 @@ static void run_cpus(model2_t *m)
       if (cycles < 1)
          cycles    = 1;
       m->running   = cpu;
-      ran          = is_main ? i960_run(&m->main_cpu, cycles) : m->sharc ? sharc_run(m->sharc, cycles) : mb86233_run(&m->copro, cycles);
+      ran          = is_main ? i960_run(&m->main_cpu, cycles) : m->sharc ? sharc_run(m->sharc, cycles)
+         : m->tgpx4 ? mb86235_run(m->tgpx4, cycles) : mb86233_run(&m->copro, cycles);
       m->running   = MODEL2_NUM_CPUS;
       s->time[cpu] += (INT64)(ran > 0 ? ran : 1) * cycle;
       if (is_main)
@@ -2034,6 +2155,8 @@ void model2_save_state(model2_t *m, blockfile_t *file)
    i960_save_state(&m->main_cpu, file, "Model 2 i960");
    if (m->sharc)
       sharc_save_state(m->sharc, file, "Model 2 SHARC");
+   else if (m->tgpx4)
+      mb86235_save_state(m->tgpx4, file, "Model 2 TGPx4");
    else
       mb86233_save_state(&m->copro, file, "Model 2 TGP");
    model2_video_save_state(m->video, file);
@@ -2081,6 +2204,8 @@ void model2_load_state(model2_t *m, blockfile_t *file)
    i960_load_state(&m->main_cpu, file, "Model 2 i960");
    if (m->sharc)
       sharc_load_state(m->sharc, file, "Model 2 SHARC");
+   else if (m->tgpx4)
+      mb86235_load_state(m->tgpx4, file, "Model 2 TGPx4");
    else
       mb86233_load_state(&m->copro, file, "Model 2 TGP");
    model2_video_load_state(m->video, file);
@@ -2178,6 +2303,8 @@ void model2_reset(model2_t *m)
       sharc_set_halt(m->sharc, true);
       update_pins(m);
    }
+   if (m->tgpx4)
+      mb86235_init(m->tgpx4, &m->tgpx4_ports);
    model2_video_reset(m->video);
    uart_reset(&m->uart);
    model2_comm_reset(&m->comm);
@@ -2285,7 +2412,7 @@ static bool load_roms(model2_t *m, rom_set_t *roms)
    memset(m->texture_rom, 0xFF, TEXTURE_ROM);
    if (     !load_needed_region(roms, "program", m->program, PROGRAM_SIZE, 4)
          || !load_needed_region(roms, "main_data", m->main_data, DATA_SIZE, 4)
-         || !(m->sharc || load_needed_region(roms, "copro_tables", m->copro_tables, COPRO_TABLES, 4))
+         || !(m->board >= MODEL2_B || load_needed_region(roms, "copro_tables", m->copro_tables, COPRO_TABLES, 4))
          || !load_needed_region(roms, "polygons", m->polygon_rom, POLYGON_SIZE, 4)
          || !load_region(roms, "copro_data", m->copro_data, COPRO_DATA, 4)
          || !load_region(roms, "textures", m->texture_rom, TEXTURE_ROM, 2)
@@ -2376,10 +2503,12 @@ static bool init_video(model2_t *m, const rom_set_t *roms)
    m->tilemap.char_ram     = m->char_ram;
    m->tilemap.palette      = m->palette;
    m->tilemap.tile_mask    = 0x3FFF;
-   if (m->board == MODEL2_B)
+   if (m->board >= MODEL2_B)
       features            |= MODEL2_INDEXED_LIGHTS;
    if (is_game(m, "lastbrnx"))
       features            |= MODEL2_MESHES;
+   if (is_game(m, "topskatr"))
+      features            |= MODEL2_TWO_MATRICES;
    m->video                = model2_video_new(&memory, features);
    if (!m->video)
       ErrorLog("Insufficient memory for the video of the Model 2.");
@@ -2424,6 +2553,22 @@ static bool init_model1_sound(model2_t *m, rom_set_t *roms, const char *region, 
    return true;
 }
 
+/* The board for MPEG music, as games of the Model 3 have it */
+static bool init_music(model2_t *m, rom_set_t *roms)
+{
+   const bool is_type2 = !strcmp(m->game.mpeg_board, "DSB2");
+
+   if (!rom_set_region_size(roms, "mpeg_program") || !(is_type2 || !strcmp(m->game.mpeg_board, "DSB1")))
+      return true;
+   if (     !(m->music_rom = (UINT8*)calloc(1, DSB_MPEG_ROM_SIZE + MUSIC_PROGRAM_SIZE))
+         || !load_region(roms, "mpeg_music", m->music_rom, DSB_MPEG_ROM_SIZE, 1)
+         || !load_region(roms, "mpeg_program", m->music_rom + DSB_MPEG_ROM_SIZE, MUSIC_PROGRAM_SIZE, is_type2 ? 2 : 1))
+      return false;
+   m->dsb = dsb_create(is_type2 ? DSB_TYPE_2 : DSB_TYPE_1, m->music_rom + DSB_MPEG_ROM_SIZE, m->music_rom,
+         config_get_bool(m->config, "EmulateDSB", false));
+   return m->dsb != NULL;
+}
+
 static bool init_sound(model2_t *m, rom_set_t *roms)
 {
    UINT8 *program;
@@ -2444,9 +2589,14 @@ static bool init_sound(model2_t *m, rom_set_t *roms)
    }
    if (!rom_set_region_size(roms, "sound_program"))
       return true;
+   if (!init_music(m, roms))
+      return false;
    m->has_sound = sound_board_init(&m->sound_board, m->sound_rom, m->sample_rom, config_get_float(m->config, "Balance", 0.0f),
          config_get_float(m->config, "BalanceLeftRight", 0.0f), config_get_float(m->config, "BalanceFrontRear", 0.0f));
-   return m->has_sound;
+   if (!m->has_sound)
+      return false;
+   m->sound_board.dsb = m->dsb;
+   return true;
 }
 
 static int board_of(const game_t *game)
@@ -2457,6 +2607,8 @@ static int board_of(const game_t *game)
       return MODEL2_A;
    if (!strcmp(game->stepping, "2B"))
       return MODEL2_B;
+   if (!strcmp(game->stepping, "2C"))
+      return MODEL2_C;
    return -1;
 }
 
@@ -2479,7 +2631,8 @@ bool model2_load(model2_t *m, const game_t *game, rom_set_t *roms)
    for (i = 0; i < ARRAY_SIZE(controls_of_games); i++)
       if (is_game(m, controls_of_games[i].game))
          m->controls = controls_of_games[i].controls;
-   m->slider         = is_game(m, "manxtt");
+   m->skis           = is_game(m, "skisuprg");
+   m->slider         = m->skis || is_game(m, "manxtt");
    m->seat           = is_game(m, "rchase2");
    m->fifo_words     = 8;
    if (m->board == MODEL2_B)
@@ -2492,6 +2645,20 @@ bool model2_load(model2_t *m, const game_t *game, rom_set_t *roms)
       m->sharc_ports.read   = sharc_read;
       m->sharc_ports.write  = sharc_write;
       sharc_init(m->sharc, &m->sharc_ports);
+   }
+   if (m->board == MODEL2_C)
+   {
+      m->tgpx4       = (mb86235_t*)malloc(sizeof(*m->tgpx4));
+      if (!m->tgpx4)
+         return false;
+      m->tgpx4_ports.object      = m;
+      m->tgpx4_ports.read        = tgpx4_read;
+      m->tgpx4_ports.write       = tgpx4_write;
+      m->tgpx4_ports.read_fifo   = tgpx4_read_fifo;
+      m->tgpx4_ports.write_fifo  = tgpx4_write_fifo;
+      m->tgpx4_ports.test_fifos  = tgpx4_test_fifos;
+      m->tgpx4_ports.clear_fifos = tgpx4_clear_fifos;
+      mb86235_init(m->tgpx4, &m->tgpx4_ports);
    }
 
    if (!allocate_memory(m) || !load_roms(m, roms) || !init_protection(m, roms) || !init_video(m, roms) || !init_sound(m, roms))
@@ -2547,6 +2714,9 @@ void model2_free(model2_t *m)
    if (m->has_sound)
       free(m->sound_board.memory_pool);
    free(m->sharc);
+   free(m->tgpx4);
+   free(m->dsb);
+   free(m->music_rom);
    free(m->model1_sound);
    free(m->second_sound);
    model2_video_free(m->video);

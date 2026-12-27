@@ -1,5 +1,5 @@
 /*
- * The i960, the MB86233 and the SHARC of the Model 2: what their boards rely on.
+ * The i960, the MB86233, the SHARC and the MB86235 of the Model 2: what their boards rely on.
  */
 
 #include <stdio.h>
@@ -9,6 +9,7 @@
 #include "BlockFile.h"
 #include "CPU/I960/I960.h"
 #include "CPU/MB86233/MB86233.h"
+#include "CPU/MB86235/MB86235.h"
 #include "CPU/SHARC/SHARC.h"
 #include "OSD/Logger.h"
 
@@ -636,6 +637,139 @@ static void test_sharc_floats(void)
       printf("model2_cpu_test: SHARC %08lX, %08lX\n", (unsigned long)hashes[0], (unsigned long)hashes[1]);
 }
 
+/******************************************************************************
+ MB86235
+******************************************************************************/
+
+#define TGPX4_HASH 0x12740341u
+
+static mb86235_t tgpx4;
+static mb86235_ports_t tgpx4_ports;
+static UINT32 tgpx4_in[4], tgpx4_out[4];
+static int tgpx4_num_in, tgpx4_num_out;
+
+static UINT32 tgpx4_read(void *object, UINT32 addr)
+{
+   (void)object;
+   return addr;
+}
+
+static void tgpx4_write(void *object, UINT32 addr, UINT32 data)
+{
+   (void)object;
+   (void)addr;
+   (void)data;
+}
+
+static UINT32 tgpx4_read_fifo(void *object)
+{
+   (void)object;
+   if (!tgpx4_num_in)
+   {
+      mb86235_stall(&tgpx4);
+      return 0;
+   }
+   return tgpx4_in[--tgpx4_num_in];
+}
+
+static void tgpx4_write_fifo(void *object, UINT32 data)
+{
+   (void)object;
+   tgpx4_out[tgpx4_num_out++ & 3] = data;
+}
+
+static UINT32 tgpx4_test_fifos(void *object)
+{
+   (void)object;
+   return 0;
+}
+
+static void tgpx4_clear_fifos(void *object, bool input, bool output)
+{
+   (void)object;
+   (void)input;
+   (void)output;
+}
+
+static void start_tgpx4(const UINT32 *program, unsigned words)
+{
+   tgpx4_ports.read        = tgpx4_read;
+   tgpx4_ports.write       = tgpx4_write;
+   tgpx4_ports.read_fifo   = tgpx4_read_fifo;
+   tgpx4_ports.write_fifo  = tgpx4_write_fifo;
+   tgpx4_ports.test_fifos  = tgpx4_test_fifos;
+   tgpx4_ports.clear_fifos = tgpx4_clear_fifos;
+   mb86235_init(&tgpx4, &tgpx4_ports);
+   memcpy(tgpx4.state.program, program, words * sizeof(program[0]));
+}
+
+/* The distance of two angles, as Top Skater has it */
+static void test_tgpx4_fifos(void)
+{
+   static const UINT32 program[] =
+   {
+      0x88000000, 0xA7000218,         /* AA0 = FI */
+      0x89000000, 0xA7000218,         /* AA1 = FI */
+      0x00000000, 0xD200CE00,         /* AA3 = AA1 - AA0 */
+      0x00000000, 0xD5304E00,         /* AA3 = ABS AA3 */
+      0xB2000000, 0xA7000205,         /* FO = AA3 */
+      0x04800000, 0xC7000200,         /* jump to the start, after one more */
+      0x00000000, 0xC7000200
+   };
+   blockfile_t file;
+
+   start_tgpx4(program, 14);
+   CHECK(mb86235_run(&tgpx4, 100) == 1 && tgpx4.state.pc == 0);
+   tgpx4_in[0]  = 0xFB2F;
+   tgpx4_num_in = 1;
+   CHECK(mb86235_run(&tgpx4, 100) == 2 && tgpx4.state.pc == 1);
+
+   blockfile_open_write(&file, state, sizeof(state));
+   mb86235_save_state(&tgpx4, &file, "tgpx4");
+   CHECK(blockfile_finish(&file));
+   mb86235_init(&tgpx4, &tgpx4_ports);
+   blockfile_open_read(&file, state, sizeof(state));
+   mb86235_load_state(&tgpx4, &file, "tgpx4");
+
+   tgpx4_in[0]  = 0xF56A;
+   tgpx4_num_in = 1;
+   CHECK(mb86235_run(&tgpx4, 100) == 8 && tgpx4.state.pc == 0);
+   CHECK(tgpx4_num_out == 1 && tgpx4_out[0] == 0x5C5);
+   tgpx4_in[0]  = 0xFB2F;
+   tgpx4_in[1]  = 0xF56A;
+   tgpx4_num_in = 2;
+   CHECK(mb86235_run(&tgpx4, 100) == 9 && tgpx4_num_out == 2 && tgpx4_out[1] == 0x5C5);
+}
+
+static void test_tgpx4_floats(void)
+{
+   static const UINT32 nothing = 0;
+   UINT32 hash                 = 2166136261u;
+   UINT32 number               = 1;
+   int i, operation;
+
+   start_tgpx4(&nothing, 1);
+   for (i = 0; i < 600; i++)
+      for (operation = 0; operation < 0x20; operation++)
+      {
+         /* Not FLOG, which no game uses */
+         if (operation == 0x0C)
+            continue;
+         number                    = number * 1664525 + 1013904223;
+         tgpx4.state.inputs[0][0]  = (number & 0x807FFFFF) | (112 + (number >> 25 & 31)) << 23;
+         number                    = number * 1664525 + 1013904223;
+         tgpx4.state.inputs[0][1]  = (number & 0x807FFFFF) | (112 + (number >> 25 & 31)) << 23;
+         tgpx4.state.pc            = 0;
+         tgpx4.state.program[1]    = 0xC000CE00u | (UINT32)operation << 24;
+         CHECK(mb86235_run(&tgpx4, 1) == 1 && !tgpx4.state.failed);
+         hash                      = (hash ^ tgpx4.state.inputs[0][3]) * 16777619u;
+         hash                      = (hash ^ tgpx4.state.st) * 16777619u;
+      }
+   CHECK(hash == TGPX4_HASH);
+   if (failures)
+      printf("model2_cpu_test: MB86235 %08lX\n", (unsigned long)hash);
+}
+
 int main(void)
 {
    test_i960_arithmetic();
@@ -648,6 +782,8 @@ int main(void)
    test_sharc_waits();
    test_sharc_loops();
    test_sharc_floats();
+   test_tgpx4_fifos();
+   test_tgpx4_floats();
    printf("model2_cpu_test: %s\n", failures ? "FAILED" : "ok");
    return failures != 0;
 }
