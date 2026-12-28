@@ -951,6 +951,51 @@ static bool test_pending_interrupt(void)
    return taken[0] && !taken[1];
 }
 
+#ifdef PPC_JIT
+/* Variables next to code are written with no harm to it, and code is only forgotten if it is written
+ * itself. A few instructions at 2008h that ran once tell. */
+static bool keeps_blocks_with(UINT32 store, UINT32 address, UINT32 size)
+{
+   blockfile_t file;
+
+   memset(ram, 0, 0x3000);
+   ram[0x100 / 4]     = 0x4800210A;     /* ba 0x2108: out of the mirror it starts in */
+   ram[0x2108 / 4]    = 0x38600001;     /* li r3,1 */
+   ram[0x210C / 4]    = 0x38800200;     /* li r4,0x200 */
+   ram[0x2110 / 4]    = 0x4BFFE0F0;     /* b 0x200 */
+   ram[0x200 / 4]     = 0x38630001;     /* addi r3,r3,1 */
+   ram[0x204 / 4]     = 0x90640010;     /* stw r3,16(r4) */
+   ram[0x208 / 4]     = store;
+   ram[0x20C / 4]     = 0x4BFFFFF4;     /* b 0x200, with the variables after it */
+   blockfile_open_read(&file, fresh, sizeof(fresh));
+   ppc_load_state(&file);
+   ppc_reset();
+   ppc_execute(2000);
+   if (size)
+      ppc_memory_written(address, size);
+   return ppc_get_state()->jit_code_lines[0x2108 >> JIT_LINE_SHIFT] != 0 && ram[0x210 / 4] > 400;
+}
+
+static bool keeps_blocks(UINT32 address, UINT32 size)
+{
+   return keeps_blocks_with(0xD8240018, address, size);         /* stfd f1,24(r4) */
+}
+
+static bool test_variables(void)
+{
+   bool ok;
+
+   ppc_set_jit_enabled(true);
+   ok = keeps_blocks(0, 0) && keeps_blocks(0x2100, 8) && keeps_blocks(0x2114, 0x700) && keeps_blocks(0x2107, 1)
+      && keeps_blocks(0x210, 4) && keeps_blocks(0x7FFFFC, 64) && keeps_blocks(0xFFF02108, 4)
+      && !keeps_blocks(0x2107, 2) && !keeps_blocks(0x2104, 8) && !keeps_blocks(0x2113, 1) && !keeps_blocks(0x1000, 0x2000)
+      && !keeps_blocks(0x20C, 1) && !keeps_blocks(0x20D4, 0x60) && !keeps_blocks(0x210C, 0xFFFFFFFF)
+      && keeps_blocks_with(0xD8241F00, 0, 0) && !keeps_blocks_with(0xD8241F04, 0, 0);     /* stfd to 0x2100, 0x2104 */
+   printf("variables next to code: %s\n", ok ? "ok" : "FAILED");
+   return ok;
+}
+#endif
+
 int main(int argc, char **argv)
 {
    static result_t a[MAX_SLICES], b[MAX_SLICES];
@@ -1041,6 +1086,8 @@ int main(int argc, char **argv)
       printf("the recompiler does not start\n");
       failures++;
    }
+   else
+      failures += !test_variables();
 #endif
 #if defined(_WIN32) && (defined(__x86_64__) || defined(_M_X64)) && defined(PPC_JIT)
    printf("stack walks: %u, of which %u got lost\n", walks, walks_lost);

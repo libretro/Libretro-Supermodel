@@ -47,6 +47,7 @@
 #define COLD_MARGIN     2048
 #define MAX_BLOCKS      65536
 #define MAX_FIXUPS      (4 * MAX_BLOCKS)
+#define RAM_SIZE        0x800000
 #define HASH_SIZE       16384
 #define HASH(pc)        (((pc) >> 2) & (HASH_SIZE - 1))
 
@@ -68,6 +69,10 @@ UINT8    *jit_exit_stub;
 #ifdef PPC_JIT_ARM64
 static target_t targets[TARGETS];
 #endif
+
+/* The words of RAM that are in a block, by bit. jit_code_lines has the lines with any of them, for the
+ * stores to look at. Compilers put variables right after functions, so that there are more in those. */
+static UINT32 code_words[RAM_SIZE / 4 / 32];
 
 static struct
 {
@@ -188,14 +193,29 @@ void jit_flush(void)
       return;
    flush();
    memset(ppc->jit_code_lines, 0, sizeof(ppc->jit_code_lines));
+   memset(code_words, 0, sizeof(code_words));
    /* The block that runs now was one of them */
    ppc->jit_exit = 1;
 }
 
-void jit_smc_write(UINT32 addr)
+void jit_memory_written(UINT32 addr, UINT32 size)
 {
-   if (addr < 0x800000 && ppc_get_state()->jit_code_lines[addr >> JIT_LINE_SHIFT])
-      jit_flush();
+   const UINT8 *lines = ppc_get_state()->jit_code_lines;
+   UINT32 word, last;
+
+   if (addr >= RAM_SIZE || !size)
+      return;
+   last = (size > RAM_SIZE - addr ? RAM_SIZE - 1 : addr + size - 1) >> 2;
+   for (word = addr >> 2; word <= last; word++)
+   {
+      if (!lines[word >> (JIT_LINE_SHIFT - 2)])
+         word |= (1u << (JIT_LINE_SHIFT - 2)) - 1;      /* on to the next line */
+      else if (code_words[word >> 5] >> (word & 31) & 1)
+      {
+         jit_flush();
+         return;
+      }
+   }
 }
 
 static block_t *find(UINT32 pc)
@@ -366,7 +386,7 @@ static bool waits_for_ram(const registers_t *now, UINT32 start, int turn)
          case 34:
          case 40:
          case 42:
-            if (base + OP_SIMM(op) >= 0x800000)
+            if (base + OP_SIMM(op) >= RAM_SIZE)
                return false;
             break;
          default:
@@ -445,7 +465,7 @@ static block_t *compile(PPC_REGS *ppc, UINT32 start)
    block_t *block;
    fixup_t *fixup;
    UINT8 *cold;
-   UINT32 slot, line, *link;
+   UINT32 slot, *link;
    unsigned i;
 
    if (jit.num_blocks == MAX_BLOCKS || jit.num_fixups + MAX_INSTS + 2 > MAX_FIXUPS)
@@ -517,11 +537,12 @@ static block_t *compile(PPC_REGS *ppc, UINT32 start)
    jit.hot  = cc->p;
    jit.cold = cc->other;
 
-   if (start < 0x800000)
+   for (i = 0; i < cc->index && start + 4 * i < RAM_SIZE; i++)
    {
-      const UINT32 last = (start + 4 * cc->index - 1) >> JIT_LINE_SHIFT;
-      for (line = start >> JIT_LINE_SHIFT; line <= last && line < sizeof(ppc->jit_code_lines); line++)
-         ppc->jit_code_lines[line] = 1;
+      const UINT32 word = (start >> 2) + i;
+
+      code_words[word >> 5] |= 1u << (word & 31);
+      ppc->jit_code_lines[word >> (JIT_LINE_SHIFT - 2)] = 1;
    }
 
    /* Its jumps wait for their targets, or go to them */

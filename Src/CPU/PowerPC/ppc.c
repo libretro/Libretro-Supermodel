@@ -256,7 +256,7 @@ static INLINE UINT64 READ64(UINT32 address)
 static INLINE void WRITE8(UINT32 address, UINT8 data)
 {
 #ifdef PPC_JIT
-	jit_smc_write(address);
+	jit_memory_written(address, 1);
 #endif
 	if (IS_RAM(address, 0))
 	{
@@ -269,7 +269,7 @@ static INLINE void WRITE8(UINT32 address, UINT8 data)
 static INLINE void WRITE16(UINT32 address, UINT16 data)
 {
 #ifdef PPC_JIT
-	jit_smc_write(address);
+	jit_memory_written(address, 2);
 #endif
 	if (IS_RAM(address, 1))
 	{
@@ -282,7 +282,7 @@ static INLINE void WRITE16(UINT32 address, UINT16 data)
 static INLINE void WRITE32(UINT32 address, UINT32 data)
 {
 #ifdef PPC_JIT
-	jit_smc_write(address);
+	jit_memory_written(address, 4);
 #endif
 	if (IS_RAM(address, 3))
 	{
@@ -295,7 +295,7 @@ static INLINE void WRITE32(UINT32 address, UINT32 data)
 static INLINE void WRITE64(UINT32 address, UINT64 data)
 {
 #ifdef PPC_JIT
-	jit_smc_write(address);
+	jit_memory_written(address, 8);
 #endif
 	if (IS_RAM(address, 7))
 	{
@@ -4119,11 +4119,7 @@ void ppc_load_state(blockfile_t *file)
 void ppc_memory_written(UINT32 address, UINT32 size)
 {
 #ifdef PPC_JIT
-	UINT32 line;
-	if (!size)
-		return;
-	for (line = address >> JIT_LINE_SHIFT; line <= (address + size - 1) >> JIT_LINE_SHIFT; line++)
-		jit_smc_write(line << JIT_LINE_SHIFT);
+	jit_memory_written(address, size);
 #else
 	(void)address;
 	(void)size;
@@ -4186,10 +4182,10 @@ UINT32 jit_read16(UINT32 addr)            { return (UINT32)bus_read16(ppc_bus, a
 UINT32 jit_read32(UINT32 addr)            { return bus_read32(ppc_bus, addr); }
 UINT64 jit_read64(UINT32 addr)            { return bus_read64(ppc_bus, addr); }
 
-void   jit_write8(UINT32 addr, UINT32 d)  { jit_smc_write(addr); bus_write8(ppc_bus, addr, (UINT8)d); }
-void   jit_write16(UINT32 addr, UINT32 d) { jit_smc_write(addr); bus_write16(ppc_bus, addr, (UINT16)d); }
-void   jit_write32(UINT32 addr, UINT32 d) { jit_smc_write(addr); bus_write32(ppc_bus, addr, d); }
-void   jit_write64(UINT32 addr, UINT64 d) { jit_smc_write(addr); bus_write64(ppc_bus, addr, d); }
+void   jit_write8(UINT32 addr, UINT32 d)  { jit_memory_written(addr, 1); bus_write8(ppc_bus, addr, (UINT8)d); }
+void   jit_write16(UINT32 addr, UINT32 d) { jit_memory_written(addr, 2); bus_write16(ppc_bus, addr, (UINT16)d); }
+void   jit_write32(UINT32 addr, UINT32 d) { jit_memory_written(addr, 4); bus_write32(ppc_bus, addr, d); }
+void   jit_write64(UINT32 addr, UINT64 d) { jit_memory_written(addr, 8); bus_write64(ppc_bus, addr, d); }
 
 void   jit_set_fprf(UINT32 n)             { set_fprf(FPR(n)); }
 
