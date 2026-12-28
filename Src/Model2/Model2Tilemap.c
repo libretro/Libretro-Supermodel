@@ -40,9 +40,12 @@
 #include <string.h>
 
 #include <boolean.h>
+#include <libretro.h>
 #include <retro_inline.h>
+#include <features/features_cpu.h>
 
 #include "Model2Tilemap.h"
+#include "CPU/VectorTargets.h"
 
 #define WIDTH       496
 #define CELLS       (WIDTH / 8)
@@ -53,7 +56,7 @@
 #define MASKS       0x6000
 
 /* What a line of a tilemap is drawn with */
-typedef struct layer
+typedef struct model2_layer
 {
    const model2_tilemap_t *tilemap;
    const UINT16 *tiles;
@@ -69,56 +72,101 @@ typedef struct layer
 
 static INLINE void draw_pixels(UINT32 *out, UINT32 pixels, const UINT32 *colours, int count)
 {
-   for (; count && pixels; count--, pixels <<= 4, out++)
-      if (pixels >> 28)
-         *out = colours[pixels >> 28];
+   int i;
+
+   for (i = 0; i < count; i++)
+   {
+      const UINT32 pixel  = pixels >> (28 - i * 4) & 15;
+      const UINT32 colour = colours[pixel];
+      const UINT32 before = out[i];
+
+      out[i] = pixel ? colour : before;
+   }
 }
 
 static INLINE void draw_opaque(UINT32 *out, UINT32 pixels, const UINT32 *colours, int count)
 {
-   for (; count; count--, pixels <<= 4)
-      *out++ = colours[pixels >> 28];
+   int i;
+
+   if (!pixels)
+   {
+      const UINT32 colour = colours[0];
+
+      for (i = 0; i < count; i++)
+         out[i] = colour;
+      return;
+   }
+   for (i = 0; i < count; i++)
+      out[i] = colours[pixels >> (28 - i * 4) & 15];
 }
 
-/* The pixels @x to @end of a line */
-static void draw_span(const layer_t *layer, int x, int end)
+#define SPAN(name)                          name ## _c
+#define SPAN_TARGET
+#define SPAN_OPAQUE(out, pixels, colours)   draw_opaque(out, pixels, colours, 8)
+#define SPAN_PIXELS(out, pixels, colours)   draw_pixels(out, pixels, colours, 8)
+#include "Model2Span.h"
+#undef SPAN
+#undef SPAN_TARGET
+#undef SPAN_OPAQUE
+#undef SPAN_PIXELS
+
+#if defined(HAVE_KERNELS_AVX2)
+/* The lower three bits of a pixel select one of 8 colours, and the upper one which 8 */
+FOR_TARGET("avx2") static INLINE __m256i spread(UINT32 pixels)
 {
-   const UINT16 *char_ram = layer->tilemap->char_ram;
+   return _mm256_srlv_epi32(_mm256_set1_epi32((int)pixels), _mm256_setr_epi32(28, 24, 20, 16, 12, 8, 4, 0));
+}
 
-   while (x < end)
+FOR_TARGET("avx2") static INLINE __m256i look_up(__m256i numbers, const UINT32 *colours)
+{
+   const __m256i lower = _mm256_permutevar8x32_epi32(_mm256_loadu_si256((const __m256i *)colours), numbers);
+   const __m256i upper = _mm256_permutevar8x32_epi32(_mm256_loadu_si256((const __m256i *)(colours + 8)), numbers);
+
+   return _mm256_castps_si256(_mm256_blendv_ps(_mm256_castsi256_ps(lower), _mm256_castsi256_ps(upper),
+            _mm256_castsi256_ps(_mm256_slli_epi32(numbers, 28))));
+}
+
+FOR_TARGET("avx2") static INLINE void draw_opaque_avx2(UINT32 *out, UINT32 pixels, const UINT32 *colours)
+{
+   _mm256_storeu_si256((__m256i *)out, look_up(spread(pixels), colours));
+}
+
+FOR_TARGET("avx2") static INLINE void draw_pixels_avx2(UINT32 *out, UINT32 pixels, const UINT32 *colours)
+{
+   const __m256i numbers = spread(pixels);
+   const __m256i empty   = _mm256_cmpeq_epi32(_mm256_slli_epi32(numbers, 28), _mm256_setzero_si256());
+
+   _mm256_storeu_si256((__m256i *)out, _mm256_blendv_epi8(look_up(numbers, colours),
+            _mm256_loadu_si256((const __m256i *)out), empty));
+}
+
+#define SPAN(name)                          name ## _avx2
+#define SPAN_TARGET                         FOR_TARGET("avx2")
+#define SPAN_OPAQUE(out, pixels, colours)   draw_opaque_avx2(out, pixels, colours)
+#define SPAN_PIXELS(out, pixels, colours)   draw_pixels_avx2(out, pixels, colours)
+#include "Model2Span.h"
+#endif
+
+/* Whether the two of the 64 tiles that a line may not show are empty as well, so that it does not
+ * matter how far it is scrolled to the right */
+static bool is_empty(const layer_t *layer)
+{
+   const model2_tilemap_t *tilemap = layer->tilemap;
+   UINT32 column = layer->scroll + WIDTH;
+   int i;
+
+   for (i = 0; i < 2; i++, column += 8)
    {
-      const UINT32 column   = ((UINT32)x + layer->scroll) & 511;
-      const UINT32 tile     = layer->tiles[column >> 3];
-      const UINT32 address  = ((tile & layer->tilemap->tile_mask) * 16 + layer->row) & (MODEL2_CHAR_RAM_WORDS - 1);
-      const UINT32 *colours = &layer->tilemap->palette[((tile >> 7) & 0xFF) * 16];
-      const bool front      = (tile & 0x8000) != 0;
-      UINT32 pixels         = ((UINT32)char_ram[address] << 16) | char_ram[address + 1];
-      const UINT32 group    = (tile >> 9) & 63;      /* of 4 times 16 colours */
-      int count             = 8 - (int)(column & 7);
+      const UINT32 tile    = layer->tiles[(column & 511) >> 3];
+      const UINT32 address = ((tile & tilemap->tile_mask) * 16 + layer->row) & (MODEL2_CHAR_RAM_WORDS - 1);
 
-      layer->patterns[address >> 17] |= 1u << ((address >> 12) & 31);
-      layer->colours[group >> 5]     |= 1u << (group & 31);
-      pixels              <<= (column & 7) * 4;
-      if (count > end - x)
-         count              = end - x;
-      if (layer->opaque && (!front || !layer->split))
-      {
-         if (count == 8)
-            draw_opaque(&layer->behind[x], pixels, colours, 8);
-         else
-            draw_opaque(&layer->behind[x], pixels, colours, count);
-      }
-      if (pixels && (front || !layer->opaque))
-      {
-         UINT32 *out        = front ? layer->front : layer->behind;
-
-         if (count == 8)
-            draw_pixels(&out[x], pixels, colours, 8);
-         else
-            draw_pixels(&out[x], pixels, colours, count);
-      }
-      x                    += count;
+      if (     tilemap->char_ram[address] || tilemap->char_ram[address + 1]
+            || (layer->opaque && ((tile ^ layer->tiles[((column + 16) & 511) >> 3]) & 0x7F80)))
+         return false;
+      layer->patterns[address >> 17]   |= 1u << ((address >> 12) & 31);
+      layer->colours[tile >> 14 & 1]   |= 1u << ((tile >> 9) & 31);
    }
+   return true;
 }
 
 /* Whether any of the groups has been written to since */
@@ -136,12 +184,15 @@ static bool is_written(const UINT32 *written, const UINT32 *groups, UINT32 since
 static bool is_same(const model2_tilemap_t *tilemap, const model2_tilemap_line_t *line, const UINT16 *scroll,
       const UINT16 *masks)
 {
-   const UINT32 since = line->drawn;
+   const UINT32 since      = line->drawn;
+   const UINT16 *registers = &tilemap->tile_ram[SCROLL_X];
    unsigned i;
 
-   if (!since || memcmp(line->registers, &tilemap->tile_ram[SCROLL_X], sizeof(line->registers))
-         || memcmp(line->scroll, scroll, sizeof(line->scroll)) || memcmp(line->masks, masks, sizeof(line->masks)))
+   if (!since || memcmp(&line->registers[4], &registers[4], 4 * sizeof(registers[0])) || memcmp(line->masks, masks, sizeof(line->masks)))
       return false;
+   for (i = 0; i < 4; i++)
+      if (!(line->stays >> i & 1) && (line->registers[i] != registers[i] || ((registers[i] & 0x8000) && line->scroll[i] != scroll[i])))
+         return false;
    for (i = 0; i < line->num_rows; i++)
       if (tilemap->tiles_written[line->rows[i]] >= since)
          return false;
@@ -163,11 +214,22 @@ void model2_tilemap_forget(model2_tilemap_t *tilemap)
    tilemap->now          = 0;
 }
 
+void model2_tilemap_set_cpu(model2_tilemap_t *tilemap, UINT64 cpu)
+{
+   tilemap->draw_span = draw_span_c;
+#if defined(HAVE_KERNELS_AVX2)
+   if (cpu & RETRO_SIMD_AVX2)
+      tilemap->draw_span = draw_span_avx2;
+#endif
+   (void)cpu;
+}
+
 bool model2_tilemap_draw_line(model2_tilemap_t *tilemap, unsigned y, UINT32 *behind, UINT32 *front)
 {
    const UINT16 *ram           = tilemap->tile_ram;
    model2_tilemap_line_t *line = &tilemap->lines[y];
    UINT16 scroll[4], masks[8];
+   bool (*draw_span)(const layer_t *layer, int x, int end);
    layer_t layer;
    int number, x;
 
@@ -190,6 +252,7 @@ bool model2_tilemap_draw_line(model2_tilemap_t *tilemap, unsigned y, UINT32 *beh
    }
    line->drawn       = tilemap->now;
    line->num_rows    = 0;
+   line->stays       = 0;
    line->patterns[0] = line->patterns[1] = 0;
    line->colours[0]  = 1;                         /* that of the background */
    line->colours[1]  = 0;
@@ -197,10 +260,14 @@ bool model2_tilemap_draw_line(model2_tilemap_t *tilemap, unsigned y, UINT32 *beh
    memcpy(line->scroll, scroll, sizeof(scroll));
    memcpy(line->masks, masks, sizeof(masks));
 
-   for (x = 0; x < WIDTH; x++)
-      behind[x]      = tilemap->palette[0];
+   behind[0]         = tilemap->palette[0];
+   for (x = 1; x < WIDTH; x *= 2)
+      memcpy(&behind[x], behind, (size_t)(x * 2 < WIDTH ? x : WIDTH - x) * sizeof(*behind));
    memset(front, 0, WIDTH * sizeof(*front));
 
+   if (!tilemap->draw_span)
+      model2_tilemap_set_cpu(tilemap, cpu_features_get());
+   draw_span         = tilemap->draw_span;
    layer.tilemap     = tilemap;
    layer.behind      = behind;
    layer.front       = front;
@@ -215,7 +282,10 @@ bool model2_tilemap_draw_line(model2_tilemap_t *tilemap, unsigned y, UINT32 *beh
       int first, split;
 
       if ((scroll_y & 0x8000) || (mode && (number & 1)))
+      {
+         line->stays       |= 1u << number;
          continue;
+      }
       if (scroll_x & 0x8000)
          scroll_x           = scroll[number];
       layer.row             = (row & 7) * 2;
@@ -227,10 +297,25 @@ bool model2_tilemap_draw_line(model2_tilemap_t *tilemap, unsigned y, UINT32 *beh
       {
          const UINT16 *mask  = &masks[(number & 2) * 2];
          const UINT32 want   = number & 1;
+         /* The last word has 14 cells */
+         const UINT32 all    = mask[0] & mask[1] & mask[2] & (mask[3] | 3u);
+         const UINT32 any    = mask[0] | mask[1] | mask[2] | (mask[3] & 0xFFFCu);
          int cell            = 0;
 
          line->rows[line->num_rows++] = (UINT8)((number << 6) | (row >> 3));
          layer.tiles         = &ram[(number << 12) | ((row >> 3) << 6)];
+         /* Mostly all of the line is of one of the two */
+         if (want ? !any : all == 0xFFFF)
+         {
+            line->stays     |= 1u << number;
+            continue;
+         }
+         if (want ? all == 0xFFFF : !any)
+         {
+            if (draw_span(&layer, 0, WIDTH) && is_empty(&layer))
+               line->stays  |= 1u << number;
+            continue;
+         }
 #define IS_MINE(cell) ((((UINT32)mask[(cell) >> 4] >> (~(cell) & 15)) & 1) == want)
          while (cell < CELLS)
          {

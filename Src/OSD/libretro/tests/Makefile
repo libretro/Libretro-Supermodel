@@ -96,9 +96,10 @@ model2_cpu_test$(EXE): $(MODEL2_CPU_SOURCES) $(ROOT)/Src/CPU/I960/I960.h $(ROOT)
 	$(CC) $(CFLAGS) $(MODEL2_CPU_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
 
 MODEL2_VIDEO_SOURCES := model2_video_test.c $(ROOT)/Src/Model2/Model2Video.c $(ROOT)/Src/Model2/Model2Quad.c \
-                        $(ROOT)/Src/Model2/Model2Tilemap.c $(ROOT)/Src/BlockFile.c
+                        $(ROOT)/Src/Model2/Model2Tilemap.c $(ROOT)/Src/BlockFile.c \
+                        $(COMMON)/features/features_cpu.c $(COMMON)/compat/compat_strl.c $(COMMON)/time/rtime.c
 
-model2_video_test$(EXE): $(MODEL2_VIDEO_SOURCES) $(ROOT)/Src/Model2/Model2Video.h $(ROOT)/Src/Model2/Model2Quad.h $(ROOT)/Src/Model2/Model2Tilemap.h
+model2_video_test$(EXE): $(MODEL2_VIDEO_SOURCES) $(ROOT)/Src/Model2/Model2Video.h $(ROOT)/Src/Model2/Model2Quad.h $(ROOT)/Src/Model2/Model2Tilemap.h $(ROOT)/Src/Model2/Model2Span.h
 	$(CC) $(CFLAGS) $(MODEL2_VIDEO_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
 
 MODEL2_COMM_SOURCES := model2_comm_test.c $(ROOT)/Src/Model2/Model2Comm.c $(ROOT)/Src/BlockFile.c

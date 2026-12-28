@@ -56,7 +56,10 @@ typedef struct model2_tilemap_line
    UINT16 masks[8];
    UINT8 rows[4];
    UINT8 num_rows;
+   UINT8 stays;                       /* the tilemaps that may be scrolled to the right with no effect, by bit */
 } model2_tilemap_line_t;
+
+struct model2_layer;
 
 typedef struct model2_tilemap
 {
@@ -72,10 +75,16 @@ typedef struct model2_tilemap
    UINT32 patterns_written[MODEL2_TILE_GROUPS], last_pattern;
    UINT32 colours_written[MODEL2_TILE_GROUPS], last_colour;
    model2_tilemap_line_t lines[MODEL2_TILEMAP_LINES];
+
+   /* That for the CPU, NULL until it is known */
+   bool (*draw_span)(const struct model2_layer *layer, int x, int end);
 } model2_tilemap_t;
 
 /* All lines have to be drawn: what is in memory, or what was drawn, is something else */
 void model2_tilemap_forget(model2_tilemap_t *tilemap);
+
+/* @cpu: as cpu_features_get() has it. That is done by itself if it is not. */
+void model2_tilemap_set_cpu(model2_tilemap_t *tilemap, UINT64 cpu);
 
 /* After a write that changes the word @index of the tile RAM, the character RAM or the palette */
 #define model2_tilemap_wrote_tile(tilemap, index) do { \
