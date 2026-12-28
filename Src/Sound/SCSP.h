@@ -32,6 +32,7 @@
 #define INCLUDED_SCSP_H
 
 #include <boolean.h>
+#include <retro_inline.h>
 
 #include "BlockFile.h"
 #include "Sound/SCSPKernels.h"
@@ -127,7 +128,10 @@ typedef struct scsp
    UINT16 *ram;                  /* 1 MB of 68K words in host order */
    UINT8  page_uses[256];        /* of 4 KB, */
    UINT8  pages_known;           /* unless a register has changed since */
-   UINT32 quiet_at[256];         /* the sample, plus 1, that no slot gets to a page soon after */
+   /* The words of a page that a slot may read within SCSP_MAX_BLOCK samples from @near_at on */
+   UINT32 near_at[256];
+   UINT16 near_first[256], near_end[256];
+   UINT8  near_known[256];
    scsp_slot_t slots[SCSP_SLOTS];
 
    UINT32 samples;               /* since the reset */
@@ -246,11 +250,18 @@ bool   scsp_look_ahead(scsp_t *chip, unsigned number, int count, UINT16 *monitor
 #define SCSP_PAGE_USES(chip, addr) \
    ((chip)->pages_known ? (unsigned)(chip)->page_uses[((addr) >> 12) & 0xFF] : scsp_find_pages(chip, addr))
 unsigned scsp_find_pages(scsp_t *chip, UINT32 addr);
-/* Whether a slot might read @addr in the next @count samples. If not, there is no hurry. That is
- * after SCSP_PAGE_USES(), and most often known for all of the page. */
-#define SCSP_PLAYS_SOON(chip, addr, count) \
-   (((chip)->quiet_at[((addr) >> 12) & 0xFF] != (chip)->samples + 1 || !((chip)->samples + 1)) && scsp_plays_soon(chip, addr, count))
-bool   scsp_plays_soon(scsp_t *chip, UINT32 addr, int count);
+void   scsp_find_near(scsp_t *chip, UINT32 addr);
+/* Whether a slot might read @addr in the next SCSP_MAX_BLOCK samples. If not, there is no hurry. That is
+ * after SCSP_PAGE_USES(). */
+static INLINE bool scsp_plays_soon(scsp_t *chip, UINT32 addr)
+{
+   const UINT32 page = (addr >> 12) & 0xFF;
+   const UINT32 word = (addr >> 1) & 0x7FF;
+
+   if (!chip->near_known[page] || chip->near_at[page] != chip->samples)
+      scsp_find_near(chip, addr);
+   return word >= chip->near_first[page] && word < chip->near_end[page];
+}
 
 /* Runs the chip for @count samples: stereo, 16 bits, @count frames to @out. They are all there
  * after scsp_flush(), until when @out has to stay. */

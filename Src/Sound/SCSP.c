@@ -3001,15 +3001,15 @@ static bool find_wave(const scsp_slot_t *slot, UINT32 *start, UINT32 *length)
 
 #define PAGE_WORDS 0x800
 
-/* The same for the next @count samples only: all of it if it is not simple */
-static bool find_next(const scsp_slot_t *slot, int count, UINT32 *start, UINT32 *length)
+/* The same for the next SCSP_MAX_BLOCK samples only: all of it if it is not simple */
+static bool find_next(const scsp_slot_t *slot, UINT32 *start, UINT32 *length)
 {
    UINT32 reach;
 
    if (!slot->playing || !find_wave(slot, start, length))
       return false;
    /* The sample after that is read as well */
-   reach      = (UINT32)count * (((0x1000u << slot->octave) >> 18) + 1) + 1;
+   reach      = SCSP_MAX_BLOCK * (((0x1000u << slot->octave) >> 18) + 1) + 1;
    if (     slot->mod_level > 4 || slot->backward || slot->loop_mode >= 2 || slot->wave_mask != 0xFFFFFFFF
          || slot->address + reach > 0xFFFF || slot->address + reach >= (slot->in_loop ? slot->loop_end : slot->loop_start))
       return true;
@@ -3018,27 +3018,43 @@ static bool find_next(const scsp_slot_t *slot, int count, UINT32 *start, UINT32 
    return true;
 }
 
-bool scsp_plays_soon(scsp_t *chip, UINT32 addr, int count)
+void scsp_find_near(scsp_t *chip, UINT32 addr)
 {
-   const UINT32 word = (addr >> 1) & RAM_MASK;
-   const UINT32 page = word & ~(UINT32)(PAGE_WORDS - 1);
+   const UINT32 number = (addr >> 12) & 0xFF;
+   const UINT32 page   = number * PAGE_WORDS;
+   UINT32 first = PAGE_WORDS, end = 0;
    UINT32 start, length;
-   bool is_near      = false;
    int i;
 
-   if (chip->key_execute || count > SCSP_MAX_BLOCK)
-      return true;
-   for (i = 0; i < SCSP_SLOTS; i++)
-      if (     find_next(&chip->slots[i], SCSP_MAX_BLOCK, &start, &length)
-            && (((page - start) & RAM_MASK) < length || ((start - page) & RAM_MASK) < PAGE_WORDS))
+   if (chip->key_execute)
+   {
+      first = 0;
+      end   = PAGE_WORDS;
+   }
+   for (i = 0; i < SCSP_SLOTS && end - first != PAGE_WORDS; i++)
+   {
+      UINT32 from, before;
+
+      if (!find_next(&chip->slots[i], &start, &length))
+         continue;
+      /* It begins within the page, or before it */
+      from   = (start - page) & RAM_MASK;
+      before = (page - start) & RAM_MASK;
+      if (from < PAGE_WORDS)
       {
-         is_near     = true;
-         if (find_next(&chip->slots[i], count, &start, &length) && ((word - start) & RAM_MASK) < length)
-            return true;
+         first = MIN(first, from);
+         end   = MAX(end, MIN(from + length, PAGE_WORDS));
       }
-   if (!is_near)
-      chip->quiet_at[word / PAGE_WORDS] = chip->samples + 1;
-   return false;
+      if (before < length)
+      {
+         first = 0;
+         end   = MAX(end, MIN(length - before, PAGE_WORDS));
+      }
+   }
+   chip->near_first[number] = (UINT16)first;
+   chip->near_end[number]   = (UINT16)end;
+   chip->near_at[number]    = chip->samples;
+   chip->near_known[number] = 1;
 }
 
 /* Whether the DSP writes to where a slot may be playing from. Then they have to take turns. */
@@ -3079,7 +3095,7 @@ unsigned scsp_find_pages(scsp_t *chip, UINT32 addr)
    if (chip->dsp.changed)
       decode_program(chip);
    memset(chip->page_uses, 0, sizeof(chip->page_uses));
-   memset(chip->quiet_at, 0, sizeof(chip->quiet_at));
+   memset(chip->near_known, 0, sizeof(chip->near_known));
    for (i = 0; i < SCSP_SLOTS; i++)
       if (find_wave(&chip->slots[i], &start, &length))
          add_pages(chip, start, length, SCSP_PAGE_PLAYS);

@@ -204,7 +204,7 @@ static INLINE void before_write(sound_board_t *board, int chip, UINT32 addr)
       const int count = rendered_position(board) - board->rendered;
 
       /* Music is written long before it is played */
-      if (count > 0 && ((uses & SCSP_PAGE_EFFECTS) || SCSP_PLAYS_SOON(&board->scsp[chip], addr, count)))
+      if (count > 0 && ((uses & SCSP_PAGE_EFFECTS) || count > SCSP_MAX_BLOCK || scsp_plays_soon(&board->scsp[chip], addr)))
          share_ram(board, chip, uses);
       else if (count <= 0 && (uses & SCSP_PAGE_EFFECTS))
          scsp_flush(&board->scsp[chip]);

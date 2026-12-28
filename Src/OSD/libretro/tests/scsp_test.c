@@ -610,7 +610,7 @@ static void test_shared_ram(void)
             word = ((UINT32)chip.ring_base << 12) + rnd(0x2000);
          word  &= SCSP_RAM_SIZE / 2 - 1;
          uses   = SCSP_PAGE_USES(&chip, word * 2);
-         waits  = uses && (uses != SCSP_PAGE_PLAYS || SCSP_PLAYS_SOON(&chip, word * 2, count));
+         waits  = uses && (uses != SCSP_PAGE_PLAYS || scsp_plays_soon(&chip, word * 2));
          value  = ram[word];
 
          before = chip;
@@ -638,6 +638,14 @@ static void test_shared_ram(void)
    }
    CHECK(tried > 300 && near_ones > 100 && needed > 100);
    free(copy);
+}
+
+static void copy_near(scsp_t *to, const scsp_t *from)
+{
+   memcpy(to->near_at, from->near_at, sizeof(to->near_at));
+   memcpy(to->near_first, from->near_first, sizeof(to->near_first));
+   memcpy(to->near_end, from->near_end, sizeof(to->near_end));
+   memcpy(to->near_known, from->near_known, sizeof(to->near_known));
 }
 
 /* The same with one slot in each way to play, maybe with another one that modulates it, over the end
@@ -680,7 +688,7 @@ static void test_shared_wave(void)
             bool differs;
 
             chip = before;
-            if (SCSP_PAGE_USES(&chip, word * 2) && SCSP_PLAYS_SOON(&chip, word * 2, count))
+            if (SCSP_PAGE_USES(&chip, word * 2) && scsp_plays_soon(&chip, word * 2))
                waits++;
             else
             {
@@ -693,13 +701,21 @@ static void test_shared_wave(void)
                others++;
             }
             /* What is known of the pages stays */
-            memcpy(before.quiet_at, chip.quiet_at, sizeof(before.quiet_at));
+            copy_near(&before, &chip);
             chip = after;
-            memcpy(chip.quiet_at, before.quiet_at, sizeof(chip.quiet_at));
+            copy_near(&chip, &before);
          }
       }
    }
    CHECK(waits > 5000 && others > 5000);
+
+   /* A slot that is keyed on starts at once */
+   init();
+   play(1, 0x20, 0x4000, 0, 0x100, 0);
+   scsp_run(&chip, out[0], 8);
+   CHECK(!SCSP_PAGE_USES(&chip, 0x9000) && !scsp_plays_soon(&chip, 0x9000));
+   play(2, 0x20, 0x9000, 0, 0x100, 0);
+   CHECK(SCSP_PAGE_USES(&chip, 0x9000) == SCSP_PAGE_PLAYS && scsp_plays_soon(&chip, 0x9000));
 }
 
 int main(void)
