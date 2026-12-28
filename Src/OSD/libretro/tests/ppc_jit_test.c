@@ -459,7 +459,7 @@ static void make_patches(UINT32 p)
  * about it there, branches, other ways to round and writes to the code. */
 static void make_looks(UINT32 p)
 {
-   static const UINT16 moves[] = { 72, 40, 136, 264, 15 };       /* fmr, fneg, fnabs, fabs, fctiwz */
+   static const UINT16 moves[] = { 72, 40, 136, 264, 15, 14 };   /* fmr, fneg, fnabs, fabs, fctiwz, fctiw */
    static const UINT8 sums[]  = { 18, 20, 21, 25, 28, 29, 30, 31 };
    const UINT32 first = p;
    UINT32 i;
@@ -484,7 +484,7 @@ static void make_looks(UINT32 p)
             | (sub != 25 ? b << 11 : 0) | (sub >= 25 ? c << 6 : 0) | sub << 1;
       }
       else if (k < 15)
-         ram[p++] = 63u << 26 | t << 21 | b << 11 | (UINT32)moves[rnd() % 5] << 1;
+         ram[p++] = 63u << 26 | t << 21 | b << 11 | (UINT32)moves[rnd() % 6] << 1;
       else if (k < 16)
          ram[p++] = 63u << 26 | t << 21 | b << 11 | 264u << 1;
       else if (k < 18)
@@ -497,7 +497,18 @@ static void make_looks(UINT32 p)
       else if (k < 20)
          ram[p++] = 63u << 26 | (rnd() % 8) << 23 | a << 16 | b << 11;                   /* fcmpu */
       else if (k < 21)
+      {
          ram[p++] = 48u << 26 | t << 21 | (0x2000 + 4 * (rnd() % 32));                   /* lfs */
+         if (rnd() % 2)
+         {
+            ram[0x2200 / 4 + i % 64] = mix(i) % 0x28000000 + 0x28000000                  /* tiny to huge */
+               + (rnd() % 2 << 31);
+            ram[p++] = 48u << 26 | t << 21 | (0x2200 + 4 * (i % 64));                    /* lfs */
+            ram[p++] = 63u << 26 | t << 21 | t << 11 | (rnd() % 4 ? 14u : 15u) << 1;     /* fctiw, fctiwz */
+            p        = load_address(p, 10, 0x100004 + 8 * i);
+            ram[p++] = 31u << 26 | t << 21 | 10u << 11 | 983u << 1;                      /* stfiwx */
+         }
+      }
       else if (k < 22)
       {
          p        = load_address(p, 10, 0x2000 + 8 * (rnd() % 16));

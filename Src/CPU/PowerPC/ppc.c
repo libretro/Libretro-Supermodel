@@ -866,6 +866,10 @@ int ppc_execute(int cycles)
 {
 	UINT32 opcode;
 	int executed;
+#ifdef PPC_JIT
+	bool arrived = false;	/* by a jump, or not known */
+	bool look    = true;
+#endif
 
 	ppc.cur_cycles = cycles;
 	ppc.icount = cycles;
@@ -887,12 +891,14 @@ int ppc_execute(int cycles)
 	{
 #ifdef PPC_JIT
 		/* Blocks, for as long as whole ones fit; then, or for what there is no
-		 * block for, an instruction below. Not while the opcode pointer is not
-		 * where npc is (it has run off the end of a region). */
-		if (s_ppc_jit_enabled && jit_init()
+		 * block for, the instructions up to a jump below. A slice that starts in
+		 * the middle of a block goes up to a jump like that as well: it would be
+		 * a block of its own for every place where one has ended. Not while the
+		 * opcode pointer is not where npc is (it has run off the end of a region). */
+		if (look && s_ppc_jit_enabled && jit_init()
 				&& ppc.npc - ppc.cur_fetch.start <= ppc.cur_fetch.end - ppc.cur_fetch.start
 				&& ppc.op == &ppc.cur_fetch.ptr[(ppc.npc - ppc.cur_fetch.start) / 4]
-				&& jit_run(&ppc))
+				&& jit_run(&ppc, arrived))
 		{
 			if (ppc.icount <= 0 || ppc.fatalError)
 				break;
@@ -907,11 +913,17 @@ int ppc_execute(int cycles)
 		DISPATCH_OPCODE(opcode);
 
 		ppc.icount--;
+#ifdef PPC_JIT
+		look = arrived = ppc.npc != ppc.pc + 4;
+#endif
 
 		if (ppc.icount == ppc.dec_trigger_cycle)
 		{
 			ppc.interrupt_pending |= 0x2;
 			ppc603_check_interrupts();
+#ifdef PPC_JIT
+			look = true;
+#endif
 		}
 
 	}
@@ -4187,6 +4199,20 @@ void   jit_write16(UINT32 addr, UINT32 d) { jit_memory_written(addr, 2); bus_wri
 void   jit_write32(UINT32 addr, UINT32 d) { jit_memory_written(addr, 4); bus_write32(ppc_bus, addr, d); }
 void   jit_write64(UINT32 addr, UINT64 d) { jit_memory_written(addr, 8); bus_write64(ppc_bus, addr, d); }
 
-void   jit_set_fprf(UINT32 n)             { set_fprf(FPR(n)); }
+
+void jit_settle_fprf(void)
+{
+	if (ppc.fprf_pending)
+	{
+		ppc.fprf_pending = 0;
+		set_fprf(ppc.fprf_value);
+	}
+}
+
+void jit_dispatch(UINT32 opcode)
+{
+	jit_settle_fprf();
+	DISPATCH_OPCODE(opcode);
+}
 
 #endif	/* PPC_JIT */

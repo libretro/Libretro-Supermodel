@@ -57,6 +57,9 @@ sound_board_test$(EXE): $(SOUND_SOURCES) $(ROOT)/Src/Model3/SoundBoard.h $(ROOT)
 	$(CC) $(CFLAGS) -std=gnu99 -w -I$(MUSASHI) -I$(MUSASHI)/generated $(SOUND_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
 
 # JIT_ABI=win64 has the x86-64 recompiler use the Windows calling convention elsewhere
+# For the ones of other processors, with qemu:
+#   make ppc_jit_test CC="aarch64-linux-gnu-gcc -static -DHAVE_PPC_JIT" && qemu-aarch64 ppc_jit_test 1
+#   make ppc_jit_test CC="arm-linux-gnueabihf-gcc -static -marm" && qemu-arm ppc_jit_test 1
 ppc_jit_test$(EXE): $(PPC_SOURCES) $(PPC_HEADERS)
 	$(CC) $(CFLAGS) $(if $(filter win64,$(JIT_ABI)),-DJIT_TEST_WIN64_ABI) $(PPC_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
 

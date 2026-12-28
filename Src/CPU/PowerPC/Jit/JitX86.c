@@ -80,8 +80,7 @@ static JIT_ABI void x_write8(UINT32 addr, UINT32 d)   { jit_write8(addr, d); }
 static JIT_ABI void x_write16(UINT32 addr, UINT32 d)  { jit_write16(addr, d); }
 static JIT_ABI void x_write32(UINT32 addr, UINT32 d)  { jit_write32(addr, d); }
 static JIT_ABI void x_write64(UINT32 addr, UINT64 d)  { jit_write64(addr, d); }
-static JIT_ABI void x_dispatch(UINT32 opcode)         { ppc_dispatch_opcode(opcode); }
-static JIT_ABI void x_fprf(UINT32 n)                  { jit_set_fprf(n); }
+static JIT_ABI void x_dispatch(UINT32 opcode)         { jit_dispatch(opcode); }
 
 /* Registers */
 enum { RAX = 0, RCX, RDX, RBX, RSP, RBP, RSI, RDI };
@@ -289,7 +288,7 @@ static void arg_imm(cc_t *cc, UINT32 imm)
 
 enum
 {
-   X_MOV = 0x10, X_STORE = 0x11, X_MOVAPS = 0x28, X_CVTT = 0x2C, X_UCOMI = 0x2E, X_SQRT = 0x51,
+   X_MOV = 0x10, X_STORE = 0x11, X_MOVAPS = 0x28, X_CVTT = 0x2C, X_CVTI = 0x2D, X_UCOMI = 0x2E, X_SQRT = 0x51,
    X_AND = 0x54, X_ANDN = 0x55, X_OR = 0x56, X_XOR = 0x57, X_ADD = 0x58, X_MUL = 0x59, X_CVT = 0x5A,
    X_SUB = 0x5C, X_DIV = 0x5E, X_MOVD = 0x6E, X_SHUFFLE = 0x70, X_MOVD_FROM = 0x7E, X_CMP = 0xC2
 };
@@ -396,43 +395,24 @@ static void count(cc_t *cc, bool done)
       opmi(cc, I_SUB, OFS(icount), n);
 }
 
-/* FPSCR[FPRF] as the interpreter would have it here, if it is not. The block goes on with
- * its registers if @go_on. */
-static void sync_fprf(cc_t *cc, bool go_on)
+/* Puts aside what FPSCR[FPRF] is to be of, if it is not up to date */
+static void sync_fprf(cc_t *cc)
 {
-   UINT8 *other, *done;
-
    if (cc->fprf < 0)
       return;
-   /* A normalized number is 0x4000 shifted by its sign; the function does all others */
-   LD(RAX, FPR(cc->fprf) + 4);
-   MOVR(RCX, RAX);
-   SHI(S_SHR, RCX, 20);
-   E2(0xFF, 0xC9);                          /* dec ecx */
-   opi(cc, I_AND, RCX, 0x7ff);
-   opi(cc, I_CMP, RCX, 0x7fe);
-   other = jcc8(cc, CC_AE);
-   SHI(S_SHR, RAX, 31);
-   SHI(S_SHL, RAX, 14);
-   opi(cc, I_ADD, RAX, 0x4000);
-   LD(RCX, OFS(fpscr));
-   opi(cc, I_AND, RCX, ~0x0001F000u);
-   OPR(OR, RCX, RAX);
-   ST(OFS(fpscr), RCX);
-   done = jmp(cc);
-   PATCH8(other);
-   arg_imm(cc, (UINT32)cc->fprf);
-   call_fn(cc, FN_FPRF);
-   if (go_on)
-      reload(cc);
-   patch(done, cc->p);
+   xmm_m(cc, X_MOV, 0, (unsigned)cc->fprf);
+   E3(0xF2, 0x0F, X_STORE);                 /* movsd [fprf_value], xmm0 */
+   mem(cc, 0, OFS(fprf_value));
+   E8(0xC6);                                /* mov byte [fprf_pending], 1 */
+   mem(cc, 0, OFS(fprf_pending));
+   E8(1);
 }
 
 /* Leaves the block from the side with this instruction done. pc and npc are
  * in place. */
 static void leave(cc_t *cc)
 {
-   sync_fprf(cc, false);
+   sync_fprf(cc);
    count(cc, true);
    JMP_TO(jit_exit_stub);
 }
@@ -452,7 +432,7 @@ static void chain(cc_t *cc, UINT32 target)
 /* Goes on at @target with this instruction done */
 void jit_host_branch(cc_t *cc, UINT32 target)
 {
-   sync_fprf(cc, false);
+   sync_fprf(cc);
    count(cc, true);
    STI(OFS(pc), cc->pc);
    chain(cc, target);
@@ -519,7 +499,7 @@ static void fallback(cc_t *cc, bool end)
    count(cc, false);
    cc->counted = cc->index;
    sync_xer(cc);
-   sync_fprf(cc, false);
+   sync_fprf(cc);
    cc->fprf           = -1;
    cc->rounds_nearest = false;
    STI(OFS(pc), cc->pc);
@@ -1222,6 +1202,7 @@ static bool translate_31(cc_t *cc)
       case 407:  ea_reg(cc, ra, rb, false); access(cc, M_16, true, false);   return true;  /* sthx */
       case 439:  ea_reg(cc, ra, rb, true);  access(cc, M_16, true, true);    return true;  /* sthux */
       case 662:  ea_reg(cc, ra, rb, false); access(cc, M_32R, true, false);  return true;  /* stwbrx */
+      case 983:  ea_reg(cc, ra, rb, false); LD(RDX, FPR(rt)); store(cc, M_32); return true;  /* stfiwx */
       case 918:  ea_reg(cc, ra, rb, false); access(cc, M_16R, true, false);  return true;  /* sthbrx */
 
       default:
@@ -1341,7 +1322,7 @@ static bool translate_19(cc_t *cc, int flags_crf, bool flags_unsigned)
             SWAP_PLACE();
             patch(taken, cc->p);
          }
-         sync_fprf(cc, false);
+         sync_fprf(cc);
          LD(RAX, xo == 16 ? OFS(lr) : OFS(ctr));
          opi(cc, I_AND, RAX, ~3u);
          ST(OFS(npc), RAX);
@@ -1372,7 +1353,7 @@ static void sign_bit(cc_t *cc)
    E4(0x66, 0x0F, 0x73, 0xF1), E8(63);      /* psllq xmm1, 63 */
 }
 
-/* Floating point: the arithmetic, when no operand is a NaN and rounding is to nearest. What
+/* Floating point: the arithmetic, when nothing is a NaN and rounding is to nearest. What
  * else there is the interpreter does, which for these instructions needs nothing brought up
  * to date and stops nothing. False for what is not compiled at all. */
 static bool translate_fp(cc_t *cc)
@@ -1423,6 +1404,9 @@ static bool translate_fp(cc_t *cc)
             opi(cc, I_AND, RCX, ~0x0001F000u);
             OPR(OR, RCX, RAX);
             ST(OFS(fpscr), RCX);
+            E8(0xC6);                       /* mov byte [fprf_pending], 0 */
+            mem(cc, 0, OFS(fprf_pending));
+            E8(0);
             cc->fprf = -1;
             goto finish;
          case 12:       /* frsp, which rounds to nearest whatever FPSCR says */
@@ -1467,6 +1451,11 @@ static bool translate_fp(cc_t *cc)
 #endif
    switch (xo & 31)
    {
+      case 14:          /* fctiw */
+         if (single || xo != 14)
+            return false;
+         code = X_CVTI;
+         break;
       case 18: code = X_DIV; break;
       case 20: code = X_SUB; break;
       case 21: code = X_ADD; break;
@@ -1498,11 +1487,18 @@ static bool translate_fp(cc_t *cc)
       rounds = jcc(cc, CC_NE);
       cc->rounds_nearest = true;
    }
+   if (code == X_CVTI)
+   {
+      xmm_r(cc, 0xF2, X_CVTI, RAX, getf(cc, b));
+      opi(cc, I_CMP, RAX, 0x80000000u);     /* this, or too large, or a NaN */
+      cold[num_cold++] = jcc(cc, CC_E);
+      xmm_r(cc, 0x66, X_MOVD, 0, RAX);
+      putf(cc, t, 0);
+      goto finish;
+   }
    if (xo == 24 || xo == 26)
    {
       fb = getf(cc, b);
-      xmm_r(cc, 0x66, X_UCOMI, fb, fb);
-      cold[num_cold++] = jcc(cc, CC_P);
       if (xo == 26)
       {
          xmm_r(cc, 0, X_MOVAPS, 1, fb);
@@ -1521,32 +1517,24 @@ static bool translate_fp(cc_t *cc)
       if ((xo & 31) >= 25)
       {
          fc = getf(cc, c);
-         xmm_r(cc, 0x66, X_UCOMI, fa, fc);
-         cold[num_cold++] = jcc(cc, CC_P);
          xmm_r(cc, 0, X_MOVAPS, 0, fa);
          xmm_r(cc, 0xF2, X_MUL, 0, fc);
       }
       if ((xo & 31) != 25)
       {
-         /* A product that is a NaN came from no NaN, and goes through as it would
-          * either way round */
-         xmm_r(cc, 0x66, X_UCOMI, (xo & 31) > 25 ? fb : fa, fb);
-         cold[num_cold++] = jcc(cc, CC_P);
          if ((xo & 31) < 25)
             xmm_r(cc, 0, X_MOVAPS, 0, fa);
          xmm_r(cc, 0xF2, code, 0, fb);
       }
    }
+   /* If there is a NaN in it, or made by it, this is one. Which and with what sign is up to the
+    * compiler or the library. */
+   xmm_r(cc, 0x66, X_UCOMI, 0, 0);
+   cold[num_cold++] = jcc(cc, CC_P);
    if (single)
    {
       xmm_r(cc, 0xF2, X_CVT, 0, 0);         /* cvtsd2ss */
       xmm_r(cc, 0xF3, X_CVT, 0, 0);         /* cvtss2sd */
-   }
-   if ((xo & 31) >= 30 || xo == 26)
-   {
-      /* The sign that a NaN gets is up to the compiler or the library */
-      xmm_r(cc, 0x66, X_UCOMI, 0, 0);
-      cold[num_cold++] = jcc(cc, CC_P);
    }
    if ((xo & 31) >= 30)
    {
@@ -1614,7 +1602,7 @@ void jit_host_translate(cc_t *cc, int flags_crf, bool flags_unsigned)
 
    if (cc->fprf >= 0 && jit_overwrites_fpr(op, cc->fprf))
    {
-      sync_fprf(cc, true);
+      sync_fprf(cc);
       cc->fprf = -1;
    }
    switch (op >> 26)
@@ -1926,7 +1914,6 @@ void jit_host_start(UINT8 *code)
    table[FN_WRITE32]  = (fn_t)x_write32;
    table[FN_WRITE64]  = (fn_t)x_write64;
    table[FN_DISPATCH] = (fn_t)x_dispatch;
-   table[FN_FPRF]     = (fn_t)x_fprf;
 
    memcpy(&enter, &p, sizeof(p));
    memcpy(p, enter_code, sizeof(enter_code));

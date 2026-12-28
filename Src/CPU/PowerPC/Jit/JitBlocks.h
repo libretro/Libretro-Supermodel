@@ -75,7 +75,6 @@ enum
    FN_WRITE32,
    FN_WRITE64,
    FN_DISPATCH,
-   FN_FPRF,
    FN_COUNT
 };
 
@@ -154,9 +153,10 @@ UINT32 jit_rotate_mask(unsigned mb, unsigned me);
 
 /*
  * Every arithmetic instruction for floating point sets FPSCR[FPRF] to what kind of number
- * its result is, which hardly anything ever looks at. So this is put off until the block is
- * left, the interpreter does an instruction or the register is written to by one that does
- * not set it: most of the time the next one that does comes before that.
+ * its result is, which hardly anything ever looks at. So the result is only put aside, in
+ * fprf_value, and jit_settle_fprf() looks at it when the interpreter goes on or does an
+ * instruction. That is done when the block is left or the register is written to by one that
+ * does not set it: most of the time the next one that does comes before that.
  *
  * Whether the instruction @op is of that last kind, writing to register @n
  */

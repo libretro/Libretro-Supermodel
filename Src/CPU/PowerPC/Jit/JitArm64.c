@@ -447,43 +447,28 @@ static void count(cc_t *cc, bool done)
 /* FPSCR[FPRF] = w0 */
 static void set_fprf(cc_t *cc)
 {
+   ST8(OFS(fprf_pending), ZR);
    LD(R1, OFS(fpscr));
    logi(cc, AND, R1, R1, ~0x0001F000u);
    DP(ORR, R1, R1, R0);
    ST(OFS(fpscr), R1);
 }
 
-/* FPSCR[FPRF] as the interpreter would have it here, if it is not. The block goes on with
- * its registers if @go_on. */
-static void sync_fprf(cc_t *cc, bool go_on)
+/* Puts aside what FPSCR[FPRF] is to be of, if it is not up to date */
+static void sync_fprf(cc_t *cc)
 {
-   UINT8 *other, *done;
-
    if (cc->fprf < 0)
       return;
-   /* A normalized number is 0x4000 shifted by its sign; the function does all others */
-   LD(R2, FPR(cc->fprf) + 4);
-   UBFM(R0, R2, 20, 30);
-   addi(cc, SUB, R0, R0, 1);
-   CMPI(R0, 0x7FE);
-   other = jump(cc, CS);
-   SHRI(R1, R2, 31);
-   movi(cc, R0, 0x4000);
-   DP(LSLV, R0, R0, R1);
-   set_fprf(cc);
-   done = jump(cc, AL);
-   HERE(other);
-   movi(cc, R0, (UINT32)cc->fprf);
-   call_fn(cc, FN_FPRF);
-   if (go_on)
-      reload(cc);
-   HERE(done);
+   LDX(R0, FPR(cc->fprf));
+   MEM(0xF9000000u, R0, PPC, OFS(fprf_value) / 8);
+   movi(cc, R0, 1);
+   ST8(OFS(fprf_pending), R0);
 }
 
 /* Leaves the block from the side with this instruction done. pc and npc are in place. */
 static void leave(cc_t *cc)
 {
-   sync_fprf(cc, false);
+   sync_fprf(cc);
    count(cc, true);
    JMP_TO(jit_exit_stub);
 }
@@ -492,7 +477,7 @@ void jit_host_branch(cc_t *cc, UINT32 target)
 {
    fixup_t *fixup = &cc->pending[cc->num_pending++];
 
-   sync_fprf(cc, false);
+   sync_fprf(cc);
    count(cc, true);
    sti(cc, OFS(pc), cc->pc);
    fixup->site   = jump(cc, AL);
@@ -566,7 +551,7 @@ static void fallback(cc_t *cc, bool end)
    count(cc, false);
    cc->counted = cc->index;
    sync_xer(cc);
-   sync_fprf(cc, false);
+   sync_fprf(cc);
    cc->fprf           = -1;
    cc->rounds_nearest = false;
    set_pc(cc);
@@ -1233,6 +1218,7 @@ static bool translate_31(cc_t *cc)
       case 407:  ea_reg(cc, ra, rb, false); access(cc, M_16, true, false);   return true;  /* sthx */
       case 439:  ea_reg(cc, ra, rb, true);  access(cc, M_16, true, true);    return true;  /* sthux */
       case 662:  ea_reg(cc, ra, rb, false); access(cc, M_32R, true, false);  return true;  /* stwbrx */
+      case 983:  ea_reg(cc, ra, rb, false); FMOV_WS(R2, getf(cc, rt)); store(cc, M_32, R2); return true;  /* stfiwx */
       case 918:  ea_reg(cc, ra, rb, false); access(cc, M_16R, true, false);  return true;  /* sthbrx */
 
       default:
@@ -1355,7 +1341,7 @@ static bool translate_19(cc_t *cc, int flags_crf, bool flags_unsigned)
             SWAP_PLACE();
             HERE(taken);
          }
-         sync_fprf(cc, false);
+         sync_fprf(cc);
          LD(R0, xo == 16 ? OFS(lr) : OFS(ctr));
          logi(cc, AND, R0, R0, ~3u);
          ST(OFS(npc), R0);
@@ -1378,8 +1364,7 @@ static bool translate_19(cc_t *cc, int flags_crf, bool flags_unsigned)
    }
 }
 
-/* Floating point: the arithmetic, when no operand is a NaN, the result is an ordinary
- * number and rounding is to nearest. What else there is the interpreter does, which for
+/* Floating point: the arithmetic, when nothing is a NaN and rounding is to nearest. What else there is the interpreter does, which for
  * these instructions needs nothing brought up to date and stops nothing. False for what is
  * not compiled at all. */
 static bool translate_fp(cc_t *cc)
@@ -1438,6 +1423,7 @@ static bool translate_fp(cc_t *cc)
             FCMP(fb, fb);
             cold[num_cold++] = jump(cc, VS);
             DP(0x9E780000u, R0, fb, 0);               /* fcvtzs x0, dN */
+integer:
             DP(0xEB20C000u, ZR, R0, R0);              /* cmp x0, w0, sxtw */
             cold[num_cold++] = jump(cc, NE);
             MOVR(R0, R0);
@@ -1469,6 +1455,10 @@ static bool translate_fp(cc_t *cc)
          cold[num_cold++] = jump(cc, VS);
          FMOV(0, fb);
          goto round;
+      case 14:          /* fctiw */
+         if (xo != 14)
+            return false;
+         break;
       case 18: case 18 | 0x20:
       case 20: case 20 | 0x20:
       case 21: case 21 | 0x20:
@@ -1490,7 +1480,7 @@ static bool translate_fp(cc_t *cc)
          return false;
    }
 
-   if (xo == 24 || xo == 26)
+   if (xo == 24 || xo == 26 || xo == 14)
       fa = fb = getf(cc, b);
    else
    {
@@ -1509,8 +1499,13 @@ static bool translate_fp(cc_t *cc)
       rounds = jump(cc, NE);
       cc->rounds_nearest = true;
    }
-   FCMP(fa, fb);
-   cold[num_cold++] = jump(cc, VS);
+   if (xo == 14)
+   {
+      FCMP(fb, fb);
+      cold[num_cold++] = jump(cc, VS);
+      DP(0x9E600000u, R0, fb, 0);                     /* fcvtns x0, dN */
+      goto integer;
+   }
    if (xo == 24 || xo == 26)
    {
       if (xo == 26)
@@ -1520,21 +1515,15 @@ static bool translate_fp(cc_t *cc)
       }
       FMOV_1(0);
       DP(FDIV, 0, 0, fb);
-      if (xo == 26)
-      {
-         /* Of a number below 0 it is a NaN, with a sign that is up to the library */
-         FCMP(0, 0);
-         cold[num_cold++] = jump(cc, VS);
-      }
    }
    else if ((xo & 31) > 25)
-   {
-      FCMP(fc, fc);
-      cold[num_cold++] = jump(cc, VS);
       DP((xo & 1 ? FMADD : FNMSUB) | fc << 10, 0, fa, fb);
-   }
    else
       DP((xo & 31) == 18 ? FDIV : (xo & 31) == 20 ? FSUB : (xo & 31) == 21 ? FADD : FMUL, 0, fa, fb);
+   /* If there is a NaN in it, or made by it, this is one. Which and with what sign is up to the
+    * compiler or the library. */
+   FCMP(0, 0);
+   cold[num_cold++] = jump(cc, VS);
 
    if (single)
    {
@@ -1543,12 +1532,7 @@ round:
       FCVT_DS(0, 0);
    }
    if ((xo & 31) >= 30)
-   {
-      /* Compilers differ in the sign that a NaN gets */
-      FCMP(0, 0);
-      cold[num_cold++] = jump(cc, VS);
       FNEG(setf(t), 0);
-   }
    else
       FMOV(setf(t), 0);
    putf(cc, t);
@@ -1637,7 +1621,7 @@ void jit_host_translate(cc_t *cc, int flags_crf, bool flags_unsigned)
 
    if (cc->fprf >= 0 && jit_overwrites_fpr(op, cc->fprf))
    {
-      sync_fprf(cc, true);
+      sync_fprf(cc);
       cc->fprf = -1;
    }
    switch (op >> 26)
@@ -1919,8 +1903,7 @@ void jit_host_start(UINT8 *code)
    table[FN_WRITE16]  = (size_t)jit_write16;
    table[FN_WRITE32]  = (size_t)jit_write32;
    table[FN_WRITE64]  = (size_t)jit_write64;
-   table[FN_DISPATCH] = (size_t)ppc_dispatch_opcode;
-   table[FN_FPRF]     = (size_t)jit_set_fprf;
+   table[FN_DISPATCH] = (size_t)jit_dispatch;
    memcpy(code, table, sizeof(table));
 
    /* The way in: the arguments are the registers of the PowerPC and the code to go to */

@@ -124,6 +124,9 @@ typedef struct {
     UINT32  fpscr;
 
     FPR     fpr[32];
+    /* What FPSCR[FPRF] is to have the class of, if blocks have left that to jit_settle_fprf() */
+    FPR     fprf_value;
+    UINT8   fprf_pending;
     UINT32  sr[16];
 
     /* Timing */

@@ -149,6 +149,7 @@ static void emit(cc_t *cc, UINT32 op)
 #define VSQRT(d, m)           OP(0x0EB10BC0 | (d) << 12 | (m))
 #define VMOV_1(d)             OP(0x0EB70B00 | (d) << 12)                            /* 1.0 */
 #define VCVT_WS(d)            OP(0x0EBD0BC0 | (d))                                  /* a number without fraction in s0 from d */
+#define VCVTR_WS(d)           OP(0x0EBD0B40 | (d))                                  /* rounded as FPSCR says */
 #define VCVT_SD(d)            OP(0x0EB70BC0 | (d))                                  /* s0 from d */
 #define VCVT_DS(d)            OP(0x0EB70AC0 | (d) << 12)                            /* d from s0 */
 #define VMOV_S0(rt)           OP(0x0E000A10 | (rt) << 12)
@@ -264,34 +265,23 @@ static void count(cc_t *cc, bool done)
 /* FPSCR[FPRF] = r0 */
 static void set_fprf(cc_t *cc)
 {
+   movi(cc, R1, 0);
+   ST8(OFS(fprf_pending), R1);
    LD(R1, OFS(fpscr));
    opi(cc, BIC, R1, R1, 0x0001F000);
    DP(ORR, R1, R1, R0);
    ST(OFS(fpscr), R1);
 }
 
-/* FPSCR[FPRF] as the interpreter would have it here, if it is not. */
+/* Puts aside what FPSCR[FPRF] is to be of, if it is not up to date */
 static void sync_fprf(cc_t *cc)
 {
-   UINT8 *other, *done;
-
    if (cc->fprf < 0)
       return;
-   /* A normalized number is 0x4000 shifted by its sign; the function does all others */
-   LDRD(R2, FPRS, FPR(cc->fprf));
-   UBFX(R0, R3, 20, 11);
-   opi(cc, SUB, R0, R0, 1);
-   CMPI(R0, 0x7FE);
-   other = jump(cc, CS);
-   movi(cc, R0, 0x4000);
-   CMPI(R3, 0);
-   OPC(LT, 1 << 25 | MOV | R0 << 12 | 9 << 8 | 2);    /* movlt r0, 0x8000 */
-   set_fprf(cc);
-   done = jump(cc, AL);
-   HERE(other);
-   movi(cc, R0, (UINT32)cc->fprf);
-   call_fn(cc, FN_FPRF);
-   HERE(done);
+   VLDR(0, FPRS, FPR(cc->fprf));
+   VSTR(0, PPC, OFS(fprf_value));
+   movi(cc, R0, 1);
+   ST8(OFS(fprf_pending), R0);
 }
 
 /* Leaves the block from the side with this instruction done. pc and npc are in place. */
@@ -1027,6 +1017,7 @@ static bool translate_31(cc_t *cc)
       case 407:  ea_reg(cc, ra, rb, false); access(cc, M_16, true, false);   return true;  /* sthx */
       case 439:  ea_reg(cc, ra, rb, true);  access(cc, M_16, true, true);    return true;  /* sthux */
       case 662:  ea_reg(cc, ra, rb, false); access(cc, M_32R, true, false);  return true;  /* stwbrx */
+      case 983:  ea_reg(cc, ra, rb, false); LD(R2, OFS(fpr) + 8 * rt); store(cc, M_32); return true;  /* stfiwx */
       case 918:  ea_reg(cc, ra, rb, false); access(cc, M_16R, true, false);  return true;  /* sthbrx */
 
       default:
@@ -1170,8 +1161,7 @@ static bool translate_19(cc_t *cc, int flags_crf, bool flags_unsigned)
    }
 }
 
-/* Floating point: the arithmetic, when no operand is a NaN, the result is an ordinary
- * number and rounding is to nearest. What else there is the interpreter does, which for
+/* Floating point: the arithmetic, when nothing is a NaN and rounding is to nearest. What else there is the interpreter does, which for
  * these instructions needs nothing brought up to date and stops nothing. False for what is
  * not compiled at all. */
 static bool translate_fp(cc_t *cc)
@@ -1231,6 +1221,7 @@ static bool translate_fp(cc_t *cc)
             VCMP(1, 1);
             cold[num_cold++] = jump(cc, VS);
             VCVT_WS(1);
+integer:
             VMOV_FROM_S0(R0);
             CMPI(R0, 0x80000000u);          /* this, or less */
             cold[num_cold++] = jump(cc, EQ);
@@ -1255,6 +1246,11 @@ static bool translate_fp(cc_t *cc)
 
    switch (xo & 31)
    {
+      case 14:          /* fctiw */
+         if (single || xo != 14)
+            return false;
+         code = 0;
+         break;
       case 18: code = VDIV; break;
       case 20: code = VSUB; break;
       case 21: code = VADD; break;
@@ -1285,44 +1281,39 @@ static bool translate_fp(cc_t *cc)
       rounds = jump(cc, NE);
       cc->rounds_nearest = true;
    }
-   if (xo == 24 || xo == 26)
+   if (xo == 14)
    {
       VLDR(1, FPRS, FPR(b));
       VCMP(1, 1);
       cold[num_cold++] = jump(cc, VS);
+      VCVTR_WS(1);
+      goto integer;
+   }
+   if (xo == 24 || xo == 26)
+   {
+      VLDR(1, FPRS, FPR(b));
       if (xo == 26)
          VSQRT(1, 1);
       VMOV_1(0);
       VOP(code, 0, 0, 1);
-      if (xo == 26)
-      {
-         /* Of a number below 0 it is a NaN, with a sign that is up to the library */
-         VCMP(0, 0);
-         cold[num_cold++] = jump(cc, VS);
-      }
       goto result;
    }
    VLDR(0, FPRS, FPR(a));
    if ((xo & 31) >= 25)
    {
       VLDR(1, FPRS, FPR(c));
-      VCMP(0, 1);
-      cold[num_cold++] = jump(cc, VS);
       VOP(VMUL, 0, 0, 1);
    }
    if ((xo & 31) != 25)
    {
-      /* A product that is a NaN came from no NaN, and goes through as it would either way
-       * round */
       VLDR(1, FPRS, FPR(b));
-      if ((xo & 31) >= 25)
-         VCMP(1, 1);
-      else
-         VCMP(0, 1);
-      cold[num_cold++] = jump(cc, VS);
       VOP(code, 0, 0, 1);
    }
 result:
+   /* If there is a NaN in it, or made by it, this is one. Which and with what sign is up to the
+    * compiler or the library. */
+   VCMP(0, 0);
+   cold[num_cold++] = jump(cc, VS);
    if (single)
    {
       VCVT_SD(0);
@@ -1330,9 +1321,6 @@ result:
    }
    if ((xo & 31) >= 30)
    {
-      /* Compilers differ in the sign that a NaN gets */
-      VCMP(0, 0);
-      cold[num_cold++] = jump(cc, VS);
       VMOV_FROM(R2, R3, 0);
       opi(cc, EOR, R3, R3, 0x80000000u);
       STRD(R2, FPRS, FPR(t));
@@ -1637,8 +1625,7 @@ void jit_host_start(UINT8 *code)
    table[FN_WRITE16]  = (size_t)jit_write16;
    table[FN_WRITE32]  = (size_t)jit_write32;
    table[FN_WRITE64]  = (size_t)jit_write64;
-   table[FN_DISPATCH] = (size_t)ppc_dispatch_opcode;
-   table[FN_FPRF]     = (size_t)jit_set_fprf;
+   table[FN_DISPATCH] = (size_t)jit_dispatch;
    memcpy(code, table, sizeof(table));
 
    /* The way in: the arguments are the registers of the PowerPC and the code to go to */

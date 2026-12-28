@@ -173,8 +173,8 @@ bool jit_overwrites_fpr(UINT32 op, int n)
          return true;
       case 31:          /* lfsx, lfsux, lfdx, lfdux */
          return sub == 535 || sub == 567 || sub == 599 || sub == 631;
-      case 63:          /* fctiwz, fneg, fmr, fnabs, fabs, fsel */
-         return sub == 15 || sub == 40 || sub == 72 || sub == 136 || sub == 264
+      case 63:          /* fctiw, fctiwz, fneg, fmr, fnabs, fabs, fsel */
+         return sub == 14 || sub == 15 || sub == 40 || sub == 72 || sub == 136 || sub == 264
             || (sub & 31) == 23;
       default:
          return false;
@@ -769,7 +769,7 @@ static block_t *compile(PPC_REGS *ppc, UINT32 start)
    return block;
 }
 
-bool jit_run(PPC_REGS *ppc)
+bool jit_run(PPC_REGS *ppc, bool arrived)
 {
    registers_t before;                 /* a turn of the loop at @waits_at */
    UINT32 waits_at = 1;
@@ -784,6 +784,8 @@ bool jit_run(PPC_REGS *ppc)
 
       if (!block)
       {
+         if (!arrived && !ran)
+            return false;
          set_writable(true);
          block = compile(ppc, ppc->npc);
          set_writable(false);
@@ -822,6 +824,7 @@ bool jit_run(PPC_REGS *ppc)
       ran           = true;
       ppc->jit_exit = 0;
       jit_host_enter(ppc, block->code + jit_run_distance);
+      jit_settle_fprf();
       ppc->xer = (ppc->xer & ~0x20000000u) | ((UINT32)ppc->xer_ca << 29);
       if (ppc->icount <= 0 || ppc->fatalError)
          return true;

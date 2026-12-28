@@ -18,8 +18,9 @@ void jit_memory_written(UINT32 addr, UINT32 size);
 /* Runs blocks from npc on for as long as whole blocks fit in what is left of
  * the time slice, instruction for instruction as the interpreter would. Comes
  * back when the slice is over or the interpreter has to do the next
- * instruction; false if there was no block to run at all. */
-bool jit_run(PPC_REGS *ppc);
+ * instruction; false if there was no block to run at all. One is only made for npc
+ * if a jump has @arrived there. */
+bool jit_run(PPC_REGS *ppc, bool arrived);
 
 /* What the recompiler and its blocks use of the interpreter (ppc.c) */
 PPC_REGS *ppc_get_state(void);
@@ -35,6 +36,7 @@ void   jit_write8(UINT32 addr, UINT32 data);
 void   jit_write16(UINT32 addr, UINT32 data);
 void   jit_write32(UINT32 addr, UINT32 data);
 void   jit_write64(UINT32 addr, UINT64 data);
-void   jit_set_fprf(UINT32 n);  /* FPSCR[FPRF] from what register n has */
+void   jit_settle_fprf(void);   /* FPSCR[FPRF] from what a block has left, if it has */
+void   jit_dispatch(UINT32 opcode);     /* that and ppc_dispatch_opcode() */
 
 #endif	/* INCLUDED_JIT_H */
