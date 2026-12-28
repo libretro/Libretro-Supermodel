@@ -641,9 +641,25 @@ static void make_waits(UINT32 p)
    static const UINT32 count_up[] = {
       0x83e02f00, 0x3bff0001, 0x93e02f00, 0x4c000064            /* lwz r31; addi r31, 1; stw r31; rfi */
    };
+   /* What the loops with calls call */
+   static const UINT32 called[8][4] = {
+      { 0x4e800020 },                                           /* blr */
+      { 0x4e800020 },
+      { 0x54a5103a, 0x4e800020 },                               /* rlwinm r5, r5, 2, 0, 29; blr */
+      { 0x80a02f04, 0x7ca50774, 0x2f850000, 0x4e800020 },       /* lwz r5; extsb r5, r5; cmpwi cr7; blr */
+      { 0x38e70001, 0x4e800020 },                               /* addi r7, r7, 1; blr */
+      { 0x90e02f08, 0x4e800020 },                               /* stw r7, 0x2f08(0); blr */
+      { 0x80ab0000, 0x4e800020 },                               /* lwz r5, 0(r11), not RAM; blr */
+      { 0x80a02f08, 0x38a50001, 0x90a02f08, 0x4e800020 }        /* counts in the RAM */
+   };
    const UINT32 first = p;
    UINT32 i, n, start;
 
+   memcpy(&ram[0x2e00 / 4], called, sizeof(called));
+   for (i = 0; i < 8; i++)
+      ram[0x2f20 / 4 + i] = 0x2e00 + 16 * i;
+   ram[0x2f04 / 4] = rnd();
+   ram[0x2f08 / 4] = 0;
    memcpy(&ram[0x500 / 4], count_up, sizeof(count_up));
    memcpy(&ram[0x900 / 4], count_up, sizeof(count_up));
    ram[0x90C / 4] = 0x3bc00000 | (100 + rnd() % 2000);          /* li r30; mtdec r30; rfi */
@@ -655,7 +671,7 @@ static void make_waits(UINT32 p)
 
    for (i = 0; i < 64; i++)
    {
-      const UINT32 kind = rnd() % 11;
+      const UINT32 kind = rnd() % 14;
 
       if (rnd() % 4 == 0)
          ram[p++] = 14u << 26 | 7u << 21 | 7u << 16 | 1;        /* addi r7, r7, 1 */
@@ -697,6 +713,44 @@ static void make_waits(UINT32 p)
          }
          ram[p++] = rnd() % 2 ? 0x7c032000 : 0x7c032040;        /* cmpw, cmplw r3, r4 */
          ram[p++] = 0x41820000 | ((start - p) * 4 & 0xFFFC);    /* beq */
+      }
+      else if (kind >= 11)                                      /* loops of several blocks */
+      {
+         ram[p++] = 0x80802f00;                                 /* lwz r4, 0x2f00(0) */
+         ram[p++] = 0x3d60f000;                                 /* lis r11, 0xf000 */
+         start    = p;
+         n        = rnd() % 3 ? rnd() % 4 : rnd() % 8;
+         if (kind == 11)                                        /* a call by what is in the RAM */
+         {
+            ram[p++] = 0x80002f20 + 4 * n;                      /* lwz r0; mtlr r0; blrl */
+            ram[p++] = 0x7c0803a6;
+            ram[p++] = 0x4e800021;
+         }
+         else if (kind == 12)                                   /* a call */
+         {
+            ram[p] = 18u << 26 | ((0x2e00 + 16 * n - 4 * p) & 0x3fffffc) | 1;
+            p++;
+         }
+         if (rnd() % 2)                                         /* two ways back */
+         {
+            ram[p++] = 0x88a02f05;                              /* lbz r5, 0x2f05(0) */
+            ram[p++] = 0x7ca50774;                              /* extsb r5, r5 */
+            ram[p++] = 0x2c850000 | (rnd() % 2 ? 0 : 0xFF80);   /* cmpwi cr1, r5 */
+            ram[p++] = 0x41840008;                              /* blt cr1, over the next */
+            ram[p++] = 0x60000000;
+         }
+         ram[p++] = 0x80602f00;                                 /* lwz r3, 0x2f00(0) */
+         ram[p++] = 0x7c032000;                                 /* cmpw r3, r4 */
+         if (rnd() % 2)
+         {
+            ram[p++] = 0x40820008;                              /* bne, over the next */
+            ram[p] = 18u << 26 | ((start - p) * 4 & 0x3fffffc); /* b */
+            p++;
+         }
+         else
+         {
+            ram[p++] = 0x41820000 | ((start - p) * 4 & 0xFFFC);
+         }
       }
       else if (kind < 8)
       {

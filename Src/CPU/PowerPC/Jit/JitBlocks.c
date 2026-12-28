@@ -48,6 +48,7 @@
 #define MAX_BLOCKS      65536
 #define MAX_FIXUPS      (4 * MAX_BLOCKS)
 #define RAM_SIZE        0x800000
+#define MAX_EXITS       1024
 #define HASH_SIZE       16384
 #define HASH(pc)        (((pc) >> 2) & (HASH_SIZE - 1))
 
@@ -59,7 +60,16 @@ typedef struct
    UINT16 len;          /* instructions */
    UINT8 waits;         /* begins with a loop that waits, of kind WAITS_FOR_* */
    UINT8 turn;          /* its length */
+   UINT8 has_exits;     /* loops come back here that may wait, see find_exits(), */
+   UINT8 failures;      /* and did not, this often */
 } block_t;
+
+/* A jump to the start of a loop that may wait. It leaves the blocks, for jit_run() to see. */
+typedef struct
+{
+   UINT8 *site;
+   UINT32 target;
+} exit_t;
 
 UINT8    *jit_code;
 ptrdiff_t jit_run_distance;
@@ -81,11 +91,13 @@ static struct
    UINT8 *cold;
    UINT32 num_blocks;
    UINT32 num_fixups;
+   UINT32 num_exits;
    bool init_attempted;
    UINT32 block_head[HASH_SIZE];
    UINT32 fixup_head[HASH_SIZE];
    block_t blocks[MAX_BLOCKS];
    fixup_t fixups[MAX_FIXUPS];
+   exit_t exits[MAX_EXITS];
 } jit;
 
 UINT32 jit_rotate_mask(unsigned mb, unsigned me)
@@ -180,6 +192,7 @@ static void flush(void)
    jit.cold       = jit_code + COLD_START;
    jit.num_blocks = 0;
    jit.num_fixups = 0;
+   jit.num_exits  = 0;
    memset(jit_targets, 0xFF, TARGETS * sizeof(*jit_targets));
    memset(jit.block_head, 0, sizeof(jit.block_head));
    memset(jit.fixup_head, 0, sizeof(jit.fixup_head));
@@ -458,6 +471,166 @@ static void skip_turns(PPC_REGS *ppc, const block_t *block, registers_t *before)
       *counter -= (UINT32)turns;
 }
 
+/*
+ * Loops that wait and have calls in them, or other branches
+ *
+ * They are of more than one block. Those that look like it are left after each turn at first.
+ * When the registers are the same after one, the interpreter does the next, and it is seen whether
+ * that only looks at the RAM. If so nothing can change, as above. The others are joined after a
+ * few turns.
+ */
+#define MAX_LOOP      16               /* instructions, without those of what is called */
+#define MAX_LOOP_TURN 40               /* and with them */
+#define MAX_FAILURES  8
+
+/* Whether an instruction does nothing but calculate, compare, load and jump */
+static bool only_looks(UINT32 op)
+{
+   const UINT32 spr = op >> 11 & 0x3FF;
+
+   switch (op >> 26)
+   {
+      case 10:       /* cmplwi, cmpwi, addi, addis */
+      case 11:
+      case 14:
+      case 15:
+      case 18:       /* b */
+      case 21:       /* rlwinm, ori, oris, andi., andis. */
+      case 24:
+      case 25:
+      case 28:
+      case 29:
+      case 32:       /* lwz, lbz, lhz, lha */
+      case 34:
+      case 40:
+      case 42:
+         return true;
+      case 16:       /* bc, bclr, bcctr, if they do not count */
+         return (OP_RD(op) & 4) != 0;
+      case 19:
+         return (OP_SUB(op) == 16 || OP_SUB(op) == 528) && (OP_RD(op) & 4);
+      case 31:
+         switch (OP_SUB(op))
+         {
+            case 0:     /* cmpw, cmplw, and, or, extsh, extsb */
+            case 32:
+            case 28:
+            case 444:
+            case 922:
+            case 954:
+               return true;
+            case 339:   /* mfspr, mtspr: LR and CTR */
+            case 467:
+               return spr == 0x100 || spr == 0x120;
+            default:
+               return false;
+         }
+      default:
+         return false;
+   }
+}
+
+#define IS_LOAD(op)  ((op) >> 26 == 32 || (op) >> 26 == 34 || (op) >> 26 == 40 || (op) >> 26 == 42)
+
+/* Whether the block at @start has a branch back to @target at the end of a loop that may wait */
+static bool may_wait(UINT32 start, unsigned len, UINT32 target)
+{
+   UINT32 pc, last = 0;
+   unsigned i;
+   bool loads = false;
+
+   for (i = 0; i < len; i++)
+   {
+      const UINT32 op = ppc_read_opcode_at(start + 4 * i);
+
+      if (     (op >> 26 == 16 && !(op & 3) && start + 4 * i + OP_SIMM(op & 0xFFFC) == target)
+            || (op >> 26 == 18 && !(op & 3) && start + 4 * i + ((UINT32)((INT32)(op << 6) >> 6) & ~3u) == target))
+         last = start + 4 * i;
+   }
+   if (!last || target > last || last - target >= 4 * MAX_LOOP)
+      return false;
+   for (pc = target; pc <= last; pc += 4)
+   {
+      const UINT32 op = ppc_read_opcode_at(pc);
+
+      /* One that counts, or goes from one thing to the next, does not wait */
+      if (!only_looks(op) || ((IS_LOAD(op) || op >> 26 == 14 || op >> 26 == 15) && OP_RD(op) == OP_RA(op)))
+         return false;
+      loads |= IS_LOAD(op);
+   }
+   return loads;
+}
+
+/* A turn of the loop at @start, by the interpreter. Gives how many instructions it has, or 0 if it is
+ * not back there or does more than to look at the RAM. */
+static int run_turn(PPC_REGS *ppc, UINT32 start)
+{
+   int count;
+
+   for (count = 1; count <= MAX_LOOP_TURN; count++)
+   {
+      const UINT32 op = ppc_read_opcode_at(ppc->npc);
+
+      if (!only_looks(op) || (IS_LOAD(op) && (OP_RA(op) ? ppc->r[OP_RA(op)] : 0) + OP_SIMM(op) >= RAM_SIZE))
+         return 0;
+      ppc->pc  = ppc->npc;
+      ppc->npc = ppc->pc + 4;
+      ppc_dispatch_opcode(op);
+      ppc->icount--;
+      if (ppc->npc == start)
+         return count;
+   }
+   return 0;
+}
+
+/* The jumps to @block go there straight from now on */
+static void join_exits(block_t *block)
+{
+   UINT32 i;
+
+   set_writable(true);
+   for (i = 0; i < jit.num_exits; i++)
+      if (jit.exits[i].target == block->pc && jit.exits[i].site)
+      {
+         jit_host_patch(jit.exits[i].site, block->code);
+         jit_host_publish(jit.exits[i].site, jit.exits[i].site + 4);
+         jit.exits[i].site = NULL;
+      }
+   set_writable(false);
+   block->has_exits = false;
+}
+
+/* The loop at @block has come back to its start twice, the first time with @before */
+static void skip_loop(PPC_REGS *ppc, block_t *block, const registers_t *before)
+{
+   registers_t now;
+   int turn;
+
+   memset(&now, 0, sizeof(now));
+   get_registers(ppc, &now);
+   now.icount = before->icount;
+   if (!memcmp(&now, before, sizeof(now)))
+   {
+      turn = run_turn(ppc, block->pc);
+      if (turn)
+      {
+         get_registers(ppc, &now);
+         now.icount = before->icount;
+         if (!memcmp(&now, before, sizeof(now)))
+         {
+            const int turns = (ppc->icount - ppc->jit_limit - (int)block->len) / turn;
+
+            if (turns > 0)
+               ppc->icount -= turns * turn;
+            block->failures = 0;
+            return;
+         }
+      }
+   }
+   if (++block->failures == MAX_FAILURES)
+      join_exits(block);
+}
+
 static block_t *compile(PPC_REGS *ppc, UINT32 start)
 {
    cc_t compiling;
@@ -532,6 +705,11 @@ static block_t *compile(PPC_REGS *ppc, UINT32 start)
    block->len  = (UINT16)cc->index;
    block->turn  = 0;
    block->waits = (UINT8)find_wait(start, cc->index, &block->turn);
+   block->failures  = 0;
+   block->has_exits = false;
+   for (i = 0; i < jit.num_exits; i++)
+      if (jit.exits[i].target == start && jit.exits[i].site)
+         block->has_exits = true;
    block->next = jit.block_head[slot];
    jit.block_head[slot] = ++jit.num_blocks;
    jit.hot  = cc->p;
@@ -548,10 +726,19 @@ static block_t *compile(PPC_REGS *ppc, UINT32 start)
    /* Its jumps wait for their targets, or go to them */
    for (i = 0; i < cc->num_pending; i++)
    {
-      const block_t *target = find(cc->pending[i].target);
+      block_t *target = find(cc->pending[i].target);
 
       if (target == block && block->waits)
          continue;            /* stays a way out, to skip_turns() */
+      if (     jit.num_exits < MAX_EXITS && !(target && target->failures >= MAX_FAILURES)
+            && may_wait(start, cc->index, cc->pending[i].target))
+      {
+         jit.exits[jit.num_exits].site     = cc->pending[i].site;
+         jit.exits[jit.num_exits++].target = cc->pending[i].target;
+         if (target)
+            target->has_exits = true;
+         continue;            /* and so does this, to skip_loop() */
+      }
       if (target)
       {
          jit_host_patch(cc->pending[i].site, target->code);
@@ -592,7 +779,7 @@ bool jit_run(PPC_REGS *ppc)
    for (;;)
    {
       const int trigger = ppc->dec_trigger_cycle;
-      const block_t *block = find(ppc->npc);
+      block_t *block = find(ppc->npc);
       target_t *target;
 
       if (!block)
@@ -609,6 +796,18 @@ bool jit_run(PPC_REGS *ppc)
       {
          if (waits_at == block->pc && before.icount - ppc->icount == block->turn)
             skip_turns(ppc, block, &before);
+         get_registers(ppc, &before);
+         waits_at = block->pc;
+      }
+      else if (block->has_exits)
+      {
+         if (waits_at == block->pc && ppc->icount - ppc->jit_limit > MAX_LOOP_TURN + (int)block->len)
+         {
+            skip_loop(ppc, block, &before);
+            ran      = true;
+            waits_at = 1;
+            continue;
+         }
          get_registers(ppc, &before);
          waits_at = block->pc;
       }
