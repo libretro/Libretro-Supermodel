@@ -25,12 +25,16 @@
  * PowerPC to x86 recompiler, for 64 and for 32 bits. JitBlocks.h has how it works.
  *
  * In a block rbx is the registers (PPC_REGS + 128, for short offsets) and r12 the base
- * of RAM, or ebx and esi. rax, rcx and rdx are scratch. The instructions are mostly the
+ * of RAM, or ebx and esi. ebp is how much icount is over jit_limit, and the icount in memory is
+ * brought up to date for functions that are called. rax, rcx and rdx are scratch. The instructions are mostly the
  * same for both: only what has to do with 64-bit numbers, addresses and calls is not.
  *
  * xmm0 and xmm1 are scratch, and from xmm2 on are the floating point registers that the
  * block has had to do with. What is written to one goes to memory at once, so that nothing
  * is lost where a block is left. After a function has been called nothing is in them.
+ *
+ * For 64 bits the other registers have those of the PowerPC that the block will read again
+ * soon. It is the same with them, but those that a function leaves alone stay as they are.
  */
 
 #include "JitBlocks.h"
@@ -83,7 +87,8 @@ static JIT_ABI void x_write64(UINT32 addr, UINT64 d)  { jit_write64(addr, d); }
 static JIT_ABI void x_dispatch(UINT32 opcode)         { jit_dispatch(opcode); }
 
 /* Registers */
-enum { RAX = 0, RCX, RDX, RBX, RSP, RBP, RSI, RDI };
+enum { RAX = 0, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11, R12, R13, R14, R15 };
+#define LEFT RBP                     /* icount - jit_limit */
 #ifdef JIT_WIN64
 #define ARG1 RCX
 #define ARG2 RDX
@@ -144,14 +149,40 @@ static void mem(cc_t *cc, int reg, int ofs)
    }
 }
 
-#define LD(reg, ofs)          (E8(0x8B), mem(cc, reg, ofs))              /* mov reg, [ofs] */
-#define ST(ofs, reg)          (E8(0x89), mem(cc, reg, ofs))              /* mov [ofs], reg */
+/* What an instruction with the registers from 8 on has in front */
+static void rex(cc_t *cc, int reg, int base)
+{
+#ifdef JIT_X86_32
+   (void)cc;
+   (void)reg;
+   (void)base;
+#else
+   if (reg >= 8 || base >= 8)
+      E8(0x40 | (reg >> 3) << 2 | base >> 3);
+#endif
+}
+
+static void op_mem(cc_t *cc, int op, int reg, int ofs)
+{
+   rex(cc, reg, 0);
+   E8(op);
+   mem(cc, reg & 7, ofs);
+}
+
+static void op_reg(cc_t *cc, int op, int dst, int src)
+{
+   rex(cc, dst, src);
+   E2(op, 0xC0 | (dst & 7) << 3 | (src & 7));
+}
+
+#define LD(reg, ofs)          OPM(0x8B, reg, ofs)                        /* mov reg, [ofs] */
+#define ST(ofs, reg)          OPM(0x89, reg, ofs)                        /* mov [ofs], reg */
 #define ST8(ofs, reg)         (E8(0x88), mem(cc, reg, ofs))
 #define LD8(reg, ofs)         (E2(0x0F, 0xB6), mem(cc, reg, ofs))        /* movzx reg, byte [ofs] */
-#define OPM(op, reg, ofs)     (E8(op), mem(cc, reg, ofs))                /* op reg, [ofs] */
-#define OPR(op, dst, src)     E2(op, 0xC0 | ((dst) << 3) | (src))        /* op dst, src */
+#define OPM(op, reg, ofs)     op_mem(cc, op, reg, ofs)                   /* op reg, [ofs] */
+#define OPR(op, dst, src)     op_reg(cc, op, dst, src)                   /* op dst, src */
 #define MOVR(dst, src)        OPR(0x8B, dst, src)
-#define MOVI(reg, imm)        (E8(0xB8 | (reg)), e32(cc, imm))
+#define MOVI(reg, imm)        (rex(cc, 0, reg), E8(0xB8 | ((reg) & 7)), e32(cc, imm))
 #define STI(ofs, imm)         (E8(0xC7), mem(cc, 0, ofs), e32(cc, imm))  /* mov dword [ofs], imm */
 #define SHI(kind, reg, n)     E3(0xC1, 0xC0 | ((kind) << 3) | (reg), n)
 #define SHCL(kind, reg)       E2(0xD3, 0xC0 | ((kind) << 3) | (reg))
@@ -167,6 +198,8 @@ static void mem(cc_t *cc, int reg, int ofs)
 /* op reg, imm */
 static void opi(cc_t *cc, int kind, int reg, UINT32 imm)
 {
+   rex(cc, 0, reg);
+   reg &= 7;
    if ((INT32)imm >= -128 && (INT32)imm <= 127)
       E3(0x83, 0xC0 | (kind << 3) | reg, imm);
    else
@@ -298,13 +331,6 @@ static UINT8 fpr_in[NUM_XMMS];               /* which of the PowerPC's, from 1, 
 static UINT32 xmm_used[NUM_XMMS];            /* when it was last */
 static UINT32 xmm_uses;
 
-static void forget(void)
-{
-   memset(xmm_of, 0, sizeof(xmm_of));
-   memset(fpr_in, 0, sizeof(fpr_in));
-   memset(xmm_used, 0, sizeof(xmm_used));
-}
-
 /* op dst, src; @prefix is 0 for none. Either can be a register of the other kind. */
 static void xmm_r(cc_t *cc, int prefix, int code, int dst, int src)
 {
@@ -372,11 +398,270 @@ static void putf(cc_t *cc, unsigned n, int from)
    xmm_m(cc, X_STORE, from, n);
 }
 
+/*
+ * The PowerPC's other registers in ours
+ */
+
+/* Those that a function leaves alone come first */
+static const UINT8 gpr_regs[] =
+{
+#if defined(JIT_X86_32)
+#define KEPT_GPRS       1
+   RDI                                       /* one is too few: wanted() is never true */
+#elif defined(JIT_WIN64)
+#define KEPT_GPRS       5
+   RSI, RDI, R13, R14, R15, R8, R9, R10, R11
+#else
+#define KEPT_GPRS       3
+   R13, R14, R15, RSI, RDI, R8, R9, R10, R11
+#endif
+};
+
+#define NUM_GPRS        (sizeof(gpr_regs) / sizeof(gpr_regs[0]))
+
+static UINT8 gpr_at[32];                     /* its place in gpr_regs, from 1, or 0 */
+static UINT8 gpr_in[NUM_GPRS];               /* which of the PowerPC's is there, from 1, or 0 */
+static UINT32 gpr_used[NUM_GPRS];            /* when it was last */
+static UINT32 gpr_uses;
+
+#define BIT(n)          ((UINT32)1 << (n))
+
+/* The registers that an instruction reads and those that it writes to, as far as it is worth
+ * to have them in ours */
+static void gpr_use(UINT32 op, UINT32 *reads, UINT32 *writes)
+{
+   const UINT32 t    = BIT((op >> 21) & 31);
+   const UINT32 a    = BIT((op >> 16) & 31);
+   const UINT32 b    = BIT((op >> 11) & 31);
+   const UINT32 a0   = a & ~1u;              /* where 0 is no register */
+   const unsigned xo = (op >> 1) & 0x3FF;
+
+   *reads  = 0;
+   *writes = 0;
+   switch (op >> 26)
+   {
+      case 7: case 8: case 12: case 13:
+         *reads  = a;
+         *writes = t;
+         break;
+      case 10: case 11:
+         *reads  = a;
+         break;
+      case 14: case 15:
+         *reads  = a0;
+         *writes = t;
+         break;
+      case 20:
+         *reads  = t | a;
+         *writes = a;
+         break;
+      case 21: case 24: case 25: case 26: case 27: case 28: case 29:
+         *reads  = t;
+         *writes = a;
+         break;
+      case 23:
+         *reads  = t | b;
+         *writes = a;
+         break;
+      case 32: case 34: case 40: case 42:
+         *reads  = a0;
+         *writes = t;
+         break;
+      case 33: case 35: case 41: case 43:
+         *reads  = a;
+         *writes = t | a;
+         break;
+      case 36: case 38: case 44:
+         *reads  = t | a0;
+         break;
+      case 37: case 39: case 45:
+         *reads  = t | a;
+         *writes = a;
+         break;
+      case 46:
+         *reads  = a0;
+         *writes = 0u - t;
+         break;
+      case 47: case 48: case 50: case 52: case 54:
+         *reads  = a0;
+         break;
+      case 49: case 51: case 53: case 55:
+         *reads  = a;
+         *writes = a;
+         break;
+      case 31:
+         switch (xo & 31)
+         {
+            case 0:                          /* the comparisons */
+               *reads = a | b;
+               break;
+            case 8: case 10: case 11:        /* the arithmetic */
+               *reads  = a | b;
+               *writes = t;
+               break;
+            case 24: case 26: case 28:       /* the logic */
+               *reads  = t | b;
+               *writes = a;
+               break;
+            case 22: case 23:                /* memory */
+               *reads = a0 | b;
+               if (xo == 151 || xo == 183 || xo == 215 || xo == 247 || xo == 407 || xo == 439 || xo == 662 || xo == 918)
+                  *reads |= t;
+               else if (xo < 535 || xo == 790)
+                  *writes = t;
+               break;
+            case 16:                         /* mtcrf */
+               *reads  = t;
+               break;
+            case 19:                         /* mfcr, mfmsr, mfspr, mtspr */
+               if (xo == 467)
+                  *reads  = t;
+               else
+                  *writes = t;
+               break;
+         }
+         break;
+   }
+}
+
+/* Whether the block will read what rN has after this instruction, before long */
+static bool wanted(const cc_t *cc, unsigned n)
+{
+#ifndef JIT_X86_32
+   UINT32 reads, writes;
+   unsigned i;
+
+   for (i = 1; i <= 24 && cc->index + i < MAX_INSTS; i++)
+   {
+      const UINT32 op = ppc_read_opcode_at(cc->pc + 4 * i);
+
+      gpr_use(op, &reads, &writes);
+      if (reads & BIT(n))
+         return true;
+      if ((writes & BIT(n)) || op >> 26 == 18 || (op & 0xFE8007FE) == 0x4E800020)       /* b, blr */
+         return false;
+   }
+#else
+   (void)cc;
+   (void)n;
+#endif
+   return false;
+}
+
+static void forget(void)
+{
+   memset(xmm_of, 0, sizeof(xmm_of));
+   memset(fpr_in, 0, sizeof(fpr_in));
+   memset(xmm_used, 0, sizeof(xmm_used));
+   memset(gpr_at, 0, sizeof(gpr_at));
+   memset(gpr_in, 0, sizeof(gpr_in));
+   memset(gpr_used, 0, sizeof(gpr_used));
+}
+
+static void drop(unsigned n)
+{
+   if (gpr_at[n])
+   {
+      gpr_in[gpr_at[n] - 1]   = 0;
+      gpr_used[gpr_at[n] - 1] = 0;
+      gpr_at[n]               = 0;
+   }
+}
+
+/* Ours for rN, the one that has not been used for longest if there is none yet */
+static int find_gpr(unsigned n)
+{
+   unsigned i = gpr_at[n];
+
+   if (!i)
+   {
+      unsigned k;
+      for (k = 1; k < NUM_GPRS; k++)
+         if (gpr_used[k] < gpr_used[i])
+            i = k;
+      if (gpr_in[i])
+         gpr_at[gpr_in[i] - 1] = 0;
+      gpr_in[i] = (UINT8)(n + 1);
+      gpr_at[n] = (UINT8)++i;
+   }
+   gpr_used[i - 1] = ++gpr_uses;
+   return gpr_regs[i - 1];
+}
+
+/* A register that has rN: one that is for it, or else @scratch */
+static int get(cc_t *cc, unsigned n, int scratch)
+{
+   if (gpr_at[n])
+      return find_gpr(n);
+   if (wanted(cc, n))
+      scratch = find_gpr(n);
+   LD(scratch, GPR(n));
+   return scratch;
+}
+
+/* @reg = rN */
+static void copy(cc_t *cc, int reg, unsigned n)
+{
+   const int from = get(cc, n, reg);
+   if (from != reg)
+      MOVR(reg, from);
+}
+
+/* op reg, rN */
+static void opg(cc_t *cc, int op, int reg, unsigned n)
+{
+   if (gpr_at[n] || wanted(cc, n))
+      OPR(op, reg, get(cc, n, RAX));
+   else
+      OPM(op, reg, GPR(n));
+}
+
+/* rN = @from */
+static void put(cc_t *cc, unsigned n, int from)
+{
+   ST(GPR(n), from);
+   if (wanted(cc, n))
+   {
+      const int reg = find_gpr(n);
+      if (reg != from)
+         MOVR(reg, from);
+   }
+   else
+      drop(n);
+}
+
+/* reg = @base + @imm */
+static void lea(cc_t *cc, int reg, int base, UINT32 imm)
+{
+   const bool is_short = (INT32)imm >= -128 && (INT32)imm <= 127;
+
+   if (!imm)
+   {
+      if (reg != base)
+         MOVR(reg, base);
+      return;
+   }
+   if (reg == base)
+   {
+      opi(cc, I_ADD, reg, imm);
+      return;
+   }
+   rex(cc, reg, base);
+   E2(0x8D, (is_short ? 0x40 : 0x80) | (reg & 7) << 3 | (base & 7));
+   if (is_short)
+      E8(imm);
+   else
+      e32(cc, imm);
+}
+
 /* In code that called a function: what the rest of the block takes to be there */
 static void reload(cc_t *cc)
 {
    int i;
 
+   for (i = KEPT_GPRS; i < (int)NUM_GPRS; i++)
+      if (gpr_in[i])
+         LD(gpr_regs[i], GPR(gpr_in[i] - 1));
    for (i = 0; i < NUM_XMMS; i++)
       if (fpr_in[i])
          xmm_m(cc, X_MOV, FIRST_XMM + i, fpr_in[i] - 1);
@@ -392,7 +677,23 @@ static void count(cc_t *cc, bool done)
 {
    const unsigned n = cc->index + done - cc->counted;
    if (n)
-      opmi(cc, I_SUB, OFS(icount), n);
+      opi(cc, I_SUB, LEFT, n);
+}
+
+/* The icount in memory gets what it is after @n instructions more. Changes ecx. */
+static void store_icount(cc_t *cc, unsigned n)
+{
+   lea(cc, RCX, LEFT, 0u - n);
+   OPM(ADD, RCX, OFS(jit_limit));
+   ST(OFS(icount), RCX);
+}
+
+static void load_icount(cc_t *cc, unsigned n)
+{
+   LD(LEFT, OFS(icount));
+   OPM(SUB, LEFT, OFS(jit_limit));
+   if (n)
+      opi(cc, I_ADD, LEFT, n);
 }
 
 /* Puts aside what FPSCR[FPRF] is to be of, if it is not up to date */
@@ -504,8 +805,10 @@ static void fallback(cc_t *cc, bool end)
    cc->rounds_nearest = false;
    STI(OFS(pc), cc->pc);
    STI(OFS(npc), cc->pc + 4);
+   store_icount(cc, 0);
    arg_imm(cc, cc->op);
    call_fn(cc, FN_DISPATCH);
+   load_icount(cc, 0);
    forget();
    if (end)
    {
@@ -551,28 +854,26 @@ static void ea_imm(cc_t *cc, unsigned ra, UINT32 imm, bool update)
    if (ra == 0 && !update)
       MOVI(RAX, imm);
    else
-   {
-      LD(RAX, GPR(ra));
-      if (imm)
-         opi(cc, I_ADD, RAX, imm);
-   }
+      lea(cc, RAX, get(cc, ra, RAX), imm);
 }
 
 /* eax = (rA|0) + rB */
 static void ea_reg(cc_t *cc, unsigned ra, unsigned rb, bool update)
 {
-   LD(RAX, GPR(rb));
+   copy(cc, RAX, rb);
    if (ra != 0 || update)
-      OPM(ADD, RAX, GPR(ra));
+      opg(cc, ADD, RAX, ra);
 }
 
 /* [r12 + rax] with @reg, after REX_RAM() and the opcode */
 #ifdef JIT_X86_32
 #define REX_RAM()       ((void)0)
+#define REX_RAM_WITH(reg) ((void)0)
 #define RAM(reg)        E2(0x04 | ((reg) << 3), 0x06)
 #else
 #define REX_RAM()       E8(0x41)
-#define RAM(reg)        E2(0x04 | ((reg) << 3), 0x04)
+#define REX_RAM_WITH(reg) E8(0x41 | ((reg) >> 3) << 2)
+#define RAM(reg)        E2(0x04 | ((reg) & 7) << 3, 0x04)
 #endif
 
 static const UINT32 ram_mask[] = {
@@ -603,7 +904,7 @@ static void load_tail(cc_t *cc, int kind, unsigned rt, bool keep)
          return;
    }
    if (keep)
-      ST(GPR(rt), RAX);
+      put(cc, rt, RAX);
 }
 
 /* Loads from the address in eax. RAM is read here, the rest by the bus. */
@@ -653,14 +954,12 @@ static void load(cc_t *cc, int kind, unsigned rt, bool keep)
 
    SWAP_PLACE();
    patch(slow, cc->p);
-   if (n)
-      opmi(cc, I_SUB, OFS(icount), n);
+   store_icount(cc, n);
    STI(OFS(pc), cc->pc);
    STI(OFS(npc), cc->pc + 4);
    args(cc, RAX);
    call_fn(cc, fn[kind]);
-   if (n)
-      opmi(cc, I_ADD, OFS(icount), n);
+   load_icount(cc, n);
    if (kind == M_F64)
    {
 #ifdef JIT_X86_32
@@ -677,9 +976,9 @@ static void load(cc_t *cc, int kind, unsigned rt, bool keep)
    SWAP_PLACE();
 }
 
-/* Stores edx, or for M_F64 the register of the instruction, at the address in eax. A store
+/* Stores @from, or for M_F64 the register of the instruction, at the address in eax. A store
  * to a line that has blocks in it is for the bus, which has them discarded. */
-static void store(cc_t *cc, int kind)
+static void store(cc_t *cc, int kind, int from)
 {
    static const UINT8 fn[] = {
       FN_WRITE8, FN_WRITE16, FN_WRITE16, FN_WRITE16, FN_WRITE32, FN_WRITE32, FN_WRITE32, FN_WRITE64
@@ -701,16 +1000,16 @@ static void store(cc_t *cc, int kind)
    {
       case M_8:
          opi(cc, I_XOR, RAX, 3);
-         REX_RAM();                         /* mov [r12 + rax], dl */
+         REX_RAM_WITH(from);                /* mov [r12 + rax], dl */
          E8(0x88);
-         RAM(RDX);
+         RAM(from);
          break;
       case M_16:
          opi(cc, I_XOR, RAX, 2);
          E8(0x66);                          /* mov [r12 + rax], dx */
-         REX_RAM();
+         REX_RAM_WITH(from);
          E8(0x89);
-         RAM(RDX);
+         RAM(from);
          break;
       case M_F64:
          xmm_r(cc, 0x66, X_SHUFFLE, 0, getf(cc, rt));
@@ -721,9 +1020,9 @@ static void store(cc_t *cc, int kind)
          RAM(0);
          break;
       default:
-         REX_RAM();                         /* mov [r12 + rax], edx */
+         REX_RAM_WITH(from);                /* mov [r12 + rax], edx */
          E8(0x89);
-         RAM(RDX);
+         RAM(from);
          break;
    }
    resume = cc->p;
@@ -731,8 +1030,7 @@ static void store(cc_t *cc, int kind)
    SWAP_PLACE();
    patch(slow, cc->p);
    patch(slow2, cc->p);
-   if (n)
-      opmi(cc, I_SUB, OFS(icount), n);
+   store_icount(cc, n);
    STI(OFS(pc), cc->pc);
    STI(OFS(npc), cc->pc + 4);
 #if defined(JIT_X86_32)
@@ -741,22 +1039,23 @@ static void store(cc_t *cc, int kind)
    {
       LD(RDX, FPR(rt));
       LD(RCX, FPR(rt) + 4);
+      E4(0x89, 0x54, 0x24, 0x04);           /* mov [esp + 4], edx */
       E4(0x89, 0x4C, 0x24, 0x08);           /* mov [esp + 8], ecx */
    }
-   E4(0x89, 0x54, 0x24, 0x04);              /* mov [esp + 4], edx */
+   else
+      E4(0x89, 0x44 | from << 3, 0x24, 0x04);       /* mov [esp + 4], from */
 #else
    if (kind == M_F64)
    {
       E8(0x48);                             /* mov rdx or rsi, [fpr] */
       LD(ARG2, FPR(rt));
    }
-   else if (ARG2 != RDX)
-      MOVR(ARG2, RDX);
+   else if (from != ARG2)
+      MOVR(ARG2, from);
    MOVR(ARG1, RAX);
 #endif
    call_fn(cc, fn[kind]);
-   if (n)
-      opmi(cc, I_ADD, OFS(icount), n);
+   load_icount(cc, n);
    reload(cc);
    check_exit(cc, resume);
    SWAP_PLACE();
@@ -768,6 +1067,7 @@ static void access(cc_t *cc, int kind, bool is_store, bool update)
 {
    const unsigned rt = (cc->op >> 21) & 31;
    const unsigned ra = (cc->op >> 16) & 31;
+   int from          = RDX;
 
    if (is_store)
    {
@@ -782,27 +1082,32 @@ static void access(cc_t *cc, int kind, bool is_store, bool update)
          case M_F64:
             break;
          case M_16R:
-            LD(RDX, GPR(rt));
+            copy(cc, RDX, rt);
             E4(0x66, 0xC1, 0xC2, 0x08);     /* rol dx, 8 */
             kind = M_16;
             break;
          case M_32R:
-            LD(RDX, GPR(rt));
+            copy(cc, RDX, rt);
             BSWAP(RDX);
             kind = M_32;
             break;
          default:
-            LD(RDX, GPR(rt));
+            from = get(cc, rt, RDX);
+            if (from != RDX && update && rt == ra)
+            {
+               MOVR(RDX, from);
+               from = RDX;
+            }
             break;
       }
       if (update)
-         ST(GPR(ra), RAX);
-      store(cc, kind);
+         put(cc, ra, RAX);
+      store(cc, kind, from);
    }
    else
    {
       if (update)
-         ST(GPR(ra), RAX);
+         put(cc, ra, RAX);
       load(cc, kind, rt, !update || rt != ra || kind >= M_F32);
    }
 }
@@ -838,6 +1143,9 @@ static void multiple(cc_t *cc, unsigned rt, bool is_store)
             break;
       }
    }
+   if (!is_store)
+      for (i = rt; i < 32; i++)
+         drop(i);
    for (i = 0; i <= last; )
    {
       const unsigned size = last + 4 - i >= 16 ? 16 : last + 4 - i >= 8 ? 8 : 4;
@@ -871,14 +1179,12 @@ static void multiple(cc_t *cc, unsigned rt, bool is_store)
    SWAP_PLACE();
    for (i = 0; i < num_slow; i++)
       patch(slow[i], cc->p);
-   if (n)
-      opmi(cc, I_SUB, OFS(icount), n);
+   store_icount(cc, n);
    STI(OFS(pc), cc->pc);
    STI(OFS(npc), cc->pc + 4);
    arg_imm(cc, cc->op);
    call_fn(cc, FN_DISPATCH);
-   if (n)
-      opmi(cc, I_ADD, OFS(icount), n);
+   load_icount(cc, n);
    reload(cc);
    check_exit(cc, resume);
    SWAP_PLACE();
@@ -907,8 +1213,7 @@ static bool translate_31(cc_t *cc)
       case 0:           /* cmp */
       case 32:          /* cmpl */
          LOAD_SO();
-         LD(RAX, GPR(ra));
-         OPM(CMP, RAX, GPR(rb));
+         opg(cc, CMP, get(cc, ra, RAX), rb);
          if (op & 0x40)
             set_cr(cc, CC_B, CC_A, (op >> 23) & 7);
          else
@@ -916,73 +1221,73 @@ static bool translate_31(cc_t *cc)
          return true;
 
       case 266:         /* add */
-         LD(RAX, GPR(ra));
-         OPM(ADD, RAX, GPR(rb));
+         copy(cc, RAX, ra);
+         opg(cc, ADD, RAX, rb);
          break;
       case 10:          /* addc */
-         LD(RAX, GPR(ra));
-         OPM(ADD, RAX, GPR(rb));
+         copy(cc, RAX, ra);
+         opg(cc, ADD, RAX, rb);
          STORE_CA(CC_B);
          break;
       case 138:         /* adde */
          LOAD_CA();
-         LD(RAX, GPR(ra));
-         OPM(ADC, RAX, GPR(rb));
+         copy(cc, RAX, ra);
+         opg(cc, ADC, RAX, rb);
          STORE_CA(CC_B);
          break;
       case 202:         /* addze */
       case 234:         /* addme */
          LOAD_CA();
-         LD(RAX, GPR(ra));
+         copy(cc, RAX, ra);
          opi(cc, I_ADC, RAX, op & 0x40 ? 0xFFFFFFFFu : 0);
          STORE_CA(CC_B);
          break;
       case 40:          /* subf */
-         LD(RAX, GPR(rb));
-         OPM(SUB, RAX, GPR(ra));
+         copy(cc, RAX, rb);
+         opg(cc, SUB, RAX, ra);
          break;
       case 8:           /* subfc */
-         LD(RAX, GPR(rb));
-         OPM(SUB, RAX, GPR(ra));
+         copy(cc, RAX, rb);
+         opg(cc, SUB, RAX, ra);
          STORE_CA(CC_AE);
          break;
       case 136:         /* subfe */
          LOAD_CA();
-         LD(RAX, GPR(ra));
+         copy(cc, RAX, ra);
          NOT(RAX);
-         OPM(ADC, RAX, GPR(rb));
+         opg(cc, ADC, RAX, rb);
          STORE_CA(CC_B);
          break;
       case 200:         /* subfze */
       case 232:         /* subfme */
          LOAD_CA();
-         LD(RAX, GPR(ra));
+         copy(cc, RAX, ra);
          NOT(RAX);
          opi(cc, I_ADC, RAX, op & 0x40 ? 0xFFFFFFFFu : 0);
          STORE_CA(CC_B);
          break;
       case 104:         /* neg */
-         LD(RAX, GPR(ra));
+         copy(cc, RAX, ra);
          NEG(RAX);
          break;
       case 235:         /* mullw */
-         LD(RAX, GPR(ra));
-         E2(0x0F, 0xAF);                    /* imul eax, [rB] */
-         mem(cc, RAX, GPR(rb));
+         copy(cc, RAX, ra);
+         copy(cc, RCX, rb);
+         E3(0x0F, 0xAF, 0xC1);              /* imul eax, ecx */
          break;
       case 75:          /* mulhw */
       case 11:          /* mulhwu */
-         LD(RAX, GPR(ra));
-         E8(0xF7);                          /* imul or mul [rB] */
-         mem(cc, op & 0x80 ? 5 : 4, GPR(rb));
+         copy(cc, RAX, ra);
+         copy(cc, RCX, rb);
+         E2(0xF7, op & 0x80 ? 0xE9 : 0xE1); /* imul or mul ecx */
          MOVR(RAX, RDX);
          break;
       case 491:         /* divw */
       {
          UINT8 *divide, *divide2, *done, *done2;
 
-         LD(RAX, GPR(ra));
-         LD(RCX, GPR(rb));
+         copy(cc, RAX, ra);
+         copy(cc, RCX, rb);
          TESTR(RCX, RCX);
          divide = jcc8(cc, CC_NE);
          SHI(S_SAR, RAX, 31);               /* by 0: 0, or -1 for less than 0 */
@@ -1003,8 +1308,8 @@ static bool translate_31(cc_t *cc)
          break;
       }
       case 459:         /* divwu */
-         LD(RAX, GPR(ra));
-         LD(RCX, GPR(rb));
+         copy(cc, RAX, ra);
+         copy(cc, RCX, rb);
          OPR(XOR, RDX, RDX);
          TESTR(RCX, RCX);
          skip = jcc8(cc, CC_NE);
@@ -1017,48 +1322,53 @@ static bool translate_31(cc_t *cc)
 
       /* These have rS where the others have rT, and put the result in rA */
       case 28:          /* and */
-         LD(RAX, GPR(rt));
-         OPM(AND, RAX, GPR(rb));
+         copy(cc, RAX, rt);
+         opg(cc, AND, RAX, rb);
          goto logical;
       case 60:          /* andc */
-         LD(RAX, GPR(rb));
+         copy(cc, RAX, rb);
          NOT(RAX);
-         OPM(AND, RAX, GPR(rt));
+         opg(cc, AND, RAX, rt);
          goto logical;
       case 444:         /* or */
-         LD(RAX, GPR(rt));
+         if (rt == rb && !rc)               /* mr */
+         {
+            put(cc, ra, get(cc, rt, RAX));
+            return true;
+         }
+         copy(cc, RAX, rt);
          if (rt != rb)
-            OPM(OR, RAX, GPR(rb));
+            opg(cc, OR, RAX, rb);
          goto logical;
       case 412:         /* orc */
-         LD(RAX, GPR(rb));
+         copy(cc, RAX, rb);
          NOT(RAX);
-         OPM(OR, RAX, GPR(rt));
+         opg(cc, OR, RAX, rt);
          goto logical;
       case 316:         /* xor */
-         LD(RAX, GPR(rt));
-         OPM(XOR, RAX, GPR(rb));
+         copy(cc, RAX, rt);
+         opg(cc, XOR, RAX, rb);
          goto logical;
       case 124:         /* nor */
-         LD(RAX, GPR(rt));
+         copy(cc, RAX, rt);
          if (rt != rb)
-            OPM(OR, RAX, GPR(rb));
+            opg(cc, OR, RAX, rb);
          NOT(RAX);
          goto logical;
       case 476:         /* nand */
-         LD(RAX, GPR(rt));
-         OPM(AND, RAX, GPR(rb));
+         copy(cc, RAX, rt);
+         opg(cc, AND, RAX, rb);
          NOT(RAX);
          goto logical;
       case 284:         /* eqv */
-         LD(RAX, GPR(rt));
-         OPM(XOR, RAX, GPR(rb));
+         copy(cc, RAX, rt);
+         opg(cc, XOR, RAX, rb);
          NOT(RAX);
          goto logical;
       case 24:          /* slw */
       case 536:         /* srw */
-         LD(RCX, GPR(rb));
-         LD(RAX, GPR(rt));
+         copy(cc, RCX, rb);
+         copy(cc, RAX, rt);
          OPR(XOR, RDX, RDX);
          SHCL(op & 0x400 ? S_SHR : S_SHL, RAX);
          E3(0xF6, 0xC1, 0x20);              /* test cl, 32 */
@@ -1067,7 +1377,7 @@ static bool translate_31(cc_t *cc)
       case 824:         /* srawi */
       {
          const unsigned sh = rb;
-         LD(RAX, GPR(rt));
+         copy(cc, RAX, rt);
          if (sh)
          {
             MOVR(RCX, RAX);
@@ -1088,7 +1398,7 @@ static bool translate_31(cc_t *cc)
          goto logical;
       }
       case 26:          /* cntlzw */
-         LD(RAX, GPR(rt));
+         copy(cc, RAX, rt);
          E3(0x0F, 0xBD, 0xC8);              /* bsr ecx, eax */
          MOVI(RAX, 63);
          CMOV(CC_E, RCX, RAX);
@@ -1096,12 +1406,12 @@ static bool translate_31(cc_t *cc)
          MOVR(RAX, RCX);
          goto logical;
       case 954:         /* extsb */
-         E2(0x0F, 0xBE);                    /* movsx eax, byte [rS] */
-         mem(cc, RAX, GPR(rt));
+         copy(cc, RAX, rt);
+         E3(0x0F, 0xBE, 0xC0);              /* movsx eax, al */
          goto logical;
       case 922:         /* extsh */
-         E2(0x0F, 0xBF);                    /* movsx eax, word [rS] */
-         mem(cc, RAX, GPR(rt));
+         copy(cc, RAX, rt);
+         E3(0x0F, 0xBF, 0xC0);              /* movsx eax, ax */
          goto logical;
 
       case 339:         /* mfspr */
@@ -1119,13 +1429,13 @@ static bool translate_31(cc_t *cc)
          }
          if (op & 0x100)
          {
-            LD(RAX, GPR(rt));
+            copy(cc, RAX, rt);
             ST(spr == 8 ? OFS(lr) : OFS(ctr), RAX);
          }
          else
          {
             LD(RAX, spr == 8 ? OFS(lr) : OFS(ctr));
-            ST(GPR(rt), RAX);
+            put(cc, rt, RAX);
          }
          return true;
       }
@@ -1136,10 +1446,10 @@ static bool translate_31(cc_t *cc)
             SHI(S_SHL, RAX, 4);
             OPM(0x0A, RAX, CR(i));          /* or al, [cr] */
          }
-         ST(GPR(rt), RAX);
+         put(cc, rt, RAX);
          return true;
       case 144:         /* mtcrf */
-         LD(RAX, GPR(rt));
+         copy(cc, RAX, rt);
          for (i = 0; i < 8; i++)
          {
             if (!(op >> (19 - i) & 1))
@@ -1153,7 +1463,7 @@ static bool translate_31(cc_t *cc)
          return true;
       case 83:          /* mfmsr */
          LD(RAX, OFS(msr));
-         ST(GPR(rt), RAX);
+         put(cc, rt, RAX);
          return true;
       case 146:         /* mtmsr */
       case 210:         /* mtsr */
@@ -1202,7 +1512,7 @@ static bool translate_31(cc_t *cc)
       case 407:  ea_reg(cc, ra, rb, false); access(cc, M_16, true, false);   return true;  /* sthx */
       case 439:  ea_reg(cc, ra, rb, true);  access(cc, M_16, true, true);    return true;  /* sthux */
       case 662:  ea_reg(cc, ra, rb, false); access(cc, M_32R, true, false);  return true;  /* stwbrx */
-      case 983:  ea_reg(cc, ra, rb, false); LD(RDX, FPR(rt)); store(cc, M_32); return true;  /* stfiwx */
+      case 983:  ea_reg(cc, ra, rb, false); LD(RDX, FPR(rt)); store(cc, M_32, RDX); return true;  /* stfiwx */
       case 918:  ea_reg(cc, ra, rb, false); access(cc, M_16R, true, false);  return true;  /* sthbrx */
 
       default:
@@ -1210,12 +1520,12 @@ static bool translate_31(cc_t *cc)
    }
 
    /* The arithmetic ones, without overflow: with it they are the interpreter's */
-   ST(GPR(rt), RAX);
+   put(cc, rt, RAX);
    set_cr0(cc, RAX, rc);
    return true;
 
 logical:
-   ST(GPR(ra), RAX);
+   put(cc, ra, RAX);
    set_cr0(cc, RAX, rc);
    return true;
 }
@@ -1608,22 +1918,23 @@ void jit_host_translate(cc_t *cc, int flags_crf, bool flags_unsigned)
    switch (op >> 26)
    {
       case 7:           /* mulli */
-         E8(0x69);                          /* imul eax, [rA], imm */
-         mem(cc, RAX, GPR(ra));
+         opg(cc, 0x69, RAX, ra);            /* imul eax, rA, imm */
          e32(cc, simm);
-         ST(GPR(rt), RAX);
+         put(cc, rt, RAX);
          break;
       case 8:           /* subfic */
          MOVI(RAX, simm);
-         OPM(SUB, RAX, GPR(ra));
-         ST(GPR(rt), RAX);
+         opg(cc, SUB, RAX, ra);
+         put(cc, rt, RAX);
          STORE_CA(CC_AE);
          break;
       case 10:          /* cmpli */
       case 11:          /* cmpi */
          LOAD_SO();
-         LD(RAX, GPR(ra));
-         opi(cc, I_CMP, RAX, op & 0x04000000 ? simm : uimm);
+         if (gpr_at[ra] || wanted(cc, ra))
+            opi(cc, I_CMP, get(cc, ra, RAX), op & 0x04000000 ? simm : uimm);
+         else
+            opmi(cc, I_CMP, GPR(ra), op & 0x04000000 ? simm : uimm);
          if (op & 0x04000000)
             set_cr(cc, CC_L, CC_G, (op >> 23) & 7);
          else
@@ -1631,10 +1942,10 @@ void jit_host_translate(cc_t *cc, int flags_crf, bool flags_unsigned)
          break;
       case 12:          /* addic */
       case 13:          /* addic. */
-         LD(RAX, GPR(ra));
+         copy(cc, RAX, ra);
          E8(0x05);                          /* add eax, imm: with a carry even for 0 */
          e32(cc, simm);
-         ST(GPR(rt), RAX);
+         put(cc, rt, RAX);
          STORE_CA(CC_B);
          set_cr0(cc, RAX, op & 0x04000000);
          break;
@@ -1643,13 +1954,24 @@ void jit_host_translate(cc_t *cc, int flags_crf, bool flags_unsigned)
       {
          const UINT32 imm = op & 0x04000000 ? uimm << 16 : simm;
          if (ra == 0)
+         {
             STI(GPR(rt), imm);
+            if (wanted(cc, rt))
+               MOVI(find_gpr(rt), imm);
+            else
+               drop(rt);
+         }
+         else if (rt == ra && !gpr_at[ra] && !wanted(cc, ra))
+            opmi(cc, I_ADD, GPR(ra), imm);
          else
          {
-            LD(RAX, GPR(ra));
-            if (imm)
-               opi(cc, I_ADD, RAX, imm);
-            ST(GPR(rt), RAX);
+            const int from = get(cc, ra, RAX);
+            const int to   = wanted(cc, rt) ? find_gpr(rt) : RAX;
+
+            lea(cc, to, from, imm);
+            ST(GPR(rt), to);
+            if (to == RAX)
+               drop(rt);
          }
          break;
       }
@@ -1673,8 +1995,8 @@ void jit_host_translate(cc_t *cc, int flags_crf, bool flags_unsigned)
          const unsigned sh = (op >> 11) & 31;
 
          if ((op >> 26) == 23)
-            LD(RCX, GPR(sh));
-         LD(RAX, GPR(rt));
+            copy(cc, RCX, sh);
+         copy(cc, RAX, rt);
          if ((op >> 26) == 23)
             SHCL(S_ROL, RAX);
          else if (sh)
@@ -1683,11 +2005,11 @@ void jit_host_translate(cc_t *cc, int flags_crf, bool flags_unsigned)
             opi(cc, I_AND, RAX, mask);
          if ((op >> 26) == 20)
          {
-            LD(RCX, GPR(ra));
+            copy(cc, RCX, ra);
             opi(cc, I_AND, RCX, ~mask);
             OPR(OR, RAX, RCX);
          }
-         ST(GPR(ra), RAX);
+         put(cc, ra, RAX);
          set_cr0(cc, RAX, op & 1);
          break;
       }
@@ -1703,10 +2025,10 @@ void jit_host_translate(cc_t *cc, int flags_crf, bool flags_unsigned)
 
          if (kind != I_AND && imm == 0 && rt == ra)
             break;                          /* nop */
-         LD(RAX, GPR(rt));
+         copy(cc, RAX, rt);
          if (kind == I_AND || imm)
             opi(cc, kind, RAX, imm);
-         ST(GPR(ra), RAX);
+         put(cc, ra, RAX);
          set_cr0(cc, RAX, kind == I_AND);
          break;
       }
@@ -1769,11 +2091,8 @@ void jit_host_begin(cc_t *cc, UINT32 start)
    UINT8 *exit;
 
    forget();
-   LD(RAX, OFS(icount));
-   E2(0x81, 0xE8);                          /* sub eax, the number of instructions */
-   cc->guard = cc->p;
-   e32(cc, 0);
-   OPM(CMP, RAX, OFS(jit_limit));
+   E3(0x83, 0xC0 | I_CMP << 3 | LEFT, 0);   /* cmp ebp, the number of instructions */
+   cc->guard = cc->p - 1;
    exit = jcc(cc, CC_L);
    SWAP_PLACE();
    patch(exit, cc->p);
@@ -1784,7 +2103,7 @@ void jit_host_begin(cc_t *cc, UINT32 start)
 
 void jit_host_end(cc_t *cc, unsigned length)
 {
-   memcpy(cc->guard, &length, 4);
+   *cc->guard = (UINT8)length;              /* up to MAX_INSTS */
 }
 
 void jit_host_publish(UINT8 *start, UINT8 *end)
@@ -1814,13 +2133,22 @@ static const UINT8 enter_code[] =
 #if defined(JIT_X86_32)
    0x53,                                     /* push ebx */
    0x56,                                     /* push esi */
-   0x83, 0xEC, 0x14,                         /* sub esp, 20 */
+   0x55,                                     /* push ebp */
+   0x83, 0xEC, 0x10,                         /* sub esp, 16 */
    0x8B, 0x44, 0x24, 0x20,                   /* mov eax, [esp + 32] */
    0x8D, 0x98, BIAS, 0, 0, 0,                /* lea ebx, [eax + BIAS] */
    0x8B, 0xB0                                /* mov esi, [eax + ram_ptr] */
 #else
    0x53,                                     /* push rbx */
+   0x55,                                     /* push rbp */
+#ifdef JIT_WIN64
+   0x56,                                     /* push rsi */
+   0x57,                                     /* push rdi */
+#endif
    0x41, 0x54,                               /* push r12 */
+   0x41, 0x55,                               /* push r13 */
+   0x41, 0x56,                               /* push r14 */
+   0x41, 0x57,                               /* push r15 */
    0x48, 0x83, 0xEC, 0x28,                   /* sub rsp, 40 */
 #ifdef JIT_WIN64
    0x48, 0x8D, 0x99, BIAS, 0, 0, 0,          /* lea rbx, [rcx + BIAS] */
@@ -1846,12 +2174,21 @@ static const UINT8 enter_jump[] =
 static const UINT8 exit_code[] =
 {
 #if defined(JIT_X86_32)
-   0x83, 0xC4, 0x14,                         /* add esp, 20 */
+   0x83, 0xC4, 0x10,                         /* add esp, 16 */
+   0x5D,                                     /* pop ebp */
    0x5E,                                     /* pop esi */
    0x5B,                                     /* pop ebx */
 #else
    0x48, 0x83, 0xC4, 0x28,                   /* add rsp, 40 */
+   0x41, 0x5F,                               /* pop r15 */
+   0x41, 0x5E,                               /* pop r14 */
+   0x41, 0x5D,                               /* pop r13 */
    0x41, 0x5C,                               /* pop r12 */
+#ifdef JIT_WIN64
+   0x5F,                                     /* pop rdi */
+   0x5E,                                     /* pop rsi */
+#endif
+   0x5D,                                     /* pop rbp */
    0x5B,                                     /* pop rbx */
 #endif
    0xC3                                      /* ret */
@@ -1870,25 +2207,31 @@ typedef struct
    UINT8 prolog_size;
    UINT8 code_count;
    UINT8 frame;
-   UINT8 codes[4][2];                        /* where the instruction ends, what it does */
+   UINT8 codes[10][2];                       /* where the instruction ends, what it does */
 } unwind_t;
 
 static unwind_t *unwind;
 
 static void add_unwind_info(UINT8 *code, UINT8 *begin, UINT8 *at)
 {
-   static const UINT8 codes[4][2] =
+   static const UINT8 codes[10][2] =
    {
-      { 7, (40 / 8 - 1) << 4 | 2 },          /* sub rsp, 40 */
-      { 3, 12 << 4 },                        /* push r12 */
+      { 16, (40 / 8 - 1) << 4 | 2 },         /* sub rsp, 40 */
+      { 12, 15 << 4 },                       /* push r15 */
+      { 10, 14 << 4 },                       /* push r14 */
+      { 8, 13 << 4 },                        /* push r13 */
+      { 6, 12 << 4 },                        /* push r12 */
+      { 4, 7 << 4 },                         /* push rdi */
+      { 3, 6 << 4 },                         /* push rsi */
+      { 2, 5 << 4 },                         /* push rbp */
       { 1, 3 << 4 },                         /* push rbx */
       { 0, 0 }
    };
 
    unwind = (unwind_t *)at;
    unwind->version     = 1;
-   unwind->prolog_size = 7;
-   unwind->code_count  = 3;
+   unwind->prolog_size = 16;
+   unwind->code_count  = 9;
    unwind->frame       = 0;
    memcpy(unwind->codes, codes, sizeof(codes));
    unwind->function.BeginAddress = (DWORD)(begin - code);
@@ -1903,6 +2246,8 @@ void jit_host_start(UINT8 *code)
 {
    const UINT32 ram_ptr = (UINT32)offsetof(PPC_REGS, ram_ptr);
    fn_t *table = (fn_t *)code;
+   cc_t here;
+   cc_t *cc    = &here;
    UINT8 *p    = code + sizeof(fn_t) * FN_COUNT;
 
    table[FN_READ8]    = (fn_t)x_read8;
@@ -1919,11 +2264,13 @@ void jit_host_start(UINT8 *code)
    memcpy(p, enter_code, sizeof(enter_code));
    p += sizeof(enter_code);
    memcpy(p, &ram_ptr, 4);
-   p += 4;
-   memcpy(p, enter_jump, sizeof(enter_jump));
-   p += sizeof(enter_jump);
-   jit_exit_stub = p;
-   memcpy(p, exit_code, sizeof(exit_code));
+   cc->p = p + 4;
+   load_icount(cc, 0);
+   memcpy(cc->p, enter_jump, sizeof(enter_jump));
+   cc->p += sizeof(enter_jump);
+   jit_exit_stub = cc->p;
+   store_icount(cc, 0);
+   memcpy(cc->p, exit_code, sizeof(exit_code));
 #if defined(_WIN32) && !defined(JIT_X86_32)
    add_unwind_info(code, code + sizeof(fn_t) * FN_COUNT, code + 1024);
 #endif

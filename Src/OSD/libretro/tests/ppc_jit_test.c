@@ -119,6 +119,8 @@ static void bus_note(UINT32 addr, UINT32 data, unsigned size)
    bus_count++;
    wipe_registers();
    bus_hash = mix(bus_hash ^ data ^ mix(addr + size));
+   /* Devices ask for the time */
+   bus_hash = mix(bus_hash ^ (UINT32)ppc_get_total_cycles());
 }
 
 #define IN_RAM(a, n) ((a) < RAM_SIZE - (n))
@@ -316,6 +318,10 @@ static UINT32 instruction(int fp)
       if (c == 19 && (s == 16 || s == 528) && rnd() % 6)
          continue;
       r = rnd();
+      /* stwu, stbu, sthu and those with x: more often of the register that has the address */
+      if (     (c == 37 || c == 39 || c == 45 || (c == 31 && (s == 183 || s == 247 || s == 439)))
+            && rnd() % 4 == 0)
+         r = (r & ~0x3e00000u) | (r & 0x1f0000) << 5;
       if (s < 0)
          return c << 26 | (r & 0x3ffffff);
       if (c == 31 && (s == 467 || s == 339))
