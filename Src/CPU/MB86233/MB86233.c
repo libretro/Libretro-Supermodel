@@ -31,6 +31,7 @@
 #include <retro_inline.h>
 
 #include "MB86233.h"
+#include "CPU/AlwaysInline.h"
 #include "OSD/Logger.h"
 
 /* The flags that are used, of 32 */
@@ -126,7 +127,7 @@ static UINT32 float_to_int(float number, int rounding)
 #define ALU_COMPARE    ALU_BIT(0x05)
 #define ALU_FLOAT      (ALU_FLOAT_D | ALU_FLOAT_P | ALU_FLOAT_DP | ALU_COMPARE)
 
-static INLINE void calculate(const mb86233_t *tgp, UINT32 alu, result_t *result)
+static ALWAYS_INLINE void calculate(const mb86233_t *tgp, UINT32 alu, result_t *result)
 {
    const UINT32 a = tgp->a;
    const UINT32 d = tgp->d;
@@ -266,7 +267,7 @@ static INLINE void write_data(mb86233_t *tgp, UINT32 addr, UINT32 data)
 #define READ_PROGRAM(tgp, addr) ((addr) < (tgp)->program_words ? (tgp)->program[addr] : 0)
 
 /* An operand in memory, with one of the two sets of address registers */
-static INLINE UINT32 address(const mb86233_t *tgp, UINT32 field, UINT32 base, UINT32 index)
+static ALWAYS_INLINE UINT32 address(const mb86233_t *tgp, UINT32 field, UINT32 base, UINT32 index)
 {
    switch (field & 0x180)
    {
@@ -464,7 +465,7 @@ static INLINE void write_register(mb86233_t *tgp, UINT32 reg, UINT32 data)
 ******************************************************************************/
 
 /* Loads A and B, with an operation */
-static INLINE bool load_ab(mb86233_t *tgp, UINT32 op)
+static ALWAYS_INLINE bool load_ab(mb86233_t *tgp, UINT32 op)
 {
    const UINT32 field0 = op & 0x1FF;
    const UINT32 field1 = (op >> 9) & 0x1FF;
@@ -497,7 +498,7 @@ static INLINE bool load_ab(mb86233_t *tgp, UINT32 op)
 }
 
 /* Moves between memory and registers, with an operation */
-static INLINE bool move(mb86233_t *tgp, UINT32 op)
+static ALWAYS_INLINE bool move(mb86233_t *tgp, UINT32 op)
 {
    const UINT32 field0 = op & 0x1FF;
    const UINT32 field1 = (op >> 9) & 0x1FF;
@@ -752,6 +753,124 @@ static bool control(mb86233_t *tgp, UINT32 op)
    return true;
 }
 
+/* What there is to be done after an instruction */
+enum
+{
+   STALLED = 0,
+   DONE,
+   DONE_REPEAT                      /* it has seen to being repeated itself */
+};
+
+static ALWAYS_INLINE int execute(mb86233_t *tgp, UINT32 op)
+{
+   switch (op >> 26)
+   {
+      case 0x00:
+         return load_ab(tgp, op) ? DONE : STALLED;
+      case 0x07:
+         return move(tgp, op) ? DONE : STALLED;
+      case 0x0D:
+         if (((op >> 17) & 7) == 5)
+            tgp->mode = (UINT16)op;
+         else
+            DebugLog("MB86233: %04X: no instruction %08X\n", tgp->ppc, (unsigned)op);
+         break;
+      case 0x0E:                    /* 24 bits */
+         switch ((op >> 24) & 3)
+         {
+            case 0:
+               tgp->p = (tgp->p & 0xFF000000) | (op & 0xFFFFFF);
+               break;
+            case 1:
+               tgp->a = SIGN_EXTEND(op, 24);
+               break;
+            case 2:
+               tgp->b = SIGN_EXTEND(op, 24);
+               break;
+            default:
+               tgp->d = SIGN_EXTEND(op, 24);
+               break;
+         }
+         break;
+      case 0x0F:
+         return control(tgp, op) ? DONE_REPEAT : STALLED;
+      case 0x10: case 0x11: case 0x12: case 0x13: case 0x14: case 0x15: case 0x16: case 0x17:
+      case 0x18: case 0x19: case 0x1A: case 0x1B: case 0x1C: case 0x1D: case 0x1E: case 0x1F:
+         write_register(tgp, op >> 24, SIGN_EXTEND(op, 24));
+         break;
+      case 0x2F:
+      case 0x3F:
+         return branch(tgp, op) ? DONE : STALLED;
+      default:
+         DebugLog("MB86233: %04X: no instruction %08X\n", tgp->ppc, (unsigned)op);
+         break;
+   }
+   return DONE;
+}
+
+static int execute_any(mb86233_t *tgp, UINT32 op)
+{
+   return execute(tgp, op);
+}
+
+/* Those that there are most of have functions of their own, by the bits that say what they do: the
+ * opcode, the operation, and what is moved. Moves of a register have three bits more for that. */
+#define INSTRUCTIONS(LOAD, MOVE, REGISTER, CALCULATE) \
+   LOAD(0x00, 3) LOAD(0x00, 4) LOAD(0x08, 3) LOAD(0x08, 4) LOAD(0x09, 3) LOAD(0x09, 4) LOAD(0x0A, 3) LOAD(0x0A, 4) \
+   LOAD(0x0D, 3) LOAD(0x0D, 4) \
+   MOVE(0x00, 1) MOVE(0x00, 2) MOVE(0x00, 3) MOVE(0x00, 4) \
+   REGISTER(0x00, 0) REGISTER(0x00, 1) REGISTER(0x00, 2) REGISTER(0x00, 3) REGISTER(0x00, 4) REGISTER(0x00, 5) \
+   REGISTER(0x00, 6) \
+   CALCULATE(0x01) CALCULATE(0x07) CALCULATE(0x08) CALCULATE(0x09) CALCULATE(0x0A) CALCULATE(0x0C) CALCULATE(0x0D) \
+   CALCULATE(0x1A) CALCULATE(0x1B)
+
+#define LOAD_BITS(alu, kind)        ((UINT32)(alu) << 21 | (kind) << 18)
+#define MOVE_BITS(alu, kind)        (0x1C000000u | (UINT32)(alu) << 21 | (kind) << 18)
+#define REGISTER_BITS(alu, kind)    (0x1C1C0000u | (UINT32)(alu) << 21 | (kind) << 15)
+#define CALCULATE_BITS(alu)         (0x1C1C0000u | (UINT32)(alu) << 21)
+#define KIND_MASK                   0xFFFC0000u
+#define REGISTER_MASK               0xFFFF8000u
+
+#define FUNCTION_OF(name, mask, bits) \
+   static int name(mb86233_t *tgp, UINT32 op) { return execute(tgp, (op & ~(mask)) | (bits)); }
+#define LOAD_FUNCTION(alu, kind)     FUNCTION_OF(load_ ## alu ## _ ## kind, KIND_MASK, LOAD_BITS(alu, kind))
+#define MOVE_FUNCTION(alu, kind)     FUNCTION_OF(move_ ## alu ## _ ## kind, KIND_MASK, MOVE_BITS(alu, kind))
+#define REGISTER_FUNCTION(alu, kind) FUNCTION_OF(register_ ## alu ## _ ## kind, REGISTER_MASK, REGISTER_BITS(alu, kind))
+#define CALCULATE_FUNCTION(alu)      FUNCTION_OF(calculate_ ## alu, KIND_MASK, CALCULATE_BITS(alu))
+
+INSTRUCTIONS(LOAD_FUNCTION, MOVE_FUNCTION, REGISTER_FUNCTION, CALCULATE_FUNCTION)
+
+#define LOAD_ENTRY(alu, kind)       { load_ ## alu ## _ ## kind, KIND_MASK, LOAD_BITS(alu, kind) },
+#define MOVE_ENTRY(alu, kind)       { move_ ## alu ## _ ## kind, KIND_MASK, MOVE_BITS(alu, kind) },
+#define REGISTER_ENTRY(alu, kind)   { register_ ## alu ## _ ## kind, REGISTER_MASK, REGISTER_BITS(alu, kind) },
+#define CALCULATE_ENTRY(alu)        { calculate_ ## alu, KIND_MASK, CALCULATE_BITS(alu) },
+
+/* The last one is for all others */
+static const struct
+{
+   int (*execute)(mb86233_t *tgp, UINT32 op);
+   UINT32 mask, bits;
+} instructions[] =
+{
+   INSTRUCTIONS(LOAD_ENTRY, MOVE_ENTRY, REGISTER_ENTRY, CALCULATE_ENTRY)
+   { execute_any, 0, 0 }
+};
+
+/* Their numbers have to be of 8 bits */
+typedef char instructions_fit[sizeof(instructions) / sizeof(instructions[0]) <= 256 ? 1 : -1];
+
+static void find_kinds(mb86233_t *tgp)
+{
+   const unsigned any = sizeof(instructions) / sizeof(instructions[0]) - 1;
+   unsigned i;
+   UINT32 low;
+
+   memset(tgp->kinds, (int)any, sizeof(tgp->kinds));
+   for (i = 0; i < any; i++)
+      for (low = 0; low <= ~instructions[i].mask >> MB86233_KIND_SHIFT; low++)
+         tgp->kinds[(instructions[i].bits >> MB86233_KIND_SHIFT) + low] = (UINT8)i;
+}
+
 int mb86233_run(mb86233_t *tgp, int cycles)
 {
    tgp->icount    = cycles;
@@ -761,69 +880,18 @@ int mb86233_run(mb86233_t *tgp, int cycles)
    {
       const UINT32 pc = tgp->pc;
       const UINT32 op = READ_PROGRAM(tgp, pc);
-      bool done       = true;
+      int done;
 
       tgp->ppc = (UINT16)pc;
       tgp->pc  = (UINT16)(pc + 1);
-      switch (op >> 26)
-      {
-         case 0x00:
-            done = load_ab(tgp, op);
-            break;
-         case 0x07:
-            done = move(tgp, op);
-            break;
-         case 0x0D:
-            if (((op >> 17) & 7) == 5)
-               tgp->mode = (UINT16)op;
-            else
-               DebugLog("MB86233: %04X: no instruction %08X\n", tgp->ppc, (unsigned)op);
-            break;
-         case 0x0E:                 /* 24 bits */
-            switch ((op >> 24) & 3)
-            {
-               case 0:
-                  tgp->p = (tgp->p & 0xFF000000) | (op & 0xFFFFFF);
-                  break;
-               case 1:
-                  tgp->a = SIGN_EXTEND(op, 24);
-                  break;
-               case 2:
-                  tgp->b = SIGN_EXTEND(op, 24);
-                  break;
-               default:
-                  tgp->d = SIGN_EXTEND(op, 24);
-                  break;
-            }
-            break;
-         case 0x0F:
-            if (control(tgp, op))
-            {
-               tgp->icount--;
-               continue;            /* it has seen to being repeated itself */
-            }
-            done = false;
-            break;
-         case 0x10: case 0x11: case 0x12: case 0x13: case 0x14: case 0x15: case 0x16: case 0x17:
-         case 0x18: case 0x19: case 0x1A: case 0x1B: case 0x1C: case 0x1D: case 0x1E: case 0x1F:
-            write_register(tgp, op >> 24, SIGN_EXTEND(op, 24));
-            break;
-         case 0x2F:
-         case 0x3F:
-            done = branch(tgp, op);
-            break;
-         default:
-            DebugLog("MB86233: %04X: no instruction %08X\n", tgp->ppc, (unsigned)op);
-            break;
-      }
-
-      if (!done)
+      done     = instructions[tgp->kinds[op >> MB86233_KIND_SHIFT]].execute(tgp, op);
+      if (done == STALLED)
       {
          tgp->pc      = tgp->ppc;
          tgp->stalled = false;
          mb86233_end_run(tgp);
       }
-      else if (tgp->repeat != 1)
+      else if (tgp->repeat != 1 && done == DONE)
       {
          tgp->pc = tgp->ppc;
          tgp->repeat--;
@@ -875,6 +943,7 @@ void mb86233_init(mb86233_t *tgp, const mb86233_ports_t *ports, const UINT32 *pr
    tgp->ports         = ports;
    tgp->program       = program;
    tgp->program_words = program_words;
+   find_kinds(tgp);
    mb86233_reset(tgp);
 }
 

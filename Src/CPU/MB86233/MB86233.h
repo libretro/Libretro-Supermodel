@@ -57,6 +57,7 @@ extern "C" {
 #endif
 
 #define MB86233_RAM_WORDS 0x400
+#define MB86233_KIND_SHIFT 15
 
 /* What is around the chip */
 typedef struct mb86233_ports
@@ -96,6 +97,7 @@ typedef struct mb86233
    int requested;                   /* by mb86233_run(), what was given up not included */
    bool stalled;
    bool inputs[4];                  /* pins that branches test */
+   UINT8 kinds[1 << (32 - MB86233_KIND_SHIFT)];    /* of the instructions, by the bits that say what they do */
 } mb86233_t;
 
 /* @program has to stay there. Past the end of it instructions are 0. */

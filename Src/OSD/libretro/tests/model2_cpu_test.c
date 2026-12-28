@@ -787,6 +787,119 @@ static void test_tgp(void)
    CHECK(output == 0xCAFE && tgp.pc == 1 && tgp.d == 1);
 }
 
+static mb86233_t tgps[2];
+static mb86233_ports_t tgp_hash_ports;
+static UINT32 tgp_hash;
+
+static UINT32 hash_access(UINT32 what, UINT32 addr, UINT32 data)
+{
+   tgp_hash = ((tgp_hash ^ what ^ addr) * 16777619u ^ data) * 16777619u;
+   return tgp_hash ^ tgp_hash >> 13;
+}
+
+static UINT32 hash_read_io(void *object, UINT32 addr)
+{
+   const UINT32 data = hash_access(0x10000, addr, 0);
+
+   if (!(data & 7))
+      mb86233_stall((mb86233_t*)object);
+   return data;
+}
+
+static UINT32 hash_read_port(void *object, UINT32 port)
+{
+   const UINT32 data = hash_access(0x20000, port, 0);
+
+   if (!(data & 7))
+      mb86233_stall((mb86233_t*)object);
+   return data;
+}
+
+static void hash_write_io(void *object, UINT32 addr, UINT32 data)
+{
+   (void)object;
+   hash_access(0x30000, addr, data);
+}
+
+static void hash_write_port(void *object, UINT32 port, UINT32 data)
+{
+   if (!(hash_access(0x40000, port, data) & 3))
+      mb86233_end_run((mb86233_t*)object);
+}
+
+/* Here, too, the functions that are made for some instructions have to do the same as the one for all */
+static void test_tgp_kinds(void)
+{
+   static UINT32 program[4];
+   static mb86233_ports_t ports[2];
+   const UINT32 opcodes = MB86233_KIND_SHIFT;
+   UINT32 seed          = 7;
+   UINT32 kind, special = 0;
+   UINT8 any;
+   int round, i, k;
+
+   for (i = 0; i < 2; i++)
+   {
+      ports[i]            = tgp_hash_ports;
+      ports[i].object     = &tgps[i];
+      ports[i].read_io    = hash_read_io;
+      ports[i].write_io   = hash_write_io;
+      ports[i].read_port  = hash_read_port;
+      ports[i].write_port = hash_write_port;
+      mb86233_init(&tgps[i], &ports[i], program, 4);
+   }
+   any = tgps[0].kinds[0x3F << (26 - opcodes)];                 /* of a branch */
+   memset(tgps[1].kinds, any, sizeof(tgps[1].kinds));
+   for (kind = 0; kind < sizeof(tgps[0].kinds); kind++)
+   {
+      if (tgps[0].kinds[kind] != any)
+         special++;
+      else if (kind % 211)
+         continue;
+      for (round = 0; round < 6; round++)
+      {
+         mb86233_t *tgp = &tgps[0];
+         UINT32 hash;
+         int ran;
+
+         program[0]     = kind << opcodes | (random_word(&seed) & ((1u << opcodes) - 1));
+         mb86233_reset(tgp);
+         tgp->a         = random_word(&seed);
+         tgp->b         = random_word(&seed);
+         tgp->d         = round & 1 ? random_word(&seed) : tgp->a ^ (random_word(&seed) & 0x80000001);
+         tgp->p         = random_word(&seed);
+         tgp->st        = random_word(&seed);
+         tgp->b0        = (UINT16)(random_word(&seed) & 0x3FF);
+         tgp->b1        = (UINT16)(random_word(&seed) & 0x3FF);
+         tgp->x0        = (UINT16)(random_word(&seed) & 0x3F);
+         tgp->x1        = (UINT16)(random_word(&seed) & 0x3F);
+         tgp->i0        = (UINT16)(random_word(&seed) & 3);
+         tgp->i1        = (UINT16)(random_word(&seed) & 3);
+         tgp->shift     = (UINT8)(random_word(&seed) & 31);
+         tgp->mode      = (UINT16)(random_word(&seed) & 7);
+         tgp->c0        = (UINT8)(1 + (random_word(&seed) & 3));
+         tgp->repeat    = (UINT8)(1 + (random_word(&seed) & 1));
+         for (i = 0; i < MB86233_RAM_WORDS; i++)
+            tgp->ram[i] = random_word(&seed);
+         memcpy(&tgps[1].st, &tgp->st, offsetof(mb86233_t, kinds) - offsetof(mb86233_t, st));
+
+         k              = 2 + (round & 1);
+         hash           = tgp_hash;
+         ran            = mb86233_run(tgp, k);
+         i              = (int)tgp_hash;
+         tgp_hash       = hash;
+         if (     mb86233_run(&tgps[1], k) != ran || tgp_hash != (UINT32)i
+               || memcmp(&tgps[1].st, &tgp->st, offsetof(mb86233_t, kinds) - offsetof(mb86233_t, st)))
+         {
+            CHECK(!"all functions of an instruction do the same");
+            printf("model2_cpu_test: MB86233 %08lX\n", (unsigned long)program[0]);
+            return;
+         }
+      }
+   }
+   CHECK(special > 150);
+}
+
 /******************************************************************************
  SHARC
 ******************************************************************************/
@@ -1532,6 +1645,7 @@ int main(void)
    test_i960_waits();
    test_i960_kinds();
    test_tgp();
+   test_tgp_kinds();
    test_sharc_waits();
    test_sharc_loops();
    test_sharc_floats();
