@@ -4460,7 +4460,7 @@ void m68k_op_lsr_8_s(void)
 	uint res = src >> shift;
 
 	if(shift != 0)
-		USE_CYCLES(shift<<CYC_SHIFT);
+		USE_CYCLES(SHIFT_CYCLES(shift));
 
 	*r_dst = MASK_OUT_BELOW_8(*r_dst) | res;
 
@@ -4479,7 +4479,7 @@ void m68k_op_lsr_16_s(void)
 	uint res = src >> shift;
 
 	if(shift != 0)
-		USE_CYCLES(shift<<CYC_SHIFT);
+		USE_CYCLES(SHIFT_CYCLES(shift));
 
 	*r_dst = MASK_OUT_BELOW_16(*r_dst) | res;
 
@@ -4498,7 +4498,7 @@ void m68k_op_lsr_32_s(void)
 	uint res = src >> shift;
 
 	if(shift != 0)
-		USE_CYCLES(shift<<CYC_SHIFT);
+		USE_CYCLES(SHIFT_CYCLES(shift));
 
 	*r_dst = res;
 
@@ -4518,7 +4518,7 @@ void m68k_op_lsr_8_r(void)
 
 	if(shift != 0)
 	{
-		USE_CYCLES(shift<<CYC_SHIFT);
+		USE_CYCLES(SHIFT_CYCLES(shift));
 
 		if(shift <= 8)
 		{
@@ -4555,7 +4555,7 @@ void m68k_op_lsr_16_r(void)
 
 	if(shift != 0)
 	{
-		USE_CYCLES(shift<<CYC_SHIFT);
+		USE_CYCLES(SHIFT_CYCLES(shift));
 
 		if(shift <= 16)
 		{
@@ -4592,7 +4592,7 @@ void m68k_op_lsr_32_r(void)
 
 	if(shift != 0)
 	{
-		USE_CYCLES(shift<<CYC_SHIFT);
+		USE_CYCLES(SHIFT_CYCLES(shift));
 
 		if(shift < 32)
 		{
@@ -4732,7 +4732,7 @@ void m68k_op_lsl_8_s(void)
 	uint res = MASK_OUT_ABOVE_8(src << shift);
 
 	if(shift != 0)
-		USE_CYCLES(shift<<CYC_SHIFT);
+		USE_CYCLES(SHIFT_CYCLES(shift));
 
 	*r_dst = MASK_OUT_BELOW_8(*r_dst) | res;
 
@@ -4751,7 +4751,7 @@ void m68k_op_lsl_16_s(void)
 	uint res = MASK_OUT_ABOVE_16(src << shift);
 
 	if(shift != 0)
-		USE_CYCLES(shift<<CYC_SHIFT);
+		USE_CYCLES(SHIFT_CYCLES(shift));
 
 	*r_dst = MASK_OUT_BELOW_16(*r_dst) | res;
 
@@ -4770,7 +4770,7 @@ void m68k_op_lsl_32_s(void)
 	uint res = MASK_OUT_ABOVE_32(src << shift);
 
 	if(shift != 0)
-		USE_CYCLES(shift<<CYC_SHIFT);
+		USE_CYCLES(SHIFT_CYCLES(shift));
 
 	*r_dst = res;
 
@@ -4790,7 +4790,7 @@ void m68k_op_lsl_8_r(void)
 
 	if(shift != 0)
 	{
-		USE_CYCLES(shift<<CYC_SHIFT);
+		USE_CYCLES(SHIFT_CYCLES(shift));
 
 		if(shift <= 8)
 		{
@@ -4827,7 +4827,7 @@ void m68k_op_lsl_16_r(void)
 
 	if(shift != 0)
 	{
-		USE_CYCLES(shift<<CYC_SHIFT);
+		USE_CYCLES(SHIFT_CYCLES(shift));
 
 		if(shift <= 16)
 		{
@@ -4864,7 +4864,7 @@ void m68k_op_lsl_32_r(void)
 
 	if(shift != 0)
 	{
-		USE_CYCLES(shift<<CYC_SHIFT);
+		USE_CYCLES(SHIFT_CYCLES(shift));
 
 		if(shift < 32)
 		{

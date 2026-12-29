@@ -132,6 +132,13 @@ SOURCES_C := $(CORE_DIR)/Src/CPU/68K/Musashi/m68kcpu.c \
              $(CORE_DIR)/Src/Model1/Model1.c \
              $(CORE_DIR)/Src/Model1/Model1Comm.c \
              $(CORE_DIR)/Src/Model1/Model1Geometry.c \
+             $(CORE_DIR)/Src/CPU/M37710/M37710.c \
+             $(CORE_DIR)/Src/CPU/TMS32025/TMS32025.c \
+             $(CORE_DIR)/Src/Namco22/Namco22.c \
+             $(CORE_DIR)/Src/Namco22/Namco22Link.c \
+             $(CORE_DIR)/Src/Namco22/Namco22Polygons.c \
+             $(CORE_DIR)/Src/Namco22/Namco22Video.c \
+             $(CORE_DIR)/Src/Sound/C352.c \
              $(CORE_DIR)/Src/CPU/V60/V60.c \
              $(CORE_DIR)/Src/Model2/Model2Comm.c \
              $(CORE_DIR)/Src/Model2/Model2Drive.c \
@@ -751,8 +758,9 @@ endif
 $(CORE_DIR)/Src/CPU/PowerPC/ppc.o: CFLAGS := $(filter-out -ffast-math -funsafe-math-optimizations,$(CFLAGS))
 $(CORE_DIR)/Src/CPU/PowerPC/ppc.o: CFLAGS += -Wno-unused-parameter
 
-# The same for the CPUs of the Model 1 and 2, their geometry and the tables of its sound chip
-MODEL2_FLOAT := $(CORE_DIR)/Src/CPU/I960/I960.o $(CORE_DIR)/Src/CPU/MB86233/MB86233.o $(CORE_DIR)/Src/CPU/MB86235/MB86235.o $(CORE_DIR)/Src/CPU/V60/V60.o $(CORE_DIR)/Src/Model1/Model1Geometry.o $(CORE_DIR)/Src/Model2/Model2Quad.o $(CORE_DIR)/Src/Model2/Model2Video.o $(CORE_DIR)/Src/Sound/MultiPCM.o
+# The same for the CPUs of the Model 1 and 2, their geometry and the tables of its sound chip, and
+# the 3D of the Namco System 22
+MODEL2_FLOAT := $(CORE_DIR)/Src/CPU/I960/I960.o $(CORE_DIR)/Src/CPU/MB86233/MB86233.o $(CORE_DIR)/Src/CPU/MB86235/MB86235.o $(CORE_DIR)/Src/CPU/V60/V60.o $(CORE_DIR)/Src/Model1/Model1Geometry.o $(CORE_DIR)/Src/Model2/Model2Quad.o $(CORE_DIR)/Src/Model2/Model2Video.o $(CORE_DIR)/Src/Namco22/Namco22Polygons.o $(CORE_DIR)/Src/Sound/MultiPCM.o
 $(MODEL2_FLOAT): CFLAGS := $(filter-out -ffast-math -funsafe-math-optimizations,$(CFLAGS))
 
 # The sound is the same on all machines: the MPEG decoder has some floating point before it

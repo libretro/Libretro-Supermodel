@@ -176,7 +176,6 @@ static bool open_game(const char *path)
  * core options */
 static void load_config(void)
 {
-   float frames;
    void *ini    = NULL;
    int64_t size = 0;
 
@@ -204,8 +203,15 @@ static void load_config(void)
    InfoLog("Libretro emulation threading: MultiThreaded=%d, GPUMultiThreaded=%d",
          g_options.emulation_threading != EMULATION_SINGLE_THREAD,
          g_options.emulation_threading == EMULATION_MULTI_THREADED_GPU);
+}
 
-   session.frame_rate = g_options.av_timing_mode == AV_TIMING_NATIVE ? FRAME_RATE_NATIVE : FRAME_RATE_60_HZ;
+/* That of the machine, or what displays have */
+static void set_frame_rate(void)
+{
+   float frames;
+
+   session.frame_rate = g_options.av_timing_mode == AV_TIMING_NATIVE
+      ? machine_frame_rate(session.machine) : FRAME_RATE_60_HZ;
    frames             = (float)(session.frame_rate / 1000000.0);
    config_set_float(&config, "RefreshRate", frames);
    config_set_float(&config, "SoundFreq",   frames);
@@ -243,6 +249,7 @@ bool session_load(const char *path)
 
    if (!(session.machine = machine_create(&config, &session.game)))
       return false;
+   set_frame_rate();
    inputs_init(&inputs);
    inputs_load(&inputs, &config);
    session.inputs = &inputs;
@@ -264,11 +271,12 @@ bool session_start(void)
    rom_set_close(rom_set);
    rom_set = NULL;
    load_custom_music(music_path, &session.game);
-   machine_audio_rate(session.machine, &session.audio_rate, &session.audio_rate_part);
+   machine_audio_rate(session.machine, session.frame_rate, &session.audio_rate, &session.audio_rate_part);
    InfoLog("Libretro audio: %.3f Hz", (double)session.audio_rate / session.audio_rate_part);
 
    session.view_width  = config_get_unsigned(&config, "XResolution", 0);
    session.view_height = config_get_unsigned(&config, "YResolution", 0);
+   machine_picture_size(session.machine, &session.view_width, &session.view_height);
    session.width       = session.view_width;
    session.height      = session.view_height;
    return true;
@@ -522,9 +530,9 @@ static void take_screenshot(void)
    uint8_t *pixel;
    size_t i;
 
-   if (g_rhi)
+   if (g_rhi || !have_renderers)
    {
-      ErrorLog("%s: the frontend has to take the screenshot.", g_rhi->label);
+      ErrorLog("%s: the frontend has to take the screenshot.", g_rhi ? g_rhi->label : "Software");
       return;
    }
    do
@@ -626,6 +634,45 @@ static unsigned next_audio_frames(void)
    frames                   = (unsigned)(session.audio_remainder / ((uint64_t)session.frame_rate * session.audio_rate_part));
    session.audio_remainder %= (uint64_t)session.frame_rate * session.audio_rate_part;
    return MIN(frames, AUDIO_MAX_FRAMES);
+}
+
+bool session_is_paused(void)
+{
+   return paused;
+}
+
+/* The cross of a gun in a picture that no renderer has made */
+static void draw_cross(uint32_t *pixels, size_t pitch, unsigned player)
+{
+   const int x         = ((int)inputs.gun_x[player].value - 150) * (int)session.width / (651 - 150);
+   const int y         = ((int)inputs.gun_y[player].value - 80) * (int)session.height / (465 - 80);
+   const uint32_t rgb  = player ? 0x00FF00 : 0xFF0000;
+   int i, k;
+
+   for (i = -12; i <= 12; i++)
+      for (k = -1; k <= 1; k++)
+      {
+         const bool rows = y + k >= 0 && y + k < (int)session.height;
+         if (i > -4 && i < 4)
+            continue;
+         if (rows && x + i >= 0 && x + i < (int)session.width)
+            ((uint32_t *)((uint8_t *)pixels + (size_t)(y + k) * pitch))[x + i] = rgb;
+         if (y + i >= 0 && y + i < (int)session.height && x + k >= 0 && x + k < (int)session.width)
+            ((uint32_t *)((uint8_t *)pixels + (size_t)(y + i) * pitch))[x + k] = rgb;
+      }
+}
+
+void session_run_picture(void *pixels, size_t pitch)
+{
+   machine_set_picture(session.machine, pixels, pitch);
+   session_run(!pixels);
+   machine_set_picture(session.machine, NULL, 0);
+   if (!pixels)
+      return;
+   if ((crosshairs & 1) && (session.game.inputs & GAME_INPUT_GUN1))
+      draw_cross((uint32_t *)pixels, pitch, 0);
+   if ((crosshairs & 2) && (session.game.inputs & GAME_INPUT_GUN2))
+      draw_cross((uint32_t *)pixels, pitch, 1);
 }
 
 static uint64_t timing_now(void)

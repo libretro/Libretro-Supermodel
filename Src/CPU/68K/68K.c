@@ -123,6 +123,16 @@ int M68KRun(int cycles)
 	return m68k_execute(cycles);
 }
 
+void M68KEndTimeslice(void)
+{
+	m68k_end_timeslice();
+}
+
+void M68KSetCPUType(unsigned type)
+{
+	m68k_set_cpu_type(type);
+}
+
 void M68KReset(void)
 {
 	m68k_pulse_reset();

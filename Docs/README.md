@@ -17,7 +17,7 @@ Raspberry Pi and other ARM64 Linux systems.
   120 Hz displays, or the real Model 3 rate of 57.524 Hz for displays that can
   follow it (VRR).
 - **Audio:** stereo at the rate of the game's sound chips, 44.1 kHz or, on the
-  Model 1 and the original Model 2, 44,642.857 Hz. Resampling it is up to the frontend. Only chips of
+  Model 1 and the original Model 2, 44,642.857 Hz, and on the Namco System 22 85,333.3 Hz. Resampling it is up to the frontend. Only chips of
   another rate on the same board are brought to it: the MPEG music and the YM3438. All of
   it is calculated in integers, with one rounding to the 16 bits of the output, and is the
   same on all machines.
@@ -34,6 +34,11 @@ Raspberry Pi and other ARM64 Linux systems.
 - **Games of the Model 1:** Virtua Fighter, Virtua Racing, Virtua Formula, Star Wars Arcade,
   Wing War and NetMerc, with the same renderers too. Cabinets of it can't be linked yet: a game sees one that is
   alone.
+- **Games of the Namco System 22 and Super System 22:** Ridge Racer, Ridge Racer 2, Rave Racer, Ace Driver,
+  Victory Lap, Cyber Commando, Time Crisis, Air Combat 22, Alpine Racer, Alpine Racer 2, Alpine Surfer, Aqua Jet,
+  Armadillo Racing, Cyber Cycles, Dirt Dash, Prop Cycle and Tokyo Wars. The picture is drawn by the CPU,
+  as the board does it, at the 640x480 pixels that it has: no GPU is asked for, and the options of the renderers
+  are without effect. Cabinets can't be linked yet.
 - **Video options:** internal resolution from half to 8x native, supersampling,
   edge anti-aliasing, CRT colour profiles, a widescreen hack (optionally with a wide background
   layer), 2D upscaling filters and crosshairs.
@@ -65,7 +70,9 @@ writable, the built-in copies are used directly. Files in the older
 `supermodel/Config/` folder are still found. The core options listed in
 RetroArch take precedence over the matching `Supermodel.ini` settings.
 
-ROMs are the standard MAME-style Model 3 ZIP sets named in `Games.xml`.
+ROMs are the standard MAME-style ZIP sets named in `Games.xml`. Those of the Namco System 22 need
+`c71.bin`, the program of the DSPs, and but for a Super System 22 `c74.bin`, that of the sound MCU, in the
+ZIP of the game or its parent: without them there is no 3D and no sound.
 
 ## Saves and NVRAM
 

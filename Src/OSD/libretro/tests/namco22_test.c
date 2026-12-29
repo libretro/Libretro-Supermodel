@@ -1,0 +1,534 @@
+/*
+ * Tests of the Namco System 22: its DSP, sound MCU and C352 with random programs, whose results
+ * are what they were when all three did the same as upstream's, and the machine with its polygons and
+ * programs of a few instructions.
+ * Run by hand: make check
+ *
+ * This includes Namco22.c for what is inside of it.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "Namco22/Namco22.c"
+
+#define CHECK(x) do { if (!(x)) { printf("%s:%d: %s\n", __FILE__, __LINE__, #x); failures++; } } while (0)
+
+static int failures;
+static UINT32 seed;
+static UINT32 hash;
+static UINT8 state[8 << 20];
+static config_t config;
+
+static UINT32 next_random(void)
+{
+   seed ^= seed << 13;
+   seed ^= seed >> 17;
+   seed ^= seed << 5;
+   return seed;
+}
+
+static void add_to_hash(UINT32 value)
+{
+   int i;
+   for (i = 0; i < 4; i++, value >>= 8)
+      hash = (hash ^ (value & 0xFF)) * 16777619u;
+}
+
+/******************************************************************************
+ The DSP
+******************************************************************************/
+
+static tms32025_t dsp;
+static UINT16 dsp_code[0x1000];
+static UINT16 dsp_ram[0x10000];
+
+static UINT16 dsp_read(void *object, UINT32 addr)
+{
+   (void)object;
+   return dsp_ram[addr & 0xFFFF];
+}
+
+static void dsp_write(void *object, UINT32 addr, UINT32 data)
+{
+   (void)object;
+   dsp_ram[addr & 0xFFFF] = (UINT16)data;
+}
+
+static UINT16 dsp_read_io(void *object, UINT32 port)
+{
+   (void)object;
+   return (UINT16)(next_random() ^ port);
+}
+
+static void dsp_write_io(void *object, UINT32 port, UINT32 data)
+{
+   (void)object;
+   add_to_hash(port << 16 | (data & 0xFFFF));
+}
+
+static bool dsp_bio(void *object)
+{
+   (void)object;
+   return (next_random() & 1) != 0;
+}
+
+static UINT16 dsp_receive(void *object)
+{
+   (void)object;
+   return (UINT16)next_random();
+}
+
+static UINT32 run_dsp(bool saves)
+{
+   static tms32025_bus_t bus;
+   unsigned i, k, run;
+
+   hash = 2166136261u;
+   memset(&bus, 0, sizeof(bus));
+   bus.read_program  = dsp_read;
+   bus.write_program = dsp_write;
+   bus.read_data     = dsp_read;
+   bus.write_data    = dsp_write;
+   bus.read_io       = dsp_read_io;
+   bus.write_io      = dsp_write_io;
+   bus.bio           = dsp_bio;
+   bus.receive       = dsp_receive;
+   for (run = 1; run <= 40; run++)
+   {
+      seed = run * 2654435761u;
+      for (i = 0; i < ARRAY_SIZE(dsp_code); i++)
+         dsp_code[i] = (UINT16)next_random();
+      for (i = 0; i < ARRAY_SIZE(dsp_ram); i++)
+         dsp_ram[i] = (UINT16)next_random();
+      memset(&dsp, 0, sizeof(dsp));
+      tms32025_init(&dsp, &bus, dsp_code);
+      tms32025_reset(&dsp);
+      for (i = 0; i < 200; i++)
+      {
+         add_to_hash((UINT32)tms32025_run(&dsp, 400));
+         add_to_hash(dsp.acc);
+         add_to_hash(dsp.p);
+         add_to_hash((UINT32)dsp.pc << 16 | dsp.st0);
+         add_to_hash((UINT32)dsp.t << 16 | dsp.st1);
+         for (k = 0; k < 8; k++)
+            add_to_hash((UINT32)dsp.ar[k] << 16 | dsp.stack[k]);
+         if (!(next_random() & 7))
+            tms32025_interrupt(&dsp, (enum tms32025_irq)(next_random() % 6));
+         if (saves && !(i & 15))
+         {
+            blockfile_t file;
+            blockfile_open_write(&file, state, sizeof(state));
+            tms32025_save_state(&dsp, &file, "DSP");
+            CHECK(blockfile_finish(&file));
+            k = (unsigned)file.offset;
+            memset(&dsp, 0x55, sizeof(dsp));
+            tms32025_init(&dsp, &bus, dsp_code);
+            blockfile_open_read(&file, state, k);
+            tms32025_load_state(&dsp, &file, "DSP");
+         }
+      }
+      for (i = 0; i < ARRAY_SIZE(dsp_ram); i++)
+         add_to_hash(dsp_ram[i]);
+   }
+   return hash;
+}
+
+/******************************************************************************
+ The Sound MCU
+******************************************************************************/
+
+static m37710_t mcu;
+static UINT8 mcu_ram[0x10000];
+
+static UINT8 mcu_get(void *object, UINT32 addr)
+{
+   (void)object;
+   return mcu_ram[addr & 0xFFFF];
+}
+
+static UINT16 mcu_get16(void *object, UINT32 addr)
+{
+   (void)object;
+   return (UINT16)(mcu_ram[addr & 0xFFFF] | mcu_ram[(addr + 1) & 0xFFFF] << 8);
+}
+
+static void mcu_put(void *object, UINT32 addr, UINT8 data)
+{
+   (void)object;
+   mcu_ram[addr & 0xFFFF] = data;
+}
+
+static void mcu_put16(void *object, UINT32 addr, UINT16 data)
+{
+   (void)object;
+   mcu_ram[addr & 0xFFFF]       = (UINT8)data;
+   mcu_ram[(addr + 1) & 0xFFFF] = (UINT8)(data >> 8);
+}
+
+static UINT32 run_mcu_programs(enum m37710_model model, bool saves)
+{
+   static bus_t bus;
+   static m37710_ports_t ports;
+   static UINT8 rom[M37710_ROM_SIZE];
+   unsigned i, run;
+
+   hash = 2166136261u;
+   memset(&bus, 0, sizeof(bus));
+   bus.read8   = mcu_get;
+   bus.read16  = mcu_get16;
+   bus.write8  = mcu_put;
+   bus.write16 = mcu_put16;
+   for (run = 1; run <= 40; run++)
+   {
+      seed = run * 2654435761u;
+      for (i = 0; i < sizeof(mcu_ram); i++)
+         mcu_ram[i] = (UINT8)(next_random() >> 8);
+      for (i = 0; i < sizeof(rom); i++)
+         rom[i] = (UINT8)(next_random() >> 8);
+      memset(&mcu, 0, sizeof(mcu));
+      m37710_init(&mcu, model, &bus, &ports, model == M37710_M37702M2 ? rom : NULL);
+      m37710_reset(&mcu);
+      for (i = 0; i < 200; i++)
+      {
+         add_to_hash((UINT32)m37710_run(&mcu, 130));
+         add_to_hash(mcu.pg | (mcu.pc & 0xFFFF));
+         add_to_hash(mcu.a);
+         add_to_hash(mcu.x);
+         add_to_hash(mcu.y);
+         add_to_hash(mcu.s);
+         add_to_hash((UINT32)m37710_time(&mcu));
+         if (!(next_random() & 7))
+            m37710_set_line(&mcu, M37710_INT0, true);
+         if (saves && !(i & 15))
+         {
+            blockfile_t file;
+            unsigned size;
+            blockfile_open_write(&file, state, sizeof(state));
+            m37710_save_state(&mcu, &file, "MCU");
+            CHECK(blockfile_finish(&file));
+            size = (unsigned)file.offset;
+            memset(&mcu, 0, sizeof(mcu));
+            m37710_init(&mcu, model, &bus, &ports, model == M37710_M37702M2 ? rom : NULL);
+            blockfile_open_read(&file, state, size);
+            m37710_load_state(&mcu, &file, "MCU");
+         }
+      }
+      for (i = 0; i < sizeof(mcu_ram); i++)
+         add_to_hash(mcu_ram[i]);
+   }
+   return hash;
+}
+
+/******************************************************************************
+ The C352
+******************************************************************************/
+
+static UINT32 run_c352(bool saves)
+{
+   static UINT8 rom[0x20000];
+   static INT16 out[256 * C352_OUTPUTS];
+   static c352_t chip;
+   unsigned i, k;
+
+   hash = 2166136261u;
+   seed = 1;
+   for (i = 0; i < sizeof(rom); i++)
+      rom[i] = (UINT8)(next_random() >> 8);
+   c352_init(&chip, rom, sizeof(rom));
+   c352_reset(&chip);
+   for (i = 0; i < 2000; i++)
+   {
+      const unsigned frames = next_random() & 0xFF;
+      for (k = next_random() & 7; k > 0; k--)
+      {
+         unsigned reg = next_random() & 0xFF;
+         UINT16 data  = (UINT16)next_random();
+         if ((reg & 7) == 3)
+            data |= 0x4000;
+         if (!(next_random() & 3))
+         {
+            reg  = 0x202;
+            data = 0;
+         }
+         c352_write(&chip, reg, data, 0xFFFF);
+      }
+      c352_render(&chip, out, frames);
+      for (k = 0; k < frames * C352_OUTPUTS; k++)
+         add_to_hash((UINT16)out[k]);
+      add_to_hash(c352_read(&chip, next_random() & 0xFF));
+      if (saves && !(i & 15))
+      {
+         blockfile_t file;
+         unsigned size;
+         blockfile_open_write(&file, state, sizeof(state));
+         c352_save_state(&chip, &file, "C352");
+         CHECK(blockfile_finish(&file));
+         size = (unsigned)file.offset;
+         c352_reset(&chip);
+         blockfile_open_read(&file, state, size);
+         c352_load_state(&chip, &file, "C352");
+      }
+   }
+   return hash;
+}
+
+static void check_hash(const char *name, UINT32 result, UINT32 expected)
+{
+   if (result == expected)
+      return;
+   printf("%s: %08X, not %08X\n", name, result, expected);
+   failures++;
+}
+
+/******************************************************************************
+ The Machine
+******************************************************************************/
+
+static UINT16 program[0x200000];
+static UINT16 dsp_program[DSP_ROM_WORDS];
+static unsigned at;
+
+size_t rom_set_region_size(const rom_set_t *set, const char *region)
+{
+   (void)set;
+   return !strcmp(region, "maincpu") ? sizeof(program) : !strcmp(region, "c71") ? sizeof(dsp_program) : 0;
+}
+
+/* The words of both programs are those of the host in here, and big endian in ROMs */
+bool rom_set_load_region(rom_set_t *set, const char *region, void *dest, size_t capacity, size_t word, bool needed)
+{
+   const UINT16 *from = !strcmp(region, "maincpu") ? program : !strcmp(region, "c71") ? dsp_program : NULL;
+   UINT8 *to          = (UINT8 *)dest;
+   size_t i;
+
+   (void)set;
+   (void)word;
+   (void)needed;
+   if (from)
+      for (i = 0; i < capacity / 2; i++)
+      {
+         to[i * 2]     = (UINT8)(from[i] >> 8);
+         to[i * 2 + 1] = (UINT8)from[i];
+      }
+   else if (!strcmp(region, "gamma_proms"))
+      for (i = 0; i < 0x300; i++)
+         to[i] = (UINT8)i;
+   return true;
+}
+
+static void code(unsigned count, unsigned a, unsigned b, unsigned c, unsigned d)
+{
+   const unsigned words[4] = { a, b, c, d };
+   unsigned i;
+   for (i = 0; i < count; i++)
+      program[at++] = (UINT16)words[i];
+}
+
+/* A rectangle for the master DSP to send, or for namco22_polygons_add() */
+static void make_quad(UINT16 *words, unsigned depth, unsigned colour, unsigned light, int left, int top, int right, int bottom)
+{
+   int i;
+
+   memset(words, 0, NAMCO22_DIRECT_WORDS * sizeof(*words));
+   words[0] = (UINT16)(depth & 0xFFF);
+   words[1] = (UINT16)(depth >> 12);
+   words[2] = (UINT16)((0x80 | colour) << 8);          /* no fog */
+   for (i = 0; i < 4; i++)
+   {
+      UINT16 *corner = &words[4 + i * 6];
+      corner[2] = (UINT16)((i == 1 || i == 2 ? right : left) - 320);
+      corner[3] = (UINT16)((i >= 2 ? bottom : top) - 240);
+      corner[4] = (UINT16)(light << 8 | 0x2E);
+      corner[5] = 0x4000;
+   }
+}
+
+#define PIXEL(x, y) picture[(y) * NAMCO22_WIDTH + (x)]
+static UINT32 picture[NAMCO22_PIXELS];
+
+static void set_colour(namco22_t *m, unsigned pen, UINT32 rgb)
+{
+   m->palette_ram[pen]                    = (UINT8)(rgb >> 16);
+   m->palette_ram[pen + NAMCO22_PENS]     = (UINT8)(rgb >> 8);
+   m->palette_ram[pen + NAMCO22_PENS * 2] = (UINT8)rgb;
+}
+
+static namco22_t *start(const char *name, const char *stepping)
+{
+   game_t game;
+   namco22_t *m;
+
+   memset(&game, 0, sizeof(game));
+   strcpy(game.name, name);
+   strcpy(game.stepping, stepping);
+   CHECK(namco22_is_for(&game));
+   m = namco22_create(&config);
+   CHECK(m && namco22_load(m, &game, NULL));
+   namco22_reset(m);
+   namco22_set_picture(m, picture, NAMCO22_WIDTH * sizeof(*picture));
+   return m;
+}
+
+static void test_machine(void)
+{
+   static INT16 audio[2 * 1500];
+   static UINT32 before[NAMCO22_PIXELS];
+   UINT16 words[NAMCO22_DIRECT_WORDS];
+   blockfile_t file;
+   namco22_t *m;
+   unsigned rate, part, i, size;
+
+   /* The vertical blanking has level 4, and is counted. The DSPs are on. */
+   code(4, 0x1000, 0x8000, 0, 0x100);
+   at = 0x70 / 2;
+   code(2, 0, 0x200, 0, 0);
+   at = 0x100 / 2;
+   code(4, 0x13FC, 0x0001, 0x4000, 0x001A);            /* MOVE.B #1, 4000001A */
+   code(4, 0x13FC, 0x0034, 0x4000, 0x0004);
+   code(3, 0x46FC, 0x2000, 0x60FE, 0);                 /* MOVE #2000, SR; BRA to itself */
+   at = 0x200 / 2;
+   code(3, 0x52B9, 0x1000, 0x0000, 0);                 /* ADDQ.L #1, 10000000 */
+   code(4, 0x13FC, 0x0000, 0x4000, 0x0009);
+   code(1, 0x4E73, 0, 0, 0);                           /* RTE */
+
+   /* The master sends a polygon each time that INT0 comes */
+   at = 0;
+   dsp_program[at++] = 0xFF80;                         /* B 20, and the same at the vector of INT0 */
+   dsp_program[at++] = 0x0020;
+   dsp_program[at++] = 0xFF80;
+   dsp_program[at++] = 0x0020;
+   at = 0x20;
+   dsp_program[at++] = 0xC800;                         /* LDPK 0 */
+   dsp_program[at++] = 0xCA01;                         /* LACK 1 */
+   dsp_program[at++] = 0x6004;                         /* SACL IMR */
+   dsp_program[at++] = 0xE860;                         /* OUT 60, 8 */
+   make_quad(words, 100, 1, 0x40, 100, 50, 200, 150);
+   for (i = 0; i < NAMCO22_DIRECT_WORDS; i++)
+   {
+      dsp_program[at++] = 0xD001;                      /* LALK */
+      dsp_program[at++] = words[i];
+      dsp_program[at++] = 0x6060;                      /* SACL 60 */
+      dsp_program[at++] = 0xEC60;                      /* OUT 60, C */
+   }
+   dsp_program[at++] = 0xCE00;                         /* EINT */
+   dsp_program[at] = 0xFF80;                           /* B to itself */
+   dsp_program[at + 1] = (UINT16)at;
+
+   namco22_audio_rate(59904177, &rate, &part);
+   CHECK((double)rate / part > 85333.2 && (double)rate / part < 85333.4);
+   namco22_audio_rate(60000000, &rate, &part);
+   CHECK(rate / part == 85470);
+
+   m = start("raverace", "S22");
+   set_colour(m, 0x100, 0x204060);
+   set_colour(m, 0xFF, 0x010203);                      /* the background */
+   set_colour(m, 0x001, 0xFFFFFF);
+   m->mixer_ram[0x11] = 1;                             /* no fade */
+   m->mixer_ram[0x13] = 1;
+   m->mixer_ram[0x15] = 1;
+   memset(&m->character_ram[0], 0xFF, 128);
+   memset(&m->character_ram[128], 0x11, 128);
+   m->state.text_registers[0] = 0x35C;
+   m->character_ram[0x1E001]  = 1;                     /* a tile of text at the left and top */
+   for (i = 1; i <= 5; i++)
+      namco22_run_frame(m, audio, i & 1 ? 1424 : 1425);
+   CHECK(get_long(m->ram) == 4 && m->state.frame == 5);        /* the last is not taken yet */
+   CHECK(PIXEL(0, 0) == 0xFFFFFF && PIXEL(15, 15) == 0xFFFFFF && PIXEL(16, 0) == 0x010203);
+   CHECK(PIXEL(150, 100) == 0x204060 && PIXEL(100, 50) == 0x204060 && PIXEL(199, 149) == 0x204060);
+   CHECK(PIXEL(99, 100) == 0x010203 && PIXEL(200, 100) == 0x010203 && PIXEL(150, 49) == 0x010203 && PIXEL(150, 150) == 0x010203);
+
+   /* The nearer is on top, and of two at one depth the first */
+   set_colour(m, 0x200, 0x300000);
+   set_colour(m, 0x300, 0x003000);
+   set_colour(m, 0x400, 0x000030);
+   make_quad(words, 200, 2, 0x40, 150, 50, 250, 150);
+   namco22_polygons_add(m->polygons, words);
+   make_quad(words, 50, 3, 0x80, 120, 60, 130, 70);
+   namco22_polygons_add(m->polygons, words);
+   make_quad(words, 200, 4, 0x20, 240, 50, 260, 150);
+   namco22_polygons_add(m->polygons, words);
+   namco22_run_frame(m, audio, 1424);
+   CHECK(PIXEL(150, 100) == 0x204060 && PIXEL(210, 100) == 0x300000 && PIXEL(245, 100) == 0x300000 && PIXEL(255, 100) == 0x000018);
+   CHECK(PIXEL(125, 65) == 0x006000 && PIXEL(119, 65) == 0x204060);
+
+   /* A state goes on as the machine did */
+   blockfile_open_write(&file, state, sizeof(state));
+   namco22_save_state(m, &file);
+   CHECK(blockfile_finish(&file));
+   size = (unsigned)file.offset;
+   set_colour(m, 0x100, 0x123456);
+   namco22_run_frame(m, audio, 1425);
+   CHECK(PIXEL(150, 100) == 0x123456);
+   namco22_run_frame(m, audio, 1424);
+   blockfile_open_read(&file, state, size);
+   namco22_load_state(m, &file);
+   namco22_run_frame(m, audio, 1425);
+   CHECK(PIXEL(150, 100) == 0x204060 && get_long(m->ram) == 6);
+   memcpy(before, picture, sizeof(before));
+
+   /* and without a picture there is no other */
+   blockfile_open_read(&file, state, size);
+   namco22_load_state(m, &file);
+   namco22_set_picture(m, NULL, 0);
+   for (i = 0; i < 5; i++)
+      namco22_run_frame(m, audio, 1424);
+   namco22_set_picture(m, picture, NAMCO22_WIDTH * sizeof(*picture));
+   memset(picture, 0, sizeof(picture));
+   namco22_run_frame(m, audio, 1424);
+   CHECK(!memcmp(before, picture, sizeof(before)));
+   namco22_free(m);
+}
+
+/* What only a Super System 22 has: what is nearer can be seen through */
+static void test_super(void)
+{
+   static INT16 audio[2 * 1500];
+   UINT16 words[NAMCO22_DIRECT_WORDS];
+   namco22_t *m;
+   int i;
+
+   program[0x100 / 2] = 0x60FE;
+   m = start("timecris", "SS22");
+   for (i = 0; i < 0x300; i++)
+      m->mixer_ram[0x100 + i] = (UINT8)i;              /* the gamma */
+   m->mixer_ram[0x00] = 0xFF;
+   m->mixer_ram[0x01] = 0xFF;
+   m->mixer_ram[0x02] = 0xFF;
+   m->mixer_ram[0x0F] = 3;                             /* palette 3 has none of it but for pen 7 */
+   m->mixer_ram[0x10] = 7;
+   m->mixer_ram[0x11] = 0x80;                          /* a half */
+   m->mixer_ram[0x1F] = NAMCO22_LAYER_POLYGONS;
+   set_colour(m, 0x100, 0x000080);
+   set_colour(m, 0x200, 0x800000);
+   set_colour(m, 0x300, 0x008000);
+   make_quad(words, 300, 1, 0x40, 0, 0, 100, 100);
+   namco22_polygons_add(m->polygons, words);
+   make_quad(words, 200, 2, 0x40, 50, 0, 150, 100);
+   namco22_polygons_add(m->polygons, words);
+   make_quad(words, 100, 3, 0x40, 0, 50, 150, 60);
+   namco22_polygons_add(m->polygons, words);
+   make_quad(words, 250, 3, 0x40, 0, 80, 150, 90);
+   namco22_polygons_add(m->polygons, words);
+   namco22_run_frame(m, audio, 1424);
+   CHECK(PIXEL(10, 10) == NAMCO22_BLEND(0x000080, 0, 0x7F) && PIXEL(10, 55) == 0x008000 && PIXEL(75, 55) == 0x008000);
+   CHECK(PIXEL(75, 10) == NAMCO22_BLEND(0x800000, PIXEL(10, 10), 0x7F));
+   CHECK(PIXEL(10, 85) == 0x008000 && PIXEL(75, 85) == NAMCO22_BLEND(0x800000, 0x008000, 0x7F));
+   namco22_free(m);
+}
+
+int main(void)
+{
+   check_hash("TMS320C25", run_dsp(false), 0xB9FB0D9F);
+   check_hash("TMS320C25 with states", run_dsp(true), 0xB9FB0D9F);
+   check_hash("M37702", run_mcu_programs(M37710_M37702M2, false), 0xB8720D92);
+   check_hash("M37702 with states", run_mcu_programs(M37710_M37702M2, true), 0xB8720D92);
+   check_hash("M37710", run_mcu_programs(M37710_M37710S4, false), 0xC6DD6389);
+   check_hash("M37710 with states", run_mcu_programs(M37710_M37710S4, true), 0xC6DD6389);
+   check_hash("C352", run_c352(false), 0x1A001B74);
+   check_hash("C352 with states", run_c352(true), 0x1A001B74);
+   test_machine();
+   test_super();
+   printf("namco22_test: %s\n", failures ? "FAILED" : "ok");
+   return failures != 0;
+}

@@ -91,6 +91,13 @@ SOURCES_C := \
     $(CORE_DIR)/Src/Model1/Model1.c \
     $(CORE_DIR)/Src/Model1/Model1Comm.c \
     $(CORE_DIR)/Src/Model1/Model1Geometry.c \
+    $(CORE_DIR)/Src/CPU/M37710/M37710.c \
+    $(CORE_DIR)/Src/CPU/TMS32025/TMS32025.c \
+    $(CORE_DIR)/Src/Namco22/Namco22.c \
+    $(CORE_DIR)/Src/Namco22/Namco22Link.c \
+    $(CORE_DIR)/Src/Namco22/Namco22Polygons.c \
+    $(CORE_DIR)/Src/Namco22/Namco22Video.c \
+    $(CORE_DIR)/Src/Sound/C352.c \
     $(CORE_DIR)/Src/CPU/V60/V60.c \
     $(CORE_DIR)/Src/Model2/Model2Quad.c \
     $(CORE_DIR)/Src/Model2/Model2Render.c \

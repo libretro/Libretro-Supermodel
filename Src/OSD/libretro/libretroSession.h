@@ -101,6 +101,10 @@ void session_set_target(unsigned framebuffer);
 
 /* Runs a frame and gives the frontend its audio */
 void session_run(bool skip_render);
+/* The same for a machine that draws without a GPU: to these rows of @pitch bytes, or NULL for a frame that is not
+ * to be seen */
+void session_run_picture(void *pixels, size_t pitch);
+bool session_is_paused(void);
 
 /* Settings that change while a game runs */
 void session_set_crosshairs(unsigned players);

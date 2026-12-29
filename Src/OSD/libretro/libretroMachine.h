@@ -40,6 +40,7 @@
 #include "Model1/Model1.h"
 #include "Model2/Model2.h"
 #include "Model3/Model3.h"
+#include "Namco22/Namco22.h"
 #include "OSD/Outputs.h"
 #include "Util/Config.h"
 #include "Util/FrameTimings.h"
@@ -52,6 +53,7 @@ typedef struct machine
    model3_t *model3;             /* one of these, NULL for the others */
    model2_t *model2;
    model1_t *model1;
+   namco22_t *namco22;
 } machine_t;
 
 /* The one for a game, which has to stay there as do the settings. It has no ROMs yet.
@@ -72,9 +74,18 @@ void machine_wait(machine_t *machine);
 void machine_attach_renderers(machine_t *machine, render2d_t *render2d, render3d_t *render3d, super_aa_t *super_aa);
 void machine_detach_renderers(machine_t *machine);
 
+/* Frames a second of the board, in millionths */
+unsigned machine_frame_rate(const machine_t *machine);
+
+/* Some machines draw their picture without a GPU, and then nothing that has to do with renderers does
+ * anything: true for these, with the size of it */
+bool machine_picture_size(const machine_t *machine, unsigned *width, unsigned *height);
+/* Where that goes, in pixels of 0xXXRRGGBB and rows of @pitch bytes. NULL if a frame is not to be seen. */
+void machine_set_picture(machine_t *machine, void *pixels, size_t pitch);
+
 /* The rate of the audio is @rate / @part, in Hz: that of the chips of the game, for the
- * frontend to resample. Known once it has started. */
-void machine_audio_rate(const machine_t *machine, unsigned *rate, unsigned *part);
+ * frontend to resample. Known once it has started, for so many frames a second. */
+void machine_audio_rate(const machine_t *machine, unsigned frame_rate, unsigned *rate, unsigned *part);
 /* The audio is stereo, see OSD/Audio.h */
 void machine_run_frame(machine_t *machine, bool skip_render, INT16 *audio, unsigned audio_frames);
 /* The last one again */

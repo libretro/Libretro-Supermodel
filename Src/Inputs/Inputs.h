@@ -154,6 +154,7 @@ typedef struct inputs
    input_t gun_trigger[2];
    input_t gun_offscreen[2];
    input_t trigger[2];
+   input_t gun_pedal;
 
    /* Analog guns (players 1 and 2) */
    input_t analog_gun_left[2];

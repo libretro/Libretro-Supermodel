@@ -1,0 +1,1746 @@
+/**
+ ** Supermodel
+ ** A Sega Model 3 Arcade Emulator.
+ ** Copyright 2011 Bart Trzynadlowski, Nik Henson 
+ **
+ ** This file is part of Supermodel.
+ **
+ ** Supermodel is free software: you can redistribute it and/or modify it under
+ ** the terms of the GNU General Public License as published by the Free 
+ ** Software Foundation, either version 3 of the License, or (at your option)
+ ** any later version.
+ **
+ ** Supermodel is distributed in the hope that it will be useful, but WITHOUT
+ ** ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ ** FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License for
+ ** more details.
+ **
+ ** You should have received a copy of the GNU General Public License along
+ ** with Supermodel.  If not, see <http://www.gnu.org/licenses/>.
+ **/
+
+/*
+ * TMS32025.c
+ *
+ * Texas Instruments TMS320C25. See TMS32025.h.
+ *
+ * Based on original work by Tony La Porta in MAME. Portions Copyright (c) Tony La
+ * Porta, used under the BSD 3-Clause License.
+ *
+ * The chip has RAM in three blocks: B2 at 60-7F and B1 at 300-3FF of the data
+ * space, and B0, which is at 200-2FF of it or, with CNF set, at FF00-FFFF of the
+ * program space.
+ *
+ * As in MAME: the cycles are those of a program in the chip's memory, HOLD is not
+ * looked at, and *BR0+ adds the sum with the carry going right to what was there.
+ */
+
+#include <stddef.h>
+#include <string.h>
+
+#include <retro_inline.h>
+
+#include "OSD/Logger.h"
+#include "TMS32025.h"
+
+#define CLK TMS32025_CLOCKS
+
+/* st0 */
+#define ARP_REG   0xE000            /* which address register is used */
+#define OV_FLAG   0x1000            /* there was an overflow */
+#define OVM_FLAG  0x0800            /* overflows saturate */
+#define ST0_ONES  0x0400
+#define INTM_FLAG 0x0200            /* no interrupts */
+#define DP_REG    0x01FF            /* page of direct addresses */
+
+/* st1 */
+#define ARB_REG   0xE000            /* what ARP was before */
+#define CNF_FLAG  0x1000            /* B0 is program memory */
+#define TC_FLAG   0x0800            /* result of tests */
+#define SXM_FLAG  0x0400            /* operands have a sign */
+#define C_FLAG    0x0200
+#define ST1_ONES  0x0180
+#define HM_FLAG   0x0040
+#define FSM_FLAG  0x0020            /* the serial port waits for frames */
+#define XF_FLAG   0x0010
+#define FO_FLAG   0x0008
+#define TXM_FLAG  0x0004            /* and the chip begins them */
+#define PM_REG    0x0003            /* how products are shifted */
+
+#define OV    (c->st0 & OV_FLAG)
+#define OVM   (c->st0 & OVM_FLAG)
+#define INTM  (c->st0 & INTM_FLAG)
+#define ARP   ((c->st0 & ARP_REG) >> 13)
+#define DP    ((UINT32)(c->st0 & DP_REG) << 7)
+#define CNF   (c->st1 & CNF_FLAG)
+#define TC    (c->st1 & TC_FLAG)
+#define SXM   (c->st1 & SXM_FLAG)
+#define CARRY (c->st1 & C_FLAG)
+
+#define OP_L  (c->opcode & 0xFF)
+#define OP_H  (c->opcode >> 8)
+
+#define LO16(value)          ((UINT16)(value))
+#define HI16(value)          ((UINT16)((value) >> 16))
+#define SET_LO16(lhs, value) ((lhs) = ((lhs) & 0xFFFF0000) | (UINT16)(value))
+#define SET_HI16(lhs, value) ((lhs) = ((lhs) & 0x0000FFFF) | ((UINT32)(UINT16)(value) << 16))
+#define SEXT16(value)        ((UINT32)(INT32)(INT16)(UINT16)(value))
+
+struct opcode
+{
+   UINT8 clocks;
+   void (*function)(tms32025_t *c);
+};
+
+/******************************************************************************
+ Memory
+******************************************************************************/
+
+static INLINE UINT32 read_program(tms32025_t *c, UINT32 addr)
+{
+   const UINT16 *page;
+
+   addr &= 0xFFFF;
+   if (addr >= 0xFF00 && CNF)
+      return c->b0[addr & 0xFF];
+   page = c->program[addr >> TMS32025_PAGE_SHIFT];
+   if (page)
+      return page[addr & TMS32025_PAGE_MASK];
+   return c->bus->read_program(c->bus->object, addr);
+}
+
+static void write_program(tms32025_t *c, UINT32 addr, UINT32 value)
+{
+   if (addr >= 0xFF00 && CNF)
+      c->b0[addr & 0xFF] = (UINT16)value;
+   else
+      c->bus->write_program(c->bus->object, addr, value);
+}
+
+static UINT32 read_chip(tms32025_t *c, UINT32 addr)
+{
+   if (addr >= 0x300)
+      return c->b1[addr & 0xFF];
+   if (addr >= 0x200)
+      return CNF ? 0 : c->b0[addr & 0xFF];
+   if (addr >= 0x60 && addr < 0x80)
+      return c->b2[addr & 0x1F];
+   switch (addr)
+   {
+      case 0: return c->drr;
+      case 1: return c->dxr;
+      case 2: return c->tim;
+      case 3: return c->prd;
+      case 4: return c->imr;
+      case 5: return c->greg;
+   }
+   return c->bus->read_data(c->bus->object, addr);
+}
+
+static INLINE UINT32 read_data(tms32025_t *c, UINT32 addr)
+{
+   const UINT16 *page;
+
+   addr &= 0xFFFF;
+   if (addr < 0x400)
+      return read_chip(c, addr);
+   page = c->bus->data[addr >> TMS32025_PAGE_SHIFT];
+   if (page)
+      return page[addr & TMS32025_PAGE_MASK];
+   return c->bus->read_data(c->bus->object, addr);
+}
+
+static void write_chip(tms32025_t *c, UINT32 addr, UINT32 value)
+{
+   if (addr >= 0x300)
+   {
+      c->b1[addr & 0xFF] = (UINT16)value;
+      return;
+   }
+   if (addr >= 0x200)
+   {
+      if (!CNF)
+         c->b0[addr & 0xFF] = (UINT16)value;
+      return;
+   }
+   if (addr >= 0x60 && addr < 0x80)
+   {
+      c->b2[addr & 0x1F] = (UINT16)value;
+      return;
+   }
+   switch (addr)
+   {
+      case 0:
+         c->drr = (UINT16)value;
+         return;
+      case 1:
+         c->dxr = (UINT16)value;
+         if (c->st1 & TXM_FLAG)
+         {
+            if (c->st1 & FSM_FLAG)
+               c->awaits_frame = 1;
+            else
+               c->ifr |= 1 << TMS32025_XINT;
+         }
+         return;
+      case 2:
+         c->tim = (UINT16)value;
+         return;
+      case 3:
+         c->prd = (UINT16)value;
+         return;
+      case 4:
+         c->imr = (UINT16)value;
+         return;
+      case 5:
+         c->greg = (UINT16)value;
+         return;
+   }
+   c->bus->write_data(c->bus->object, addr, value);
+}
+
+static INLINE void write_data(tms32025_t *c, UINT32 addr, UINT32 value)
+{
+   UINT16 *page;
+
+   addr &= 0xFFFF;
+   if (addr < 0x400)
+   {
+      write_chip(c, addr, value);
+      return;
+   }
+   page = c->bus->data[addr >> TMS32025_PAGE_SHIFT];
+   if (page)
+      page[addr & TMS32025_PAGE_MASK] = (UINT16)value;
+   else
+      c->bus->write_data(c->bus->object, addr, value & 0xFFFF);
+}
+
+/******************************************************************************
+ Status, Addresses and Operands
+******************************************************************************/
+
+#define clear0(c, flag) ((c)->st0 = (UINT16)(((c)->st0 & ~(flag)) | ST0_ONES))
+#define set0(c, flag)   ((c)->st0 = (UINT16)((c)->st0 | (flag) | ST0_ONES))
+#define clear1(c, flag) ((c)->st1 = (UINT16)(((c)->st1 & ~(flag)) | ST1_ONES))
+#define set1(c, flag)   ((c)->st1 = (UINT16)((c)->st1 | (flag) | ST1_ONES))
+#define set_dp(c, page) ((c)->st0 = (UINT16)(((c)->st0 & ~DP_REG) | ((page) & DP_REG) | ST0_ONES))
+#define set_pm(c, mode) ((c)->st1 = (UINT16)(((c)->st1 & ~PM_REG) | ((mode) & PM_REG) | ST1_ONES))
+
+/* As addresses of an FFT go: carries go to the right */
+static UINT16 add_reversed(UINT32 a, UINT32 b)
+{
+   UINT32 result = 0;
+   UINT32 carry  = 0;
+   int i;
+
+   for (i = 0; i < 16; i++)
+   {
+      const UINT32 sum = ((a >> 15) & 1) + ((b >> 15) & 1) + carry;
+      result = result << 1 | (sum & 1);
+      carry  = sum >> 1;
+      a    <<= 1;
+      b    <<= 1;
+   }
+   return (UINT16)result;
+}
+
+/* What an instruction with an indirect address does to the register of it */
+static INLINE void modify_ar(tms32025_t *c, bool set_arp)
+{
+   UINT16 *ar = &c->ar[ARP];
+
+   switch (c->opcode & 0x70)
+   {
+      case 0x10:
+         (*ar)--;
+         break;
+      case 0x20:
+         (*ar)++;
+         break;
+      case 0x40:
+         *ar = add_reversed(*ar, (UINT16)-c->ar[0]);
+         break;
+      case 0x50:
+         *ar = (UINT16)(*ar - c->ar[0]);
+         break;
+      case 0x60:
+         *ar = (UINT16)(*ar + c->ar[0]);
+         break;
+      case 0x70:
+         *ar = (UINT16)(*ar + add_reversed(*ar, c->ar[0]));
+         break;
+   }
+   if (set_arp && (c->opcode & 8))
+   {
+      c->st1 = (UINT16)((c->st1 & ~ARB_REG) | (c->st0 & ARP_REG) | ST1_ONES);
+      c->st0 = (UINT16)((c->st0 & ~ARP_REG) | ((c->opcode & 7) << 13) | ST0_ONES);
+   }
+}
+
+static INLINE void add_carry(tms32025_t *c)
+{
+   if (c->old_acc > c->acc)
+      set1(c, C_FLAG);
+   else
+      clear1(c, C_FLAG);
+}
+
+static INLINE void sub_carry(tms32025_t *c)
+{
+   if (c->old_acc < c->acc)
+      clear1(c, C_FLAG);
+   else
+      set1(c, C_FLAG);
+}
+
+static INLINE void overflow(tms32025_t *c)
+{
+   set0(c, OV_FLAG);
+   if (OVM)
+      c->acc = c->old_acc & 0x80000000 ? 0x80000000 : 0x7FFFFFFF;
+}
+
+static INLINE void add_overflow(tms32025_t *c, UINT32 value)
+{
+   if ((c->acc ^ value) & (c->old_acc ^ c->acc) & 0x80000000)
+      overflow(c);
+}
+
+static INLINE void sub_overflow(tms32025_t *c, UINT32 value)
+{
+   if ((c->old_acc ^ value) & (c->old_acc ^ c->acc) & 0x80000000)
+      overflow(c);
+}
+
+static UINT16 pop_stack(tms32025_t *c)
+{
+   const UINT16 value = c->stack[7];
+   unsigned i;
+   for (i = 7; i; i--)
+      c->stack[i] = c->stack[i - 1];
+   return value;
+}
+
+static void push_stack(tms32025_t *c, UINT32 value)
+{
+   unsigned i;
+   for (i = 0; i < 7; i++)
+      c->stack[i] = c->stack[i + 1];
+   c->stack[7] = (UINT16)value;
+}
+
+static INLINE void shift_product(tms32025_t *c)
+{
+   switch (c->st1 & PM_REG)
+   {
+      case 0:
+         c->alu = c->p;
+         break;
+      case 1:
+         c->alu = c->p << 1;
+         break;
+      case 2:
+         c->alu = c->p << 4;
+         break;
+      case 3:
+         c->alu = c->p >> 6 | (c->p & 0x80000000 ? 0xFC000000 : 0);
+         break;
+   }
+}
+
+static INLINE void read_operand(tms32025_t *c, unsigned shift, unsigned has_sign, bool set_arp)
+{
+   const bool indirect = (c->opcode & 0x80) != 0;
+
+   c->address  = indirect ? c->ar[ARP] : DP | (c->opcode & 0x7F);
+   c->external = c->address >= 0x800;
+   c->alu      = read_data(c, c->address);
+   if (has_sign)
+      c->alu = SEXT16(c->alu);
+   c->alu <<= shift;
+   if (indirect)
+      modify_ar(c, set_arp);
+}
+
+static INLINE void write_operand(tms32025_t *c, UINT32 value)
+{
+   c->external = c->address >= 0x800;
+   if (c->opcode & 0x80)
+   {
+      write_data(c, c->ar[ARP], value);
+      modify_ar(c, true);
+   }
+   else
+      write_data(c, DP | (c->opcode & 0x7F), value);
+}
+
+/* A status register is written to page 0, and ARP stays */
+static void write_status(tms32025_t *c, UINT32 value)
+{
+   const bool indirect = (c->opcode & 0x80) != 0;
+
+   c->address  = indirect ? c->ar[ARP] : (UINT32)(c->opcode & 0x7F);
+   c->external = c->address >= 0x800;
+   if (indirect)
+   {
+      c->opcode &= 0xFFF7;
+      modify_ar(c, true);
+   }
+   write_data(c, c->address, value);
+}
+
+/******************************************************************************
+ Instructions
+******************************************************************************/
+
+/* Those of two bytes where there is none, or that can't be repeated */
+static void op_wrong(tms32025_t *c)
+{
+   ErrorLog("TMS32025: %04X is no instruction (PC = %04X).", c->opcode, c->ppc);
+   c->dead   = 1;
+   c->icount = 0;
+}
+
+static void op_illegal(tms32025_t *c)
+{
+   DebugLog("TMS32025:  PC = %04x,  Illegal opcode = %04x\n", (c->pc-1) & 0xffff, c->opcode);
+}
+
+static void op_abst(tms32025_t *c)
+{
+   if ((INT32)(c->acc) < 0) {
+      c->acc = 0u - c->acc;
+      if (c->acc == 0x80000000) {
+         set0(c, OV_FLAG);
+         if (OVM) c->acc--;
+      }
+   }
+   clear1(c, C_FLAG);
+}
+
+static void op_add(tms32025_t *c)
+{
+   c->old_acc = c->acc;
+   read_operand(c, (OP_H & 0xf), SXM, true);
+   c->acc += c->alu;
+   add_overflow(c, c->alu);
+   add_carry(c);
+}
+
+static void op_addc(tms32025_t *c)
+{
+   c->old_acc = c->acc;
+   read_operand(c, 0, 0, true);
+   if (CARRY) c->acc++;
+   c->acc += c->alu;
+   add_overflow(c, c->alu);
+   if (c->acc == c->old_acc) {}
+   else add_carry(c);
+}
+
+static void op_addh(tms32025_t *c)
+{
+   c->old_acc = c->acc;
+   read_operand(c, 0, 0, true);
+   SET_HI16(c->acc, HI16(c->acc) + LO16(c->alu));
+   if ((UINT16)(HI16(c->old_acc)) > (UINT16)(HI16(c->acc))) {
+      set1(c, C_FLAG);
+   }
+   if ((INT16)((HI16(c->acc) ^ LO16(c->alu)) & (HI16(c->old_acc) ^ HI16(c->acc))) < 0) {
+      set0(c, OV_FLAG);
+      if (OVM) SET_HI16(c->acc, ((INT16)(HI16(c->old_acc)) < 0) ? 0x8000 : 0x7fff);
+   }
+}
+
+static void op_addk(tms32025_t *c)
+{
+   c->old_acc = c->acc;
+   c->alu = OP_L;
+   c->acc += c->alu;
+   add_overflow(c, c->alu);
+   add_carry(c);
+}
+
+static void op_adds(tms32025_t *c)
+{
+   c->old_acc = c->acc;
+   read_operand(c, 0, 0, true);
+   c->acc += c->alu;
+   add_overflow(c, c->alu);
+   add_carry(c);
+}
+
+static void op_addt(tms32025_t *c)
+{
+   c->old_acc = c->acc;
+   read_operand(c, (c->t & 0xf), SXM, true);
+   c->acc += c->alu;
+   add_overflow(c, c->alu);
+   add_carry(c);
+}
+
+static void op_adlk(tms32025_t *c)
+{
+   c->old_acc = c->acc;
+   if (SXM) c->alu = SEXT16(read_program(c, c->pc));
+   else     c->alu = (UINT16)read_program(c, c->pc);
+   c->pc++;
+   c->alu <<= (OP_H & 0xf);
+   c->acc += c->alu;
+   add_overflow(c, c->alu);
+   add_carry(c);
+}
+
+static void op_adrk(tms32025_t *c)
+{
+   c->ar[ARP] += OP_L;
+}
+
+static void op_and(tms32025_t *c)
+{
+   read_operand(c, 0, 0, true);
+   c->acc &= c->alu;
+}
+
+static void op_andk(tms32025_t *c)
+{
+   c->old_acc = c->acc;
+   c->alu = (UINT16)read_program(c, c->pc);
+   c->pc++;
+   c->alu <<= (OP_H & 0xf);
+   c->acc &= c->alu;
+}
+
+static void op_apac(tms32025_t *c)
+{
+   c->old_acc = c->acc;
+   shift_product(c);
+   c->acc += c->alu;
+   add_overflow(c, c->alu);
+   add_carry(c);
+}
+
+static void op_br(tms32025_t *c)
+{
+   c->pc = read_program(c, c->pc);
+   modify_ar(c, true);
+}
+
+static void op_bacc(tms32025_t *c)
+{
+   c->pc = LO16(c->acc);
+}
+
+static void op_banz(tms32025_t *c)
+{
+   if (c->ar[ARP]) c->pc = read_program(c, c->pc);
+   else c->pc++;
+   modify_ar(c, true);
+}
+
+static void op_bbnz(tms32025_t *c)
+{
+   if (TC) c->pc = read_program(c, c->pc);
+   else c->pc++;
+   modify_ar(c, true);
+}
+
+static void op_bbz(tms32025_t *c)
+{
+   if (TC == 0) c->pc = read_program(c, c->pc);
+   else c->pc++;
+   modify_ar(c, true);
+}
+
+static void op_bc(tms32025_t *c)
+{
+   if (CARRY) c->pc = read_program(c, c->pc);
+   else c->pc++;
+   modify_ar(c, true);
+}
+
+static void op_bgez(tms32025_t *c)
+{
+   if ((INT32)(c->acc) >= 0) c->pc = read_program(c, c->pc);
+   else c->pc++;
+   modify_ar(c, true);
+}
+
+static void op_bgz(tms32025_t *c)
+{
+   if ((INT32)(c->acc) > 0) c->pc = read_program(c, c->pc);
+   else c->pc++;
+   modify_ar(c, true);
+}
+
+static void op_bioz(tms32025_t *c)
+{
+   if (c->bus->bio(c->bus->object)) c->pc = read_program(c, c->pc);
+   else c->pc++;
+   modify_ar(c, true);
+}
+
+static void op_bit(tms32025_t *c)
+{
+   read_operand(c, 0, 0, true);
+   if (c->alu & (0x8000 >> (OP_H & 0xf))) set1(c, TC_FLAG);
+   else clear1(c, TC_FLAG);
+}
+
+static void op_bitt(tms32025_t *c)
+{
+   read_operand(c, 0, 0, true);
+   if (c->alu & (0x8000 >> (c->t & 0xf))) set1(c, TC_FLAG);
+   else clear1(c, TC_FLAG);
+}
+
+static void op_blez(tms32025_t *c)
+{
+   if ((INT32)(c->acc) <= 0) c->pc = read_program(c, c->pc);
+   else c->pc++;
+   modify_ar(c, true);
+}
+
+static void op_blkd(tms32025_t *c)
+{                                       if (c->repeat) {
+      c->pfc = read_program(c, c->pc);
+      c->pc++;
+   }
+   c->alu = read_data(c, c->pfc);
+   write_operand(c, LO16(c->alu));
+   c->pfc++;
+   c->cycles += (1*CLK);
+}
+
+static void op_blkp(tms32025_t *c)
+{                                       if (c->repeat) {
+      c->pfc = read_program(c, c->pc);
+      c->pc++;
+   }
+   c->alu = read_program(c, c->pfc);
+   write_operand(c, LO16(c->alu));
+   c->pfc++;
+   c->cycles += (2*CLK);
+}
+
+static void op_blz(tms32025_t *c)
+{
+   if ((INT32)(c->acc) < 0) c->pc = read_program(c, c->pc);
+   else c->pc++;
+   modify_ar(c, true);
+}
+
+static void op_bnc(tms32025_t *c)
+{
+   if (CARRY == 0) c->pc = read_program(c, c->pc);
+   else c->pc++;
+   modify_ar(c, true);
+}
+
+static void op_bnv(tms32025_t *c)
+{
+   if (OV == 0) c->pc = read_program(c, c->pc);
+   else {
+      c->pc++;
+      clear0(c, OV_FLAG);
+   }
+   modify_ar(c, true);
+}
+
+static void op_bnz(tms32025_t *c)
+{
+   if (c->acc != 0) c->pc = read_program(c, c->pc);
+   else c->pc++;
+   modify_ar(c, true);
+}
+
+static void op_bv(tms32025_t *c)
+{
+   if (OV) {
+      c->pc = read_program(c, c->pc);
+      clear0(c, OV_FLAG);
+   }
+   else c->pc++;
+   modify_ar(c, true);
+}
+
+static void op_bz(tms32025_t *c)
+{
+   if (c->acc == 0) c->pc = read_program(c, c->pc);
+   else c->pc++;
+   modify_ar(c, true);
+}
+
+static void op_cala(tms32025_t *c)
+{
+   push_stack(c, c->pc);
+   c->pc = LO16(c->acc);
+}
+
+static void op_call(tms32025_t *c)
+{
+   c->pc++;
+   push_stack(c, c->pc);
+   c->pc = read_program(c, (UINT16)(c->pc - 1));
+   modify_ar(c, true);
+}
+
+static void op_cmpl(tms32025_t *c)
+{
+   c->acc = (~c->acc);
+}
+
+static void op_cmpr(tms32025_t *c)
+{
+   switch (OP_L & 3)
+   {
+      case 0:
+         if ((UINT16)(c->ar[ARP]) == (UINT16)(c->ar[0])) set1(c, TC_FLAG);
+         else clear1(c, TC_FLAG);
+         break;
+      case 1:
+         if ((UINT16)(c->ar[ARP]) <  (UINT16)(c->ar[0])) set1(c, TC_FLAG);
+         else clear1(c, TC_FLAG);
+         break;
+      case 2:
+         if ((UINT16)(c->ar[ARP])  > (UINT16)(c->ar[0])) set1(c, TC_FLAG);
+         else clear1(c, TC_FLAG);
+         break;
+      case 3:
+         if ((UINT16)(c->ar[ARP]) != (UINT16)(c->ar[0])) set1(c, TC_FLAG);
+         else clear1(c, TC_FLAG);
+         break;
+   }
+}
+
+static void op_cnfd(tms32025_t *c)  {
+   if(c->st1 & CNF_FLAG) {
+      clear1(c, CNF_FLAG);
+   }
+}
+
+static void op_cnfp(tms32025_t *c)  {
+   if(!(c->st1 & CNF_FLAG)) {
+      set1(c, CNF_FLAG);
+   }
+}
+
+/* This is of the TMS32020 */
+static void op_conf(tms32025_t *c)
+{
+   (void)c;
+}
+
+static void op_dint(tms32025_t *c)
+{
+   set0(c, INTM_FLAG);
+}
+
+static void op_dmov(tms32025_t *c)  {
+   read_operand(c, 0, 0, true);
+   write_data(c, (UINT16)(c->address + 1), LO16(c->alu));
+}
+
+static void op_eint(tms32025_t *c)
+{
+   clear0(c, INTM_FLAG);
+}
+
+static void op_fort(tms32025_t *c)
+{
+   if (OP_L & 1) set1(c, FO_FLAG);
+   else clear1(c, FO_FLAG);
+}
+
+static void op_idle(tms32025_t *c)
+{
+   clear0(c, INTM_FLAG);
+   c->idle = true;
+}
+
+static void op_in(tms32025_t *c)
+{
+   SET_LO16(c->alu, c->bus->read_io(c->bus->object, OP_H & 0xf));
+   write_operand(c, LO16(c->alu));
+}
+
+static void op_lac(tms32025_t *c)
+{
+   read_operand(c, (OP_H & 0xf), SXM, true);
+   c->acc = c->alu;
+}
+
+static void op_lack(tms32025_t *c)
+{
+   c->acc = OP_L;
+}
+
+static void op_lact(tms32025_t *c)
+{
+   read_operand(c, (c->t & 0xf), SXM, true);
+   c->acc = c->alu;
+}
+
+static void op_lalk(tms32025_t *c)
+{
+   if (SXM) c->alu = SEXT16(read_program(c, c->pc));
+   else     c->alu = (UINT16)read_program(c, c->pc);
+   c->pc++;
+   c->alu <<= (OP_H & 0xf);
+   c->acc = c->alu;
+}
+
+static void op_lar(tms32025_t *c)
+{
+   read_operand(c, 0, 0, true);
+   c->ar[OP_H & 7] = LO16(c->alu);
+}
+
+static void op_lark(tms32025_t *c)
+{
+   c->ar[OP_H & 7] = (UINT16)(OP_L);
+}
+
+static void op_ldp(tms32025_t *c)
+{
+   read_operand(c, 0, 0, true);
+   set_dp(c, c->alu & 0x1ff);
+}
+
+static void op_ldpk(tms32025_t *c)
+{
+   set_dp(c, c->opcode & 0x1ff);
+}
+
+static void op_lph(tms32025_t *c)
+{
+   read_operand(c, 0, 0, true);
+   SET_HI16(c->p, LO16(c->alu));
+}
+
+static void op_lrlk(tms32025_t *c)
+{
+   c->alu = (UINT16)read_program(c, c->pc);
+   c->pc++;
+   c->ar[OP_H & 7] = LO16(c->alu);
+}
+
+static void op_lst(tms32025_t *c)
+{
+   read_operand(c, 0, 0, false);
+
+   SET_LO16(c->alu, LO16(c->alu) & (~INTM_FLAG));
+   c->st0 &= INTM_FLAG;
+   c->st0 |= LO16(c->alu);
+   c->st0 |= 0x0400;
+}
+
+static void op_lst1(tms32025_t *c)
+{
+   read_operand(c, 0, 0, false);
+
+   c->st1 = LO16(c->alu) | ST1_ONES;
+   c->st0 &= (~ARP_REG);
+   c->st0 |= (c->st1 & ARB_REG);
+}
+
+static void op_lt(tms32025_t *c)
+{
+   read_operand(c, 0, 0, true);
+   c->t = LO16(c->alu);
+}
+
+static void op_lta(tms32025_t *c)
+{
+   c->old_acc = c->acc;
+   read_operand(c, 0, 0, true);
+   c->t = LO16(c->alu);
+   shift_product(c);
+   c->acc += c->alu;
+   add_overflow(c, c->alu);
+   add_carry(c);
+}
+
+static void op_ltd(tms32025_t *c)   {
+   c->old_acc = c->acc;
+   read_operand(c, 0, 0, true);
+   c->t = LO16(c->alu);
+   write_data(c, (UINT16)(c->address+1), LO16(c->alu));
+   shift_product(c);
+   c->acc += c->alu;
+   add_overflow(c, c->alu);
+   add_carry(c);
+}
+
+static void op_ltp(tms32025_t *c)
+{
+   c->old_acc = c->acc;
+   read_operand(c, 0, 0, true);
+   c->t = LO16(c->alu);
+   shift_product(c);
+   c->acc = c->alu;
+}
+
+static void op_lts(tms32025_t *c)
+{
+   c->old_acc = c->acc;
+   read_operand(c, 0, 0, true);
+   c->t = LO16(c->alu);
+   shift_product(c);
+   c->acc -= c->alu;
+   sub_overflow(c, c->alu);
+   sub_carry(c);
+}
+
+static void op_mac(tms32025_t *c)           {                               c->old_acc = c->acc;
+   if (c->repeat) {
+      c->pfc = read_program(c, c->pc);
+      c->pc++;
+   }
+   shift_product(c);
+   c->acc += c->alu;
+   add_overflow(c, c->alu);
+   add_carry(c);
+   read_operand(c, 0, 0, true);
+   c->t = LO16(c->alu);
+   c->p = (UINT32)((INT32)((INT16)(LO16(c->alu))) * (INT16)(read_program(c, c->pfc)));
+   c->pfc++;
+   c->cycles += (2*CLK);
+}
+
+static void op_macd(tms32025_t *c)          {                                                   c->old_acc = c->acc;
+   if (c->repeat) {
+      c->pfc = read_program(c, c->pc);
+      c->pc++;
+   }
+   shift_product(c);
+   c->acc += c->alu;
+   add_overflow(c, c->alu);
+   add_carry(c);
+   read_operand(c, 0, 0, true);
+   if ((OP_L & 0x80) || c->repeat) {
+      write_data(c, (UINT16)(c->address+1), LO16(c->alu));
+   }
+   c->t = LO16(c->alu);
+   c->p = (UINT32)((INT32)((INT16)(LO16(c->alu))) * (INT16)(read_program(c, c->pfc)));
+   c->pfc++;
+   c->cycles += (2*CLK);
+}
+
+static void op_mar(tms32025_t *c)
+{
+   if (OP_L & 0x80) modify_ar(c, true);
+}
+
+static void op_mpy(tms32025_t *c)
+{
+   read_operand(c, 0, 0, true);
+   c->p = (UINT32)((INT32)((INT16)(LO16(c->alu))) * (INT16)(c->t));
+}
+
+static void op_mpya(tms32025_t *c)
+{
+   c->old_acc = c->acc;
+   shift_product(c);
+   c->acc += c->alu;
+   add_overflow(c, c->alu);
+   add_carry(c);
+   read_operand(c, 0, 0, true);
+   c->p = (UINT32)((INT32)((INT16)(LO16(c->alu))) * (INT16)(c->t));
+}
+
+static void op_mpyk(tms32025_t *c)
+{
+
+   c->p = (UINT32)((INT32)((INT16)(c->t)) * ((INT32)((INT16)((UINT16)(c->opcode << 3))) >> 3));
+}
+
+static void op_mpys(tms32025_t *c)
+{
+   c->old_acc = c->acc;
+   shift_product(c);
+   c->acc -= c->alu;
+   sub_overflow(c, c->alu);
+   sub_carry(c);
+   read_operand(c, 0, 0, true);
+   c->p = (UINT32)((INT32)((INT16)(LO16(c->alu))) * (INT16)(c->t));
+}
+
+static void op_mpyu(tms32025_t *c)
+{
+   read_operand(c, 0, 0, true);
+   c->p = (UINT32)(LO16(c->alu)) * (UINT32)(c->t);
+}
+
+static void op_neg(tms32025_t *c)
+{
+   if (c->acc == 0x80000000) {
+      set0(c, OV_FLAG);
+      if (OVM) c->acc = 0x7fffffff;
+   }
+   else c->acc = 0u - c->acc;
+   if (c->acc) clear1(c, C_FLAG);
+   else set1(c, C_FLAG);
+}
+
+static void op_norm(tms32025_t *c)
+{
+   if (c->acc != 0 && (INT32)(c->acc ^ (c->acc << 1)) >= 0)
+   {
+      clear1(c, TC_FLAG);
+      c->acc <<= 1;
+      modify_ar(c, true);
+   }
+   else set1(c, TC_FLAG);
+}
+
+static void op_or(tms32025_t *c)
+{
+   read_operand(c, 0, 0, true);
+   SET_LO16(c->acc, LO16(c->acc) | LO16(c->alu));
+}
+
+static void op_ork(tms32025_t *c)
+{
+   c->alu = (UINT16)read_program(c, c->pc);
+   c->pc++;
+   c->alu <<= (OP_H & 0xf);
+   c->acc |=  (c->alu);
+}
+
+static void op_out(tms32025_t *c)
+{
+   read_operand(c, 0, 0, true);
+   c->bus->write_io(c->bus->object, OP_H & 0xf, LO16(c->alu));
+}
+
+static void op_pac(tms32025_t *c)
+{
+   shift_product(c);
+   c->acc = c->alu;
+}
+
+static void op_pop(tms32025_t *c)
+{
+   c->acc = (UINT16)pop_stack(c);
+}
+
+static void op_popd(tms32025_t *c)
+{
+   c->alu = (UINT16)pop_stack(c);
+   write_operand(c, LO16(c->alu));
+}
+
+static void op_pshd(tms32025_t *c)
+{
+   read_operand(c, 0, 0, true);
+   push_stack(c, LO16(c->alu));
+}
+
+static void op_push(tms32025_t *c)
+{
+   push_stack(c, LO16(c->acc));
+}
+
+static void op_rc(tms32025_t *c)
+{
+   clear1(c, C_FLAG);
+}
+
+static void op_ret(tms32025_t *c)
+{
+   c->pc = pop_stack(c);
+}
+
+static void op_rfsm(tms32025_t *c)              {
+   clear1(c, FSM_FLAG);
+}
+
+static void op_rhm(tms32025_t *c)
+{
+   clear1(c, HM_FLAG);
+}
+
+static void op_rol(tms32025_t *c)
+{
+   c->alu = c->acc;
+   c->acc <<= 1;
+   if (CARRY) c->acc |= 1;
+   if (c->alu & 0x80000000) set1(c, C_FLAG);
+   else clear1(c, C_FLAG);
+}
+
+static void op_ror(tms32025_t *c)
+{
+   c->alu = c->acc;
+   c->acc >>= 1;
+   if (CARRY) c->acc |= 0x80000000;
+   if (c->alu & 1) set1(c, C_FLAG);
+   else clear1(c, C_FLAG);
+}
+
+static void op_rovm(tms32025_t *c)
+{
+   clear0(c, OVM_FLAG);
+}
+
+static void op_rpt(tms32025_t *c)
+{
+   read_operand(c, 0, 0, true);
+   c->rptc = (UINT8)(c->alu);
+   c->repeat = 2;
+}
+
+static void op_rptk(tms32025_t *c)
+{
+   c->rptc = (UINT8)(OP_L);
+   c->repeat = 2;
+}
+
+static void op_rsxm(tms32025_t *c)
+{
+   clear1(c, SXM_FLAG);
+}
+
+static void op_rtc(tms32025_t *c)
+{
+   clear1(c, TC_FLAG);
+}
+
+static void op_rtxm(tms32025_t *c)  {
+   clear1(c, TXM_FLAG);
+}
+
+static void op_rxf(tms32025_t *c)
+{
+   clear1(c, XF_FLAG);
+}
+
+static void op_sach(tms32025_t *c)
+{
+   c->alu = (c->acc << (OP_H & 7));
+   write_operand(c, HI16(c->alu));
+}
+
+static void op_sacl(tms32025_t *c)
+{
+   c->alu = (c->acc << (OP_H & 7));
+   write_operand(c, LO16(c->alu));
+}
+
+static void op_sar(tms32025_t *c)
+{
+   write_operand(c, c->ar[OP_H & 7]);
+}
+
+static void op_sblk(tms32025_t *c)
+{
+   c->old_acc = c->acc;
+   if (SXM) c->alu = SEXT16(read_program(c, c->pc));
+   else     c->alu = (UINT16)read_program(c, c->pc);
+   c->pc++;
+   c->alu <<= (OP_H & 0xf);
+   c->acc -= c->alu;
+   sub_overflow(c, c->alu);
+   sub_carry(c);
+}
+
+static void op_sbrk_ar(tms32025_t *c)
+{
+   c->ar[ARP] -= OP_L;
+}
+
+static void op_sc(tms32025_t *c)
+{
+   set1(c, C_FLAG);
+}
+
+static void op_sfl(tms32025_t *c)
+{
+   c->alu = c->acc;
+   c->acc <<= 1;
+   if (c->alu & 0x80000000) set1(c, C_FLAG);
+   else clear1(c, C_FLAG);
+}
+
+static void op_sfr(tms32025_t *c)
+{
+   c->alu = c->acc;
+   c->acc >>= 1;
+   if (SXM) {
+      if (c->alu & 0x80000000) c->acc |= 0x80000000;
+   }
+   if (c->alu & 1) set1(c, C_FLAG);
+   else clear1(c, C_FLAG);
+}
+
+static void op_sfsm(tms32025_t *c)  {
+   set1(c, FSM_FLAG);
+}
+
+static void op_shm(tms32025_t *c)
+{
+   set1(c, HM_FLAG);
+}
+
+static void op_sovm(tms32025_t *c)
+{
+   set0(c, OVM_FLAG);
+}
+
+static void op_spac(tms32025_t *c)
+{
+   c->old_acc = c->acc;
+   shift_product(c);
+   c->acc -= c->alu;
+   sub_overflow(c, c->alu);
+   sub_carry(c);
+}
+
+static void op_sph(tms32025_t *c)
+{
+   shift_product(c);
+   write_operand(c, HI16(c->alu));
+}
+
+static void op_spl(tms32025_t *c)
+{
+   shift_product(c);
+   write_operand(c, LO16(c->alu));
+}
+
+static void op_spm(tms32025_t *c)
+{
+   set_pm(c, (OP_L & 3) );
+}
+
+static void op_sqra(tms32025_t *c)
+{
+   c->old_acc = c->acc;
+   shift_product(c);
+   c->acc += c->alu;
+   add_overflow(c, c->alu);
+   add_carry(c);
+   read_operand(c, 0, 0, true);
+   c->t = LO16(c->alu);
+   c->p = (UINT32)((INT32)((INT16)(LO16(c->alu))) * (INT16)(LO16(c->alu)));
+}
+
+static void op_sqrs(tms32025_t *c)
+{
+   c->old_acc = c->acc;
+   shift_product(c);
+   c->acc -= c->alu;
+   sub_overflow(c, c->alu);
+   sub_carry(c);
+   read_operand(c, 0, 0, true);
+   c->t = LO16(c->alu);
+   c->p = (UINT32)((INT32)((INT16)(LO16(c->alu))) * (INT16)(LO16(c->alu)));
+}
+
+static void op_sst(tms32025_t *c)
+{
+   write_status(c, c->st0);
+}
+
+static void op_sst1(tms32025_t *c)
+{
+   write_status(c, c->st1);
+}
+
+static void op_ssxm(tms32025_t *c)
+{
+   set1(c, SXM_FLAG);
+}
+
+static void op_stc(tms32025_t *c)
+{
+   set1(c, TC_FLAG);
+}
+
+static void op_stxm(tms32025_t *c)      {
+   set1(c, TXM_FLAG);
+}
+
+static void op_sub(tms32025_t *c)
+{
+   c->old_acc = c->acc;
+   read_operand(c, (OP_H & 0xf), SXM, true);
+   c->acc -= c->alu;
+   sub_overflow(c, c->alu);
+   sub_carry(c);
+}
+
+static void op_subb(tms32025_t *c)
+{
+   c->old_acc = c->acc;
+   read_operand(c, 0, 0, true);
+   if (CARRY == 0) c->acc--;
+   c->acc -= c->alu;
+   sub_overflow(c, c->alu);
+   if (c->acc == c->old_acc) {}
+   else sub_carry(c);
+}
+
+static void op_subc(tms32025_t *c)
+{
+   c->old_acc = c->acc;
+   read_operand(c, 15, SXM, true);
+   c->acc -= c->alu;
+   if ((INT32)((c->old_acc ^ c->alu) & (c->old_acc ^ c->acc)) < 0) {
+      set0(c, OV_FLAG);
+   }
+   sub_carry(c);
+   if( c->old_acc >= c->alu ) {
+      c->alu = c->acc;
+      c->acc = c->acc << 1 | 1;
+   }
+   else {
+      c->alu = c->acc;
+      c->acc = c->old_acc << 1;
+   }
+}
+
+static void op_subh(tms32025_t *c)
+{
+   c->old_acc = c->acc;
+   read_operand(c, 0, 0, true);
+   SET_HI16(c->acc, HI16(c->acc) - LO16(c->alu));
+   if ((UINT16)(HI16(c->old_acc)) < (UINT16)(HI16(c->acc))) {
+      clear1(c, C_FLAG);
+   }
+   if ((INT16)((HI16(c->old_acc) ^ LO16(c->alu)) & (HI16(c->old_acc) ^ HI16(c->acc))) < 0) {
+      set0(c, OV_FLAG);
+      if (OVM) SET_HI16(c->acc, ((INT16)(HI16(c->old_acc)) < 0) ? 0x8000 : 0x7fff);
+   }
+}
+
+static void op_subk(tms32025_t *c)
+{
+   c->old_acc = c->acc;
+   c->alu = OP_L;
+   c->acc -= (c->alu & 0xff);
+   sub_overflow(c, c->alu);
+   sub_carry(c);
+}
+
+static void op_subs(tms32025_t *c)
+{
+   c->old_acc = c->acc;
+   read_operand(c, 0, 0, true);
+   c->acc -= LO16(c->alu);
+   sub_overflow(c, c->alu);
+   sub_carry(c);
+}
+
+static void op_subt(tms32025_t *c)
+{
+   c->old_acc = c->acc;
+   read_operand(c, (c->t & 0xf), SXM, true);
+   c->acc -= c->alu;
+   sub_overflow(c, c->alu);
+   sub_carry(c);
+}
+
+static void op_sxf(tms32025_t *c)
+{
+   set1(c, XF_FLAG);
+}
+
+static void op_tblr(tms32025_t *c)
+{
+   if (c->repeat) {
+      c->pfc = LO16(c->acc);
+   }
+   SET_LO16(c->alu, read_program(c, c->pfc));
+   if (CNF && ((UINT16)(c->pfc) >= 0xff00)) {}   else c->cycles += (1*CLK);
+   write_operand(c, LO16(c->alu));
+   c->pfc++;
+}
+
+static void op_tblw(tms32025_t *c)
+{
+   if (c->repeat) {
+      c->pfc = LO16(c->acc);
+   }
+   c->cycles += (1*CLK);
+   read_operand(c, 0, 0, true);
+   if (c->external) c->cycles += (1*CLK);
+   write_program(c, c->pfc, LO16(c->alu));
+   c->pfc++;
+}
+
+static void op_trap(tms32025_t *c)
+{
+   push_stack(c, c->pc);
+   c->pc = 0x001E;
+}
+
+static void op_xor(tms32025_t *c)
+{
+   read_operand(c, 0, 0, true);
+   SET_LO16(c->acc, LO16(c->acc) ^ LO16(c->alu));
+}
+
+static void op_xork(tms32025_t *c)
+{
+   c->alu = read_program(c, c->pc);
+   c->pc++;
+   c->alu <<= (OP_H & 0xf);
+   c->acc ^= c->alu;
+}
+
+static void op_zalh(tms32025_t *c)
+{
+   read_operand(c, 0, 0, true);
+   c->acc = (UINT32)(LO16(c->alu)) << 16;
+}
+
+static void op_zalr(tms32025_t *c)
+{
+   read_operand(c, 0, 0, true);
+   c->acc = ((UINT32)(LO16(c->alu)) << 16) | 0x8000;
+}
+
+static void op_zals(tms32025_t *c)
+{
+   read_operand(c, 0, 0, true);
+   c->acc = LO16(c->alu);
+}
+
+/* Cycles and function, by the high byte */
+static const struct opcode opcodes_main[256] =
+{
+   { 1, op_add }, { 1, op_add }, { 1, op_add }, { 1, op_add },
+   { 1, op_add }, { 1, op_add }, { 1, op_add }, { 1, op_add },
+   { 1, op_add }, { 1, op_add }, { 1, op_add }, { 1, op_add },
+   { 1, op_add }, { 1, op_add }, { 1, op_add }, { 1, op_add },
+   { 1, op_sub }, { 1, op_sub }, { 1, op_sub }, { 1, op_sub },
+   { 1, op_sub }, { 1, op_sub }, { 1, op_sub }, { 1, op_sub },
+   { 1, op_sub }, { 1, op_sub }, { 1, op_sub }, { 1, op_sub },
+   { 1, op_sub }, { 1, op_sub }, { 1, op_sub }, { 1, op_sub },
+   { 1, op_lac }, { 1, op_lac }, { 1, op_lac }, { 1, op_lac },
+   { 1, op_lac }, { 1, op_lac }, { 1, op_lac }, { 1, op_lac },
+   { 1, op_lac }, { 1, op_lac }, { 1, op_lac }, { 1, op_lac },
+   { 1, op_lac }, { 1, op_lac }, { 1, op_lac }, { 1, op_lac },
+   { 1, op_lar }, { 1, op_lar }, { 1, op_lar }, { 1, op_lar },
+   { 1, op_lar }, { 1, op_lar }, { 1, op_lar }, { 1, op_lar },
+   { 1, op_mpy }, { 1, op_sqra }, { 1, op_mpya }, { 1, op_mpys },
+   { 1, op_lt }, { 1, op_lta }, { 1, op_ltp }, { 1, op_ltd },
+   { 1, op_zalh }, { 1, op_zals }, { 1, op_lact }, { 1, op_addc },
+   { 1, op_subh }, { 1, op_subs }, { 1, op_subt }, { 1, op_subc },
+   { 1, op_addh }, { 1, op_adds }, { 1, op_addt }, { 1, op_rpt },
+   { 1, op_xor }, { 1, op_or }, { 1, op_and }, { 1, op_subb },
+   { 1, op_lst }, { 1, op_lst1 }, { 1, op_ldp }, { 1, op_lph },
+   { 1, op_pshd }, { 1, op_mar }, { 1, op_dmov }, { 1, op_bitt },
+   { 3, op_tblr }, { 2, op_tblw }, { 1, op_sqrs }, { 1, op_lts },
+   { 2, op_macd }, { 2, op_mac }, { 2, op_bc }, { 2, op_bnc },
+   { 1, op_sacl }, { 1, op_sacl }, { 1, op_sacl }, { 1, op_sacl },
+   { 1, op_sacl }, { 1, op_sacl }, { 1, op_sacl }, { 1, op_sacl },
+   { 1, op_sach }, { 1, op_sach }, { 1, op_sach }, { 1, op_sach },
+   { 1, op_sach }, { 1, op_sach }, { 1, op_sach }, { 1, op_sach },
+   { 1, op_sar }, { 1, op_sar }, { 1, op_sar }, { 1, op_sar },
+   { 1, op_sar }, { 1, op_sar }, { 1, op_sar }, { 1, op_sar },
+   { 1, op_sst }, { 1, op_sst1 }, { 1, op_popd }, { 1, op_zalr },
+   { 1, op_spl }, { 1, op_sph }, { 1, op_adrk }, { 1, op_sbrk_ar },
+   { 2, op_in }, { 2, op_in }, { 2, op_in }, { 2, op_in },
+   { 2, op_in }, { 2, op_in }, { 2, op_in }, { 2, op_in },
+   { 2, op_in }, { 2, op_in }, { 2, op_in }, { 2, op_in },
+   { 2, op_in }, { 2, op_in }, { 2, op_in }, { 2, op_in },
+   { 1, op_bit }, { 1, op_bit }, { 1, op_bit }, { 1, op_bit },
+   { 1, op_bit }, { 1, op_bit }, { 1, op_bit }, { 1, op_bit },
+   { 1, op_bit }, { 1, op_bit }, { 1, op_bit }, { 1, op_bit },
+   { 1, op_bit }, { 1, op_bit }, { 1, op_bit }, { 1, op_bit },
+   { 1, op_mpyk }, { 1, op_mpyk }, { 1, op_mpyk }, { 1, op_mpyk },
+   { 1, op_mpyk }, { 1, op_mpyk }, { 1, op_mpyk }, { 1, op_mpyk },
+   { 1, op_mpyk }, { 1, op_mpyk }, { 1, op_mpyk }, { 1, op_mpyk },
+   { 1, op_mpyk }, { 1, op_mpyk }, { 1, op_mpyk }, { 1, op_mpyk },
+   { 1, op_mpyk }, { 1, op_mpyk }, { 1, op_mpyk }, { 1, op_mpyk },
+   { 1, op_mpyk }, { 1, op_mpyk }, { 1, op_mpyk }, { 1, op_mpyk },
+   { 1, op_mpyk }, { 1, op_mpyk }, { 1, op_mpyk }, { 1, op_mpyk },
+   { 1, op_mpyk }, { 1, op_mpyk }, { 1, op_mpyk }, { 1, op_mpyk },
+   { 1, op_lark }, { 1, op_lark }, { 1, op_lark }, { 1, op_lark },
+   { 1, op_lark }, { 1, op_lark }, { 1, op_lark }, { 1, op_lark },
+   { 1, op_ldpk }, { 1, op_ldpk }, { 1, op_lack }, { 1, op_rptk },
+   { 1, op_addk }, { 1, op_subk }, { 1, op_wrong }, { 1, op_mpyu },
+   { 1, op_wrong }, { 1, op_wrong }, { 1, op_wrong }, { 1, op_wrong },
+   { 1, op_wrong }, { 1, op_wrong }, { 1, op_wrong }, { 0, op_wrong },
+   { 1, op_wrong }, { 1, op_wrong }, { 1, op_wrong }, { 1, op_wrong },
+   { 1, op_wrong }, { 1, op_wrong }, { 1, op_wrong }, { 1, op_wrong },
+   { 2, op_out }, { 2, op_out }, { 2, op_out }, { 2, op_out },
+   { 2, op_out }, { 2, op_out }, { 2, op_out }, { 2, op_out },
+   { 2, op_out }, { 2, op_out }, { 2, op_out }, { 2, op_out },
+   { 2, op_out }, { 2, op_out }, { 2, op_out }, { 2, op_out },
+   { 2, op_bv }, { 2, op_bgz }, { 2, op_blez }, { 2, op_blz },
+   { 2, op_bgez }, { 2, op_bnz }, { 2, op_bz }, { 2, op_bnv },
+   { 2, op_bbz }, { 2, op_bbnz }, { 2, op_bioz }, { 2, op_banz },
+   { 2, op_blkp }, { 2, op_blkd }, { 2, op_call }, { 2, op_br },
+};
+
+/* Those of which the low byte says what they do: CExx */
+static const struct opcode opcodes_ce[256] =
+{
+   { 1, op_eint }, { 1, op_dint }, { 1, op_rovm }, { 1, op_sovm },
+   { 1, op_cnfd }, { 1, op_cnfp }, { 1, op_rsxm }, { 1, op_ssxm },
+   { 1, op_spm }, { 1, op_spm }, { 1, op_spm }, { 1, op_spm },
+   { 1, op_rxf }, { 1, op_sxf }, { 1, op_fort }, { 1, op_fort },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 1, op_pac }, { 1, op_apac }, { 1, op_spac }, { 0, op_illegal },
+   { 1, op_sfl }, { 1, op_sfr }, { 0, op_illegal }, { 1, op_abst },
+   { 1, op_push }, { 1, op_pop }, { 2, op_trap }, { 3, op_idle },
+   { 1, op_rtxm }, { 1, op_stxm }, { 0, op_illegal }, { 1, op_neg },
+   { 2, op_cala }, { 2, op_bacc }, { 2, op_ret }, { 1, op_cmpl },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 1, op_rc }, { 1, op_sc }, { 1, op_rtc }, { 1, op_stc },
+   { 1, op_rol }, { 1, op_ror }, { 1, op_rfsm }, { 1, op_sfsm },
+   { 1, op_rhm }, { 1, op_shm }, { 0, op_illegal }, { 0, op_illegal },
+   { 1, op_conf }, { 1, op_conf }, { 1, op_conf }, { 1, op_conf },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 1, op_cmpr }, { 1, op_cmpr }, { 1, op_cmpr }, { 1, op_cmpr },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 1, op_norm }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 1, op_norm }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 1, op_norm }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 1, op_norm }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 1, op_norm }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 1, op_norm }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 1, op_norm }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 1, op_norm }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+   { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal }, { 0, op_illegal },
+};
+
+/* and Dxx0 to Dxx7 */
+static const struct opcode opcodes_dx[8] =
+{
+   { 2, op_lrlk }, { 2, op_lalk }, { 2, op_adlk }, { 2, op_sblk },
+   { 2, op_andk }, { 2, op_ork }, { 2, op_xork }, { 0, op_illegal },
+};
+
+/******************************************************************************
+ Interrupts and Timer
+******************************************************************************/
+
+static int take_interrupt(tms32025_t *c)
+{
+   static const UINT8 vectors[] = { 0x02, 0x04, 0x06, 0x18, 0x1A, 0x1C };
+   const unsigned waiting = c->ifr & c->imr & 0xFF;
+   unsigned i;
+
+   /* not right after EINT */
+   if (INTM || c->opcode == 0xCE00 || !waiting)
+      return 0;
+   push_stack(c, c->pc);
+   for (i = 0; i < sizeof(vectors); i++)
+   {
+      if (!(waiting & (1u << i)))
+         continue;
+      if (i == TMS32025_RINT)
+         c->drr = c->bus->receive ? c->bus->receive(c->bus->object) : 0xFFFF;
+      else if (i == TMS32025_XINT && c->bus->transmit)
+         c->bus->transmit(c->bus->object, c->dxr);
+      c->pc   = vectors[i];
+      c->idle = 0;
+      c->ifr &= (UINT8)~(1u << i);
+      set0(c, INTM_FLAG);
+      break;
+   }
+   return 3 * CLK;
+}
+
+static void run_timer(tms32025_t *c, int clocks)
+{
+   for (;;)
+   {
+      const int first = CLK - c->timer_clocks;
+      int ticks;
+
+      if (clocks < first)
+      {
+         c->timer_clocks = (UINT8)(c->timer_clocks + clocks);
+         c->icount      -= clocks;
+         return;
+      }
+      ticks = 1 + (clocks - first) / CLK;
+      if (ticks <= c->tim)
+      {
+         c->icount      -= clocks;
+         c->timer_clocks = (UINT8)(clocks - (ticks - 1) * CLK - first);
+         c->tim          = (UINT16)(c->tim - ticks);
+         return;
+      }
+      /* What the interrupt takes is all that is left */
+      c->icount      -= first + CLK * c->tim;
+      c->timer_clocks = 0;
+      c->tim          = c->prd;
+      c->ifr         |= 1 << TMS32025_TINT;
+      clocks          = take_interrupt(c);
+   }
+}
+
+/******************************************************************************
+ Running
+******************************************************************************/
+
+static INLINE void fetch(tms32025_t *c)
+{
+   c->ppc    = c->pc;
+   c->opcode = (UINT16)read_program(c, c->pc);
+   c->pc++;
+}
+
+static void execute(tms32025_t *c)
+{
+   const struct opcode *op;
+
+   if (OP_H == 0xCE)
+      op = &opcodes_ce[OP_L];
+   else if ((c->opcode & 0xF0F8) == 0xD000)
+      op = &opcodes_dx[c->opcode & 7];
+   else
+      op = &opcodes_main[OP_H];
+   c->cycles += op->clocks * CLK;
+   op->function(c);
+}
+
+/* RPT and RPTK have the next instruction executed several times */
+static void repeat_next(tms32025_t *c)
+{
+   const struct opcode *op;
+
+   fetch(c);
+   c->cycles += CLK;
+   c->repeat  = 1;
+   op         = OP_H == 0xCE ? &opcodes_ce[OP_L] : &opcodes_main[OP_H];
+   do
+   {
+      c->cycles += CLK;
+      op->function(c);
+      if (c->repeat == 2)           /* what repeats can't be repeated: it would not end */
+         op_wrong(c);
+      c->repeat = 0;
+      c->rptc--;
+   } while (c->rptc != 0xFF && !c->dead);
+   c->rptc   = 0;
+   c->pfc    = c->pc;
+   c->repeat = 1;
+}
+
+int tms32025_run(tms32025_t *c, int clocks)
+{
+   if (c->dead)
+      return clocks;
+   c->icount = clocks;
+
+   if (c->idle && c->ifr && c->icount > 0)
+      c->icount -= take_interrupt(c);
+   while (c->idle && c->icount > 0)
+      run_timer(c, c->icount);
+
+   while (c->icount > 0)
+   {
+      c->cycles = 0;
+      if (c->ifr)
+         c->cycles += take_interrupt(c);
+      fetch(c);
+      execute(c);
+      if (c->repeat == 2)
+         repeat_next(c);
+      if (c->dead)
+         return clocks;
+      run_timer(c, c->cycles);
+      while (c->idle && c->icount > 0)
+         run_timer(c, c->icount);
+   }
+   return clocks - c->icount;
+}
+
+void tms32025_interrupt(tms32025_t *c, enum tms32025_irq irq)
+{
+   c->ifr |= (UINT8)(1u << irq);
+}
+
+/******************************************************************************
+ Setup
+******************************************************************************/
+
+void tms32025_init(tms32025_t *c, const tms32025_bus_t *bus, const UINT16 *rom)
+{
+   memset(c, 0, sizeof(*c));
+   c->bus = bus;
+   memcpy(c->program, bus->program, sizeof(c->program));
+   if (rom)
+      c->program[0] = rom;
+   c->st1    = ST1_ONES;
+   c->repeat = 1;
+}
+
+void tms32025_reset(tms32025_t *c)
+{
+   c->pc     = 0;
+   c->st0    = (UINT16)((c->st0 | INTM_FLAG | ST0_ONES) & ~OV_FLAG);
+   c->st1    = (UINT16)((c->st1 | SXM_FLAG | C_FLAG | HM_FLAG | FSM_FLAG | XF_FLAG | ST1_ONES)
+         & ~(CNF_FLAG | FO_FLAG | TXM_FLAG | PM_REG));
+   c->rptc   = 0;
+   c->ifr    = 0;
+   c->greg   = 0;
+   c->tim    = 0xFFFF;
+   c->prd    = 0xFFFF;
+   c->imr    = 0xFFC0;
+   c->idle   = 0;
+   c->repeat = 1;
+   c->dead   = 0;
+}
+
+/******************************************************************************
+ States
+******************************************************************************/
+
+void tms32025_save_state(const tms32025_t *c, blockfile_t *file, const char *name)
+{
+   blockfile_new_block(file, name, "");
+   blockfile_write(file, c, offsetof(tms32025_t, bus));
+}
+
+void tms32025_load_state(tms32025_t *c, blockfile_t *file, const char *name)
+{
+   if (blockfile_find_block(file, name))
+      blockfile_read(file, c, offsetof(tms32025_t, bus));
+}

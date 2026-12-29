@@ -56,10 +56,14 @@ typedef struct SM68KCtx
 
 /* Makes the active context a new CPU, to be stored with M68KGetContext */
 void M68KInit(const bus_t *bus, m68k_irq_ack_t irq_ack);
+/* One of m68k.h's, after that. Without it it is a 68000. */
+void M68KSetCPUType(unsigned type);
 void M68KReset(void);
 
 /* Runs for at least @cycles. Returns how many it were. */
 int M68KRun(int cycles);
+/* From within M68KRun: this is the last instruction of it */
+void M68KEndTimeslice(void);
 void M68KSetIRQ(int level);
 
 /* Store and activate a context */

@@ -296,6 +296,7 @@ static const struct input_definition definitions[] = {
    SWITCH("Trigger", GUN1, gun_trigger[0]),
    SWITCH("Offscreen", GUN1, gun_offscreen[0]),
    DEFINITION("AutoTrigger", NULL, TRIGGER, GUN1, trigger[0], NO_INPUT, NO_INPUT, 0, 0, 1),
+   SWITCH("GunPedal", GUN_PEDAL, gun_pedal),
 
    ANALOG("GunLeft2", GUN2, gun_left[1]),
    ANALOG("GunRight2", GUN2, gun_right[1]),

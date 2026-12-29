@@ -223,6 +223,7 @@ static const config_default_t defaults[] = {
    { "InputTrigger", "JOY1_BUTTON1,MOUSE_LEFT_BUTTON" },
    { "InputOffscreen", "JOY1_BUTTON2,MOUSE_RIGHT_BUTTON" },
    { "InputAutoTrigger", "0" },
+   { "InputGunPedal", "KEY_X,JOY1_BUTTON2,JOY1_RZAXIS_POS,MOUSE_RIGHT_BUTTON" },  /* Time Crisis */
    { "InputGunLeft2", "NONE" },
    { "InputGunRight2", "NONE" },
    { "InputGunUp2", "NONE" },
@@ -344,6 +345,13 @@ static const config_default_t gun_buttons[] = {
 static const config_default_t yoke_buttons[] = {
    { "InputStart1", "KEY_1,JOY1_BUTTON9,MOUSE1_BUTTON4,MOUSE3_BUTTON4" },
    { "InputCoin1", "KEY_3,JOY1_BUTTON10,MOUSE1_BUTTON5,MOUSE3_BUTTON5" },
+   { NULL, NULL }
+};
+
+/* One player has both sticks */
+static const config_default_t two_sticks_layout[] = {
+   { "InputAnalogJoy2X", "JOY1_RXAXIS" },
+   { "InputAnalogJoy2Y", "JOY1_RYAXIS" },
    { NULL, NULL }
 };
 
@@ -509,6 +517,8 @@ void config_apply_layouts(config_t *config, uint32_t inputs)
       config_set_table(config, fishing_layout);
    if (inputs & GAME_INPUT_SKI)
       config_set_table(config, ski_layout);
+   if (inputs & GAME_INPUT_TWO_STICKS)
+      config_set_table(config, two_sticks_layout);
 
    config_set_table(config, pointer_layout);
    if (inputs & (GAME_INPUT_ANALOG_GUN1 | GAME_INPUT_ANALOG_GUN2))

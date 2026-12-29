@@ -24,7 +24,7 @@ PPC_SOURCES := ppc_jit_test.c $(ROOT)/Src/CPU/PowerPC/ppc.c $(ROOT)/Src/CPU/Powe
 PPC_HEADERS := $(ROOT)/Src/CPU/PowerPC/ppc.h $(ROOT)/Src/CPU/PowerPC/ppc_regs.h $(ROOT)/Src/CPU/PowerPC/Jit/Jit.h \
                $(ROOT)/Src/CPU/PowerPC/Jit/JitBlocks.h
 
-all: board_thread_test$(EXE) blockfile_test$(EXE) net_board_test$(EXE) scsp_test$(EXE) dsb_test$(EXE) ppc_jit_test$(EXE) real3d_test$(EXE) new3d_test$(EXE) inputs_test$(EXE) game_loader_test$(EXE) options_test$(EXE) tilegen_test$(EXE) sound_board_test$(EXE) devices_test$(EXE) state_test$(EXE) model2_cpu_test$(EXE) model2_video_test$(EXE) model2_comm_test$(EXE) sound_chips_test$(EXE) model1_test$(EXE)
+all: board_thread_test$(EXE) blockfile_test$(EXE) net_board_test$(EXE) scsp_test$(EXE) dsb_test$(EXE) ppc_jit_test$(EXE) real3d_test$(EXE) new3d_test$(EXE) inputs_test$(EXE) game_loader_test$(EXE) options_test$(EXE) tilegen_test$(EXE) sound_board_test$(EXE) devices_test$(EXE) state_test$(EXE) model2_cpu_test$(EXE) model2_video_test$(EXE) model2_comm_test$(EXE) sound_chips_test$(EXE) model1_test$(EXE) namco22_test$(EXE)
 
 board_thread_test$(EXE): $(SOURCES) ../board_thread.h
 	$(CC) $(CFLAGS) $(SOURCES) $(LDFLAGS) $(LIBS) -o $@
@@ -121,6 +121,16 @@ MODEL1_SOURCES := model1_test.c $(ROOT)/Src/Model1/Model1Comm.c $(ROOT)/Src/Mode
 model1_test$(EXE): $(MODEL1_SOURCES) $(ROOT)/Src/Model1/Model1.c $(ROOT)/Src/Model1/Model1.h $(ROOT)/Src/Model1/Model1Geometry.h $(ROOT)/Src/Model1/Model1Comm.h
 	$(CC) $(CFLAGS) -std=gnu99 -w -I$(MUSASHI) -I$(MUSASHI)/generated $(MODEL1_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
 
+# The test includes Namco22.c
+NAMCO22_SOURCES := namco22_test.c $(ROOT)/Src/Namco22/Namco22Link.c $(ROOT)/Src/Namco22/Namco22Polygons.c $(ROOT)/Src/Namco22/Namco22Video.c \
+                   $(ROOT)/Src/CPU/M37710/M37710.c $(ROOT)/Src/CPU/TMS32025/TMS32025.c $(ROOT)/Src/Sound/C352.c \
+                   $(ROOT)/Src/Util/Config.c $(ROOT)/Src/OSD/Logger.c $(COMMON)/string/rstrtod.c $(ROOT)/Src/CPU/68K/68K.c \
+                   $(MUSASHI)/m68kcpu.c $(MUSASHI_OPS) $(ROOT)/Src/CPU/Bus.c $(ROOT)/Src/BlockFile.c \
+                   $(COMMON)/features/features_cpu.c $(COMMON)/compat/compat_strl.c $(COMMON)/time/rtime.c
+
+namco22_test$(EXE): $(NAMCO22_SOURCES) $(ROOT)/Src/Namco22/Namco22.c $(ROOT)/Src/Namco22/Namco22.h $(ROOT)/Src/Namco22/Namco22Link.h $(ROOT)/Src/Namco22/Namco22Polygons.h $(ROOT)/Src/Namco22/Namco22Video.h
+	$(CC) $(CFLAGS) -std=gnu99 -w -I$(MUSASHI) -I$(MUSASHI)/generated $(NAMCO22_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
+
 SOUND_CHIPS_SOURCES := sound_chips_test.c $(ROOT)/Src/Sound/Resampler.c $(ROOT)/Src/Sound/YM3438.c $(ROOT)/Src/Sound/MultiPCM.c $(ROOT)/Src/BlockFile.c
 
 sound_chips_test$(EXE): $(SOUND_CHIPS_SOURCES) $(ROOT)/Src/Sound/YM3438.h $(ROOT)/Src/Sound/MultiPCM.h
@@ -170,8 +180,9 @@ check: all
 	./model2_comm_test$(EXE)
 	./sound_chips_test$(EXE)
 	./model1_test$(EXE)
+	./namco22_test$(EXE)
 
 clean:
-	rm -f board_thread_test board_thread_test.exe blockfile_test blockfile_test.exe net_board_test net_board_test.exe scsp_test scsp_test.exe dsb_test dsb_test.exe ppc_jit_test ppc_jit_test.exe real3d_test real3d_test.exe new3d_test new3d_test.exe inputs_test inputs_test.exe game_loader_test game_loader_test.exe options_test options_test.exe tilegen_test tilegen_test.exe sound_board_test sound_board_test.exe devices_test devices_test.exe state_test state_test.exe model2_cpu_test model2_cpu_test.exe model2_video_test model2_video_test.exe model2_comm_test model2_comm_test.exe sound_chips_test sound_chips_test.exe model1_test model1_test.exe
+	rm -f board_thread_test board_thread_test.exe blockfile_test blockfile_test.exe net_board_test net_board_test.exe scsp_test scsp_test.exe dsb_test dsb_test.exe ppc_jit_test ppc_jit_test.exe real3d_test real3d_test.exe new3d_test new3d_test.exe inputs_test inputs_test.exe game_loader_test game_loader_test.exe options_test options_test.exe tilegen_test tilegen_test.exe sound_board_test sound_board_test.exe devices_test devices_test.exe state_test state_test.exe model2_cpu_test model2_cpu_test.exe model2_video_test model2_video_test.exe model2_comm_test model2_comm_test.exe sound_chips_test sound_chips_test.exe model1_test model1_test.exe namco22_test namco22_test.exe
 
 .PHONY: all check clean

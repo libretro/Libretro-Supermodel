@@ -83,6 +83,7 @@ static unsigned output_height;
 static float    output_aspect;
 
 static bool     context_ready;
+static uint32_t *picture;          /* for a machine that draws without a GPU, and a frontend that lends nothing */
 static bool     first_frame;
 static bool     drive_board_forces;    /* it was started with force feedback */
 static unsigned linked_cabinets;       /* when the machine was last reset */
@@ -161,6 +162,13 @@ static void write_profile(void)
  The picture
 ******************************************************************************/
 
+/* Some machines draw without a GPU: there is no context then, and none of what needs one */
+static bool has_renderers(void)
+{
+   unsigned width, height;
+   return !session.machine || !machine_picture_size(session.machine, &width, &height);
+}
+
 static unsigned scaled(unsigned size)
 {
    return MAX(1, (unsigned)((float)size * g_options.resolution_multiplier + 0.5f));
@@ -176,6 +184,12 @@ static unsigned wide_width(unsigned height)
  * that is a real 16:9 one, not 4:3 for the frontend to stretch. */
 static void get_size(unsigned *view_width, unsigned *view_height, unsigned *width, unsigned *height)
 {
+   if (session.machine && machine_picture_size(session.machine, view_width, view_height))
+   {
+      *width    = *view_width;
+      *height   = *view_height;
+      return;
+   }
    *view_width  = scaled(496);
    *view_height = scaled(384);
    *height      = *view_height;
@@ -188,19 +202,21 @@ static void get_geometry(struct retro_game_geometry *geometry)
    unsigned view_width, view_height;
 
    get_size(&view_width, &view_height, &geometry->base_width, &geometry->base_height);
-   geometry->max_width    = MAX(view_width, wide_width(view_height));
+   geometry->max_width    = view_width;
    geometry->max_height   = view_height;
-   geometry->aspect_ratio = g_options.aspect_ratio == ASPECT_RATIO_16_9 || g_options.widescreen
+   if (has_renderers())
+      geometry->max_width = MAX(view_width, wide_width(view_height));
+   geometry->aspect_ratio = g_options.aspect_ratio == ASPECT_RATIO_16_9 || (g_options.widescreen && has_renderers())
       ? 16.0f / 9.0f : 4.0f / 3.0f;
 }
 
-/* The gun of The Lost World can't do without one. L.A. Machineguns and The Ocean Hunter
+/* The guns of The Lost World and Time Crisis can't do without one. L.A. Machineguns and The Ocean Hunter
  * have their own. */
 static unsigned get_crosshairs(void)
 {
    if (g_options.crosshairs != CROSSHAIRS_AUTOMATIC)
       return g_options.crosshairs & 3;
-   return options_game_is("lostwsga") ? 1 : 0;
+   return options_game_is("lostwsga") || options_game_is("timecris") ? 1 : 0;
 }
 
 /******************************************************************************
@@ -423,7 +439,7 @@ static void open_link(void)
    const char *family  = model2 ? model2_comm_family(game->name, game->parent) : net_board_family_name(game->name, game->parent);
    char name[48];
 
-   if (model1_is_for(game) || !family || !most || (!model2 && (!game->netboard_present || !strcmp(game->stepping, "1.0"))))
+   if (namco22_is_for(game) || model1_is_for(game) || !family || !most || (!model2 && (!game->netboard_present || !strcmp(game->stepping, "1.0"))))
       return;
    snprintf(name, sizeof(name), model2 ? "model2-net-%s" : "model3-net-%s", family);
    net_link_open(environ_cb, name, session.frame_rate, most);
@@ -778,6 +794,34 @@ static void draw_frame(uint64_t start)
       add_timing(end - start, overlay, timing_now() - end);
 }
 
+/* A frame of a machine that draws without a GPU, to where the frontend wants it if it says so */
+static void run_picture(bool skip, uint64_t start)
+{
+   struct retro_framebuffer lent;
+   void *pixels = picture;
+   size_t pitch = session.width * sizeof(*picture);
+   uint64_t end;
+
+   memset(&lent, 0, sizeof(lent));
+   lent.width        = session.width;
+   lent.height       = session.height;
+   lent.access_flags = RETRO_MEMORY_ACCESS_WRITE;
+   skip              = skip || session_is_paused();
+   if (     !skip && environ_cb(RETRO_ENVIRONMENT_GET_CURRENT_SOFTWARE_FRAMEBUFFER, &lent)
+         && lent.data && lent.format == RETRO_PIXEL_FORMAT_XRGB8888)
+   {
+      pixels = lent.data;
+      pitch  = lent.pitch;
+   }
+   if (skip)
+      pixels = NULL;
+   session_run_picture(pixels, pitch);
+   end = timing_now();
+   video_cb(pixels, session.width, session.height, pitch);
+   if (g_options.timing_overlay)
+      add_timing(end - start, 0, timing_now() - end);
+}
+
 /* Sends the size and the shape of the picture if they are others */
 static bool update_geometry(void)
 {
@@ -788,7 +832,7 @@ static bool update_geometry(void)
    get_geometry(&geometry);
    if (width != output_width || height != output_height)
    {
-      if (!session_resize(view_width, view_height, width, height))
+      if (has_renderers() && !session_resize(view_width, view_height, width, height))
          return false;
    }
    else if (geometry.aspect_ratio == output_aspect)
@@ -871,6 +915,11 @@ static void run_frame(void)
       session.skip_counter = (session.skip_counter + 1) % ((unsigned)g_options.frameskip + 1);
       skip                 = session.skip_counter != 0;
    }
+   if (!has_renderers())
+   {
+      run_picture(skip, start);
+      return;
+   }
    /* Without anything to draw into the machine goes on */
    if (skip || (g_rhi && !g_rhi->frame_begin()))
    {
@@ -899,6 +948,8 @@ static void reset_state(void)
    output_height   = 0;
    output_aspect   = 0.0f;
    context_ready   = false;
+   free(picture);
+   picture         = NULL;
    first_frame     = true;
    serialize_size  = 0;
    options_changed = false;
@@ -906,6 +957,24 @@ static void reset_state(void)
    last_start      = 0;
    memset(&sums, 0, sizeof(sums));
    memset(&averages, 0, sizeof(averages));
+}
+
+/* The context is one of the options, but for a machine that needs none */
+static bool set_up_picture(void)
+{
+   unsigned width, height;
+
+   if (!machine_picture_size(session.machine, &width, &height))
+   {
+      if (select_renderer())
+         return true;
+      log_cb(RETRO_LOG_ERROR, "[Supermodel] HW Render Context negotiation failed.\n");
+      return false;
+   }
+   log_cb(RETRO_LOG_INFO, "[Supermodel] The picture is drawn without a GPU, at %ux%u.\n", width, height);
+   picture       = (uint32_t *)calloc((size_t)width * height, sizeof(*picture));
+   context_ready = picture != NULL;
+   return context_ready;
 }
 
 bool retro_load_game(const struct retro_game_info *info)
@@ -922,13 +991,7 @@ bool retro_load_game(const struct retro_game_info *info)
    nvram_reset();
    g_rhi = NULL;
 
-   /* What context to ask for is one of the options */
    options_read();
-   if (!select_renderer())
-   {
-      log_cb(RETRO_LOG_ERROR, "[Supermodel] HW Render Context negotiation failed.\n");
-      return false;
-   }
    if (!environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format))
       return false;
    ppc_set_jit_enabled(g_options.jit_enable);
@@ -936,7 +999,7 @@ bool retro_load_game(const struct retro_game_info *info)
 
    log_cb(RETRO_LOG_INFO, "[Supermodel] Loading ROM: %s\n", info->path);
    drive_board_forces = g_options.force_feedback;
-   if (!session_load(info->path))
+   if (!session_load(info->path) || !set_up_picture())
    {
       session_end();
       return false;

@@ -423,8 +423,10 @@ static const struct name_value input_types[] = {
    { "harley",          GAME_INPUT_HARLEY },
    { "gun1",            GAME_INPUT_GUN1 },
    { "gun2",            GAME_INPUT_GUN2 },
+   { "gun_pedal",       GAME_INPUT_GUN_PEDAL },
    { "analog_joystick", GAME_INPUT_ANALOG_JOYSTICK },
    { "analog_joystick2", GAME_INPUT_ANALOG_JOYSTICK2 },
+   { "two_sticks",      GAME_INPUT_ANALOG_JOYSTICK | GAME_INPUT_ANALOG_JOYSTICK2 | GAME_INPUT_TWO_STICKS },
    { "throttle",        GAME_INPUT_THROTTLE },
    { "flight_view4",    GAME_INPUT_FLIGHT_VIEW4 },
    { "height_lever",    GAME_INPUT_ANALOG_JOYSTICK },   /* its vertical axis, */

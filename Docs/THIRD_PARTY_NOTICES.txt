@@ -79,8 +79,9 @@ Copyright (C) 2010-2014 - Hans-Kristian Arntzen
 Copyright (C) 2011-2017 - Daniel De Matteis
 Distributed under GPLv3+, as the emulator is.
 
-The Sega Model 1 and 2, from MAME
-Source: Src/CPU/V60, Src/CPU/I960, Src/CPU/MB86233, Src/CPU/MB86235, Src/CPU/SHARC, Src/Model1, Src/Model2, Src/Sound/MultiPCM.c, Src/Sound/YM3438.c
+The Sega Model 1 and 2 and the Namco System 22, from MAME
+Source: Src/CPU/V60, Src/CPU/I960, Src/CPU/MB86233, Src/CPU/MB86235, Src/CPU/SHARC, Src/Model1, Src/Model2, Src/Sound/MultiPCM.c, Src/Sound/YM3438.c,
+Src/CPU/TMS32025, Src/CPU/M37710, Src/Namco22, Src/Sound/C352.c
 Copyright (c) Farfetch'd
 Copyright (c) Olivier Galibert
 Copyright (c) R. Belmont
@@ -96,6 +97,11 @@ Copyright (c) smf
 Copyright (c) Robbbert
 Copyright (c) Ariane Fugmann
 Copyright (c) Miguel Angel Horna
+Copyright (c) Phil Stroffolino
+Copyright (c) hap
+Copyright (c) Tony La Porta
+Copyright (c) Karl Stenerud
+Copyright (c) superctr
 Copyright (c) 2021, Aaron Giles (ymfm)
 All rights reserved.
 

@@ -35,7 +35,8 @@
 extern "C" {
 #endif
 
-#define AUDIO_MAX_FRAMES 1024
+/* A C352 makes 1424.5 in a frame */
+#define AUDIO_MAX_FRAMES 2048
 
 /* All of the audio is in integers, so that it is the same on all machines. What is still to be
  * mixed has 12 bits below a step of the 16 bits of the output, and this is the loudest. */
