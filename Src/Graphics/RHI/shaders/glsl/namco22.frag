@@ -216,7 +216,7 @@ void main()
       }
    }
    colour = vec3(rgb) / 255.0;
-   if (is_23 && amount < 1.0 && (bits & IS_OVER_TEXT) != 0)
+   if (is_23 && amount < 1.0 && (bits & (IS_SPRITE | IS_OVER_TEXT)) == (IS_SPRITE | IS_OVER_TEXT))
    {
       /* What is behind a sprite over the text has that already, but not in the picture: the text, and what is seen
        * through it, of what is not the sprite's */

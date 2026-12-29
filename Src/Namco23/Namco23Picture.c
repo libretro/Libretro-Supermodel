@@ -59,6 +59,9 @@ struct namco23_picture
    UINT8 texel[8][256];                  /* where one of a tile is, by how that is turned */
    run_t run;
 
+   UINT8 is_over[NAMCO23_MAX_POLYGONS + 1];      /* the text, by the number that a pixel has of its owner */
+   UINT8 hides_text[NAMCO23_PIXELS];             /* only made if there is one that is */
+
    /* For a GPU */
    namco23_layers_t layers;
    UINT16 text_pens[NAMCO23_PIXELS];
@@ -463,6 +466,24 @@ static void draw_polygons(namco23_picture_t *p, const namco23_frame_t *frame)
    }
 }
 
+/* Finds where a polygon that goes over the text is seen. False if that is nowhere. */
+static bool find_hidden_text(namco23_picture_t *p, const namco23_frame_t *frame)
+{
+   bool there = false;
+   unsigned i;
+
+   p->is_over[0] = 0;
+   for (i = 0; i < frame->count; i++)
+   {
+      p->is_over[i + 1] = frame->polygons[frame->order[i]].over_text;
+      there            |= p->is_over[i + 1] != 0;
+   }
+   if (there)
+      for (i = 0; i < NAMCO23_PIXELS; i++)
+         p->hides_text[i] = p->is_over[p->owners[i]];
+   return there;
+}
+
 /******************************************************************************
  Sprites
 
@@ -521,6 +542,7 @@ static void draw_sprite(namco23_picture_t *p, const namco23_geometry_t *g, const
             if (s->fades)
                rgb = blend(rgb, fade_rgb, fade);
             image[x] = s->alpha != 0xFF && (s->all_alpha || pen >= first) ? blend(rgb, image[x], s->alpha) : rgb;
+            p->hides_text[y * NAMCO23_WIDTH + x] = 0;
          }
       }
    }
@@ -568,7 +590,8 @@ static UINT32 text_colours(const namco23_picture_t *p, UINT32 *colours, UINT8 *t
    return alpha;
 }
 
-static void draw_text(namco23_picture_t *p)
+/* @hides: there are polygons over it */
+static void draw_text(namco23_picture_t *p, bool hides)
 {
    const UINT32 *text = p->memory.text;
    UINT32 colours[256];
@@ -580,9 +603,9 @@ static void draw_text(namco23_picture_t *p)
    {
       const unsigned row  = ((unsigned)y + *p->memory.scroll_y) & 0x3FF;
       const UINT32 *tiles = &text[(0x1E000 + (row >> 4) * 128) / 4];
-      /* a scroll that is written during a line is seen eight later */
-      unsigned from       = (unsigned)p->memory.scroll_x[MAX(y - 7, 0)] - 0x35C;
+      unsigned from       = (unsigned)p->memory.scroll_x[y] - 0x35C;
       UINT32 *image       = &p->image[y * NAMCO23_WIDTH];
+      const UINT8 *hidden = &p->hides_text[y * NAMCO23_WIDTH];
       int left            = NAMCO23_WIDTH;
 
       while (left > 0)
@@ -600,12 +623,13 @@ static void draw_text(namco23_picture_t *p)
                const unsigned at  = ((from & 15) + (unsigned)i) ^ flip;
                const unsigned pen = pixels[at >> 3] >> (28 - 4 * (at & 7)) & 15;
                const unsigned c   = (tile >> 8 & 0xF0) | pen;
-               if (pen != 15)
+               if (pen != 15 && !(hides && hidden[i]))
                   image[i] = translucent[c] ? blend(colours[c], image[i], alpha) : colours[c];
             }
-         image += count;
-         from  += (unsigned)count;
-         left  -= count;
+         image  += count;
+         hidden += count;
+         from   += (unsigned)count;
+         left   -= count;
       }
    }
 }
@@ -620,7 +644,7 @@ static void read_text(namco23_picture_t *p)
    {
       const unsigned row  = ((unsigned)y + *p->memory.scroll_y) & 0x3FF;
       const UINT32 *tiles = &text[(0x1E000 + (row >> 4) * 128) / 4];
-      unsigned from       = (unsigned)p->memory.scroll_x[MAX(y - 7, 0)] - 0x35C;
+      unsigned from       = (unsigned)p->memory.scroll_x[y] - 0x35C;
       UINT16 *pens        = &p->text_pens[y * NAMCO23_WIDTH];
       int left            = NAMCO23_WIDTH;
 
@@ -665,15 +689,17 @@ void namco23_picture_draw(namco23_picture_t *p, const namco23_geometry_t *g, con
    const UINT16 *mixer = p->memory.mixer;
    const UINT16 *gamma = &mixer[NAMCO23_GAMMA];
    const UINT32 background = background_rgb(mixer);
+   bool hides;
    int x, y;
 
    for (x = 0; x < NAMCO23_PIXELS; x++)
       p->image[x] = background;
    read_palette(p);
    draw_polygons(p, frame);
+   hides = find_hidden_text(p, frame);
    draw_sprites(p, g, frame, false);
    if (mixer[NAMCO23_LAYERS] & 4)
-      draw_text(p);
+      draw_text(p, hides);
    draw_sprites(p, g, frame, true);
    for (y = 0; y < NAMCO23_HEIGHT; y++)
    {

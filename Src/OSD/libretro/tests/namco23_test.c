@@ -371,7 +371,7 @@ static void send_quad(namco23_t *m, unsigned depth, unsigned colour, unsigned li
    namco23_geometry_write_direct(m->geometry, 0);
    namco23_geometry_write_direct(m->geometry, (UINT16)(depth & 0xFFF));
    namco23_geometry_write_direct(m->geometry, (UINT16)(depth >> 12));
-   namco23_geometry_write_direct(m->geometry, (UINT16)(colour << 8));
+   namco23_geometry_write_direct(m->geometry, (UINT16)(colour << 8 | colour >> 8 << 4));     /* above it the mode */
    namco23_geometry_write_direct(m->geometry, 0);
    for (i = 0; i < 4; i++)
    {
@@ -506,6 +506,15 @@ static void test_machine(void)
    CHECK(PIXEL(210, 100) == 0x300000 && PIXEL(245, 100) == 0x300000 && PIXEL(255, 100) == 0x000018);
    CHECK(PIXEL(125, 65) == 0x006000 && PIXEL(119, 65) == 0x204060);
 
+   /* One of the mode 1 is over the text, but not where another is nearer */
+   for (i = 0; i < 2; i++)
+   {
+      send_quad(m, 100, 1, 0x40, 20, 0, 40, 8);
+      send_quad(m, 200, 0x100 | 2, 0x40, 20, 0, 40, 16);
+      namco23_run_frame(m, false, audio, 1472);
+   }
+   CHECK(PIXEL(35, 4) == 0xFFFFFF && PIXEL(35, 12) == 0x300000 && PIXEL(42, 12) == 0xFFFFFF && PIXEL(25, 4) == 0x204060);
+
    /* A state goes on as the machine did */
    blockfile_open_write(&file, state, sizeof(state));
    namco23_save_state(m, &file);
@@ -530,7 +539,7 @@ static void test_machine(void)
    blockfile_open_write(&file, state, sizeof(state));
    namco23_save_state(m, &file);
    CHECK(blockfile_finish(&file) && file.offset == size && !memcmp(state, after, size));
-   CHECK(!memcmp(before, picture, sizeof(before)) && m->ram[0x1000 / 4] == 10);
+   CHECK(!memcmp(before, picture, sizeof(before)) && m->ram[0x1000 / 4] == 12);
 
    /* A GPU gets each picture that is asked for with all that is in it, and the machine goes on as without one */
    blockfile_open_write(&file, state, sizeof(state));
@@ -652,6 +661,10 @@ static UINT32 run_polygons(void)
       palette[i] = next_random();
    for (i = 0; i < NAMCO23_STENCIL; i++)
       stencil[i] = (UINT16)next_random();
+   for (i = 0; i < 0x8000; i++)
+      text[i]    = i & 3 ? 0xFFFFFFFF : next_random();
+   for (i = 0; i < NAMCO23_HEIGHT; i++)
+      scroll[i]  = (UINT16)(0x35C + (next_random() & 15));
    for (i = 0; i < 0x100; i++)
       fog[i]     = (UINT16)(i * 32);
    for (i = 0; i < 0x300; i++)
@@ -665,7 +678,7 @@ static UINT32 run_polygons(void)
          const UINT32 r = next_random();
          const int x    = (int)(next_random() % 16000) - 8000;
          const int y    = (int)(next_random() % 16000) - 8000;
-         points[n++]    = (r & 0x0F000000) | (r & 1) << 21 | (r >> 1 & 3) << 19 | (UINT32)(k == 7) << 16 | 4 << 8;
+         points[n++]    = (r & 0x1F000000) | (r & 1) << 21 | (r >> 1 & 3) << 19 | (UINT32)(k == 7) << 16 | 4 << 8;
          points[n++]    = (next_random() & 0x7F000000) | (next_random() & 0x320) | (r >> 4 & 7 ? 0 : 0xC00);
          for (i = 0; i < ((r >> 1 & 3) == 3 ? 4 : 1); i++)
             points[n++] = next_random();
@@ -724,7 +737,15 @@ static UINT32 run_polygons(void)
          send_long(g, (next_random() % 40000 - 20000) & 0xFFFFFF);
          send_long(g, (next_random() % 30000 - 15000) & 0xFFFFFF);
          send_long(g, 5000 + next_random() % 60000);
-         namco23_geometry_write(g, 0x8003);            /* and a model */
+         namco23_geometry_write(g, 0x4401);            /* the scales, */
+         namco23_geometry_write(g, (UINT16)(next_random() % 0x9000 - 0x1000));
+         namco23_geometry_write(g, 0x4501);
+         namco23_geometry_write(g, (UINT16)(next_random() % 0x9000 - 0x1000));
+         namco23_geometry_write(g, 0x4901);
+         namco23_geometry_write(g, (UINT16)(next_random() % 0x9000 - 0x1000));
+         namco23_geometry_write(g, 0x4A01);
+         namco23_geometry_write(g, (UINT16)(r >> 8 & 0x8000));
+         namco23_geometry_write(g, (UINT16)(0x8003 | (r >> 16 & 0x180)));      /* and a model */
          namco23_geometry_write(g, (UINT16)(1 + (r >> 4 & 15)));
          namco23_geometry_write(g, (UINT16)(r & 3));
          namco23_geometry_write(g, (UINT16)(r & 3));
@@ -750,7 +771,7 @@ int main(void)
    check_hash("H8/3002 with states", run_h8(true, true), 0x422EDDFD);
    check_hash("H8/3334", run_h8(false, false), 0x44047246);
    check_hash("H8/3334 with states", run_h8(false, true), 0x44047246);
-   check_hash("polygons", run_polygons(), 0xFE56FDC5);
+   check_hash("polygons", run_polygons(), 0x875F39D4);
    test_machine();
    test_games();
    printf("namco23_test: %s\n", failures ? "FAILED" : "ok");

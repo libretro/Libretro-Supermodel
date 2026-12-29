@@ -102,7 +102,8 @@ typedef struct namco23_polygon
    UINT8 all_alpha;                      /* or every one */
    UINT8 stencil;                        /* it has holes */
    UINT8 half;                           /* only every second pixel is drawn */
-   UINT8 unused[3];
+   UINT8 over_text;                      /* where it is seen the text is not */
+   UINT8 unused[2];
 } namco23_polygon_t;
 
 typedef struct namco23_sprite

@@ -569,7 +569,7 @@ static void write_masked(namco23_t *m, UINT32 addr, UINT16 data, UINT16 mask)
 {
    if (m->evolution2)
    {
-      if (addr < 0x10000000 || (addr & ~3u) == 0x1CC00000)               /* there are no polygons from the CPU */
+      if (addr < 0x10000000)
          return;
       addr -= 0x10000000;
    }
@@ -1641,6 +1641,7 @@ static void init_chips(namco23_t *m)
    h83002_init(&m->sub, &m->sub_bus, &m->sub_pins, m->sub_program, SUB_ROM_SIZE, SERIAL_BIT, 0);
    namco23_io_init(&m->io, m->io.board, m->io_program, m, io_serial_out);
    c352_init(&m->c352, m->sample_rom, SAMPLE_SIZE);
+   m->c352.rear_as_front = true;         /* run_sound() adds them */
    rtc_init(&m->clock);
    rtc_set_frame_rate(&m->clock, NAMCO23_FRAME_RATE / 1000000.0f);
 }

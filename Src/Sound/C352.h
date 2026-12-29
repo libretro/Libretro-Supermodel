@@ -62,6 +62,9 @@ typedef struct c352
    INT16 mulaw[256];
    const UINT8 *rom;
    UINT32 rom_size;
+   /* For whoever adds front and rear: a voice that is upside down at only one of both, of which the left ones each
+    * have a flag, would be gone then. With this the rear left one is as the front left one. */
+   bool rear_as_front;
 } c352_t;
 
 /* @rom has to stay. Past its end samples are 0. */

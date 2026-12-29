@@ -137,7 +137,7 @@ static void put_polygon(namco22_render_t *r, const namco23_frame_t *frame, UINT3
       shift = 4 * (~q->mode & 1u);
    }
    namco22_render_set_look(&r->looks[index * LOOK], fog_rgb, q->fade_rgb, q->fade, q->polygon_fade, q->alpha, q->all_alpha ? 0x100 : q->alpha_pen);
-   c.bits  = IS_TEXTURED | IS_SHADED | IS_SUPER;
+   c.bits  = (UINT8)(IS_TEXTURED | IS_SHADED | IS_SUPER | (q->over_text ? IS_OVER_TEXT : 0));
    c.fog   = (UINT8)(0xFF - q->fog);
    c.pen   = pen;
    c.kind  = (float)((q->bank >> 12 & 15) | (q->bank & KIND_BANK_4) | shift << 4 | mask << 8 | KIND_SYSTEM_23

@@ -84,7 +84,7 @@ typedef struct model
 {
    INT32 vector[3];
    INT32 light_vector[3];
-   float scale;
+   INT16 scale[3];                       /* along its own axes, ONE for none */
    INT16 matrix[9];
    UINT16 number, other;                 /* it is between both, */
    UINT16 blend;                         /* and how far */
@@ -133,7 +133,9 @@ typedef struct registers
    UINT32 entries, shown;                /* how many there are */
    UINT16 command[0x100];
    UINT16 direct[NAMCO23_DIRECT_WORDS];
-   UINT16 scale, u, v, blend, palette, light_power, light_ambient;
+   INT16 scale[3];                       /* the first one is for all axes, but with */
+   UINT16 scale_mode;                    /* bit 15 */
+   UINT16 u, v, blend, palette, light_power, light_ambient;
    UINT16 sprite_target;                 /* where the next word goes */
    UINT8 layer;
    UINT8 flip_x, flip_y, half_depth;
@@ -483,8 +485,10 @@ static void run_setting(namco23_geometry_t *g, unsigned type, const UINT16 *word
 }
 
 /*
- * Bit 6: the matrix is transposed. Bit 7: with a scale, which has a sign. Bit 9: u and v are added to those of
- * the corners. Bit 10: all of it has the texel that is there. Bit 11: it has the palette that is set.
+ * Bit 6: the matrix is transposed. Bit 7: with a scale, which has a sign, but not if bit 8 says that it is between
+ * two models: then there is how much of each in the place of the scale. Downhill Bikers has that with both bits.
+ * Bit 9: u and v are added to those of the corners. Bit 10: all of it has the texel that is there. Bit 11: it has the
+ * palette that is set.
  */
 static void send_model(namco23_geometry_t *g)
 {
@@ -492,6 +496,7 @@ static void send_model(namco23_geometry_t *g)
    const unsigned length = command[0] & 0xF;
    entry_t *entry;
    model_t *m;
+   int i;
 
    if (!command[1])
    {
@@ -504,7 +509,8 @@ static void send_model(namco23_geometry_t *g)
    m                = &entry->u.model;
    m->number        = command[1];
    m->other         = length == 4 ? command[2] : 0;
-   m->scale         = command[0] & 0x80 ? (float)((INT16)g->r.scale / 16384.0) : 1.0f;
+   for (i = 0; i < 3; i++)
+      m->scale[i]   = (command[0] & 0x180) == 0x80 ? g->r.scale[g->r.scale_mode & 0x8000 ? i : 0] : ONE;
    m->transposed    = command[0] >> 6 & 1;
    m->blend         = g->r.blend;
    m->one_texel     = command[0] >> 10 & 1;
@@ -537,14 +543,16 @@ static void run_command(namco23_geometry_t *g)
          {
             case 0x02: g->r.u             = command[1]; break;
             case 0x03: g->r.v             = command[1]; break;
-            case 0x04:
-               if ((command[0] & 0xFF) == 1)
-                  g->r.scale = command[1];
+            case 0x04: g->r.scale[0]      = (INT16)command[1]; break;
+            case 0x05:                   /* the model says which of both it is */
+               g->r.scale[1] = (INT16)command[1];
+               g->r.blend    = command[1];
                break;
-            case 0x05: g->r.blend         = command[1]; break;
             case 0x06: g->r.palette       = command[1]; break;
             case 0x07: g->r.light_power   = command[1]; break;
             case 0x08: g->r.light_ambient = command[1]; break;
+            case 0x09: g->r.scale[2]      = (INT16)command[1]; break;
+            case 0x0A: g->r.scale_mode    = command[1]; break;   /* only Crisis Zone has this */
             case 0x0F:
                length = setting_length(command[1]);
                if ((length && (command[0] & 0xFF) == length) || command[0] == 0x4F38)
@@ -929,15 +937,14 @@ static namco23_polygon_t *add_polygon(namco23_geometry_t *g, settings_t *s, vert
 
 typedef struct transform
 {
-   INT16 matrix[9];
-   float scale;
+   INT32 matrix[9];                      /* with the scales, so that they have 28 bits of a fraction */
    float vector[3];
 } transform_t;
 
 static INLINE float transform_axis(const transform_t *t, int axis, INT32 x, INT32 y, INT32 z)
 {
-   const INT16 *m = &t->matrix[3 * axis];
-   return ((float)((m[0] * (INT64)x + m[1] * (INT64)y + m[2] * (INT64)z) >> 14) * t->scale + t->vector[axis]) / 16384.0f;
+   const INT32 *m = &t->matrix[3 * axis];
+   return ((float)((m[0] * (INT64)x + m[1] * (INT64)y + m[2] * (INT64)z) >> 28) + t->vector[axis]) / 16384.0f;
 }
 
 /* With a length of 1 */
@@ -984,6 +991,13 @@ static bool faces_away(const vertex_t *a, const vertex_t *b, const vertex_t *c)
    return (c->x * (a->z * b->y - a->y * b->z)) + (c->y * (a->x * b->z - a->z * b->x)) + (c->z * (a->y * b->x - a->x * b->y)) >= 0.0f;
 }
 
+/* Boards have the video in Motocross Go!'s attract, which is text, behind these, and Downhill Bikers' marker of the
+ * course over its bar, but 500 GP's fences, with half of their pixels, behind the text */
+static INLINE bool is_over_text(const namco23_polygon_t *q)
+{
+   return q->mode == 1 && !q->half;
+}
+
 /*
  * The first word of a polygon: 28-30 the bits of a texel, 24-27 and 31 the bank, 19-20 where the light comes from,
  * 16 that it is the last one, 12 that there is a word for the depth, 8-11 the corners. The second: 24-30 the
@@ -1000,6 +1014,7 @@ static void draw_model(namco23_geometry_t *g, entry_t *entry)
    const float near_part = 1.0f - far_part;
    UINT32 left, start;
    transform_t t;
+   INT16 matrix[9];
    float light[3];
    int i;
 
@@ -1014,10 +1029,11 @@ static void draw_model(namco23_geometry_t *g, entry_t *entry)
    other = m->other ? data + start : NULL;
    data += data[m->number];
 
-   memcpy(t.matrix, m->matrix, sizeof(t.matrix));
+   memcpy(matrix, m->matrix, sizeof(matrix));
    if (m->transposed)
-      transpose(t.matrix);
-   t.scale = m->scale;
+      transpose(matrix);
+   for (i = 0; i < 9; i++)
+      t.matrix[i] = matrix[i] * m->scale[i % 3];
    for (i = 0; i < 3; i++)
       t.vector[i] = (float)m->vector[i];
    turn(m->matrix, m->light_vector[0], m->light_vector[1], m->light_vector[2], light);
@@ -1086,6 +1102,7 @@ static void draw_model(namco23_geometry_t *g, entry_t *entry)
             q->all_alpha = colour != s->alpha_colour || (type >> 21 & 1);
             q->stencil   = format >> 11 & 1;
             q->half      = format >> 10 & 1;
+            q->over_text = is_over_text(q);
             if (format & 0x80000000)
             {
                q->polygon_fade = 0xFFFFFF;
@@ -1170,6 +1187,7 @@ static void draw_direct(namco23_geometry_t *g, const entry_t *entry)
    q->palette   = words[2] & 0x7F00;
    q->bank      = (UINT32)(words[2] & 0xF) << 12 | (UINT32)(words[2] >> 7 & 1) << 16;
    q->mode      = words[2] >> 4 & 7;
+   q->over_text = is_over_text(q);
    q->all_alpha = (words[2] >> 8 & 0x7F) != entry->settings.alpha_colour;
 }
 
@@ -1365,7 +1383,7 @@ void namco23_geometry_finish(namco23_geometry_t *g, int extension, bool skip, na
 void namco23_geometry_reset(namco23_geometry_t *g)
 {
    memset(&g->r, 0, sizeof(g->r));
-   g->r.scale = ONE;
+   g->r.scale[0] = ONE;
    reset_window(g->r.window);
    if (g->sprite_list)
       memset(g->sprite_list, 0, 0x10000 * sizeof(*g->sprite_list));
@@ -1411,7 +1429,7 @@ namco23_geometry_t *namco23_geometry_create(const namco23_geometry_memory_t *mem
 
 void namco23_geometry_save_state(const namco23_geometry_t *g, blockfile_t *file)
 {
-   blockfile_new_block(file, "Namco System 23 C435", "");
+   blockfile_new_block(file, "Namco System 23 C435 2", "");
    blockfile_write(file, &g->r, sizeof(g->r));
    if (g->sprite_list)
       blockfile_write(file, g->sprite_list, 0x10000 * sizeof(*g->sprite_list));
@@ -1421,7 +1439,7 @@ void namco23_geometry_save_state(const namco23_geometry_t *g, blockfile_t *file)
 
 void namco23_geometry_load_state(namco23_geometry_t *g, blockfile_t *file)
 {
-   if (     !blockfile_find_block(file, "Namco System 23 C435")
+   if (     !blockfile_find_block(file, "Namco System 23 C435 2")
          || !blockfile_read(file, &g->r, sizeof(g->r))
          || (g->sprite_list && !blockfile_read(file, g->sprite_list, 0x10000 * sizeof(*g->sprite_list)))
          || !blockfile_read(file, g->entries, NAMCO23_MAX_ENTRIES * sizeof(*g->entries))

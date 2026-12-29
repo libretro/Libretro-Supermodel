@@ -25,10 +25,13 @@
  * See Namco23Camera.h. In the RAM, as addresses of bytes: 0 counts up while the board waits for its program, 4
  * says that there is a new picture and 6 which of the two it is, 8 that the game has the last one, or while it
  * loads that there is a block, 10 is the answer to the command in 20 with its parameters from 24 on. The pictures
- * are at 8000.
+ * are at 8000. From 40 on each cabinet has 16 bytes: 0 counts frames, for which the game waits before the music of its
+ * select screens, and 6 is the clock of the FireWire, 8 kHz, which it takes random numbers from.
  */
 
 #include <string.h>
+
+#include <retro_miscellaneous.h>
 
 #include "Namco23Camera.h"
 
@@ -43,11 +46,18 @@
 #define ANSWER       0x10
 #define COMMAND      0x20
 #define PARAMETER    0x24
+#define CABINETS     0x40
+#define CABINET_SIZE 0x10
+#define CABINET_TIME 0x06
+#define MOST_CABINETS 10
 #define PICTURES     0x8000
 #define GREY         0x39CE
 
+/* 64ths of a cycle of 8 kHz in a frame, which has 814 * 525 pixels of 25.6 MHz */
+#define FRAME_CLOCK  8547
+
 enum { CAMERA_OFF = 0, CAMERA_ON = 3, CAMERA_SHOOT = 4 };
-enum { SET_CAMERA = 0x20, GET_CAMERA = 0x21 };
+enum { FRAME = 0x02, SET_CAMERA = 0x20, GET_CAMERA = 0x21, SET_CABINET = 0x40 };
 
 void namco23_camera_reset(namco23_camera_t *c)
 {
@@ -56,6 +66,8 @@ void namco23_camera_reset(namco23_camera_t *c)
 
 void namco23_camera_vblank(namco23_camera_t *c)
 {
+   if (!c->loading)
+      c->clock += FRAME_CLOCK;
    if (c->loading || c->mode != CAMERA_ON)
       return;
    WORD(TAKEN) = 0;
@@ -71,7 +83,16 @@ static void run_command(namco23_camera_t *c)
    UINT16 answer = 0;
    unsigned i;
 
-   if (WORD(COMMAND) == SET_CAMERA)
+   if (WORD(COMMAND) == FRAME)
+   {
+      const unsigned cabinet = CABINETS + c->cabinet * CABINET_SIZE;
+      WORD(0)++;
+      WORD(cabinet)++;
+      WORD(cabinet + CABINET_TIME) = (UINT16)(c->clock / 64);
+   }
+   else if (WORD(COMMAND) == SET_CABINET)
+      c->cabinet = MIN(WORD(PARAMETER + 2), MOST_CABINETS - 1);
+   else if (WORD(COMMAND) == SET_CAMERA)
    {
       c->mode = WORD(PARAMETER + 2);
       if (c->mode == CAMERA_SHOOT)
@@ -105,6 +126,8 @@ UINT16 namco23_camera_read(namco23_camera_t *c, UINT32 addr)
       memset(c->ram, 0, 0x100);          /* there was a program where they talk */
       c->loading = true;
       c->mode    = CAMERA_OFF;
+      c->clock   = 0;
+      c->cabinet = 0;
    }
    return 0;
 }
@@ -124,12 +147,13 @@ void namco23_camera_write(namco23_camera_t *c, UINT32 addr, UINT16 data, UINT16 
 
 void namco23_camera_save_state(const namco23_camera_t *c, blockfile_t *file)
 {
-   blockfile_new_block(file, "Namco System 23 Camera", "");
+   blockfile_new_block(file, "Namco System 23 Camera 2", "");
    blockfile_write(file, c, sizeof(*c));
 }
 
 void namco23_camera_load_state(namco23_camera_t *c, blockfile_t *file)
 {
-   if (blockfile_find_block(file, "Namco System 23 Camera"))
+   if (blockfile_find_block(file, "Namco System 23 Camera 2"))
       blockfile_read(file, c, sizeof(*c));
+   c->cabinet = MIN(c->cabinet, MOST_CABINETS - 1);
 }

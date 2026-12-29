@@ -136,7 +136,7 @@ static INLINE void add_voice(c352_t *chip, c352_voice_t *v, INT32 *sum)
 
    sum[0] += ((flags & FLAG_INVERT_FL ? -sample : sample) * v->volume[0]) >> 8;
    sum[1] += ((flags & FLAG_INVERT_R  ? -sample : sample) * v->volume[1]) >> 8;
-   sum[2] += ((flags & FLAG_INVERT_RL ? -sample : sample) * v->volume[2]) >> 8;
+   sum[2] += ((flags & (chip->rear_as_front ? FLAG_INVERT_FL : FLAG_INVERT_RL) ? -sample : sample) * v->volume[2]) >> 8;
    sum[3] += ((flags & FLAG_INVERT_R  ? -sample : sample) * v->volume[3]) >> 8;
 }
 

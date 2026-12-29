@@ -48,6 +48,9 @@ typedef struct namco23_camera
    UINT16 mode;                          /* 0 off, 3 with a new picture for every frame */
    UINT8 loading;                        /* it waits for its program */
    UINT8 unused;
+   UINT32 clock;                         /* the FireWire's since the program is there, in 64ths */
+   UINT16 cabinet;                       /* which of the linked ones it is */
+   UINT16 unused_too;
 } namco23_camera_t;
 
 void namco23_camera_reset(namco23_camera_t *c);
