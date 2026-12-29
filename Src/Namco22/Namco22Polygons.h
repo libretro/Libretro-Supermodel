@@ -93,6 +93,10 @@ void namco22_polygons_add_sprites(namco22_polygons_t *polygons);
 /* Table @bank of the fog is another */
 void namco22_polygons_change_fog(namco22_polygons_t *polygons, unsigned bank);
 
+/* For a GPU, namco22_polygons_draw() only sorts what there is, which stays until the next frame begins.
+ * @extension: pixels that are seen at each side of the screen, where windows that reach its sides go on */
+void namco22_polygons_keep(namco22_polygons_t *polygons, bool keeps, int extension);
+
 /* Between the beginning and the end of a frame. @skip: forgets what there was to be drawn. */
 void namco22_polygons_draw(namco22_polygons_t *polygons, bool skip);
 

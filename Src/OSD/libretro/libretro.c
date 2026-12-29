@@ -190,8 +190,13 @@ static void get_size(unsigned *view_width, unsigned *view_height, unsigned *widt
       *height   = *view_height;
       return;
    }
-   *view_width  = scaled(496);
-   *view_height = scaled(384);
+   if (!session.machine)
+   {
+      *view_width  = 496;
+      *view_height = 384;
+   }
+   *view_width  = scaled(*view_width);
+   *view_height = scaled(*view_height);
    *height      = *view_height;
    *width       = g_options.widescreen ? wide_width(*height) : *view_width;
 }
@@ -959,11 +964,26 @@ static void reset_state(void)
    memset(&averages, 0, sizeof(averages));
 }
 
+/* The pictures of the Namco System 22 are for the renderers that have integers */
+static bool draws_namco22(const rhi_backend_t *backend)
+{
+   return !backend || (strcmp(backend->name, "arb2") && strcmp(backend->name, "d3d9"));
+}
+
+/* What draws it without a GPU does so as the board would, and only at its own resolution */
+static bool wants_gpu(void)
+{
+   return (g_options.resolution_multiplier > 1.0f || g_options.supersampling > 1 || g_options.widescreen)
+      && draws_namco22(rhi_select(g_options.renderer, environ_cb, log_cb));
+}
+
 /* The context is one of the options, but for a machine that needs none */
 static bool set_up_picture(void)
 {
    unsigned width, height;
 
+   if (machine_picture_size(session.machine, &width, &height) && wants_gpu())
+      machine_use_gpu(session.machine);
    if (!machine_picture_size(session.machine, &width, &height))
    {
       if (select_renderer())

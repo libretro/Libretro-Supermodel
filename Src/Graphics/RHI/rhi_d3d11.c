@@ -62,6 +62,8 @@ enum
    PS_SCENE = 0,
    PS_QUAD,
    PS_MODEL2,
+   PS_NAMCO22,                  /* these once rhi_config_t.namco22 was set */
+   PS_NAMCO22_MIX,
    PS_FOG,
    PS_COMPOSITE,
    PS_TILE,
@@ -76,6 +78,7 @@ enum
    VS_SCENE = 0,
    VS_QUAD,
    VS_MODEL2,
+   VS_NAMCO22,
    VS_POST,
    VS_UI,
    VS_COUNT
@@ -86,6 +89,8 @@ enum
    BLEND_NONE = 0,
    BLEND_ALPHA,
    BLEND_PREMULTIPLIED,
+   BLEND_COLOUR,                /* as BLEND_ALPHA, with no alpha written */
+   BLEND_ONLY_ALPHA,            /* and nothing but that, as it is */
    BLEND_COUNT
 };
 
@@ -115,6 +120,7 @@ static struct
    ID3D11Buffer *quad_indices;
    ID3D11Texture2D *bank;
    ID3D11ShaderResourceView *bank_srv;
+   unsigned bank_pages;
    ID3D11Texture2D *tiles[2];
    ID3D11ShaderResourceView *tiles_srv[2];
    ID3D11ShaderResourceView *ui_srv[RHI_UI_TEXTURES];
@@ -373,6 +379,13 @@ static bool d3d11_states_make(void)
    blend.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_SRC_ALPHA;
    if (FAILED(ID3D11Device_CreateBlendState(dx.device, &blend, &dx.blend[BLEND_ALPHA])))
       return false;
+   blend.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL & ~D3D11_COLOR_WRITE_ENABLE_ALPHA;
+   if (FAILED(ID3D11Device_CreateBlendState(dx.device, &blend, &dx.blend[BLEND_COLOUR])))
+      return false;
+   blend.RenderTarget[0].BlendEnable           = FALSE;
+   blend.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALPHA;
+   if (FAILED(ID3D11Device_CreateBlendState(dx.device, &blend, &dx.blend[BLEND_ONLY_ALPHA])))
+      return false;
 
    raster.FillMode              = D3D11_FILL_SOLID;
    raster.CullMode              = D3D11_CULL_NONE;
@@ -414,7 +427,7 @@ static void d3d11_shaders(unsigned vs, unsigned ps)
    {
       dx.bound_vs = dx.vs[vs];
       ID3D11DeviceContext_VSSetShader(dx.context, dx.bound_vs, NULL, 0);
-      if (vs == VS_SCENE || vs == VS_MODEL2 || vs == VS_UI)
+      if (vs == VS_SCENE || vs == VS_MODEL2 || vs == VS_NAMCO22 || vs == VS_UI)
          ID3D11DeviceContext_IASetInputLayout(dx.context, dx.layout[vs == VS_UI]);
       else
          ID3D11DeviceContext_IASetInputLayout(dx.context, NULL);
@@ -562,7 +575,7 @@ static void d3d11_bank_upload(unsigned page, unsigned level, unsigned x, unsigne
    box.bottom = y + height;
    box.back   = 1;
    d3d11_enter();
-   ID3D11DeviceContext_UpdateSubresource(dx.context, (ID3D11Resource *)dx.bank, page * RHI_BANK_LEVELS + level, &box,
+   ID3D11DeviceContext_UpdateSubresource(dx.context, (ID3D11Resource *)dx.bank, dx.config.namco22 ? page : page * RHI_BANK_LEVELS + level, &box,
          texels, RHI_BANK_WIDTH * 2, 0);
    d3d11_done();
 }
@@ -764,7 +777,13 @@ static void d3d11_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned co
    }
    else
    {
-      d3d11_shaders(dx.config.model2 ? VS_MODEL2 : VS_SCENE, dx.config.model2 ? PS_MODEL2 : PS_SCENE);
+      if (dx.config.namco22)
+      {
+         d3d11_shaders(VS_NAMCO22, PS_NAMCO22);
+         d3d11_blend(draw->bits[0] & RHI_BIT_BLENDED ? BLEND_COLOUR : draw->bits[0] & RHI_BIT_ONLY_ALPHA ? BLEND_ONLY_ALPHA : BLEND_NONE);
+      }
+      else
+         d3d11_shaders(dx.config.model2 ? VS_MODEL2 : VS_SCENE, dx.config.model2 ? PS_MODEL2 : PS_SCENE);
       if (dx.bound_vertices != dx.vertices[ram])
       {
          UINT stride = sizeof(rhi_vertex_t), offset = 0;
@@ -825,8 +844,8 @@ static void d3d11_scene_end(void)
    post.a[0] = (float)(rect.height - 1);
    post.a[2] = dx.config.edges ? 1.0f : 0.0f;
    post.a[1] = (float)(rect.width - 1);
-   d3d11_textures(dx.colour.srv, NULL, NULL, dx.nearest);
-   d3d11_post(PS_COMPOSITE, BLEND_PREMULTIPLIED, &post, &rect);
+   d3d11_textures(dx.colour.srv, dx.config.namco22 ? dx.bank_srv : NULL, NULL, dx.nearest);
+   d3d11_post(dx.config.namco22 ? PS_NAMCO22_MIX : PS_COMPOSITE, BLEND_PREMULTIPLIED, &post, &rect);
 }
 
 static void d3d11_resolve(const rhi_post_t *post)
@@ -923,6 +942,25 @@ static void d3d11_targets_free(void)
    RELEASE(ID3D11Texture2D, dx.depth);
 }
 
+static bool d3d11_bank_make(unsigned pages, unsigned levels)
+{
+   D3D11_SHADER_RESOURCE_VIEW_DESC desc;
+
+   RELEASE(ID3D11ShaderResourceView, dx.bank_srv);
+   RELEASE(ID3D11Texture2D, dx.bank);
+   if (!d3d11_texture_make(&dx.bank, DXGI_FORMAT_R16_UINT, RHI_PACK(RHI_BANK_WIDTH, RHI_BANK_HEIGHT), levels, pages,
+            D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, NULL, 0))
+      return false;
+   desc.Format                         = DXGI_FORMAT_R16_UINT;
+   desc.ViewDimension                  = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+   desc.Texture2DArray.MostDetailedMip = 0;
+   desc.Texture2DArray.MipLevels       = levels;
+   desc.Texture2DArray.FirstArraySlice = 0;
+   desc.Texture2DArray.ArraySize       = pages;
+   dx.bank_pages                       = pages;
+   return SUCCEEDED(ID3D11Device_CreateShaderResourceView(dx.device, (ID3D11Resource *)dx.bank, &desc, &dx.bank_srv));
+}
+
 static bool d3d11_configure(const rhi_config_t *config)
 {
    D3D11_DEPTH_STENCIL_VIEW_DESC dsv;
@@ -931,6 +969,10 @@ static bool d3d11_configure(const rhi_config_t *config)
 
    d3d11_targets_free();
    dx.config              = *config;
+   if (config->namco22 && dx.bank_pages != RHI_NAMCO22_PAGES
+         && (!d3d11_bank_make(RHI_NAMCO22_PAGES, 1) || !d3d11_vs_make(VS_NAMCO22, CODE(dxbc_namco22_vert))
+            || !d3d11_ps_make(PS_NAMCO22, CODE(dxbc_namco22_frag)) || !d3d11_ps_make(PS_NAMCO22_MIX, CODE(dxbc_namco22_mix_frag))))
+      return false;
    dsv.Format             = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
    dsv.ViewDimension      = D3D11_DSV_DIMENSION_TEXTURE2D;
    dsv.Flags              = 0;
@@ -958,7 +1000,7 @@ static bool d3d11_configure(const rhi_config_t *config)
 
 static unsigned d3d11_caps(void)
 {
-   return RHI_CAP_CLIP_Y_UP | RHI_CAP_EDGES | RHI_CAP_MODEL2 | (dx.quads ? RHI_CAP_QUADS : 0);
+   return RHI_CAP_CLIP_Y_UP | RHI_CAP_EDGES | RHI_CAP_MODEL2 | RHI_CAP_NAMCO22 | (dx.quads ? RHI_CAP_QUADS : 0);
 }
 
 static void d3d11_destroy(void)
@@ -1014,7 +1056,6 @@ static void d3d11_destroy(void)
 static bool d3d11_make(void)
 {
    static const uint32_t white = 0xFFFFFFFFu;
-   D3D11_SHADER_RESOURCE_VIEW_DESC bank;
    unsigned i;
 
    dx.quads = dx.iface->featureLevel >= D3D_FEATURE_LEVEL_11_0;
@@ -1058,16 +1099,7 @@ static bool d3d11_make(void)
          || !d3d11_buffer_make(&dx.ui_indices, DYNAMIC_SIZE, D3D11_BIND_INDEX_BUFFER, true, false))
       return false;
 
-   if (!d3d11_texture_make(&dx.bank, DXGI_FORMAT_R16_UINT, RHI_PACK(RHI_BANK_WIDTH, RHI_BANK_HEIGHT), RHI_BANK_LEVELS, 2,
-            D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, NULL, 0))
-      return false;
-   bank.Format                         = DXGI_FORMAT_R16_UINT;
-   bank.ViewDimension                  = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
-   bank.Texture2DArray.MostDetailedMip = 0;
-   bank.Texture2DArray.MipLevels       = RHI_BANK_LEVELS;
-   bank.Texture2DArray.FirstArraySlice = 0;
-   bank.Texture2DArray.ArraySize       = 2;
-   if (FAILED(ID3D11Device_CreateShaderResourceView(dx.device, (ID3D11Resource *)dx.bank, &bank, &dx.bank_srv)))
+   if (!d3d11_bank_make(2, RHI_BANK_LEVELS))
       return false;
 
    if (!d3d11_target_make(&dx.los, DXGI_FORMAT_R32G32B32A32_UINT, RHI_PACK(1, 1)))

@@ -183,6 +183,9 @@ enum
    PS_RESOLVE,
    PS_LOS,
    PS_UI,
+   VS_NAMCO22,
+   PS_NAMCO22,
+   PS_NAMCO22_MIX,
    SHADER_COUNT
 };
 
@@ -190,7 +193,9 @@ enum
 {
    BLEND_NONE = 0,
    BLEND_ALPHA,
-   BLEND_PREMULTIPLIED
+   BLEND_PREMULTIPLIED,
+   BLEND_COLOUR,                        /* as BLEND_ALPHA, with no alpha written */
+   BLEND_ONLY_ALPHA                     /* and nothing but that, as it is */
 };
 
 /* Memory the GPU sees. It is allocated here: deko3d ends the process where it
@@ -241,6 +246,7 @@ static struct
    deko3d_picture_t main;                       /* only with a resolve pass */
    deko3d_picture_t los;                        /* one pixel */
    deko3d_picture_t bank;
+   deko3d_picture_t pages;                      /* or with rhi_config_t.namco22 these */
    deko3d_picture_t tiles[2];
    deko3d_picture_t ui[RHI_UI_TEXTURES];
    DkShader shaders[SHADER_COUNT];
@@ -610,7 +616,7 @@ static void deko3d_bank_upload(unsigned page, unsigned level, unsigned x, unsign
    rect.y      = (int)y;
    rect.width  = (int)width;
    rect.height = (int)height;
-   deko3d_upload(&dk.bank, page, level, &rect, texels, RHI_BANK_WIDTH * 2, 2);
+   deko3d_upload(dk.config.namco22 ? &dk.pages : &dk.bank, page, level, &rect, texels, RHI_BANK_WIDTH * 2, 2);
 }
 
 static bool deko3d_tile_upload(unsigned layer, const uint32_t *texels, unsigned first, unsigned count)
@@ -775,14 +781,20 @@ static void deko3d_depth_state(bool enabled, bool layered, bool no_los)
 
 static void deko3d_blend(unsigned mode)
 {
-   DkBlendFactor source = mode == BLEND_ALPHA ? DkBlendFactor_SrcAlpha : DkBlendFactor_One;
+   const bool blends    = mode != BLEND_NONE && mode != BLEND_ONLY_ALPHA;
+   DkBlendFactor source = mode == BLEND_PREMULTIPLIED ? DkBlendFactor_One : DkBlendFactor_SrcAlpha;
    DkColorState colour;
+   DkColorWriteState writes;
    DkBlendState blend;
 
    dkColorStateDefaults(&colour);
-   dkColorStateSetBlendEnable(&colour, 0, mode != BLEND_NONE);
+   dkColorStateSetBlendEnable(&colour, 0, blends);
    dkCmdBufBindColorState(dk.frame->cmd, &colour);
-   if (mode == BLEND_NONE)
+   dkColorWriteStateDefaults(&writes);
+   if (mode >= BLEND_COLOUR)
+      dkColorWriteStateSetMask(&writes, 0, mode == BLEND_COLOUR ? DkColorMask_R | DkColorMask_G | DkColorMask_B : DkColorMask_A);
+   dkCmdBufBindColorWriteState(dk.frame->cmd, &writes);
+   if (!blends)
       return;
    dkBlendStateDefaults(&blend);
    dkBlendStateSetFactors(&blend, source, DkBlendFactor_InvSrcAlpha, source, DkBlendFactor_InvSrcAlpha);
@@ -1058,7 +1070,13 @@ static void deko3d_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned c
    }
    else
    {
-      deko3d_shaders(dk.config.model2 ? VS_MODEL2 : VS_SCENE, dk.config.model2 ? PS_MODEL2 : PS_SCENE);
+      if (dk.config.namco22)
+      {
+         deko3d_shaders(VS_NAMCO22, PS_NAMCO22);
+         deko3d_blend(bits & RHI_BIT_BLENDED ? BLEND_COLOUR : bits & RHI_BIT_ONLY_ALPHA ? BLEND_ONLY_ALPHA : BLEND_NONE);
+      }
+      else
+         deko3d_shaders(dk.config.model2 ? VS_MODEL2 : VS_SCENE, dk.config.model2 ? PS_MODEL2 : PS_SCENE);
       deko3d_vertices(VS_SCENE, from, size);
       deko3d_constants(VIEW_SIZE, DRAW_SIZE, &d, sizeof(d));
       dkCmdBufDraw(dk.frame->cmd, DkPrimitive_Triangles, count, 1, first, 0);
@@ -1134,8 +1152,8 @@ static void deko3d_scene_end(void)
    post.a[0] = (float)(rect.height - 1);
    post.a[2] = dk.config.edges ? 1.0f : 0.0f;
    post.a[1] = (float)(rect.width - 1);
-   deko3d_textures(IMAGE_COLOUR, IMAGE_COLOUR, IMAGE_COLOUR, SAMPLER_NEAREST);
-   deko3d_post(PS_COMPOSITE, BLEND_PREMULTIPLIED, &post, &rect);
+   deko3d_textures(IMAGE_COLOUR, dk.config.namco22 ? IMAGE_BANK : IMAGE_COLOUR, IMAGE_COLOUR, SAMPLER_NEAREST);
+   deko3d_post(dk.config.namco22 ? PS_NAMCO22_MIX : PS_COMPOSITE, BLEND_PREMULTIPLIED, &post, &rect);
 }
 
 static void deko3d_resolve(const rhi_post_t *post)
@@ -1215,6 +1233,12 @@ static bool deko3d_configure(const rhi_config_t *config)
    deko3d_idle();
    deko3d_targets_free();
    dk.config = *config;
+   if (config->namco22 && !dk.pages.size)
+   {
+      if (!deko3d_picture_make(&dk.pages, DkImageFormat_R16_Uint, RHI_PACK(RHI_BANK_WIDTH, RHI_BANK_HEIGHT), 1, RHI_NAMCO22_PAGES, 0))
+         return false;
+      deko3d_descriptor(IMAGE_BANK, &dk.pages, DkDsSource_Depth);
+   }
    if (!deko3d_picture_make(&dk.colour, DkImageFormat_RGBA8_Unorm, config->main_size, 1, 1, DkImageFlags_UsageRender)
          || !deko3d_picture_make(&dk.depth, DkImageFormat_ZF32_X24S8, config->main_size, 1, 1, DkImageFlags_UsageRender))
       return false;
@@ -1234,7 +1258,7 @@ static bool deko3d_configure(const rhi_config_t *config)
 
 static unsigned deko3d_caps(void)
 {
-   return RHI_CAP_EDGES | RHI_CAP_QUADS | RHI_CAP_MODEL2;
+   return RHI_CAP_EDGES | RHI_CAP_QUADS | RHI_CAP_MODEL2 | RHI_CAP_NAMCO22;
 }
 
 static void deko3d_destroy(void)
@@ -1257,6 +1281,7 @@ static void deko3d_destroy(void)
       deko3d_picture_free(&dk.tiles[i]);
    deko3d_picture_free(&dk.los);
    deko3d_picture_free(&dk.bank);
+   deko3d_picture_free(&dk.pages);
    for (i = 0; i < FRAMES; i++)
       deko3d_frame_free(&dk.frames[i]);
    if (dk.queue)
@@ -1278,7 +1303,8 @@ static const struct
 {
    CODE(scene_vert), CODE(quad_vert), CODE(model2_vert), CODE(post_vert), CODE(ui_vert), CODE(scene_frag), CODE(quad_frag), CODE(model2_frag),
    CODE(fog_frag), CODE(composite_frag), CODE(tile_frag), CODE(tile_biquintic_frag), CODE(tile_bicubic_frag),
-   CODE(resolve_frag), CODE(los_frag), CODE(ui_frag)
+   CODE(resolve_frag), CODE(los_frag), CODE(ui_frag), CODE(namco22_vert), CODE(namco22_frag),
+   CODE(namco22_mix_frag)
 };
 #undef CODE
 

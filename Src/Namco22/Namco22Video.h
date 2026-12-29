@@ -109,6 +109,23 @@ void namco22_video_end(namco22_video_t *video, UINT32 *out, size_t pitch);
 void namco22_video_begin_super(namco22_video_t *video, UINT32 frame, bool spots_on);
 void namco22_video_end_super(namco22_video_t *video, UINT32 *out, size_t pitch);
 
+/*
+ * The same for a GPU, which gets the pens, the text and what becomes of both. A pixel with text of a pen, of which
+ * the lower 8 bits tell, has (text + image * factor) / 256 of each colour then, up to 255.
+ */
+typedef struct namco22_tables
+{
+   UINT16 over[256][6];             /* what is seen through text or not: for each colour what is added, */
+   UINT16 under[256][6];            /* and the factors. And that of the background. */
+   UINT16 gamma[3][256];            /* with the fade */
+   UINT16 light[16];                /* by the level of the text: what is taken off polygons, of 256 */
+   UINT32 background;
+} namco22_tables_t;
+
+/* @spots_on: only of a Super System 22 */
+void namco22_video_prepare(namco22_video_t *video, UINT32 frame, bool super, bool spots_on);
+void namco22_video_get_tables(const namco22_video_t *video, bool super, namco22_tables_t *tables);
+
 /* How much the mixer of a Super System 22 takes off polygons where the text says so, or -1
  * if it does not do that */
 int namco22_video_spot_light(const namco22_video_t *video);

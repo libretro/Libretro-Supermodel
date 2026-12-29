@@ -66,6 +66,7 @@
 #include "Namco22.h"
 #include "OSD/Audio.h"
 #include "OSD/Logger.h"
+#include "OSD/Video.h"
 
 /* Lines of 814 pixels, at 25.6 MHz. The machine goes on in quarters of a line. */
 #define LINES            525
@@ -1902,30 +1903,35 @@ static void draw_frame(namco22_t *m)
 {
    namco22_state_t *s = &m->state;
    const UINT64 start = timing_ticks();
-   const bool skip    = !m->picture;
+   const bool skip    = !m->picture && (m->skips || !m->render);
+   const bool spots   = m->super && (s->spot_enable & 1) && (s->chip_select & 0xC0);
    unsigned layers    = NAMCO22_LAYER_POLYGONS;
 
    if (s->frame > s->pdp_frame && s->refreshed)
       s->pdp_ran = 0;
    s->refreshed = 0;
    namco22_video_scroll(&m->video, NAMCO22_HEIGHT, s->frame);
+   if (!skip && !m->picture)
+      namco22_video_prepare(&m->video, s->frame, m->super, spots);
    if (m->super)
    {
       layers = m->mixer_ram[0x1F];
-      if (!skip)
-         namco22_video_begin_super(&m->video, s->frame, (s->spot_enable & 1) && (s->chip_select & 0xC0));
+      if (m->picture)
+         namco22_video_begin_super(&m->video, s->frame, spots);
       if (layers & NAMCO22_LAYER_SPRITES)
          namco22_polygons_add_sprites(m->polygons);
    }
-   else if (!skip)
+   else if (m->picture)
       namco22_video_begin(&m->video, s->frame);
    if ((layers & NAMCO22_LAYER_POLYGONS) && s->pdp_ran && s->slave_on)
       namco22_polygons_run_list(m->polygons);
    namco22_polygons_draw(m->polygons, skip);
-   if (!skip && m->super)
+   if (m->picture && m->super)
       namco22_video_end_super(&m->video, m->picture, m->pitch);
-   else if (!skip)
+   else if (m->picture)
       namco22_video_end(&m->video, m->picture, m->pitch);
+   else if (!skip)
+      namco22_render_frame(m);
    if (m->super)
       copy_sprites(m);
    m->timings.render = timing_ticks() - start;
@@ -1935,6 +1941,33 @@ void namco22_set_picture(namco22_t *m, void *pixels, size_t pitch)
 {
    m->picture = (UINT32 *)pixels;
    m->pitch   = pitch;
+}
+
+void namco22_use_gpu(namco22_t *m)
+{
+   m->uses_gpu = true;
+}
+
+void namco22_attach_renderers(namco22_t *m, void *render, super_aa_t *super_aa)
+{
+   m->render   = render;
+   m->super_aa = super_aa;
+   if (render)
+   {
+      namco22_scene_t scene;
+      scene.polygons = m->polygons;
+      scene.video    = &m->video;
+      namco22_render_attach(render, &scene, m->super);
+   }
+}
+
+void namco22_render_frame(namco22_t *m)
+{
+   if (!m->render)
+      return;
+   namco22_render_draw(m->render);
+   super_aa_draw(m->super_aa);
+   video_end_frame();
 }
 
 /******************************************************************************
@@ -1971,12 +2004,13 @@ static void begin_line(namco22_t *m)
 }
 
 /* From one blanking to the next, whose beginning draws the frame */
-void namco22_run_frame(namco22_t *m, INT16 *audio, unsigned audio_frames)
+void namco22_run_frame(namco22_t *m, bool skip, INT16 *audio, unsigned audio_frames)
 {
    namco22_state_t *s = &m->state;
    const UINT64 start = timing_ticks();
    unsigned i, k;
 
+   m->skips = skip;
    if (s->motor_frames > 0 && !--s->motor_frames)
       s->motor = s->motor_next;
    read_controls(m);

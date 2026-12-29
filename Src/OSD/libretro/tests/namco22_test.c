@@ -17,8 +17,15 @@
 static int failures;
 static UINT32 seed;
 static UINT32 hash;
-static UINT8 state[8 << 20];
+static UINT8 state[8 << 20], after[8 << 20];
 static config_t config;
+static unsigned gpu_pictures;
+
+/* Nothing is drawn with a GPU: it is only counted */
+void namco22_render_attach(void *object, const namco22_scene_t *scene, bool super) { (void)object; (void)scene; (void)super; }
+void namco22_render_draw(void *object) { (void)object; gpu_pictures++; }
+void super_aa_draw(super_aa_t *aa) { (void)aa; }
+void video_end_frame(void) { }
 
 static UINT32 next_random(void)
 {
@@ -432,7 +439,7 @@ static void test_machine(void)
    m->state.text_registers[0] = 0x35C;
    m->character_ram[0x1E001]  = 1;                     /* a tile of text at the left and top */
    for (i = 1; i <= 5; i++)
-      namco22_run_frame(m, audio, i & 1 ? 1424 : 1425);
+      namco22_run_frame(m, false, audio, i & 1 ? 1424 : 1425);
    CHECK(get_long(m->ram) == 4 && m->state.frame == 5);        /* the last is not taken yet */
    CHECK(PIXEL(0, 0) == 0xFFFFFF && PIXEL(15, 15) == 0xFFFFFF && PIXEL(16, 0) == 0x010203);
    CHECK(PIXEL(150, 100) == 0x204060 && PIXEL(100, 50) == 0x204060 && PIXEL(199, 149) == 0x204060);
@@ -448,7 +455,7 @@ static void test_machine(void)
    namco22_polygons_add(m->polygons, words);
    make_quad(words, 200, 4, 0x20, 240, 50, 260, 150);
    namco22_polygons_add(m->polygons, words);
-   namco22_run_frame(m, audio, 1424);
+   namco22_run_frame(m, false, audio, 1424);
    CHECK(PIXEL(150, 100) == 0x204060 && PIXEL(210, 100) == 0x300000 && PIXEL(245, 100) == 0x300000 && PIXEL(255, 100) == 0x000018);
    CHECK(PIXEL(125, 65) == 0x006000 && PIXEL(119, 65) == 0x204060);
 
@@ -458,12 +465,12 @@ static void test_machine(void)
    CHECK(blockfile_finish(&file));
    size = (unsigned)file.offset;
    set_colour(m, 0x100, 0x123456);
-   namco22_run_frame(m, audio, 1425);
+   namco22_run_frame(m, false, audio, 1425);
    CHECK(PIXEL(150, 100) == 0x123456);
-   namco22_run_frame(m, audio, 1424);
+   namco22_run_frame(m, false, audio, 1424);
    blockfile_open_read(&file, state, size);
    namco22_load_state(m, &file);
-   namco22_run_frame(m, audio, 1425);
+   namco22_run_frame(m, false, audio, 1425);
    CHECK(PIXEL(150, 100) == 0x204060 && get_long(m->ram) == 6);
    memcpy(before, picture, sizeof(before));
 
@@ -472,11 +479,32 @@ static void test_machine(void)
    namco22_load_state(m, &file);
    namco22_set_picture(m, NULL, 0);
    for (i = 0; i < 5; i++)
-      namco22_run_frame(m, audio, 1424);
+      namco22_run_frame(m, false, audio, 1424);
    namco22_set_picture(m, picture, NAMCO22_WIDTH * sizeof(*picture));
    memset(picture, 0, sizeof(picture));
-   namco22_run_frame(m, audio, 1424);
+   namco22_run_frame(m, false, audio, 1424);
    CHECK(!memcmp(before, picture, sizeof(before)));
+
+   /* A GPU gets each picture that is asked for, and the machine goes on as without one */
+   blockfile_open_write(&file, state, sizeof(state));
+   namco22_save_state(m, &file);
+   size = (unsigned)file.offset;
+   for (i = 0; i < 4; i++)
+      namco22_run_frame(m, false, audio, 1424);
+   blockfile_open_write(&file, after, sizeof(after));
+   namco22_save_state(m, &file);
+   CHECK(blockfile_finish(&file) && file.offset == size);
+   blockfile_open_read(&file, state, size);
+   namco22_load_state(m, &file);
+   namco22_set_picture(m, NULL, 0);
+   namco22_use_gpu(m);
+   namco22_attach_renderers(m, &gpu_pictures, NULL);
+   for (i = 0; i < 4; i++)
+      namco22_run_frame(m, i == 2, audio, 1424);
+   CHECK(gpu_pictures == 3);
+   blockfile_open_write(&file, state, sizeof(state));
+   namco22_save_state(m, &file);
+   CHECK(blockfile_finish(&file) && file.offset == size && !memcmp(state, after, size));
    namco22_free(m);
 }
 
@@ -510,7 +538,7 @@ static void test_super(void)
    namco22_polygons_add(m->polygons, words);
    make_quad(words, 250, 3, 0x40, 0, 80, 150, 90);
    namco22_polygons_add(m->polygons, words);
-   namco22_run_frame(m, audio, 1424);
+   namco22_run_frame(m, false, audio, 1424);
    CHECK(PIXEL(10, 10) == NAMCO22_BLEND(0x000080, 0, 0x7F) && PIXEL(10, 55) == 0x008000 && PIXEL(75, 55) == 0x008000);
    CHECK(PIXEL(75, 10) == NAMCO22_BLEND(0x800000, PIXEL(10, 10), 0x7F));
    CHECK(PIXEL(10, 85) == 0x008000 && PIXEL(75, 85) == NAMCO22_BLEND(0x800000, 0x008000, 0x7F));

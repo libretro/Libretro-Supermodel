@@ -45,9 +45,11 @@
 #include "CPU/TMS32025/TMS32025.h"
 #include "Game.h"
 #include "GameLoader.h"
+#include "Graphics/Render2D.h"
 #include "Inputs/Inputs.h"
 #include "Namco22Link.h"
 #include "Namco22Polygons.h"
+#include "Namco22Render.h"
 #include "Namco22Video.h"
 #include "OSD/Outputs.h"
 #include "Sound/C352.h"
@@ -195,6 +197,10 @@ typedef struct namco22
 
    UINT32 *picture;                 /* where frames go to */
    size_t pitch;
+   bool skips;                      /* this one is not to be seen */
+   bool uses_gpu;                   /* the picture is not to go there, but is drawn */
+   void *render;                    /* with this of Namco22Render.h, which can be NULL, */
+   super_aa_t *super_aa;            /* and what comes after that */
    frame_timings_t timings;
 } namco22_t;
 
@@ -221,8 +227,15 @@ void namco22_audio_rate(unsigned frame_rate, unsigned *rate, unsigned *part);
 /* Where the picture goes, NAMCO22_WIDTH by NAMCO22_HEIGHT pixels of 0xXXRRGGBB in rows that are
  * @pitch bytes apart, or NULL for none */
 void namco22_set_picture(namco22_t *m, void *pixels, size_t pitch);
-/* Runs a frame. The audio is stereo. */
-void namco22_run_frame(namco22_t *m, INT16 *audio, unsigned audio_frames);
+/* Or a GPU draws it: said once before the first frame, */
+void namco22_use_gpu(namco22_t *m);
+/* and with what. @render: of namco22_render_create(), NULL if there is none now. */
+void namco22_attach_renderers(namco22_t *m, void *render, super_aa_t *super_aa);
+
+/* Runs a frame. The audio is stereo. @skip: only for a GPU. */
+void namco22_run_frame(namco22_t *m, bool skip, INT16 *audio, unsigned audio_frames);
+/* The last one again, with a GPU */
+void namco22_render_frame(namco22_t *m);
 
 void namco22_save_state(namco22_t *m, blockfile_t *file);
 void namco22_load_state(namco22_t *m, blockfile_t *file);

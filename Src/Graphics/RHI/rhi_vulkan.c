@@ -147,6 +147,10 @@ enum
    PIPE_RESOLVE,
    PIPE_UI,
    PIPE_UI_BLEND,
+   PIPE_NAMCO22,                /* these once rhi_config_t.namco22 was set */
+   PIPE_NAMCO22_BLENDED,
+   PIPE_NAMCO22_ALPHA,
+   PIPE_NAMCO22_MIX,
    PIPE_COUNT
 };
 
@@ -169,6 +173,7 @@ typedef struct vk_state
    unsigned pass;
    VkCompareOp depth;
    VkBlendFactor src, dst;
+   VkColorComponentFlags writes;
    uint8_t vertices;            /* 0: none, 1: rhi_vertex_t, 2: rhi_ui_vertex_t */
    bool strip;
    bool depth_test;
@@ -197,6 +202,7 @@ static struct
    vk_buffer_t rom;             /* RHI_ROM_VERTS */
    vk_buffer_t quad_indices;
    vk_image_t bank;             /* two layers: the pages */
+   vk_image_t pages;            /* or with rhi_config_t.namco22 these */
    vk_image_t tiles[2];
    vk_image_t ui[RHI_UI_TEXTURES];
    vk_image_t colour;
@@ -239,6 +245,9 @@ static struct
    uint32_t los_serial[4];
    bool los_pending[4];
 } vk;
+
+#define ALL_COLOURS (VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT)
+#define BANK_IMAGE  (vk.config.namco22 ? vk.pages.image : vk.bank.image)
 
 /* --- memory --- */
 
@@ -657,7 +666,7 @@ static void vk_uploads_end(void)
 {
    if (vk.copy_count)
    {
-      vk_texture_barrier(vk.bank.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
+      vk_texture_barrier(BANK_IMAGE, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
       vk.copy_count = 0;
    }
    if (vk.rom_writing)
@@ -1033,7 +1042,7 @@ static bool vk_pipeline_make(const vk_state_t *s, VkPipeline *out)
    blend.srcAlphaBlendFactor  = s->src;
    blend.dstAlphaBlendFactor  = s->dst;
    blend.alphaBlendOp         = VK_BLEND_OP_ADD;
-   blend.colorWriteMask       = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+   blend.colorWriteMask       = s->writes;
    blending.sType             = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
    blending.pNext             = NULL;
    blending.flags             = 0;
@@ -1087,6 +1096,7 @@ static bool vk_pipelines_make(void)
    unsigned i;
 
    s.layout     = vk.scene_layout;
+   s.writes     = ALL_COLOURS | VK_COLOR_COMPONENT_A_BIT;
    s.src        = VK_BLEND_FACTOR_ONE;
    s.dst        = VK_BLEND_FACTOR_ZERO;
    s.strip      = false;
@@ -1170,6 +1180,7 @@ static bool vk_tile_pipeline_make(void)
       STATE_SHADERS(s, spv_post_vert, spv_tile_frag);
    }
    s.layout     = vk.post_layout;
+   s.writes     = ALL_COLOURS | VK_COLOR_COMPONENT_A_BIT;
    s.pass       = PASS_MAIN;
    s.depth      = VK_COMPARE_OP_ALWAYS;
    s.src        = VK_BLEND_FACTOR_SRC_ALPHA;
@@ -1206,7 +1217,7 @@ static bool vk_set_layout_make(bool scene, VkDescriptorSetLayout *out)
    info.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
    info.pNext        = NULL;
    info.flags        = 0;
-   info.bindingCount = !scene ? 1 : vk.quads ? 3 : 2;
+   info.bindingCount = scene && vk.quads ? 3 : 2;     /* a post set has the bank in the second, if it is used */
    info.pBindings    = binding;
    return vk.f.CreateDescriptorSetLayout(vk.device, &info, NULL, out) == VK_SUCCESS;
 }
@@ -1254,8 +1265,8 @@ static bool vk_sampler_make(VkFilter filter, VkSampler *out)
    return vk.f.CreateSampler(vk.device, &info, NULL, out) == VK_SUCCESS;
 }
 
-/* Points a binding of a post set at an image. The GPU must be idle. */
-static void vk_set_write(unsigned set, unsigned binding, VkImageView view, VkSampler sampler)
+/* Points a binding of a set at an image. The GPU must be idle. */
+static void vk_set_write(VkDescriptorSet set, unsigned binding, VkImageView view, VkSampler sampler)
 {
    VkDescriptorImageInfo image;
    VkWriteDescriptorSet write;
@@ -1265,7 +1276,7 @@ static void vk_set_write(unsigned set, unsigned binding, VkImageView view, VkSam
    image.imageLayout      = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
    write.sType            = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
    write.pNext            = NULL;
-   write.dstSet           = vk.sets[set];
+   write.dstSet           = set;
    write.dstBinding       = binding;
    write.dstArrayElement  = 0;
    write.descriptorCount  = 1;
@@ -1329,7 +1340,7 @@ static void vulkan_bank_upload(unsigned page, unsigned level, unsigned x, unsign
    key         = rect;
    key.y      += (int)((page * RHI_BANK_LEVELS + level) * RHI_BANK_HEIGHT);
    if (!vk.copy_count)
-      vk_texture_barrier(vk.bank.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, true);
+      vk_texture_barrier(BANK_IMAGE, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, true);
    else
    {
       /* copies are not ordered among themselves: one over another waits for it */
@@ -1343,7 +1354,7 @@ static void vulkan_bank_upload(unsigned page, unsigned level, unsigned x, unsign
       }
       if (i < vk.copy_count || vk.copy_count == MAX_COPIES)
       {
-         vk_image_barrier(vk.bank.image, VK_IMAGE_ASPECT_COLOR_BIT,
+         vk_image_barrier(BANK_IMAGE, VK_IMAGE_ASPECT_COLOR_BIT,
                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
@@ -1351,7 +1362,7 @@ static void vulkan_bank_upload(unsigned page, unsigned level, unsigned x, unsign
       }
    }
    vk.copies[vk.copy_count++] = key;
-   vk_copy_to_image(vk.bank.image, page, level, &rect, texels, RHI_BANK_WIDTH * 2, 2);
+   vk_copy_to_image(BANK_IMAGE, page, level, &rect, texels, RHI_BANK_WIDTH * 2, 2);
 }
 
 static bool vulkan_tile_upload(unsigned layer, const uint32_t *texels, unsigned first, unsigned count)
@@ -1391,7 +1402,7 @@ static void vulkan_ui_texture(unsigned slot, unsigned width, unsigned height, co
    vk_idle();
    vk_image_free(&vk.ui[slot]);
    vk.ui[slot] = image;
-   vk_set_write(SET_UI + slot, 1, image.view, vk.linear);
+   vk_set_write(vk.sets[SET_UI + slot], 1, image.view, vk.linear);
    vk_pass_end();
    rect.x      = 0;
    rect.y      = 0;
@@ -1672,7 +1683,9 @@ static void vulkan_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned c
 
    if (!vk.frame || vk.open_pass < 0 || !count)
       return;
-   vk_bind(vk.config.model2 ? PIPE_MODEL2 : (vk.config.quads ? PIPE_QUAD : PIPE_SCENE) + ((draw->bits[0] & RHI_BIT_LAYERED) ? 1 : 0));
+   vk_bind(vk.config.namco22 ? (draw->bits[0] & RHI_BIT_BLENDED ? PIPE_NAMCO22_BLENDED
+            : draw->bits[0] & RHI_BIT_ONLY_ALPHA ? PIPE_NAMCO22_ALPHA : PIPE_NAMCO22)
+         : vk.config.model2 ? PIPE_MODEL2 : (vk.config.quads ? PIPE_QUAD : PIPE_SCENE) + ((draw->bits[0] & RHI_BIT_LAYERED) ? 1 : 0));
    if (reference != vk.stencil_reference)
    {
       vk.f.CmdSetStencilReference(vk.frame->cmd, VK_STENCIL_FRONT_AND_BACK, reference);
@@ -1809,7 +1822,7 @@ static void vulkan_scene_end(void)
    post.a[0] = (float)(rect.height - 1);
    post.a[2] = vk.config.edges ? 1.0f : 0.0f;
    post.a[1] = (float)(rect.width - 1);
-   vk_post(PIPE_COMPOSITE, SET_COMPOSITE, &post);
+   vk_post(vk.config.namco22 ? PIPE_NAMCO22_MIX : PIPE_COMPOSITE, SET_COMPOSITE, &post);
 }
 
 static void vulkan_resolve(const rhi_post_t *post)
@@ -1900,6 +1913,52 @@ static void vk_targets_free(void)
    vk_image_free(&vk.main);
 }
 
+/* What only the Namco System 22 has */
+static bool vk_namco22_make(void)
+{
+   vk_state_t s;
+   unsigned i;
+
+   if (vk.pages.image)
+      return true;
+   if (!vk_image_make(&vk.pages, VK_FORMAT_R16_UINT, RHI_PACK(RHI_BANK_WIDTH, RHI_BANK_HEIGHT), 1, RHI_NAMCO22_PAGES, 0,
+            VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT) || !vk_record())
+      return false;
+   vk_image_barrier(vk.pages.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0,
+         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+   for (i = 0; i < vk.frame_count; i++)
+      vk_set_write(vk.frames[i].scene_set[0], 1, vk.pages.view, vk.nearest);
+   vk_set_write(vk.sets[SET_COMPOSITE], 2, vk.pages.view, vk.nearest);
+
+   STATE_SHADERS(s, spv_namco22_vert, spv_namco22_frag);
+   s.layout     = vk.scene_layout;
+   s.pass       = PASS_SCENE;
+   s.depth      = VK_COMPARE_OP_GREATER_OR_EQUAL;
+   s.src        = VK_BLEND_FACTOR_SRC_ALPHA;
+   s.dst        = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+   s.vertices   = 1;
+   s.strip      = false;
+   s.depth_test = true;
+   s.layered    = false;
+   for (i = 0; i < 3; i++)
+   {
+      s.blend  = i == 1;
+      s.writes = (i < 2 ? ALL_COLOURS : 0) | (i != 1 ? VK_COLOR_COMPONENT_A_BIT : 0);
+      if (!vk_pipeline_make(&s, &vk.pipelines[PIPE_NAMCO22 + i]))
+         return false;
+   }
+   STATE_SHADERS(s, spv_post_vert, spv_namco22_mix_frag);
+   s.layout     = vk.post_layout;
+   s.writes     = ALL_COLOURS | VK_COLOR_COMPONENT_A_BIT;
+   s.pass       = PASS_MAIN;
+   s.depth      = VK_COMPARE_OP_ALWAYS;
+   s.vertices   = 0;
+   s.strip      = true;
+   s.depth_test = false;
+   return vk_pipeline_make(&s, &vk.pipelines[PIPE_NAMCO22_MIX]);
+}
+
 static bool vulkan_configure(const rhi_config_t *config)
 {
    VkImageView views[2];
@@ -1909,12 +1968,14 @@ static bool vulkan_configure(const rhi_config_t *config)
    vk_idle();
    vk_targets_free();
    vk.config = *config;
+   if (config->namco22 && !vk_namco22_make())
+      return false;
    if (!vk_image_make(&vk.colour, COLOUR_FORMAT, config->main_size, 1, 1, 0,
             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT)
          || !vk_image_make(&vk.depth, vk.depth_format, config->main_size, 1, 1, 0,
             VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, DEPTH_ASPECTS))
       return false;
-   vk_set_write(SET_COMPOSITE, 1, vk.colour.view, vk.nearest);
+   vk_set_write(vk.sets[SET_COMPOSITE], 1, vk.colour.view, vk.nearest);
    views[0] = vk.colour.view;
    views[1] = vk.depth.view;
    if (!vk_framebuffer_make(PASS_SCENE, views, 2, config->main_size, &vk.scene_framebuffer))
@@ -1925,10 +1986,10 @@ static bool vulkan_configure(const rhi_config_t *config)
                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT)
             || !vk_framebuffer_make(PASS_MAIN, &vk.main.view, 1, config->main_size, &vk.main_framebuffer))
          return false;
-      vk_set_write(SET_RESOLVE, 1, vk.main.view, vk.nearest);
+      vk_set_write(vk.sets[SET_RESOLVE], 1, vk.main.view, vk.nearest);
    }
    for (i = 0; i < 2; i++)
-      vk_set_write(SET_TILE + i, 1, vk.tiles[i].view, config->tile_filter ? vk.linear : vk.nearest);
+      vk_set_write(vk.sets[SET_TILE + i], 1, vk.tiles[i].view, config->tile_filter ? vk.linear : vk.nearest);
    for (i = 0; i < 4; i++)
       vk.los_pending[i] = false;
    return vk_tile_pipeline_make();
@@ -1936,7 +1997,7 @@ static bool vulkan_configure(const rhi_config_t *config)
 
 static unsigned vulkan_caps(void)
 {
-   return RHI_CAP_EDGES | RHI_CAP_MODEL2 | (vk.quads ? RHI_CAP_QUADS : 0);
+   return RHI_CAP_EDGES | RHI_CAP_MODEL2 | RHI_CAP_NAMCO22 | (vk.quads ? RHI_CAP_QUADS : 0);
 }
 
 static void vulkan_destroy(void)
@@ -1965,6 +2026,7 @@ static void vulkan_destroy(void)
       vk_image_free(&vk.tiles[0]);
       vk_image_free(&vk.tiles[1]);
       vk_image_free(&vk.bank);
+      vk_image_free(&vk.pages);
       vk_buffer_free(&vk.rom);
       vk_buffer_free(&vk.quad_indices);
       if (vk.nearest)
@@ -2030,7 +2092,7 @@ static bool vk_make(void)
    sizes[0].type            = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
    sizes[0].descriptorCount = MAX_FRAMES * 2;
    sizes[1].type            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-   sizes[1].descriptorCount = MAX_FRAMES * 2 + SET_COUNT;
+   sizes[1].descriptorCount = MAX_FRAMES * 2 + SET_COUNT * 2;
    sizes[2].type            = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
    sizes[2].descriptorCount = MAX_FRAMES * 2;
    pool.sType               = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;

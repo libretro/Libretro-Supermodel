@@ -100,6 +100,8 @@ typedef unsigned long mtl_uint;         /* NSUInteger */
 #define MTL_BLEND_ONE                 1
 #define MTL_BLEND_SRC_ALPHA           4
 #define MTL_BLEND_INV_SRC_ALPHA       5
+#define MTL_WRITE_ALPHA               1
+#define MTL_WRITE_COLOURS             14
 #define MTL_COMPARE_EQUAL             2
 #define MTL_COMPARE_GREATER_EQUAL     6
 #define MTL_COMPARE_ALWAYS            7
@@ -150,6 +152,10 @@ enum
    MTL_PIPE_RESOLVE = MTL_PIPE_TILE + 3,
    MTL_PIPE_UI,
    MTL_PIPE_UI_BLEND,
+   MTL_PIPE_NAMCO22,            /* these once rhi_config_t.namco22 was set */
+   MTL_PIPE_NAMCO22_BLENDED,
+   MTL_PIPE_NAMCO22_ALPHA,
+   MTL_PIPE_NAMCO22_MIX,
    MTL_PIPE_COUNT
 };
 
@@ -168,6 +174,9 @@ enum
    MTL_FN_TILE_BICUBIC_FRAG,
    MTL_FN_RESOLVE_FRAG,
    MTL_FN_UI_FRAG,
+   MTL_FN_NAMCO22_VERT,
+   MTL_FN_NAMCO22_FRAG,
+   MTL_FN_NAMCO22_MIX_FRAG,
    MTL_FN_COUNT
 };
 
@@ -175,7 +184,9 @@ enum
 {
    MTL_BLEND_NONE = 0,
    MTL_BLEND_ALPHA,
-   MTL_BLEND_PREMULTIPLIED
+   MTL_BLEND_PREMULTIPLIED,
+   MTL_BLEND_COLOUR,            /* as MTL_BLEND_ALPHA, with no alpha written */
+   MTL_BLEND_ONLY_ALPHA         /* and nothing but that, as it is */
 };
 
 /* depth and stencil: 0 and 1 the scene's, for what is layered, and none */
@@ -228,6 +239,7 @@ static struct
 
    id rom;                      /* RHI_ROM_VERTS */
    id bank;
+   unsigned bank_pages;
    id tiles[2];
    id ui[RHI_UI_TEXTURES];
    mtl_target_t colour;
@@ -638,7 +650,7 @@ static bool mtl_texture_upload(id texture, unsigned level, unsigned x, unsigned 
 static void metal_bank_upload(unsigned page, unsigned level, unsigned x, unsigned y,
       unsigned width, unsigned height, const uint16_t *texels)
 {
-   if (!mt.bank || level >= MTL_BANK_LEVELS || page > 1 || !width || !height)
+   if (!mt.bank || level >= MTL_BANK_LEVELS || page >= mt.bank_pages || !width || !height)
       return;
    mtl_texture_upload(mt.bank, level, x, y + page * (RHI_BANK_HEIGHT >> level), width, height, texels,
          RHI_BANK_WIDTH * sizeof(uint16_t), sizeof(uint16_t));
@@ -1050,7 +1062,9 @@ static void metal_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned co
       vertices = mt.frame->vertices;
    }
    mt.depth_clean = false;
-   mtl_pipeline(mt.config.model2 ? MTL_PIPE_MODEL2 : MTL_PIPE_SCENE);
+   mtl_pipeline(mt.config.namco22 ? (draw->bits[0] & RHI_BIT_BLENDED ? MTL_PIPE_NAMCO22_BLENDED
+            : draw->bits[0] & RHI_BIT_ONLY_ALPHA ? MTL_PIPE_NAMCO22_ALPHA : MTL_PIPE_NAMCO22)
+         : mt.config.model2 ? MTL_PIPE_MODEL2 : MTL_PIPE_SCENE);
    mtl_depth_state(layered, !layered && (draw->bits[0] & RHI_BIT_NO_LOS) ? 0x80 : 0);
    if (!mt.view_sent)
    {
@@ -1144,9 +1158,13 @@ static void metal_scene_end(void)
    /* a scene that was never drawn into is empty: nothing to put over main */
    if (mt.colour_clear)
    {
-      mt.colour_clear = false;
-      mt.depth_clear  = false;
-      return;
+      if (!mt.config.namco22)
+      {
+         mt.colour_clear = false;
+         mt.depth_clear  = false;
+         return;
+      }
+      mtl_scene_open();         /* its text is there without one: only clears */
    }
    if (!mtl_main_open())
       return;
@@ -1156,7 +1174,9 @@ static void metal_scene_end(void)
    post.a[2] = mt.config.edges ? 1.0f : 0.0f;
    post.a[1] = (float)(rect.width - 1);
    mtl_texture(1, mt.colour.texture, mt.nearest);
-   mtl_post(MTL_PIPE_COMPOSITE, &post, &rect, mt.config.main_size);
+   if (mt.config.namco22)
+      mtl_texture(2, mt.bank, mt.nearest);
+   mtl_post(mt.config.namco22 ? MTL_PIPE_NAMCO22_MIX : MTL_PIPE_COMPOSITE, &post, &rect, mt.config.main_size);
 }
 
 static void metal_resolve(const rhi_post_t *post)
@@ -1238,44 +1258,9 @@ static void mtl_targets_free(void)
    mtl_target_free(&mt.main);
 }
 
-/* Uploads may have been recorded: they have nothing of the targets in them */
-static bool metal_configure(const rhi_config_t *config)
-{
-   id pool;
-   unsigned i;
-   bool ok;
-
-   if (!mt.made)
-      return false;
-   pool = mtl_pool_new();
-   mtl_targets_free();
-   mt.config       = *config;
-   mt.config.quads = false;
-   ok = mtl_target_make(&mt.colour, MTL_FORMAT_RGBA8, config->main_size, MTL_USAGE_RENDER_TARGET | MTL_USAGE_SHADER_READ)
-      && mtl_target_make(&mt.depth, MTL_FORMAT_DEPTH32_STENCIL8, config->main_size, MTL_USAGE_RENDER_TARGET);
-   if (ok && config->resolve)
-      ok = mtl_target_make(&mt.main, MTL_FORMAT_RGBA8, config->main_size,
-            MTL_USAGE_RENDER_TARGET | MTL_USAGE_SHADER_READ);
-   /* the frontend keeps the one it may still show */
-   for (i = 0; ok && i < MTL_OUTPUTS; i++)
-      if (mt.outputs[i].size != config->output_size)
-         ok = mtl_target_make(&mt.outputs[i], MTL_FORMAT_RGBA8, config->output_size,
-               MTL_USAGE_RENDER_TARGET | MTL_USAGE_SHADER_READ);
-   mt.configured = ok;
-   mtl_pool_drain(pool);
-   for (i = 0; i < 4; i++)
-   {
-      mt.los_asked[i] = mt.serial - 1;
-      mt.los_known[i] = false;
-   }
-   for (i = 0; i < MTL_FRAMES; i++)
-      mt.frames[i].los_mask = 0;
-   return ok;
-}
-
 static unsigned metal_caps(void)
 {
-   return RHI_CAP_CLIP_Y_UP | RHI_CAP_EDGES | RHI_CAP_MODEL2;
+   return RHI_CAP_CLIP_Y_UP | RHI_CAP_EDGES | RHI_CAP_MODEL2 | RHI_CAP_NAMCO22;
 }
 
 /* Nothing is waited for: the command buffers under way keep what they use
@@ -1414,11 +1399,13 @@ static bool mtl_pipeline_make(unsigned which, const mtl_state_t *s, const id *fu
    }
    colour = mtl_send_uint(mtl_send(desc, "colorAttachments"), "objectAtIndexedSubscript:", 0);
    mtl_set(colour, "setPixelFormat:", MTL_FORMAT_RGBA8);
-   if (s->blend != MTL_BLEND_NONE)
+   if (s->blend >= MTL_BLEND_COLOUR)
+      mtl_set(colour, "setWriteMask:", s->blend == MTL_BLEND_COLOUR ? MTL_WRITE_COLOURS : MTL_WRITE_ALPHA);
+   if (s->blend != MTL_BLEND_NONE && s->blend != MTL_BLEND_ONLY_ALPHA)
    {
       mtl_set_bool(colour, "setBlendingEnabled:", true);
-      mtl_set(colour, "setSourceRGBBlendFactor:", s->blend == MTL_BLEND_ALPHA ? MTL_BLEND_SRC_ALPHA : MTL_BLEND_ONE);
-      mtl_set(colour, "setSourceAlphaBlendFactor:", s->blend == MTL_BLEND_ALPHA ? MTL_BLEND_SRC_ALPHA : MTL_BLEND_ONE);
+      mtl_set(colour, "setSourceRGBBlendFactor:", s->blend == MTL_BLEND_PREMULTIPLIED ? MTL_BLEND_ONE : MTL_BLEND_SRC_ALPHA);
+      mtl_set(colour, "setSourceAlphaBlendFactor:", s->blend == MTL_BLEND_PREMULTIPLIED ? MTL_BLEND_ONE : MTL_BLEND_SRC_ALPHA);
       mtl_set(colour, "setDestinationRGBBlendFactor:", MTL_BLEND_INV_SRC_ALPHA);
       mtl_set(colour, "setDestinationAlphaBlendFactor:", MTL_BLEND_INV_SRC_ALPHA);
    }
@@ -1435,7 +1422,8 @@ static bool mtl_pipeline_make(unsigned which, const mtl_state_t *s, const id *fu
 
 #define MTL_CODE(name) name, sizeof(name), #name
 
-static bool mtl_pipelines_make(void)
+/* From @first to before @end */
+static bool mtl_pipelines_make(unsigned first, unsigned end)
 {
    static const struct
    {
@@ -1447,7 +1435,8 @@ static bool mtl_pipelines_make(void)
       { MTL_CODE(air_scene_vert) }, { MTL_CODE(air_model2_vert) }, { MTL_CODE(air_post_vert) }, { MTL_CODE(air_ui_vert) },
       { MTL_CODE(air_scene_frag) }, { MTL_CODE(air_model2_frag) }, { MTL_CODE(air_fog_frag) }, { MTL_CODE(air_composite_frag) },
       { MTL_CODE(air_tile_frag) }, { MTL_CODE(air_tile_biquintic_frag) }, { MTL_CODE(air_tile_bicubic_frag) },
-      { MTL_CODE(air_resolve_frag) }, { MTL_CODE(air_ui_frag) }
+      { MTL_CODE(air_resolve_frag) }, { MTL_CODE(air_ui_frag) },
+      { MTL_CODE(air_namco22_vert) }, { MTL_CODE(air_namco22_frag) }, { MTL_CODE(air_namco22_mix_frag) }
    };
    static const mtl_state_t states[MTL_PIPE_COUNT] =
    {
@@ -1460,19 +1449,31 @@ static bool mtl_pipelines_make(void)
       { MTL_FN_POST_VERT, MTL_FN_TILE_BICUBIC_FRAG, 0, false, MTL_BLEND_ALPHA },
       { MTL_FN_POST_VERT, MTL_FN_RESOLVE_FRAG, 0, false, MTL_BLEND_NONE },
       { MTL_FN_UI_VERT, MTL_FN_UI_FRAG, 2, false, MTL_BLEND_NONE },
-      { MTL_FN_UI_VERT, MTL_FN_UI_FRAG, 2, false, MTL_BLEND_ALPHA }
+      { MTL_FN_UI_VERT, MTL_FN_UI_FRAG, 2, false, MTL_BLEND_ALPHA },
+      { MTL_FN_NAMCO22_VERT, MTL_FN_NAMCO22_FRAG, 1, true, MTL_BLEND_NONE },
+      { MTL_FN_NAMCO22_VERT, MTL_FN_NAMCO22_FRAG, 1, true, MTL_BLEND_COLOUR },
+      { MTL_FN_NAMCO22_VERT, MTL_FN_NAMCO22_FRAG, 1, true, MTL_BLEND_ONLY_ALPHA },
+      { MTL_FN_POST_VERT, MTL_FN_NAMCO22_MIX_FRAG, 0, false, MTL_BLEND_PREMULTIPLIED }
    };
    id functions[MTL_FN_COUNT];
    unsigned i;
    bool ok = true;
 
-   for (i = 0; i < MTL_FN_COUNT; i++)
+   memset(functions, 0, sizeof(functions));
+   for (i = first; ok && i < end; i++)
    {
-      functions[i] = mtl_function_make(code[i].air, code[i].size, code[i].name);
-      ok           = ok && functions[i];
+      const unsigned used[2] = { states[i].vs, states[i].fs };
+      unsigned k;
+
+      for (k = 0; k < 2; k++)
+      {
+         const unsigned f = used[k];
+         if (!functions[f])
+            functions[f]  = mtl_function_make(code[f].air, code[f].size, code[f].name);
+         ok               = ok && functions[f];
+      }
+      ok = ok && mtl_pipeline_make(i, &states[i], functions);
    }
-   for (i = 0; ok && i < MTL_PIPE_COUNT; i++)
-      ok = mtl_pipeline_make(i, &states[i], functions);
    for (i = 0; i < MTL_FN_COUNT; i++)
       mtl_release(&functions[i]);
    return ok;
@@ -1552,7 +1553,7 @@ static bool mtl_make(void)
    static const uint32_t white = 0xFFFFFFFFu;
    unsigned i;
 
-   if (!mtl_pipelines_make() || !mtl_states_make())
+   if (!mtl_pipelines_make(0, MTL_PIPE_NAMCO22) || !mtl_states_make())
       return false;
    for (i = 0; i < MTL_FRAMES; i++)
    {
@@ -1574,11 +1575,54 @@ static bool mtl_make(void)
    mt.bank = mtl_texture_make(MTL_FORMAT_R16, RHI_BANK_WIDTH, MTL_BANK_HEIGHT, MTL_BANK_LEVELS, MTL_USAGE_SHADER_READ);
    for (i = 0; i < 2; i++)
       mt.tiles[i] = mtl_texture_make(MTL_FORMAT_RGBA8, RHI_TILE_WIDTH, RHI_TILE_HEIGHT, 1, MTL_USAGE_SHADER_READ);
+   mt.bank_pages = 2;
    if (!mt.rom || !mt.bank || !mt.tiles[0] || !mt.tiles[1])
       return false;
    mt.made = true;
    metal_ui_texture(RHI_UI_WHITE, 1, 1, &white);
    return mt.ui[RHI_UI_WHITE] != NULL;
+}
+
+/* Uploads may have been recorded: they have nothing of the targets in them */
+static bool metal_configure(const rhi_config_t *config)
+{
+   id pool;
+   unsigned i;
+   bool ok;
+
+   if (!mt.made)
+      return false;
+   pool = mtl_pool_new();
+   mtl_targets_free();
+   mt.config       = *config;
+   mt.config.quads = false;
+   ok = mtl_target_make(&mt.colour, MTL_FORMAT_RGBA8, config->main_size, MTL_USAGE_RENDER_TARGET | MTL_USAGE_SHADER_READ)
+      && mtl_target_make(&mt.depth, MTL_FORMAT_DEPTH32_STENCIL8, config->main_size, MTL_USAGE_RENDER_TARGET);
+   if (ok && config->resolve)
+      ok = mtl_target_make(&mt.main, MTL_FORMAT_RGBA8, config->main_size,
+            MTL_USAGE_RENDER_TARGET | MTL_USAGE_SHADER_READ);
+   /* the frontend keeps the one it may still show */
+   for (i = 0; ok && i < MTL_OUTPUTS; i++)
+      if (mt.outputs[i].size != config->output_size)
+         ok = mtl_target_make(&mt.outputs[i], MTL_FORMAT_RGBA8, config->output_size,
+               MTL_USAGE_RENDER_TARGET | MTL_USAGE_SHADER_READ);
+   if (ok && config->namco22 && mt.bank_pages != RHI_NAMCO22_PAGES)
+   {
+      mtl_release(&mt.bank);
+      mt.bank       = mtl_texture_make(MTL_FORMAT_R16, RHI_BANK_WIDTH, RHI_NAMCO22_PAGES * RHI_BANK_HEIGHT, 1, MTL_USAGE_SHADER_READ);
+      mt.bank_pages = RHI_NAMCO22_PAGES;
+      ok            = mt.bank && mtl_pipelines_make(MTL_PIPE_NAMCO22, MTL_PIPE_COUNT);
+   }
+   mt.configured = ok;
+   mtl_pool_drain(pool);
+   for (i = 0; i < 4; i++)
+   {
+      mt.los_asked[i] = mt.serial - 1;
+      mt.los_known[i] = false;
+   }
+   for (i = 0; i < MTL_FRAMES; i++)
+      mt.frames[i].los_mask = 0;
+   return ok;
 }
 
 static void metal_setup(struct retro_hw_render_callback *cb, retro_environment_t env)

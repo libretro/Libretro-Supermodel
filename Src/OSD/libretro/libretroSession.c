@@ -258,6 +258,7 @@ bool session_load(const char *path)
 
 bool session_start(void)
 {
+   unsigned width, height;
    struct retro_rumble_interface rumble;
 
    paused                  = false;
@@ -276,7 +277,11 @@ bool session_start(void)
 
    session.view_width  = config_get_unsigned(&config, "XResolution", 0);
    session.view_height = config_get_unsigned(&config, "YResolution", 0);
-   machine_picture_size(session.machine, &session.view_width, &session.view_height);
+   if (machine_picture_size(session.machine, &width, &height))
+   {
+      session.view_width  = width;
+      session.view_height = height;
+   }
    session.width       = session.view_width;
    session.height      = session.view_height;
    return true;
@@ -352,8 +357,9 @@ static bool configure_rhi(int crt_colors, int upscale_mode)
 {
    const unsigned aa = (unsigned)MAX(1, session.aa);
    const bool model2 = session.machine->model1 || session.machine->model2;   /* the same renderer */
-   const bool quads  = !model2 && config_get_bool(&config, "QuadRendering", false);
-   const bool edges  = !model2 && config_get_bool(&config, "EdgeAntiAliasing", false);
+   const bool namco  = session.machine->namco22 != NULL;
+   const bool quads  = !model2 && !namco && config_get_bool(&config, "QuadRendering", false);
+   const bool edges  = !model2 && !namco && config_get_bool(&config, "EdgeAntiAliasing", false);
    /* At the resolution of the Model 3 there is nothing to filter */
    const bool native = session.view_width * aa == 496 && session.view_height * aa == 384;
    rhi_config_t rhi;
@@ -366,6 +372,7 @@ static bool configure_rhi(int crt_colors, int upscale_mode)
    rhi.quads         = quads && (g_rhi->caps() & RHI_CAP_QUADS);
    rhi.edges         = edges && (g_rhi->caps() & RHI_CAP_EDGES);
    rhi.model2        = model2 && (g_rhi->caps() & RHI_CAP_MODEL2);
+   rhi.namco22       = namco && (g_rhi->caps() & RHI_CAP_NAMCO22);
    if (edges && !rhi.edges)
       InfoLog("%s: no edge anti-aliasing here.", g_rhi->label);
    if (quads && !rhi.quads)
@@ -393,6 +400,13 @@ static bool create_render3d(void)
 {
    new3d_config_t new3d;
 
+   if (session.machine->namco22)
+   {
+      const bool there = namco22_render_create(&render3d, g_rhi, config_get_bool(&config, "WideScreen", false));
+      if (!there)
+         ErrorLog("%s: no renderer for the Namco System 22.", g_rhi ? g_rhi->label : "OpenGL");
+      return there;
+   }
    if (session.machine->model1 || session.machine->model2)
    {
       if (!model2_render_create(&render3d, g_rhi, config_get_bool(&config, "WideScreen", false),

@@ -59,6 +59,8 @@ extern "C" {
 #define RHI_BANK_WIDTH  2048
 #define RHI_BANK_HEIGHT 1024
 #define RHI_BANK_LEVELS 12
+/* or with rhi_config_t.namco22 so many, of one level: see shaders/glsl/namco22_bank.inc */
+#define RHI_NAMCO22_PAGES 6
 
 /* One draw with quad.vert, which has an index buffer of 16 bits */
 #define RHI_QUADS_PER_DRAW 16383    /* 0xFFFF is not an index everywhere */
@@ -98,6 +100,10 @@ extern "C" {
 #define RHI_BIT_NO_LOS         (1u << 27)
 #define RHI_BIT_SECOND_LAYER   (1u << 28)       /* translucent pixels on the other half of the checkerboard */
 #define RHI_BIT_TRANS_EDGE     (1u << 29)       /* no test of the alpha that the alpha test bit is for */
+
+/* With rhi_config_t.namco22 only these. Without any all is drawn. */
+#define RHI_BIT_BLENDED        (1u << 12)       /* the colours by the source's alpha, with none written */
+#define RHI_BIT_ONLY_ALPHA     (1u << 13)       /* nothing but that */
 
 /* A target pixel of our own: x (or width) low, y (or height) high */
 #define RHI_PACK(x, y) (((uint32_t)(x) & 0xFFFFu) | ((uint32_t)(y) << 16))
@@ -178,6 +184,7 @@ typedef struct rhi_config
    bool quads;                  /* geometry comes as quads */
    bool edges;                  /* the scene has the edges of polygons in its alpha */
    bool model2;                 /* the scene is of the Model 2: see Model2/Model2Render.c. No quads. */
+   bool namco22;                /* and here of the Namco System 22, whose text is part of it: see Namco22/Namco22Render.c */
 } rhi_config_t;
 
 typedef struct rhi_ui
@@ -198,6 +205,7 @@ typedef struct rhi_ui
 #define RHI_CAP_QUADS     (1u << 1)     /* draws quads by their true surface */
 #define RHI_CAP_EDGES     (1u << 2)     /* can write the edges of polygons */
 #define RHI_CAP_MODEL2    (1u << 3)     /* has rhi_config_t.model2 */
+#define RHI_CAP_NAMCO22   (1u << 4)     /* has rhi_config_t.namco22 */
 
 typedef struct rhi_backend
 {
@@ -215,7 +223,8 @@ typedef struct rhi_backend
    /* ...and is about to go */
    void (*destroy)(void);
 
-   /* The sizes of the pictures. The texture memory keeps its contents. */
+   /* The sizes of the pictures. The texture memory keeps its contents, but for the first time with
+    * rhi_config_t.namco22. */
    bool (*configure)(const rhi_config_t *config);
 
    /* capabilities of the context */

@@ -100,6 +100,10 @@ enum
    PIPE_LOS,
    PIPE_UI,
    PIPE_UI_BLEND,
+   PIPE_NAMCO22,                /* these once rhi_config_t.namco22 was set */
+   PIPE_NAMCO22_BLENDED,
+   PIPE_NAMCO22_ALPHA,
+   PIPE_NAMCO22_MIX,
    PIPE_COUNT
 };
 
@@ -145,6 +149,7 @@ typedef struct d3d12_state
    ID3D12RootSignature *root;
    D3D12_COMPARISON_FUNC depth;
    D3D12_BLEND src, dst;
+   UINT8 writes;
    DXGI_FORMAT format;
    uint8_t vertices;            /* 0: none, 1: rhi_vertex_t, 2: rhi_ui_vertex_t */
    bool depth_test;
@@ -166,6 +171,7 @@ static struct
    ID3D12PipelineState *pipelines[PIPE_COUNT];
    ID3D12DescriptorHeap *srv_heap, *rtv_heap, *dsv_heap;
    ID3D12Resource *bank;
+   ID3D12Resource *pages;               /* or with rhi_config_t.namco22 these */
    ID3D12Resource *tiles[2];
    ID3D12Resource *ui[RHI_UI_TEXTURES];
    ID3D12Resource *colour;
@@ -201,6 +207,8 @@ static struct
    d3d12_frame_t *los_frame[4];
    bool los_pending[4];
 } dx;
+
+#define BANK (dx.config.namco22 ? dx.pages : dx.bank)
 
 /* --- descriptors --- */
 
@@ -476,7 +484,7 @@ static bool d3d12_record(void)
 static void d3d12_uploads_end(void)
 {
    if (dx.bank_writing)
-      d3d12_barrier(dx.bank, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+      d3d12_barrier(BANK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
    if (dx.rom_writing)
       d3d12_barrier(dx.rom.resource, D3D12_RESOURCE_STATE_COPY_DEST, VERTEX_STATES);
    dx.bank_writing = false;
@@ -564,13 +572,13 @@ static void d3d12_bank_upload(unsigned page, unsigned level, unsigned x, unsigne
    if (!d3d12_record())
       return;
    if (!dx.bank_writing)
-      d3d12_barrier(dx.bank, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+      d3d12_barrier(BANK, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
    dx.bank_writing = true;
    rect.x          = (int)x;
    rect.y          = (int)y;
    rect.width      = (int)width;
    rect.height     = (int)height;
-   d3d12_copy(dx.bank, page * RHI_BANK_LEVELS + level, &rect, DXGI_FORMAT_R16_UINT, texels, RHI_BANK_WIDTH * 2, 2);
+   d3d12_copy(BANK, dx.config.namco22 ? page : page * RHI_BANK_LEVELS + level, &rect, DXGI_FORMAT_R16_UINT, texels, RHI_BANK_WIDTH * 2, 2);
 }
 
 static bool d3d12_tile_upload(unsigned layer, const uint32_t *texels, unsigned first, unsigned count)
@@ -890,7 +898,7 @@ static void d3d12_scene_view(const rhi_view_t *view, const rhi_rect_t *viewport)
    to     = (rhi_view_t *)(dx.frame->views.mapped + offset);
    memcpy(to, view, sizeof(*view));
    to->misc[2] = -1.0f;         /* rows are stored from the bottom, and clip space y is up */
-   d3d12_bind(dx.config.quads ? PIPE_QUAD : PIPE_SCENE, false, false);
+   d3d12_bind(dx.config.namco22 ? PIPE_NAMCO22 : dx.config.quads ? PIPE_QUAD : PIPE_SCENE, false, false);
    dx.view = dx.frame->views.address + offset;
    ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(dx.frame->cmd, ROOT_VIEW, dx.view);
    ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(dx.frame->cmd, ROOT_TEXTURES, d3d12_table(TABLE_BANK));
@@ -921,7 +929,9 @@ static void d3d12_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned co
       return;
    if (ram)
       first -= RHI_ROM_VERTS;
-   d3d12_bind(dx.config.model2 ? PIPE_MODEL2 : (dx.config.quads ? PIPE_QUAD : PIPE_SCENE) + layered, false, false);
+   d3d12_bind(dx.config.namco22 ? (draw->bits[0] & RHI_BIT_BLENDED ? PIPE_NAMCO22_BLENDED
+            : draw->bits[0] & RHI_BIT_ONLY_ALPHA ? PIPE_NAMCO22_ALPHA : PIPE_NAMCO22)
+         : dx.config.model2 ? PIPE_MODEL2 : (dx.config.quads ? PIPE_QUAD : PIPE_SCENE) + layered, false, false);
    if (reference != dx.stencil_reference)
    {
       ID3D12GraphicsCommandList_OMSetStencilRef(dx.frame->cmd, reference);
@@ -1026,7 +1036,7 @@ static void d3d12_scene_end(void)
    post.a[0] = (float)(rect.height - 1);
    post.a[2] = dx.config.edges ? 1.0f : 0.0f;
    post.a[1] = (float)(rect.width - 1);
-   d3d12_post(PIPE_COMPOSITE, false, TABLE_COMPOSITE, &post, &rect);
+   d3d12_post(dx.config.namco22 ? PIPE_NAMCO22_MIX : PIPE_COMPOSITE, false, TABLE_COMPOSITE, &post, &rect);
 }
 
 static void d3d12_resolve(const rhi_post_t *post)
@@ -1221,7 +1231,7 @@ static bool d3d12_pipeline_make(const d3d12_state_t *s, ID3D12PipelineState **ou
       desc.BlendState.RenderTarget[i].DestBlendAlpha        = s->dst;
       desc.BlendState.RenderTarget[i].BlendOpAlpha          = D3D12_BLEND_OP_ADD;
       desc.BlendState.RenderTarget[i].LogicOp               = D3D12_LOGIC_OP_NOOP;
-      desc.BlendState.RenderTarget[i].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
+      desc.BlendState.RenderTarget[i].RenderTargetWriteMask = s->writes;
       desc.RTVFormats[i]                                    = i ? DXGI_FORMAT_UNKNOWN : s->format;
    }
    desc.SampleMask                            = 0xFFFFFFFFu;
@@ -1277,6 +1287,7 @@ static bool d3d12_pipelines_make(void)
    unsigned i;
 
    s.root       = dx.root[0];
+   s.writes     = D3D12_COLOR_WRITE_ENABLE_ALL;
    s.src        = D3D12_BLEND_ONE;
    s.dst        = D3D12_BLEND_ZERO;
    s.format     = COLOUR_FORMAT;
@@ -1351,6 +1362,7 @@ static bool d3d12_tile_pipeline_make(void)
       STATE_SHADERS(s, dxil_post_vert, dxil_tile_frag);
    }
    s.root       = dx.root[dx.config.tile_filter ? 1 : 0];
+   s.writes     = D3D12_COLOR_WRITE_ENABLE_ALL;
    s.depth      = D3D12_COMPARISON_FUNC_ALWAYS;
    s.src        = D3D12_BLEND_SRC_ALPHA;
    s.dst        = D3D12_BLEND_INV_SRC_ALPHA;
@@ -1371,6 +1383,61 @@ static void d3d12_targets_free(void)
    RELEASE(ID3D12Resource, dx.main);
 }
 
+static void d3d12_bank_view(ID3D12Resource *resource, unsigned pages, unsigned levels, unsigned table, unsigned slot)
+{
+   D3D12_SHADER_RESOURCE_VIEW_DESC desc;
+
+   desc.Format                             = DXGI_FORMAT_R16_UINT;
+   desc.ViewDimension                      = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+   desc.Shader4ComponentMapping            = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+   desc.Texture2DArray.MostDetailedMip     = 0;
+   desc.Texture2DArray.MipLevels           = levels;
+   desc.Texture2DArray.FirstArraySlice     = 0;
+   desc.Texture2DArray.ArraySize           = pages;
+   desc.Texture2DArray.PlaneSlice          = 0;
+   desc.Texture2DArray.ResourceMinLODClamp = 0.0f;
+   ID3D12Device_CreateShaderResourceView(dx.device, resource, &desc, d3d12_handle(dx.srv_cpu, dx.srv_step, table * 3 + slot));
+}
+
+/* What only the Namco System 22 has */
+static bool d3d12_namco22_make(void)
+{
+   d3d12_state_t s;
+   unsigned i;
+
+   if (dx.pages)
+      return true;
+   if (!d3d12_texture_make(&dx.pages, DXGI_FORMAT_R16_UINT, RHI_PACK(RHI_BANK_WIDTH, RHI_BANK_HEIGHT), 1, RHI_NAMCO22_PAGES,
+            D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, 0.0f))
+      return false;
+   d3d12_bank_view(dx.pages, RHI_NAMCO22_PAGES, 1, TABLE_BANK, 0);
+   d3d12_bank_view(dx.pages, RHI_NAMCO22_PAGES, 1, TABLE_COMPOSITE, 1);
+
+   s.root       = dx.root[0];
+   s.src        = D3D12_BLEND_SRC_ALPHA;
+   s.dst        = D3D12_BLEND_INV_SRC_ALPHA;
+   s.format     = COLOUR_FORMAT;
+   s.depth      = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
+   s.depth_test = true;
+   s.layered    = false;
+   s.vertices   = 1;
+   STATE_SHADERS(s, dxil_namco22_vert, dxil_namco22_frag);
+   for (i = 0; i < 3; i++)
+   {
+      s.blend  = i == 1;
+      s.writes = i == 0 ? D3D12_COLOR_WRITE_ENABLE_ALL
+         : i == 1 ? D3D12_COLOR_WRITE_ENABLE_ALL & ~D3D12_COLOR_WRITE_ENABLE_ALPHA : D3D12_COLOR_WRITE_ENABLE_ALPHA;
+      if (!d3d12_pipeline_make(&s, &dx.pipelines[PIPE_NAMCO22 + i]))
+         return false;
+   }
+   s.depth      = D3D12_COMPARISON_FUNC_ALWAYS;
+   s.depth_test = false;
+   s.vertices   = 0;
+   s.writes     = D3D12_COLOR_WRITE_ENABLE_ALL;
+   STATE_SHADERS(s, dxil_post_vert, dxil_namco22_mix_frag);
+   return d3d12_pipeline_make(&s, &dx.pipelines[PIPE_NAMCO22_MIX]);
+}
+
 static bool d3d12_configure(const rhi_config_t *config)
 {
    D3D12_DEPTH_STENCIL_VIEW_DESC dsv;
@@ -1379,6 +1446,8 @@ static bool d3d12_configure(const rhi_config_t *config)
    d3d12_idle();
    d3d12_targets_free();
    dx.config = *config;
+   if (config->namco22 && !d3d12_namco22_make())
+      return false;
    if (!d3d12_texture_make(&dx.colour, COLOUR_FORMAT, config->main_size, 1, 1,
             D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, SCENE_CLEAR_ALPHA)
          || !d3d12_texture_make(&dx.depth, DXGI_FORMAT_R32G8X24_TYPELESS, config->main_size, 1, 1,
@@ -1408,7 +1477,7 @@ static bool d3d12_configure(const rhi_config_t *config)
 
 static unsigned d3d12_caps(void)
 {
-   return RHI_CAP_CLIP_Y_UP | RHI_CAP_EDGES | RHI_CAP_QUADS | RHI_CAP_MODEL2;
+   return RHI_CAP_CLIP_Y_UP | RHI_CAP_EDGES | RHI_CAP_QUADS | RHI_CAP_MODEL2 | RHI_CAP_NAMCO22;
 }
 
 static void d3d12_destroy(void)
@@ -1433,6 +1502,7 @@ static void d3d12_destroy(void)
       RELEASE(ID3D12RootSignature, dx.root[i]);
    }
    RELEASE(ID3D12Resource, dx.bank);
+   RELEASE(ID3D12Resource, dx.pages);
    RELEASE(ID3D12Resource, dx.los);
    d3d12_buffer_free(&dx.rom);
    d3d12_buffer_free(&dx.quad_indices);
@@ -1449,7 +1519,6 @@ static void d3d12_destroy(void)
 static bool d3d12_make(void)
 {
    static const uint32_t white = 0xFFFFFFFFu;
-   D3D12_SHADER_RESOURCE_VIEW_DESC bank;
    unsigned i, j, mask = 1;
 
    dx.event = CreateEventA(NULL, FALSE, FALSE, NULL);
@@ -1470,16 +1539,7 @@ static bool d3d12_make(void)
             D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET, 0.0f))
       return false;
    ID3D12Device_CreateRenderTargetView(dx.device, dx.los, NULL, d3d12_handle(dx.rtv_cpu, dx.rtv_step, RTV_LOS));
-   bank.Format                             = DXGI_FORMAT_R16_UINT;
-   bank.ViewDimension                      = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
-   bank.Shader4ComponentMapping            = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-   bank.Texture2DArray.MostDetailedMip     = 0;
-   bank.Texture2DArray.MipLevels           = RHI_BANK_LEVELS;
-   bank.Texture2DArray.FirstArraySlice     = 0;
-   bank.Texture2DArray.ArraySize           = 2;
-   bank.Texture2DArray.PlaneSlice          = 0;
-   bank.Texture2DArray.ResourceMinLODClamp = 0.0f;
-   ID3D12Device_CreateShaderResourceView(dx.device, dx.bank, &bank, d3d12_handle(dx.srv_cpu, dx.srv_step, TABLE_BANK * 3));
+   d3d12_bank_view(dx.bank, 2, RHI_BANK_LEVELS, TABLE_BANK, 0);
    if (!d3d12_buffer_make(&dx.quad_indices, RHI_QUAD_INDICES * sizeof(uint16_t), D3D12_HEAP_TYPE_UPLOAD))
       return false;
    rhi_quad_indices((uint16_t *)dx.quad_indices.mapped);

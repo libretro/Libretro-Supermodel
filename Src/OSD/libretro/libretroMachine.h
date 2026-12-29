@@ -77,9 +77,11 @@ void machine_detach_renderers(machine_t *machine);
 /* Frames a second of the board, in millionths */
 unsigned machine_frame_rate(const machine_t *machine);
 
-/* Some machines draw their picture without a GPU, and then nothing that has to do with renderers does
- * anything: true for these, with the size of it */
+/* The size of the picture. Some machines draw it without a GPU, and then nothing that has to do with renderers does
+ * anything: true for these, */
 bool machine_picture_size(const machine_t *machine, unsigned *width, unsigned *height);
+/* until this one is told to have a GPU do it. Before it starts. */
+void machine_use_gpu(machine_t *machine);
 /* Where that goes, in pixels of 0xXXRRGGBB and rows of @pitch bytes. NULL if a frame is not to be seen. */
 void machine_set_picture(machine_t *machine, void *pixels, size_t pitch);
 

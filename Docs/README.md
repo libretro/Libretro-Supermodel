@@ -36,9 +36,10 @@ Raspberry Pi and other ARM64 Linux systems.
   alone.
 - **Games of the Namco System 22 and Super System 22:** Ridge Racer, Ridge Racer 2, Rave Racer, Ace Driver,
   Victory Lap, Cyber Commando, Time Crisis, Air Combat 22, Alpine Racer, Alpine Racer 2, Alpine Surfer, Aqua Jet,
-  Armadillo Racing, Cyber Cycles, Dirt Dash, Prop Cycle and Tokyo Wars. The picture is drawn by the CPU,
-  as the board does it, at the 640x480 pixels that it has: no GPU is asked for, and the options of the renderers
-  are without effect. Cabinets can't be linked yet.
+  Armadillo Racing, Cyber Cycles, Dirt Dash, Prop Cycle and Tokyo Wars. At the 640x480 pixels that the board has
+  the picture is drawn by the CPU, as the board does it, and no GPU is asked for. A higher internal resolution,
+  supersampling or widescreen, set before the game is started, has it drawn by the GPU: with every renderer but ARB2
+  and Direct3D 9, which stay with the picture of the CPU. Cabinets can't be linked yet.
 - **Video options:** internal resolution from half to 8x native, supersampling,
   edge anti-aliasing, CRT colour profiles, a widescreen hack (optionally with a wide background
   layer), 2D upscaling filters and crosshairs.
