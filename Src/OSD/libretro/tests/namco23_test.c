@@ -1,0 +1,716 @@
+/*
+ * Tests of the Namco System 23: its CPUs, geometry and picture with random programs, whose results are what
+ * they were when they did the same as upstream's, and the machine with a program of a few instructions.
+ * Run by hand: make check
+ *
+ * This includes Namco23.c for what is inside of it.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "Namco23/Namco23.c"
+
+#define CHECK(x) do { if (!(x)) { printf("%s:%d: %s\n", __FILE__, __LINE__, #x); failures++; } } while (0)
+
+static int failures;
+static UINT32 seed;
+static UINT32 hash;
+static UINT8 state[40 << 20], after[40 << 20];
+static config_t config;
+
+static UINT32 next_random(void)
+{
+   seed ^= seed << 13;
+   seed ^= seed >> 17;
+   seed ^= seed << 5;
+   return seed;
+}
+
+static void add_to_hash(UINT32 value)
+{
+   int i;
+   for (i = 0; i < 4; i++, value >>= 8)
+      hash = (hash ^ (value & 0xFF)) * 16777619u;
+}
+
+static void check_hash(const char *name, UINT32 result, UINT32 expected)
+{
+   if (result == expected)
+      return;
+   printf("%s: %08X, not %08X\n", name, result, expected);
+   failures++;
+}
+
+/******************************************************************************
+ The R4650
+******************************************************************************/
+
+static r4650_t mips;
+static UINT32 mips_ram[0x4000];
+
+/* How often it is read where that is steady is not told */
+static bool mips_steady(void *object, UINT32 addr) { (void)object; return (addr >> 8 & 1) != 0; }
+
+static UINT32 mips_value(UINT32 addr, UINT32 size)
+{
+   if (!mips_steady(NULL, addr))
+   {
+      add_to_hash(addr);
+      add_to_hash(size);
+   }
+   return addr * 2654435761u >> 7;
+}
+
+static UINT8  mips_read8(void *object, UINT32 addr)  { (void)object; return (UINT8)mips_value(addr, 1); }
+static UINT16 mips_read16(void *object, UINT32 addr) { (void)object; return (UINT16)mips_value(addr, 2); }
+static UINT32 mips_read32(void *object, UINT32 addr) { (void)object; return mips_value(addr, 4); }
+static void mips_write8(void *object, UINT32 addr, UINT8 data)   { (void)object; add_to_hash(addr); add_to_hash(data); }
+static void mips_write16(void *object, UINT32 addr, UINT16 data) { (void)object; add_to_hash(addr); add_to_hash(data); }
+static void mips_write32(void *object, UINT32 addr, UINT32 data) { (void)object; add_to_hash(addr); add_to_hash(data); }
+
+/* Of the integers and memory: what an FPU has in NaNs is not the same everywhere */
+static UINT32 mips_instruction(void)
+{
+   const UINT32 r    = next_random();
+   const UINT32 kind = next_random() % 100;
+   const UINT32 regs = ((r >> 3 & 7) + (r >> 9 & 1) * 24) << 21 | (r >> 14 & 7) << 16;
+   const UINT32 imm  = next_random() & 0xFFFF;
+
+   if (kind < 35)                                      /* SPECIAL */
+      return regs | (imm & 7) << 11 | (imm >> 3 & 31) << 6 | (imm >> 8 & 63);
+   if (kind < 40)                                      /* branches, */
+      return 0x04000000 | (regs & 0x03E00000) | (r >> 20 & 31) << 16 | (((imm & 15) - 8) & 0xFFFF);
+   if (kind < 48)
+      return (4 + (r >> 20 & 3) + (r >> 22 & 1) * 16) << 26 | regs | (((imm & 15) - 9) & 0xFFFF);
+   if (kind < 70)                                      /* immediate values, */
+      return (8 + (r >> 20 & 7)) << 26 | regs | imm;
+   if (kind < 73)
+      return (0x18 + (r >> 20) % 5) << 26 | regs | imm;
+   if (kind < 94)                                      /* and memory, but for the FPU's */
+      return (0x20 + (r >> 20 & 15)) << 26 | (28 + (r >> 24 & 3)) << 21 | (regs & 0x1F0000) | (imm & 0x7FF8);
+   if (kind < 97)
+      return 0x70000000 | regs | (imm & 7) << 11 | (imm >> 3 & 3);
+   return 0x42000018;                                  /* ERET */
+}
+
+static UINT32 run_mips(bool saves)
+{
+   static UINT8 saved[sizeof(mips) + 0x1000];
+   blockfile_t file;
+   bus_t bus;
+   int program, i;
+
+   memset(&bus, 0, sizeof(bus));
+   bus.read8   = mips_read8;
+   bus.read16  = mips_read16;
+   bus.read32  = mips_read32;
+   bus.write8  = mips_write8;
+   bus.write16 = mips_write16;
+   bus.write32 = mips_write32;
+   seed        = 0x12345678;
+   hash        = 2166136261u;
+   for (program = 0; program < 200; program++)
+   {
+      for (i = 0; i < 0x4000; i++)
+         mips_ram[i] = mips_instruction();
+      r4650_init(&mips, &bus, mips_steady, false);
+      r4650_map(&mips, 0, 0x10000, mips_ram, true);
+      r4650_map(&mips, 0x0FC00000, 0x10000, mips_ram, true);
+      r4650_reset(&mips);
+      for (i = 1; i < 32; i++)
+      {
+         mips.r[i]  = (UINT64)next_random() << 32 | next_random();
+         mips.r[i] >>= next_random() & 63;
+         if (i >= 28)
+            mips.r[i] = i < 30 ? 0x4000 : 0x01000000 + (next_random() & 0x7FF8);
+      }
+      mips.cp0[12] = 0x2000FC01;
+      for (i = 0; i < 20; i++)
+      {
+         r4650_set_irq(&mips, i & 3, (next_random() & 3) == 0);
+         add_to_hash((UINT32)r4650_run(&mips, 1 + (int)(next_random() % 2000)));
+         add_to_hash(mips.pc);
+         if (saves)
+         {
+            blockfile_open_write(&file, saved, sizeof(saved));
+            r4650_save_state(&mips, &file, "CPU");
+            CHECK(blockfile_finish(&file));
+            memset(mips.r, 0, sizeof(mips.r));
+            mips.pc = 0;
+            blockfile_open_read(&file, saved, (size_t)file.offset);
+            r4650_load_state(&mips, &file, "CPU");
+         }
+      }
+      for (i = 0; i < 32; i++)
+      {
+         add_to_hash((UINT32)mips.r[i]);
+         add_to_hash((UINT32)(mips.r[i] >> 32));
+      }
+      for (i = 0; i < 0x4000; i++)
+         add_to_hash(mips_ram[i]);
+   }
+   return hash;
+}
+
+/******************************************************************************
+ The H8s
+******************************************************************************/
+
+static h83002_t h83002;
+static h83334_t h83334;
+static UINT8 h8_ram[0x20000];
+static UINT8 h8_rom[0x10000];
+static UINT32 h8_events;
+
+static UINT8 h8_read8(void *object, UINT32 addr)
+{
+   (void)object;
+   add_to_hash(addr);
+   return h8_ram[addr & 0x1FFFF];
+}
+
+static UINT16 h8_read16(void *object, UINT32 addr)
+{
+   return (UINT16)(h8_read8(object, addr) << 8 | h8_read8(object, addr + 1));
+}
+
+static void h8_write8(void *object, UINT32 addr, UINT8 data)
+{
+   (void)object;
+   add_to_hash(addr);
+   add_to_hash(data);
+   h8_ram[addr & 0x1FFFF] = data;
+}
+
+static void h8_write16(void *object, UINT32 addr, UINT16 data)
+{
+   h8_write8(object, addr, (UINT8)(data >> 8));
+   h8_write8(object, addr + 1, (UINT8)data);
+}
+
+static UINT8 h8_event(UINT32 what)
+{
+   add_to_hash(what);
+   return (UINT8)(++h8_events * 2654435761u >> 11);
+}
+
+static UINT8 h8_read_port(void *object, unsigned port) { (void)object; return h8_event(port); }
+static void h8_write_port(void *object, unsigned port, UINT8 data) { (void)object; add_to_hash(port << 8 | data); }
+static UINT16 h8_read_analog(void *object, unsigned channel) { (void)object; return (UINT16)(h8_event(channel) << 2); }
+static void h8_serial_out(void *object, unsigned channel, UINT8 data) { (void)object; add_to_hash(channel << 9 | data); }
+static UINT8 h8_serial_clocked(void *object, unsigned channel, int data) { (void)object; return h8_event(channel << 10 ^ (UINT32)data); }
+
+static void make_h8_program(bool wide)
+{
+   int i;
+
+   for (i = 0; i < (int)sizeof(h8_ram); i += 2)
+   {
+      const UINT32 r    = next_random();
+      const UINT32 kind = r >> 20;
+      h8_ram[i]     = (UINT8)r;
+      h8_ram[i + 1] = (UINT8)(r >> 8);
+      if (kind < 400)                                  /* registers of its devices, */
+      {
+         h8_ram[i]     = (UINT8)(0x20 | (r & 0x1F));
+         h8_ram[i + 1] = (UINT8)(0x60 + (r >> 8) % 0xA0);
+      }
+      else if (kind < 600)                             /* branches */
+      {
+         h8_ram[i]     = (UINT8)(0x40 | (r & 0x0F));
+         h8_ram[i + 1] = (UINT8)((r >> 8 & 62) - 40);
+      }
+      else if (kind < 700)                             /* and interrupts */
+      {
+         h8_ram[i]     = 0x06;
+         h8_ram[i + 1] = 0x3F;
+      }
+   }
+   for (i = 0; i < 64; i++)
+   {
+      const UINT32 to = 0x100 + (next_random() & 0xDFFE);
+      if (wide)
+      {
+         h8_ram[i * 4]     = 0;
+         h8_ram[i * 4 + 1] = 0;
+         h8_ram[i * 4 + 2] = (UINT8)(to >> 8);
+         h8_ram[i * 4 + 3] = (UINT8)to;
+      }
+      else
+      {
+         h8_ram[i * 2]     = (UINT8)(to >> 8);
+         h8_ram[i * 2 + 1] = (UINT8)to;
+      }
+   }
+   memcpy(h8_rom, h8_ram, sizeof(h8_rom));
+}
+
+static UINT32 run_h8(bool wide, bool saves)
+{
+   static UINT8 saved[0x4000];
+   const h8_t *cpu = wide ? &h83002.cpu : &h83334.cpu;
+   blockfile_t file;
+   h8_pins_t pins;
+   bus_t bus;
+   int program, i;
+
+   memset(&bus, 0, sizeof(bus));
+   memset(&pins, 0, sizeof(pins));
+   bus.read8           = h8_read8;
+   bus.read16          = h8_read16;
+   bus.write8          = h8_write8;
+   bus.write16         = h8_write16;
+   pins.read_port      = h8_read_port;
+   pins.write_port     = h8_write_port;
+   pins.read_analog    = h8_read_analog;
+   pins.serial_out     = h8_serial_out;
+   pins.serial_clocked = h8_serial_clocked;
+   seed                = 0x87654321;
+   hash                = 2166136261u;
+   h8_events           = 0;
+   for (program = 0; program < 200; program++)
+   {
+      make_h8_program(wide);
+      if (wide)
+      {
+         h83002_init(&h83002, &bus, &pins, h8_rom, sizeof(h8_rom), SERIAL_BIT, 0);
+         h83002_reset(&h83002);
+      }
+      else
+      {
+         h83334_init(&h83334, &bus, &pins, h8_rom, 0x8000);
+         h83334_reset(&h83334);
+      }
+      for (i = 0; i < 60; i++)
+      {
+         const UINT32 r = next_random();
+         const int time = 1 + (int)(r % 300);
+         if (!(r & 0xF000))
+         {
+            if (wide)
+               h83002_serial_in(&h83002, r >> 16 & 1, (UINT8)(r >> 20));
+            else
+               h83334_serial_in(&h83334, r >> 16 & 1, (UINT8)(r >> 20));
+         }
+         if (wide && !(r & 0xF0000))
+            h83002_set_irq(&h83002, r >> 20 & 3, (r >> 24 & 1) != 0);
+         if (wide && !(r & 0xF00000))
+            h83002_trigger_adc(&h83002);
+         add_to_hash((UINT32)(wide ? h83002_run(&h83002, time) : h83334_run(&h83334, time)));
+         add_to_hash(cpu->pc);
+         if (!saves)
+            continue;
+         blockfile_open_write(&file, saved, sizeof(saved));
+         if (wide)
+            h83002_save_state(&h83002, &file, "CPU");
+         else
+            h83334_save_state(&h83334, &file, "CPU");
+         CHECK(blockfile_finish(&file));
+         memset((void *)cpu->er, 0, sizeof(cpu->er));
+         blockfile_open_read(&file, saved, (size_t)file.offset);
+         if (wide)
+            h83002_load_state(&h83002, &file, "CPU");
+         else
+            h83334_load_state(&h83334, &file, "CPU");
+      }
+      for (i = 0; i < 8; i++)
+         add_to_hash(cpu->er[i]);
+   }
+   return hash;
+}
+
+/******************************************************************************
+ The Machine
+******************************************************************************/
+
+static UINT32 program[0x1000];
+static unsigned at;
+
+size_t rom_set_region_size(const rom_set_t *set, const char *region)
+{
+   (void)set;
+   return !strcmp(region, "maincpu") ? sizeof(program) : !strcmp(region, "textilemapl") ? 0x20000
+      : !strcmp(region, "textile") ? NAMCO23_TEXELS : 0;
+}
+
+bool rom_set_load_region(rom_set_t *set, const char *region, void *dest, size_t capacity, size_t word, bool needed)
+{
+   UINT8 *to = (UINT8 *)dest;
+   size_t i;
+
+   (void)set;
+   (void)word;
+   (void)needed;
+   if (!strcmp(region, "maincpu"))
+      for (i = 0; i < capacity && i < sizeof(program); i++)
+         to[i] = (UINT8)(program[i / 4] >> (24 - 8 * (i & 3)));
+   else if (!strcmp(region, "subcpu"))                 /* begins at 100, with a branch to itself. In words, the low byte first. */
+   {
+      to[3]     = 0x01;
+      to[0x101] = 0x40;
+      to[0x100] = 0xFE;
+   }
+   return true;
+}
+
+/* A rectangle as the CPU can send it */
+static void send_quad(namco23_t *m, unsigned depth, unsigned colour, unsigned light, int left, int top, int right, int bottom)
+{
+   int i;
+
+   namco23_geometry_open_direct(m->geometry, 1);
+   namco23_geometry_write_direct(m->geometry, 0);
+   namco23_geometry_write_direct(m->geometry, (UINT16)(depth & 0xFFF));
+   namco23_geometry_write_direct(m->geometry, (UINT16)(depth >> 12));
+   namco23_geometry_write_direct(m->geometry, (UINT16)(colour << 8));
+   namco23_geometry_write_direct(m->geometry, 0);
+   for (i = 0; i < 4; i++)
+   {
+      namco23_geometry_write_direct(m->geometry, 0);
+      namco23_geometry_write_direct(m->geometry, 0);
+      namco23_geometry_write_direct(m->geometry, (UINT16)((i == 1 || i == 2 ? right : left) - 320));
+      namco23_geometry_write_direct(m->geometry, (UINT16)((i >= 2 ? bottom : top) - 240));
+      namco23_geometry_write_direct(m->geometry, (UINT16)(light << 8 | 0x2E));
+      namco23_geometry_write_direct(m->geometry, 0x8000);
+   }
+}
+
+#define PIXEL(x, y) (picture[(y) * NAMCO23_WIDTH + (x)] & 0xFFFFFF)
+static UINT32 picture[NAMCO23_PIXELS];
+
+static void set_byte(UINT32 *words, UINT32 addr, UINT8 data)
+{
+   const int shift = 24 - 8 * (int)(addr & 3);
+   words[addr >> 2] = (words[addr >> 2] & ~((UINT32)0xFF << shift)) | (UINT32)data << shift;
+}
+
+static void set_colour(namco23_t *m, unsigned pen, UINT32 rgb)
+{
+   set_byte(m->palette_ram, pen * 2 + 1, (UINT8)(rgb >> 16));
+   set_byte(m->palette_ram, pen * 2 + 0x10001, (UINT8)(rgb >> 8));
+   set_byte(m->palette_ram, pen * 2 + 0x20001, (UINT8)rgb);
+}
+
+static namco23_t *start(const char *name, const char *stepping)
+{
+   game_t game;
+   namco23_t *m;
+   int i;
+
+   memset(&game, 0, sizeof(game));
+   strcpy(game.name, name);
+   strcpy(game.stepping, stepping);
+   CHECK(namco23_is_for(&game));
+   m = namco23_create(&config);
+   CHECK(m && namco23_load(m, &game, NULL));
+   namco23_reset(m);
+   namco23_set_picture(m, picture, NAMCO23_WIDTH * sizeof(*picture));
+   for (i = 0; i < 0x300; i++)
+      m->state.mixer[NAMCO23_GAMMA + i] = (UINT8)i;
+   for (i = 0; i < 3; i++)
+      m->state.mixer[NAMCO23_POLYGON_FADE + i] = 0xFF;
+   m->state.mixer[NAMCO23_BACKGROUND]     = 0x01;
+   m->state.mixer[NAMCO23_BACKGROUND + 1] = 0x02;
+   m->state.mixer[NAMCO23_BACKGROUND + 2] = 0x03;
+   m->state.mixer[NAMCO23_LAYERS]         = 7;
+   memset(m->text_ram, 0xFF, 128);                     /* tile 0 has nothing, and 1 is all of pen 1 */
+   memset(&m->text_ram[32], 0x11, 128);
+   return m;
+}
+
+/* The CPU counts the blankings at 80001000. What is there is read back by the test. */
+static void make_program(void)
+{
+   static const UINT32 reset[] =
+   {
+      0x3C08A000,                                      /* LUI   T0, A000 */
+      0x24090401,                                      /* ADDIU T1, 0, 0401    (IP2, IE) */
+      0x40896000,                                      /* MTC0  T1, SR */
+      0x1000FFFF,                                      /* B     to itself */
+      0x00000000
+   };
+   static const UINT32 interrupt[] =
+   {
+      0x3C1A8000,                                      /* LUI   K0, 8000 */
+      0x8F5B1000,                                      /* LW    K1, 1000(K0) */
+      0x277B0001,                                      /* ADDIU K1, K1, 1 */
+      0xAF5B1000,                                      /* SW    K1, 1000(K0) */
+      0x3C1AAD00,                                      /* LUI   K0, AD00 */
+      0xA740000A,                                      /* SH    0, 000A(K0) */
+      0x42000018                                       /* ERET */
+   };
+   unsigned i;
+
+   memset(program, 0, sizeof(program));
+   memcpy(program, reset, sizeof(reset));
+   /* It goes to 80000180, which has nothing yet: a jump there from the reset would need more code */
+   for (i = 0; i < sizeof(interrupt) / 4; i++)
+      program[0x400 / 4 + i] = interrupt[i];
+   at = 0x400 / 4;
+}
+
+static void put_handler(namco23_t *m)
+{
+   memcpy(&m->ram[0x180 / 4], &program[at], 0x20);
+}
+
+static void test_machine(void)
+{
+   static INT16 audio[2 * 2000];
+   static UINT32 before[NAMCO23_PIXELS];
+   blockfile_t file;
+   namco23_t *m;
+   unsigned rate, part, i;
+   size_t size;
+
+   namco23_audio_rate(NAMCO23_FRAME_RATE, &rate, &part);
+   CHECK((double)rate / part > 88199.9 && (double)rate / part < 88200.1);
+
+   make_program();
+   m = start("timecrs2", "S23");
+   put_handler(m);
+   set_colour(m, 0x100, 0x204060);
+   set_colour(m, 0x200, 0x300000);
+   set_colour(m, 0x300, 0x003000);
+   set_colour(m, 0x400, 0x000030);
+   set_colour(m, 0x7F01, 0xFFFFFF);
+   m->state.mixer[NAMCO23_TEXT_PALETTE] = 0x7F;
+   m->state.scroll_x                    = 0x35C;
+   m->text_ram[0x1E000 / 4 + 1]         = 0x00010000;  /* the third of the first row */
+   for (i = 0; i < 4; i++)
+      namco23_run_frame(m, audio, i & 1 ? 1472 : 1473);
+   CHECK(PIXEL(31, 0) == 0x010203 && PIXEL(32, 0) == 0xFFFFFF && PIXEL(47, 15) == 0xFFFFFF && PIXEL(48, 0) == 0x010203 && PIXEL(32, 16) == 0x010203);
+   CHECK(m->ram[0x1000 / 4] == 4);
+   CHECK(PIXEL(0, 0) == 0x010203 && PIXEL(639, 479) == 0x010203);
+
+   /* The nearer is on top, and what is sent is there a frame later */
+   for (i = 0; i < 2; i++)
+   {
+      send_quad(m, 100, 1, 0x40, 100, 50, 200, 150);
+      send_quad(m, 200, 2, 0x40, 150, 50, 250, 150);
+      send_quad(m, 50, 3, 0x80, 120, 60, 130, 70);
+      send_quad(m, 300, 4, 0x20, 240, 50, 260, 150);
+      namco23_run_frame(m, audio, 1472);
+   }
+   CHECK(PIXEL(150, 100) == 0x204060 && PIXEL(100, 50) == 0x204060 && PIXEL(199, 149) == 0x204060);
+   CHECK(PIXEL(99, 100) == 0x010203 && PIXEL(260, 100) == 0x010203 && PIXEL(150, 49) == 0x010203 && PIXEL(150, 150) == 0x010203);
+   CHECK(PIXEL(210, 100) == 0x300000 && PIXEL(245, 100) == 0x300000 && PIXEL(255, 100) == 0x000018);
+   CHECK(PIXEL(125, 65) == 0x006000 && PIXEL(119, 65) == 0x204060);
+
+   /* A state goes on as the machine did */
+   blockfile_open_write(&file, state, sizeof(state));
+   namco23_save_state(m, &file);
+   CHECK(blockfile_finish(&file));
+   size = (size_t)file.offset;
+   for (i = 0; i < 4; i++)
+      namco23_run_frame(m, audio, 1472);
+   memcpy(before, picture, sizeof(before));
+   blockfile_open_write(&file, after, sizeof(after));
+   namco23_save_state(m, &file);
+   CHECK(blockfile_finish(&file) && file.offset == size);
+   m->ram[0x1000 / 4] = 0;
+   set_colour(m, 0x100, 0x123456);
+   /* and that of one that draws only the last is no other */
+   blockfile_open_read(&file, state, size);
+   namco23_load_state(m, &file);
+   for (i = 0; i < 4; i++)
+   {
+      namco23_set_picture(m, i == 3 ? picture : NULL, NAMCO23_WIDTH * sizeof(*picture));
+      namco23_run_frame(m, audio, 1472);
+   }
+   blockfile_open_write(&file, state, sizeof(state));
+   namco23_save_state(m, &file);
+   CHECK(blockfile_finish(&file) && file.offset == size && !memcmp(state, after, size));
+   CHECK(!memcmp(before, picture, sizeof(before)) && m->ram[0x1000 / 4] == 10);
+   namco23_free(m);
+}
+
+/* Each kind of board runs with its controls, and goes on from a state */
+static void test_games(void)
+{
+   static const char *const games[][2] =
+   {
+      { "timecrs2v2b", "S23" }, { "panicprk", "S23" }, { "downhill", "S23" }, { "finfurl", "S22.5" }, { "finfurl2", "S23" },
+      { "rapidrvr", "S22.5" }, { "gunwars", "SS23" }, { "raceon", "SS23" }, { "500gp", "SS23" }, { "aking", "SS23" },
+      { "crszone", "SS23E2" }
+   };
+   static INT16 audio[2 * 2000];
+   blockfile_t file;
+   size_t size;
+   unsigned game, i;
+
+   make_program();
+   for (game = 0; game < sizeof(games) / sizeof(games[0]); game++)
+   {
+      namco23_t *m = start(games[game][0], games[game][1]);
+      set_colour(m, 0x100, 0x204060);
+      for (i = 0; i < 3; i++)
+      {
+         send_quad(m, 100, 1, 0x40, 100, 50, 200, 150);
+         namco23_run_frame(m, audio, 1472);
+      }
+      CHECK(PIXEL(10, 10) == 0x010203 && PIXEL(150, 100) == 0x204060);
+      blockfile_open_write(&file, state, sizeof(state));
+      namco23_save_state(m, &file);
+      CHECK(blockfile_finish(&file));
+      size = (size_t)file.offset;
+      namco23_run_frame(m, audio, 1472);
+      blockfile_open_write(&file, after, sizeof(after));
+      namco23_save_state(m, &file);
+      CHECK(blockfile_finish(&file));
+      blockfile_open_read(&file, state, size);
+      namco23_load_state(m, &file);
+      namco23_run_frame(m, audio, 1472);
+      blockfile_open_write(&file, state, sizeof(state));
+      namco23_save_state(m, &file);
+      CHECK(blockfile_finish(&file) && file.offset == size && !memcmp(state, after, size));
+      namco23_free(m);
+   }
+}
+
+/******************************************************************************
+ Polygons
+******************************************************************************/
+
+static void nothing(void *object, bool on) { (void)object; (void)on; }
+
+static void send_long(namco23_geometry_t *g, UINT32 data)
+{
+   namco23_geometry_write(g, (UINT16)(data >> 16));
+   namco23_geometry_write(g, (UINT16)data);
+}
+
+/* Commands with random matrices, vectors and models: 0 pixels differ from upstream's */
+static UINT32 run_polygons(void)
+{
+   static UINT32 points[0x8000], tiles[0x10000], palette[0xC000], text[0x8000];
+   static UINT8 texels[NAMCO23_TEXELS];
+   static UINT16 stencil[NAMCO23_STENCIL], mixer[0x400], fog[0x100], scroll[NAMCO23_HEIGHT];
+   namco23_geometry_memory_t memory;
+   namco23_picture_memory_t video;
+   namco23_geometry_t *g;
+   namco23_picture_t *p;
+   namco23_frame_t frame;
+   int i, k, n, model, pictures;
+
+   seed = 0x2468ACE1;
+   hash = 2166136261u;
+   for (i = 0; i < 0x10000; i++)
+      tiles[i]   = (next_random() & 0xE001FFFF & ~(UINT32)0xFF) | (next_random() & 0x01FFFF00);
+   for (i = 0; i < NAMCO23_TEXELS; i += 4)
+   {
+      const UINT32 r = next_random();
+      texels[i]     = (UINT8)r;
+      texels[i + 1] = (UINT8)(r >> 8);
+      texels[i + 2] = (UINT8)(r >> 16);
+      texels[i + 3] = (UINT8)(r >> 24);
+   }
+   for (i = 0; i < 0xC000; i++)
+      palette[i] = next_random();
+   for (i = 0; i < NAMCO23_STENCIL; i++)
+      stencil[i] = (UINT16)next_random();
+   for (i = 0; i < 0x100; i++)
+      fog[i]     = (UINT16)(i * 32);
+   for (i = 0; i < 0x300; i++)
+      mixer[NAMCO23_GAMMA + i] = (UINT8)i;
+   for (model = 1; model <= 16; model++)
+   {
+      n             = model * 0x400;
+      points[model] = (UINT32)n;
+      for (k = 0; k < 8; k++)
+      {
+         const UINT32 r = next_random();
+         const int x    = (int)(next_random() % 16000) - 8000;
+         const int y    = (int)(next_random() % 16000) - 8000;
+         points[n++]    = (r & 0x0F000000) | (r & 1) << 21 | (r >> 1 & 3) << 19 | (UINT32)(k == 7) << 16 | 4 << 8;
+         points[n++]    = (next_random() & 0x7F000000) | (next_random() & 0x320) | (r >> 4 & 7 ? 0 : 0xC00);
+         for (i = 0; i < ((r >> 1 & 3) == 3 ? 4 : 1); i++)
+            points[n++] = next_random();
+         for (i = 0; i < 4; i++)
+         {
+            const int size = 1000 + (int)(next_random() % 8000);
+            const UINT32 u = next_random();
+            points[n++]    = ((UINT32)(x + (i == 1 || i == 2 ? size : -size)) & 0xFFFFFF) | (u & 0x0F0F0000) << 8 | (u & 0x0F000000);
+            points[n++]    = ((UINT32)(y + (i >= 2 ? size : -size)) & 0xFFFFFF) | u << 24;
+            points[n++]    = ((UINT32)(next_random() % 4000) & 0xFFFFFF) | (u & 0xFF00) << 16;
+         }
+      }
+   }
+
+   memset(&memory, 0, sizeof(memory));
+   memory.point_rom   = points;
+   memory.point_words = 0x8000;
+   memory.mixer       = mixer;
+   memory.interrupt   = nothing;
+   memory.flushed     = nothing;
+   memset(&video, 0, sizeof(video));
+   video.texels       = texels;
+   video.tiles        = tiles;
+   video.tile_mask    = 0xFF00;
+   video.stencil      = stencil;
+   video.mixer        = mixer;
+   video.palette      = palette;
+   video.text         = text;
+   video.scroll_x     = scroll;
+   video.scroll_y     = scroll;
+   g = namco23_geometry_create(&memory);
+   p = namco23_picture_create(&video);
+   CHECK(g && p);
+   namco23_geometry_reset(g);
+   n = 0;
+   for (pictures = 0; pictures < 40; pictures++)
+   {
+      for (i = 0; i < 0x20; i++)
+         mixer[i] = (UINT8)next_random();
+      if (pictures & 1)
+         mixer[NAMCO23_POLYGON_FADE] = mixer[NAMCO23_POLYGON_FADE + 1] = mixer[NAMCO23_POLYGON_FADE + 2] = 0xFF;
+      if (pictures & 2)
+         mixer[NAMCO23_ALPHA]        = 0;
+      if (pictures & 4)
+         mixer[NAMCO23_FADE_FLAGS]   = 0;
+      mixer[NAMCO23_LAYERS] = 5;
+      for (k = 0; k < 30; k++)
+      {
+         const UINT32 r = next_random();
+         namco23_geometry_write(g, 0x004A);            /* a matrix, */
+         namco23_geometry_write(g, (UINT16)(r & 3));
+         for (i = 0; i < 9; i++)
+            namco23_geometry_write(g, (UINT16)(i % 4 ? next_random() % 0x2000 - 0x1000 : 0x3C00));
+         namco23_geometry_write(g, 0x0057);            /* a vector */
+         namco23_geometry_write(g, (UINT16)(r & 3));
+         send_long(g, (next_random() % 40000 - 20000) & 0xFFFFFF);
+         send_long(g, (next_random() % 30000 - 15000) & 0xFFFFFF);
+         send_long(g, 5000 + next_random() % 60000);
+         namco23_geometry_write(g, 0x8003);            /* and a model */
+         namco23_geometry_write(g, (UINT16)(1 + (r >> 4 & 15)));
+         namco23_geometry_write(g, (UINT16)(r & 3));
+         namco23_geometry_write(g, (UINT16)(r & 3));
+      }
+      namco23_geometry_set_fog(g, pictures & 8 ? fog : NULL);
+      namco23_geometry_finish(g, 0, false, &frame);
+      namco23_picture_draw(p, g, &frame, picture, NAMCO23_WIDTH * sizeof(*picture));
+      n += (int)frame.count;
+      for (i = 0; i < NAMCO23_PIXELS; i++)
+         add_to_hash(picture[i] & 0xFFFFFF);
+   }
+   CHECK(n > 1000);
+   namco23_picture_free(p);
+   namco23_geometry_free(g);
+   return hash;
+}
+
+int main(void)
+{
+   check_hash("R4650", run_mips(false), 0x049E4BE0);
+   check_hash("R4650 with states", run_mips(true), 0x049E4BE0);
+   check_hash("H8/3002", run_h8(true, false), 0x422EDDFD);
+   check_hash("H8/3002 with states", run_h8(true, true), 0x422EDDFD);
+   check_hash("H8/3334", run_h8(false, false), 0x44047246);
+   check_hash("H8/3334 with states", run_h8(false, true), 0x44047246);
+   check_hash("polygons", run_polygons(), 0xFE56FDC5);
+   test_machine();
+   test_games();
+   printf("namco23_test: %s\n", failures ? "FAILED" : "ok");
+   return failures != 0;
+}

@@ -11819,4 +11819,1083 @@
       </region>
     </roms>
   </game>
+  <!-- Namco System 22.5, 23 (S23), Super System 23 (SS23) and its Evolution 2 (SS23E2). The program of the board with the
+       controls is a device of its own in MAME: namco_tssio, namco_asca1, asca3, asca3a and asca5, namco_csz1. Without it
+       there are no controls. -->
+  <game name="timecrs2">
+    <identity>
+      <title>Time Crisis II</title>
+      <version>US, TSS3 Ver. B</version>
+      <manufacturer>Namco</manufacturer>
+      <year>1997</year>
+    </identity>
+    <hardware>
+      <stepping>S23</stepping>
+      <inputs>
+        <input type="common" />
+        <input type="gun1" />
+        <input type="gun_pedal" />
+      </inputs>
+    </hardware>
+    <roms>
+      <region name="maincpu" stride="2" chunk_size="1">
+        <file offset="0" name="tss3verb.2" crc32="0xC7BE691F" size="0x200000" />
+        <file offset="1" name="tss3verb.1" crc32="0x6E3F232B" size="0x200000" />
+      </region>
+      <region name="subcpu" stride="1" chunk_size="1">
+        <file offset="0" name="tss1vera.3" crc32="0x41E41994" size="0x80000" />
+      </region>
+      <region name="data" stride="2" chunk_size="1">
+        <file offset="0" name="tss1mtah.2j" crc32="0x697C26ED" size="0x800000" />
+        <file offset="1" name="tss1mtal.2h" crc32="0xBFC79190" size="0x800000" />
+        <file offset="0x1000000" name="tss1mtbh.2m" crc32="0x82582776" size="0x800000" />
+        <file offset="0x1000001" name="tss1mtbl.2f" crc32="0xE648BEA4" size="0x800000" />
+      </region>
+      <region name="textile" stride="1" chunk_size="1">
+        <file offset="0" name="tss1cgll.4m" crc32="0x18433AAA" size="0x800000" />
+        <file offset="0x800000" name="tss1cglm.4k" crc32="0x669974C2" size="0x800000" />
+        <file offset="0x1000000" name="tss1cgum.4j" crc32="0xC22739E1" size="0x800000" />
+        <file offset="0x1800000" name="tss1cguu.4f" crc32="0x76924E04" size="0x800000" />
+      </region>
+      <region name="textilemapl" stride="1" chunk_size="1">
+        <file offset="0" name="tss1ccrl.7f" crc32="0x3A325FE7" size="0x400000" />
+      </region>
+      <region name="textilemaph" stride="1" chunk_size="1">
+        <file offset="0" name="tss1ccrh.7e" crc32="0xF998DE1A" size="0x200000" />
+      </region>
+      <region name="pointrom" stride="4" chunk_size="2">
+        <file offset="0" name="tss1pt0h.7a" crc32="0xCDBE0BA8" size="0x400000" />
+        <file offset="2" name="tss1pt0l.7c" crc32="0x896F0FB4" size="0x400000" />
+        <file offset="0x800000" name="tss1pt1h.5a" crc32="0x63647596" size="0x400000" />
+        <file offset="0x800002" name="tss1pt1l.5c" crc32="0x5A09921F" size="0x400000" />
+        <file offset="0x1000000" name="tss1pt2h.4a" crc32="0x9B06E22D" size="0x400000" />
+        <file offset="0x1000002" name="tss1pt2l.4c" crc32="0x4B230D79" size="0x400000" />
+      </region>
+      <region name="c352" stride="1" chunk_size="1">
+        <file offset="0" name="tss1wavel.2c" crc32="0xDEAEAD26" size="0x800000" />
+        <file offset="0x800000" name="tss1waveh.2a" crc32="0x5C8758B4" size="0x800000" />
+      </region>
+      <region name="tssio" stride="1" chunk_size="1" required="false">
+        <file offset="0" name="tssioprog.ic3" crc32="0xEDAD4538" size="0x40000" />
+      </region>
+    </roms>
+  </game>
+  <game name="timecrs2v4a" parent="timecrs2">
+    <identity>
+      <title>Time Crisis II</title>
+      <version>World, TSS4 Ver. A</version>
+      <manufacturer>Namco</manufacturer>
+      <year>1997</year>
+    </identity>
+    <hardware>
+      <stepping>SS23</stepping>
+      <inputs>
+        <input type="common" />
+        <input type="gun1" />
+        <input type="gun_pedal" />
+      </inputs>
+    </hardware>
+    <roms>
+      <region name="maincpu" stride="2" chunk_size="1">
+        <file offset="0" name="tss4vera.2" crc32="0xC84EDD3B" size="0x200000" />
+        <file offset="1" name="tss4vera.1" crc32="0x26F57C83" size="0x200000" />
+      </region>
+    </roms>
+  </game>
+  <game name="timecrs2v5a" parent="timecrs2">
+    <identity>
+      <title>Time Crisis II</title>
+      <version>US, TSS5 Ver. A</version>
+      <manufacturer>Namco</manufacturer>
+      <year>1997</year>
+    </identity>
+    <hardware>
+      <stepping>SS23</stepping>
+      <inputs>
+        <input type="common" />
+        <input type="gun1" />
+        <input type="gun_pedal" />
+      </inputs>
+    </hardware>
+    <roms>
+      <region name="maincpu" stride="2" chunk_size="1">
+        <file offset="0" name="tss5vera.2" crc32="0x71EF4821" size="0x200000" />
+        <file offset="1" name="tss5vera.1" crc32="0x8DFCDD76" size="0x200000" />
+      </region>
+    </roms>
+  </game>
+  <game name="timecrs2v2b">
+    <identity>
+      <title>Time Crisis II</title>
+      <version>World, TSS2 Ver. B</version>
+      <manufacturer>Namco</manufacturer>
+      <year>1997</year>
+    </identity>
+    <hardware>
+      <stepping>S23</stepping>
+      <inputs>
+        <input type="common" />
+        <input type="gun1" />
+        <input type="gun_pedal" />
+      </inputs>
+    </hardware>
+    <roms>
+      <region name="maincpu" stride="2" chunk_size="1">
+        <file offset="0" name="tss2verb.2" crc32="0xFB129049" size="0x200000" />
+        <file offset="1" name="tss2verb.1" crc32="0x2D6A1D3E" size="0x200000" />
+      </region>
+      <region name="subcpu" stride="1" chunk_size="1">
+        <file offset="0" name="tss1vera.3" crc32="0x41E41994" size="0x80000" />
+      </region>
+      <region name="data" stride="2" chunk_size="1">
+        <file offset="0" name="tss1mtah.2j" crc32="0x697C26ED" size="0x800000" />
+        <file offset="1" name="tss1mtal.2h" crc32="0xBFC79190" size="0x800000" />
+        <file offset="0x1000000" name="tss1mtbh.2m" crc32="0x82582776" size="0x800000" />
+        <file offset="0x1000001" name="tss1mtbl.2f" crc32="0xE648BEA4" size="0x800000" />
+      </region>
+      <region name="textile" stride="1" chunk_size="1">
+        <file offset="0" name="tss1cgll.4m" crc32="0x18433AAA" size="0x800000" />
+        <file offset="0x800000" name="tss1cglm.4k" crc32="0x669974C2" size="0x800000" />
+        <file offset="0x1000000" name="tss1cgum.4j" crc32="0xC22739E1" size="0x800000" />
+        <file offset="0x1800000" name="tss1cguu.4f" crc32="0x76924E04" size="0x800000" />
+      </region>
+      <region name="textilemapl" stride="1" chunk_size="1">
+        <file offset="0" name="tss1ccrl.7f" crc32="0x3A325FE7" size="0x400000" />
+      </region>
+      <region name="textilemaph" stride="1" chunk_size="1">
+        <file offset="0" name="tss1ccrh.7e" crc32="0xF998DE1A" size="0x200000" />
+      </region>
+      <region name="pointrom" stride="4" chunk_size="2">
+        <file offset="0" name="tss1pt0h.7a" crc32="0xCDBE0BA8" size="0x400000" />
+        <file offset="2" name="tss1pt0l.7c" crc32="0x896F0FB4" size="0x400000" />
+        <file offset="0x800000" name="tss1pt1h.5a" crc32="0x63647596" size="0x400000" />
+        <file offset="0x800002" name="tss1pt1l.5c" crc32="0x5A09921F" size="0x400000" />
+        <file offset="0x1000000" name="tss1pt2h.4a" crc32="0x9B06E22D" size="0x400000" />
+        <file offset="0x1000002" name="tss1pt2l.4c" crc32="0x4B230D79" size="0x400000" />
+      </region>
+      <region name="c352" stride="1" chunk_size="1">
+        <file offset="0" name="tss1wavel.2c" crc32="0xDEAEAD26" size="0x800000" />
+        <file offset="0x800000" name="tss1waveh.2a" crc32="0x5C8758B4" size="0x800000" />
+      </region>
+      <region name="tssio" stride="1" chunk_size="1" required="false">
+        <file offset="0" name="tssioprog.ic3" crc32="0xEDAD4538" size="0x40000" />
+      </region>
+    </roms>
+  </game>
+  <game name="timecrs2v1b" parent="timecrs2">
+    <identity>
+      <title>Time Crisis II</title>
+      <version>Japan, TSS1 Ver. B</version>
+      <manufacturer>Namco</manufacturer>
+      <year>1997</year>
+    </identity>
+    <hardware>
+      <stepping>S23</stepping>
+      <inputs>
+        <input type="common" />
+        <input type="gun1" />
+        <input type="gun_pedal" />
+      </inputs>
+    </hardware>
+    <roms>
+      <region name="maincpu" stride="2" chunk_size="1">
+        <file offset="0" name="tss1verb.2" crc32="0x10EBCB71" size="0x200000" />
+        <file offset="1" name="tss1verb.1" crc32="0x4F9A38EF" size="0x200000" />
+      </region>
+    </roms>
+  </game>
+  <game name="panicprk">
+    <identity>
+      <title>Panic Park</title>
+      <version>World, PNP2 Ver. A</version>
+      <manufacturer>Namco</manufacturer>
+      <year>1998</year>
+    </identity>
+    <hardware>
+      <stepping>S23</stepping>
+      <inputs>
+        <input type="common" />
+        <input type="analog_joystick" />
+        <input type="analog_joystick2" />
+      </inputs>
+    </hardware>
+    <roms>
+      <region name="maincpu" stride="2" chunk_size="1">
+        <file offset="0" name="pnp2vera.ic2" crc32="0xCD528597" size="0x200000" />
+        <file offset="1" name="pnp2vera.ic1" crc32="0x80FEA853" size="0x200000" />
+      </region>
+      <region name="subcpu" stride="1" chunk_size="1">
+        <file offset="0" name="pnp1vera.ic3" crc32="0xFE4BC6F4" size="0x80000" />
+      </region>
+      <region name="data" stride="2" chunk_size="1">
+        <file offset="0" name="pnp1mtah.2j" crc32="0x37ADDDDD" size="0x800000" />
+        <file offset="1" name="pnp1mtal.2h" crc32="0x6490FAAA" size="0x800000" />
+      </region>
+      <region name="textile" stride="1" chunk_size="1">
+        <file offset="0" name="pnp1cgll.4m" crc32="0xD03932CF" size="0x800000" />
+        <file offset="0x800000" name="pnp1cglm.5k" crc32="0xABF4CCF2" size="0x800000" />
+        <file offset="0x1000000" name="pnp1cgum.4j" crc32="0x206217CA" size="0x800000" />
+        <file offset="0x1800000" name="pnp1cguu.5f" crc32="0xCD64F57F" size="0x800000" />
+      </region>
+      <region name="textilemapl" stride="1" chunk_size="1">
+        <file offset="0" name="pnp1ccrl.7f" crc32="0xB7BC43C2" size="0x200000" />
+      </region>
+      <region name="textilemaph" stride="1" chunk_size="1">
+        <file offset="0" name="pnp1ccrh.7e" crc32="0xCAAF1B73" size="0x200000" />
+      </region>
+      <region name="pointrom" stride="4" chunk_size="2">
+        <file offset="0" name="pnp1pt0h.7a" crc32="0x43FC2246" size="0x400000" />
+        <file offset="2" name="pnp1pt0l.7c" crc32="0x26AF5FA1" size="0x400000" />
+        <file offset="0x800000" name="pnp1pt1h.5a" crc32="0x1FF470C0" size="0x400000" />
+        <file offset="0x800002" name="pnp1pt1l.5c" crc32="0x15C6F236" size="0x400000" />
+      </region>
+      <region name="c352" stride="1" chunk_size="1">
+        <file offset="0" name="pnp1wavel.2c" crc32="0x35C6A9BD" size="0x800000" />
+        <file offset="0x800000" name="pnp1waveh.2a" crc32="0x6FA1826A" size="0x800000" />
+      </region>
+      <region name="nvram" stride="1" chunk_size="1">
+        <file offset="0" name="nvram" crc32="0x10FB7B12" size="0x10000" />
+      </region>
+      <region name="asca3a" stride="1" chunk_size="1" required="false">
+        <file offset="0" name="asca-3a.ic14" crc32="0x8E9266E5" size="0x40000" />
+      </region>
+    </roms>
+  </game>
+  <game name="panicprkj" parent="panicprk">
+    <identity>
+      <title>Panic Park</title>
+      <version>Japan, PNP1 Ver. B</version>
+      <manufacturer>Namco</manufacturer>
+      <year>1997</year>
+    </identity>
+    <hardware>
+      <stepping>S23</stepping>
+      <inputs>
+        <input type="common" />
+        <input type="analog_joystick" />
+        <input type="analog_joystick2" />
+      </inputs>
+    </hardware>
+    <roms>
+      <region name="maincpu" stride="2" chunk_size="1">
+        <file offset="0" name="pnp1verb.ic2" crc32="0xA46E34F8" size="0x200000" />
+        <file offset="1" name="pnp1verb.ic1" crc32="0x4DE52A64" size="0x200000" />
+      </region>
+      <region name="nvram" stride="1" chunk_size="1">
+        <file offset="0" name="panicprkj.nv" crc32="0x22362B2A" size="0x10000" />
+      </region>
+    </roms>
+  </game>
+  <game name="finfurl">
+    <identity>
+      <title>Final Furlong</title>
+      <version>World, FF2 Ver. A</version>
+      <manufacturer>Namco</manufacturer>
+      <year>1997</year>
+    </identity>
+    <hardware>
+      <stepping>S22.5</stepping>
+      <inputs>
+        <input type="common" />
+        <input type="analog_joystick" />
+      </inputs>
+    </hardware>
+    <roms>
+      <region name="maincpu" stride="2" chunk_size="1">
+        <file offset="0" name="ff2vera.ic2" crc32="0xE10F9DFA" size="0x200000" />
+        <file offset="1" name="ff2vera.ic1" crc32="0x5A90FFBF" size="0x200000" />
+      </region>
+      <region name="subcpu" stride="1" chunk_size="1">
+        <file offset="0" name="ff2vera.ic3" crc32="0xAB681078" size="0x80000" />
+      </region>
+      <region name="data" stride="2" chunk_size="1">
+        <file offset="0" name="ff2mtah.3j" crc32="0x161003CD" size="0x400000" />
+        <file offset="1" name="ff2mtal.1j" crc32="0xED1A5BF2" size="0x400000" />
+      </region>
+      <region name="textile" stride="1" chunk_size="1">
+        <file offset="0" name="ff2cgll.8b" crc32="0x8E6C34EB" size="0x400000" />
+        <file offset="0x400000" name="ff2cglm.7b" crc32="0x406F321B" size="0x400000" />
+        <file offset="0x800000" name="ff2cgum.6b" crc32="0xB808BE59" size="0x400000" />
+        <file offset="0xC00000" name="ff2cguu.5b" crc32="0x595DEEE4" size="0x400000" />
+      </region>
+      <region name="sprites" stride="1" chunk_size="1">
+        <file offset="0" name="ff2sprll.12t" crc32="0x1B305A13" size="0x400000" />
+        <file offset="0x400000" name="ff2sprlm.11p" crc32="0x421A8FBF" size="0x400000" />
+        <file offset="0x800000" name="ff2sprum.10p" crc32="0xCB53C03E" size="0x400000" />
+        <file offset="0xC00000" name="ff2spruu.9p" crc32="0xC134B0DE" size="0x400000" />
+      </region>
+      <region name="textilemapl" stride="1" chunk_size="1">
+        <file offset="0" name="ff2ccrl.11a" crc32="0xF1F9E77C" size="0x200000" />
+      </region>
+      <region name="textilemaph" stride="1" chunk_size="1">
+        <file offset="0" name="ff2ccrh.11b" crc32="0x71228C61" size="0x200000" />
+      </region>
+      <region name="pointrom" stride="4" chunk_size="2">
+        <file offset="0" name="ff2pt0h.9l" crc32="0x344CE7A5" size="0x400000" />
+        <file offset="2" name="ff2pt0l.9j" crc32="0x7EEDA441" size="0x400000" />
+      </region>
+      <region name="c352" stride="1" chunk_size="1">
+        <file offset="0" name="ff2wavel.2s" crc32="0x6235C605" size="0x800000" />
+        <file offset="0x800000" name="ff2waveh.3s" crc32="0x2A59492A" size="0x800000" />
+      </region>
+      <region name="asca1" stride="1" chunk_size="1" required="false">
+        <file offset="0" name="asc1_io-a.ic13" crc32="0x77CDF69A" size="0x40000" />
+      </region>
+    </roms>
+  </game>
+  <game name="rapidrvr">
+    <identity>
+      <title>Rapid River</title>
+      <version>US, RD3 Ver. C</version>
+      <manufacturer>Namco</manufacturer>
+      <year>1997</year>
+    </identity>
+    <hardware>
+      <stepping>S22.5</stepping>
+      <inputs>
+        <input type="common" />
+        <input type="analog_joystick" />
+      </inputs>
+    </hardware>
+    <roms>
+      <region name="maincpu" stride="2" chunk_size="1">
+        <file offset="0" name="rd3verc.ic2" crc32="0xC15C0F30" size="0x200000" />
+        <file offset="1" name="rd3verc.ic1" crc32="0x9D7F4411" size="0x200000" />
+      </region>
+      <region name="subcpu" stride="1" chunk_size="1">
+        <file offset="0" name="rd3verc.ic3" crc32="0x6E26FBAF" size="0x80000" />
+      </region>
+      <region name="data" stride="2" chunk_size="1">
+        <file offset="0" name="rd1mtah.3j" crc32="0xD8FA0F3D" size="0x400000" />
+        <file offset="1" name="rd1mtal.1j" crc32="0x8F0EFA86" size="0x400000" />
+      </region>
+      <region name="textile" stride="1" chunk_size="1">
+        <file offset="0" name="rd1cgll.8b" crc32="0xB58B92AC" size="0x800000" />
+        <file offset="0x800000" name="rd1cglm.7b" crc32="0x447067FA" size="0x800000" />
+        <file offset="0x1000000" name="rd1cgum.6b" crc32="0xC50DE2EF" size="0x800000" />
+        <file offset="0x1800000" name="rd1cguu.5b" crc32="0x611BAB41" size="0x800000" />
+      </region>
+      <region name="sprites" stride="1" chunk_size="1">
+        <file offset="0" name="rd1sprll.12t" crc32="0x8D450259" size="0x400000" />
+        <file offset="0x400000" name="rd1sprlm.11p" crc32="0x6C8DB3A5" size="0x400000" />
+        <file offset="0x800000" name="rd1sprum.10p" crc32="0x8E08B2C6" size="0x400000" />
+        <file offset="0xC00000" name="rd1spruu.9p" crc32="0xF20A9673" size="0x400000" />
+      </region>
+      <region name="textilemapl" stride="1" chunk_size="1">
+        <file offset="0" name="rd1ccrl.11a" crc32="0xB0EA2B32" size="0x200000" />
+      </region>
+      <region name="textilemaph" stride="1" chunk_size="1">
+        <file offset="0" name="rd1ccrh.11b" crc32="0xFAFFFB86" size="0x200000" />
+      </region>
+      <region name="pointrom" stride="4" chunk_size="2">
+        <file offset="0" name="rd1pt0h.9l" crc32="0x6F280EFF" size="0x400000" />
+        <file offset="2" name="rd1pt0l.9j" crc32="0x47B1C5A5" size="0x400000" />
+        <file offset="0x800000" name="rd1pt1h.10l" crc32="0x37BD9BDF" size="0x400000" />
+        <file offset="0x800002" name="rd1pt1l.10j" crc32="0x91131CB3" size="0x400000" />
+        <file offset="0x1000000" name="rd1pt2h.11l" crc32="0xFA601E83" size="0x400000" />
+        <file offset="0x1000002" name="rd1pt2l.11j" crc32="0x3423FF9F" size="0x400000" />
+        <file offset="0x1800000" name="rd1pt3h.12l" crc32="0xE82FF66A" size="0x400000" />
+        <file offset="0x1800002" name="rd1pt3l.12j" crc32="0x7216D63E" size="0x400000" />
+      </region>
+      <region name="c352" stride="1" chunk_size="1">
+        <file offset="0" name="rd1wavel.2s" crc32="0xBF52C08C" size="0x800000" />
+        <file offset="0x800000" name="rd1waveh.3s" crc32="0xEF0136B5" size="0x800000" />
+      </region>
+      <region name="asca1" stride="1" chunk_size="1" required="false">
+        <file offset="0" name="asc1_io-a.ic13" crc32="0x77CDF69A" size="0x40000" />
+      </region>
+    </roms>
+  </game>
+  <game name="rapidrvrv2c" parent="rapidrvr">
+    <identity>
+      <title>Rapid River</title>
+      <version>World, RD2 Ver. C</version>
+      <manufacturer>Namco</manufacturer>
+      <year>1997</year>
+    </identity>
+    <hardware>
+      <stepping>S22.5</stepping>
+      <inputs>
+        <input type="common" />
+        <input type="analog_joystick" />
+      </inputs>
+    </hardware>
+    <roms>
+      <region name="maincpu" stride="2" chunk_size="1">
+        <file offset="0" name="rd2verc.ic2" crc32="0x234FC2F4" size="0x200000" />
+        <file offset="1" name="rd2verc.ic1" crc32="0x651C5DA4" size="0x200000" />
+      </region>
+    </roms>
+  </game>
+  <game name="rapidrvrp" parent="rapidrvr">
+    <identity>
+      <title>Rapid River</title>
+      <version>Prototype</version>
+      <manufacturer>Namco</manufacturer>
+      <year>1997</year>
+    </identity>
+    <hardware>
+      <stepping>S22.5</stepping>
+      <inputs>
+        <input type="common" />
+        <input type="analog_joystick" />
+      </inputs>
+    </hardware>
+    <roms>
+      <region name="maincpu" stride="2" chunk_size="1">
+        <file offset="0" name="29f016.ic2" crc32="0x9F72A7CD" size="0x200000" />
+        <file offset="1" name="29f016.ic1" crc32="0xD395A244" size="0x200000" />
+      </region>
+      <region name="subcpu" stride="1" chunk_size="1">
+        <file offset="0" name="29f400.ic3" crc32="0xF194C942" size="0x80000" />
+      </region>
+    </roms>
+  </game>
+  <game name="500gp">
+    <identity>
+      <title>500 GP</title>
+      <version>US, 5GP3 Ver. C</version>
+      <manufacturer>Namco</manufacturer>
+      <year>1998</year>
+    </identity>
+    <hardware>
+      <stepping>SS23</stepping>
+      <inputs>
+        <input type="common" />
+        <input type="vehicle" />
+        <input type="shiftupdown" />
+        <input type="viewchange" />
+      </inputs>
+    </hardware>
+    <roms>
+      <region name="maincpu" stride="2" chunk_size="1">
+        <file offset="0" name="5gp3verc.2" crc32="0xE2D43468" size="0x200000" />
+        <file offset="1" name="5gp3verc.1" crc32="0xF6EFC94A" size="0x200000" />
+      </region>
+      <region name="subcpu" stride="1" chunk_size="1">
+        <file offset="0" name="5gp3verc.3" crc32="0xB323ABDF" size="0x80000" />
+      </region>
+      <region name="data" stride="2" chunk_size="1">
+        <file offset="0" name="5gp1mtah.2j" crc32="0x246E4B7A" size="0x800000" />
+        <file offset="1" name="5gp1mtal.2h" crc32="0x1BB00C7B" size="0x800000" />
+        <file offset="0x1000000" name="5gp1mtbh.2m" crc32="0x352360E8" size="0x800000" />
+        <file offset="0x1000001" name="5gp1mtbl.2f" crc32="0x66640606" size="0x800000" />
+      </region>
+      <region name="textile" stride="1" chunk_size="1">
+        <file offset="0" name="5gp1cgll.4m" crc32="0x0CC5BF35" size="0x800000" />
+        <file offset="0x800000" name="5gp1cglm.4k" crc32="0x31557D48" size="0x800000" />
+        <file offset="0x1000000" name="5gp1cgum.4j" crc32="0x0265B701" size="0x800000" />
+        <file offset="0x1800000" name="5gp1cguu.4f" crc32="0xC411163B" size="0x800000" />
+      </region>
+      <region name="textilemapl" stride="1" chunk_size="1">
+        <file offset="0" name="5gp1ccrl.7f" crc32="0xE7C77E1F" size="0x400000" />
+      </region>
+      <region name="textilemaph" stride="1" chunk_size="1">
+        <file offset="0" name="5gp1ccrh.7e" crc32="0xB2EBA764" size="0x200000" />
+      </region>
+      <region name="pointrom" stride="4" chunk_size="2">
+        <file offset="0" name="5gp1pt0h.7a" crc32="0x5746A8CD" size="0x400000" />
+        <file offset="2" name="5gp1pt0l.7c" crc32="0xA0ECE0A1" size="0x400000" />
+        <file offset="0x800000" name="5gp1pt1h.5a" crc32="0xB1FEB5DF" size="0x400000" />
+        <file offset="0x800002" name="5gp1pt1l.5c" crc32="0x80B25AD2" size="0x400000" />
+        <file offset="0x1000000" name="5gp1pt2h.4a" crc32="0x9A693771" size="0x400000" />
+        <file offset="0x1000002" name="5gp1pt2l.4c" crc32="0x9289DBEB" size="0x400000" />
+        <file offset="0x1800000" name="5gp1pt3h.3a" crc32="0x26EAA400" size="0x400000" />
+        <file offset="0x1800002" name="5gp1pt3l.3c" crc32="0x480B120D" size="0x400000" />
+      </region>
+      <region name="c352" stride="1" chunk_size="1">
+        <file offset="0" name="5gp1wavel.2c" crc32="0xAA634CC2" size="0x800000" />
+        <file offset="0x800000" name="5gp1waveh.2a" crc32="0x1E3523E8" size="0x800000" />
+      </region>
+    </roms>
+  </game>
+  <game name="finfurl2">
+    <identity>
+      <title>Final Furlong 2</title>
+      <version>World, FFS2 Ver. A</version>
+      <manufacturer>Namco</manufacturer>
+      <year>1998</year>
+    </identity>
+    <hardware>
+      <stepping>SS23</stepping>
+      <inputs>
+        <input type="common" />
+        <input type="analog_joystick" />
+      </inputs>
+    </hardware>
+    <roms>
+      <region name="maincpu" stride="2" chunk_size="1">
+        <file offset="0" name="ffs2vera.ic2" crc32="0x13CBC545" size="0x200000" />
+        <file offset="1" name="ffs2vera.ic1" crc32="0x5B04E4F2" size="0x200000" />
+      </region>
+      <region name="subcpu" stride="1" chunk_size="1">
+        <file offset="0" name="ffs1vera.ic3" crc32="0x9FD69BBD" size="0x80000" />
+      </region>
+      <region name="data" stride="2" chunk_size="1">
+        <file offset="0" name="ffs1mtah.2j" crc32="0xF336D81D" size="0x800000" />
+        <file offset="1" name="ffs1mtal.2h" crc32="0x98730AD5" size="0x800000" />
+        <file offset="0x1000000" name="ffs1mtbh.2m" crc32="0x0F42C93B" size="0x800000" />
+        <file offset="0x1000001" name="ffs1mtbl.2f" crc32="0x0ABC9E50" size="0x800000" />
+      </region>
+      <region name="textile" stride="1" chunk_size="1">
+        <file offset="0" name="ffs1cgll.4m" crc32="0x171BBA76" size="0x800000" />
+        <file offset="0x800000" name="ffs1cglm.4k" crc32="0x48ACF207" size="0x800000" />
+        <file offset="0x1000000" name="ffs1cgum.4j" crc32="0x77447199" size="0x800000" />
+        <file offset="0x1800000" name="ffs1cguu.4f" crc32="0x52C0A19F" size="0x800000" />
+      </region>
+      <region name="textilemapl" stride="1" chunk_size="1">
+        <file offset="0" name="ffs1ccrl.7f" crc32="0xFFBCFEC1" size="0x200000" />
+      </region>
+      <region name="textilemaph" stride="1" chunk_size="1">
+        <file offset="0" name="ffs1ccrh.7e" crc32="0x8BE4AEB4" size="0x200000" />
+      </region>
+      <region name="pointrom" stride="4" chunk_size="2" byte_layout="3210">
+        <file offset="0" name="ffs1pt0h.7a" crc32="0x6F9DA966" size="0x400000" />
+        <file offset="2" name="ffs1pt0l.7c" crc32="0x63D80064" size="0x400000" />
+        <file offset="0x800000" name="ffs1pt1h.5a" crc32="0x180EDC67" size="0x400000" />
+        <file offset="0x800002" name="ffs1pt1l.5c" crc32="0x21948286" size="0x400000" />
+        <file offset="0x1000000" name="ffs1pt2h.4a" crc32="0xF5664030" size="0x400000" />
+        <file offset="0x1000002" name="ffs1pt2l.4c" crc32="0x8CF96442" size="0x400000" />
+        <file offset="0x1800000" name="ffs1pt3h.3a" crc32="0x81C675EE" size="0x400000" />
+        <file offset="0x1800002" name="ffs1pt3l.3c" crc32="0xA3541604" size="0x400000" />
+      </region>
+      <region name="c352" stride="1" chunk_size="1">
+        <file offset="0" name="ffs1wavel.2c" crc32="0x67BA16CF" size="0x800000" />
+        <file offset="0x800000" name="ffs1waveh.2a" crc32="0x178E8BD3" size="0x800000" />
+      </region>
+      <region name="asca3a" stride="1" chunk_size="1" required="false">
+        <file offset="0" name="asca-3a.ic14" crc32="0x8E9266E5" size="0x40000" />
+      </region>
+    </roms>
+  </game>
+  <game name="finfurl2j" parent="finfurl2">
+    <identity>
+      <title>Final Furlong 2</title>
+      <version>Japan, FFS1 Ver. A</version>
+      <manufacturer>Namco</manufacturer>
+      <year>1998</year>
+    </identity>
+    <hardware>
+      <stepping>SS23</stepping>
+      <inputs>
+        <input type="common" />
+        <input type="analog_joystick" />
+      </inputs>
+    </hardware>
+    <roms>
+      <region name="maincpu" stride="2" chunk_size="1">
+        <file offset="0" name="ffs1vera.ic2" crc32="0x0215125D" size="0x200000" />
+        <file offset="1" name="ffs1vera.ic1" crc32="0x38C9AE96" size="0x200000" />
+      </region>
+    </roms>
+  </game>
+  <game name="raceon">
+    <identity>
+      <title>Race On!</title>
+      <version>World, RO2 Ver. A</version>
+      <manufacturer>Namco</manufacturer>
+      <year>1998</year>
+    </identity>
+    <hardware>
+      <stepping>SS23</stepping>
+      <inputs>
+        <input type="common" />
+        <input type="vehicle" />
+        <input type="viewchange" />
+      </inputs>
+    </hardware>
+    <roms>
+      <region name="maincpu" stride="2" chunk_size="1">
+        <file offset="0" name="ro2vera.ic2" crc32="0x08B94548" size="0x200000" />
+        <file offset="1" name="ro2vera.ic1" crc32="0x4270884B" size="0x200000" />
+      </region>
+      <region name="subcpu" stride="1" chunk_size="1">
+        <file offset="0" name="ro2vera.ic3" crc32="0xA763ECB7" size="0x80000" />
+      </region>
+      <region name="data" stride="2" chunk_size="1">
+        <file offset="0" name="ro1mtah.2j" crc32="0x216ABFB1" size="0x800000" />
+        <file offset="1" name="ro1mtal.2h" crc32="0x17646306" size="0x800000" />
+      </region>
+      <region name="textile" stride="1" chunk_size="1">
+        <file offset="0" name="ro1cgll.4m" crc32="0x12C64936" size="0x800000" />
+        <file offset="0x800000" name="ro1cglm.4k" crc32="0x7E8BB4FC" size="0x800000" />
+        <file offset="0x1000000" name="ro1cgum.4j" crc32="0xB9767735" size="0x800000" />
+        <file offset="0x1800000" name="ro1cguu.4f" crc32="0x8FEF8BD4" size="0x800000" />
+      </region>
+      <region name="textilemapl" stride="1" chunk_size="1">
+        <file offset="0" name="ro1ccrl.7f" crc32="0xFE50E424" size="0x400000" />
+      </region>
+      <region name="textilemaph" stride="1" chunk_size="1">
+        <file offset="0" name="ro1ccrh.7e" crc32="0x1C958DE2" size="0x200000" />
+      </region>
+      <region name="pointrom" stride="4" chunk_size="2" byte_layout="3210">
+        <file offset="0" name="ro1pt0h.7a" crc32="0xB052C0DC" size="0x400000" />
+        <file offset="2" name="ro1pt0l.7c" crc32="0x4F09E946" size="0x400000" />
+        <file offset="0x800000" name="ro1pt1h.5a" crc32="0x94C6BE22" size="0x400000" />
+        <file offset="0x800002" name="ro1pt1l.5c" crc32="0x307B30F2" size="0x400000" />
+        <file offset="0x1000000" name="ro1pt2h.4a" crc32="0xB77886F2" size="0x400000" />
+        <file offset="0x1000002" name="ro1pt2l.4c" crc32="0x6EAEC66B" size="0x400000" />
+        <file offset="0x1800000" name="ro1pt3h.3a" crc32="0x87B8F7C5" size="0x400000" />
+        <file offset="0x1800002" name="ro1pt3l.3c" crc32="0xEE1A4D1D" size="0x400000" />
+      </region>
+      <region name="c352" stride="1" chunk_size="1">
+        <file offset="0" name="ro1wavel.2c" crc32="0xC6ACA840" size="0x800000" />
+        <file offset="0x800000" name="ro2waveh.2a" crc32="0xCEECBF0D" size="0x800000" />
+      </region>
+      <region name="asca5" stride="1" chunk_size="1" required="false">
+        <file offset="0" name="asc5_io-a.ic14" crc32="0x5964767F" size="0x20000" />
+      </region>
+      <region name="asca3a" stride="1" chunk_size="1" required="false">
+        <file offset="0" name="asca-3a.ic14" crc32="0x8E9266E5" size="0x40000" />
+      </region>
+    </roms>
+  </game>
+  <game name="raceonj" parent="raceon">
+    <identity>
+      <title>Race On!</title>
+      <version>Japan, RO1 Ver. B</version>
+      <manufacturer>Namco</manufacturer>
+      <year>1998</year>
+    </identity>
+    <hardware>
+      <stepping>SS23</stepping>
+      <inputs>
+        <input type="common" />
+        <input type="vehicle" />
+        <input type="viewchange" />
+      </inputs>
+    </hardware>
+    <roms>
+      <region name="maincpu" stride="2" chunk_size="1">
+        <file offset="0" name="ro1verb.ic2" crc32="0x92952B85" size="0x200000" />
+        <file offset="1" name="ro1verb.ic1" crc32="0x92FB212C" size="0x200000" />
+      </region>
+      <region name="c352" stride="1" chunk_size="1">
+        <file offset="0x800000" name="ro1waveh.2a" crc32="0x24BA72E8" size="0x800000" />
+      </region>
+    </roms>
+  </game>
+  <game name="aking">
+    <identity>
+      <title>Angler King</title>
+      <version>Japan, AG1 Ver. A</version>
+      <manufacturer>Namco</manufacturer>
+      <year>1998</year>
+    </identity>
+    <hardware>
+      <stepping>SS23</stepping>
+      <inputs>
+        <input type="common" />
+        <input type="fishing" />
+      </inputs>
+    </hardware>
+    <roms>
+      <region name="maincpu" stride="2" chunk_size="1">
+        <file offset="0" name="ag1vera.ic2" crc32="0xDC98FEFB" size="0x200000" />
+        <file offset="1" name="ag1vera.ic1" crc32="0xF1A08D5C" size="0x200000" />
+      </region>
+      <region name="subcpu" stride="1" chunk_size="1">
+        <file offset="0" name="ag1vera.ic3" crc32="0x266AC71C" size="0x80000" />
+      </region>
+      <region name="data" stride="2" chunk_size="1">
+        <file offset="0" name="ag1mtah.2j" crc32="0xF2D8CA9D" size="0x800000" />
+        <file offset="1" name="ag1mtal.2h" crc32="0x7FACBFD4" size="0x800000" />
+        <file offset="0x1000000" name="ag1mtbh.2m" crc32="0x890BDB52" size="0x800000" />
+        <file offset="0x1000001" name="ag1mtbl.2f" crc32="0x62D771C9" size="0x800000" />
+      </region>
+      <region name="textile" stride="1" chunk_size="1">
+        <file offset="0" name="ag1cgll.4m" crc32="0x9DB7E939" size="0x800000" />
+        <file offset="0x800000" name="ag1cglm.4k" crc32="0x17792DBA" size="0x800000" />
+        <file offset="0x1000000" name="ag1cgum.4j" crc32="0x5DFA863D" size="0x800000" />
+        <file offset="0x1800000" name="ag1cguu.4f" crc32="0x86396786" size="0x800000" />
+      </region>
+      <region name="textilemapl" stride="1" chunk_size="1">
+        <file offset="0" name="ag1ccrl.7f" crc32="0x86BBE1F9" size="0x400000" />
+      </region>
+      <region name="textilemaph" stride="1" chunk_size="1">
+        <file offset="0" name="ag1ccrh.7e" crc32="0xABE2AAB1" size="0x200000" />
+      </region>
+      <region name="pointrom" stride="4" chunk_size="2">
+        <file offset="0" name="ag1pt0h.7a" crc32="0xB5582CA7" size="0x400000" />
+        <file offset="2" name="ag1pt0l.7c" crc32="0x10E7F54F" size="0x400000" />
+        <file offset="0x800000" name="ag1pt1h.5a" crc32="0x25E4776A" size="0x400000" />
+        <file offset="0x800002" name="ag1pt1l.5c" crc32="0x5D3D7099" size="0x400000" />
+        <file offset="0x1000000" name="ag1pt2h.4a" crc32="0xF0EB9012" size="0x400000" />
+        <file offset="0x1000002" name="ag1pt2l.4c" crc32="0xBF92C054" size="0x400000" />
+        <file offset="0x1800000" name="ag1pt3h.3a" crc32="0xE11A12CE" size="0x400000" />
+        <file offset="0x1800002" name="ag1pt3l.3c" crc32="0x04B475DB" size="0x400000" />
+      </region>
+      <region name="c352" stride="1" chunk_size="1">
+        <file offset="0" name="ag1wavel.2c" crc32="0xD7FEFBD4" size="0x800000" />
+        <file offset="0x800000" name="ag1waveh.2a" crc32="0x37A61DAA" size="0x800000" />
+      </region>
+    </roms>
+  </game>
+  <game name="gunwars">
+    <identity>
+      <title>Gunmen Wars</title>
+      <version>World, GM2 Ver. B</version>
+      <manufacturer>Namco</manufacturer>
+      <year>1998</year>
+    </identity>
+    <hardware>
+      <stepping>SS23</stepping>
+      <inputs>
+        <input type="common" />
+        <input type="two_sticks" />
+      </inputs>
+    </hardware>
+    <roms>
+      <region name="maincpu" stride="2" chunk_size="1">
+        <file offset="0" name="gm2verb.ic2" crc32="0xE413B643" size="0x200000" />
+        <file offset="1" name="gm2verb.ic1" crc32="0xEC00BCF9" size="0x200000" />
+      </region>
+      <region name="subcpu" stride="1" chunk_size="1">
+        <file offset="0" name="gm1vera.ic3" crc32="0x5582FDD4" size="0x80000" />
+      </region>
+      <region name="data" stride="2" chunk_size="1">
+        <file offset="0" name="gm1mtah.2j" crc32="0x3CEA9094" size="0x800000" />
+        <file offset="1" name="gm1mtal.2h" crc32="0xD531DFCD" size="0x800000" />
+      </region>
+      <region name="textile" stride="1" chunk_size="1">
+        <file offset="0" name="gm1cgll.4m" crc32="0x936C0079" size="0x800000" />
+        <file offset="0x800000" name="gm1cglm.4k" crc32="0xE2EE5493" size="0x800000" />
+        <file offset="0x1000000" name="gm1cgum.4j" crc32="0xA7728944" size="0x800000" />
+        <file offset="0x1800000" name="gm1cguu.5f" crc32="0x26A74698" size="0x800000" />
+      </region>
+      <region name="textilemapl" stride="1" chunk_size="1">
+        <file offset="0" name="gm1ccrl.7f" crc32="0x2C54C182" size="0x400000" />
+      </region>
+      <region name="textilemaph" stride="1" chunk_size="1">
+        <file offset="0" name="gm1ccrh.7e" crc32="0x8563EF01" size="0x200000" />
+      </region>
+      <region name="pointrom" stride="4" chunk_size="2">
+        <file offset="0" name="gm1pt0h.7a" crc32="0x5EBD658C" size="0x400000" />
+        <file offset="2" name="gm1pt0l.7c" crc32="0x62E9BEDB" size="0x400000" />
+        <file offset="0x800000" name="gm1pt1h.5a" crc32="0x5F6CEBAB" size="0x400000" />
+        <file offset="0x800002" name="gm1pt1l.5c" crc32="0xF44C149F" size="0x400000" />
+      </region>
+      <region name="c352" stride="1" chunk_size="1">
+        <file offset="0" name="gm1wave.2c" crc32="0x7D5C79A4" size="0x800000" />
+      </region>
+      <region name="asca5" stride="1" chunk_size="1" required="false">
+        <file offset="0" name="asc5_io-a.ic14" crc32="0x5964767F" size="0x20000" />
+      </region>
+      <region name="asca3a" stride="1" chunk_size="1" required="false">
+        <file offset="0" name="asca-3a.ic14" crc32="0x8E9266E5" size="0x40000" />
+      </region>
+    </roms>
+  </game>
+  <game name="gunwarsj" parent="gunwars">
+    <identity>
+      <title>Gunmen Wars</title>
+      <version>Japan, GM1 Ver. B</version>
+      <manufacturer>Namco</manufacturer>
+      <year>1998</year>
+    </identity>
+    <hardware>
+      <stepping>SS23</stepping>
+      <inputs>
+        <input type="common" />
+        <input type="two_sticks" />
+      </inputs>
+    </hardware>
+    <roms>
+      <region name="maincpu" stride="2" chunk_size="1">
+        <file offset="0" name="gm1verb.ic2" crc32="0x401F8264" size="0x200000" />
+        <file offset="1" name="gm1verb.ic1" crc32="0xF9FD0F2B" size="0x200000" />
+      </region>
+    </roms>
+  </game>
+  <game name="gunwarsa" parent="gunwars">
+    <identity>
+      <title>Gunmen Wars</title>
+      <version>Japan, GM1 Ver. A</version>
+      <manufacturer>Namco</manufacturer>
+      <year>1998</year>
+    </identity>
+    <hardware>
+      <stepping>SS23</stepping>
+      <inputs>
+        <input type="common" />
+        <input type="two_sticks" />
+      </inputs>
+    </hardware>
+    <roms>
+      <region name="maincpu" stride="2" chunk_size="1">
+        <file offset="0" name="gm1vera.ic2" crc32="0xCF61467F" size="0x200000" />
+        <file offset="1" name="gm1vera.ic1" crc32="0xABC9FFE6" size="0x200000" />
+      </region>
+    </roms>
+  </game>
+  <game name="downhill">
+    <identity>
+      <title>Downhill Bikers</title>
+      <version>World, DH2 Ver. A</version>
+      <manufacturer>Namco</manufacturer>
+      <year>1997</year>
+    </identity>
+    <hardware>
+      <stepping>S23</stepping>
+      <inputs>
+        <input type="common" />
+        <input type="vehicle" />
+      </inputs>
+    </hardware>
+    <roms>
+      <patches>
+        <!-- One bit of the dump is wrong (dh2vera.ic1): "lw v1,0x100(s2)" at 0x8004AC50, run as mode 15 starts, is
+             "lw v1,0x100(s0)" like the same code at the top of that function. s2 is 1 there, the load takes an
+             address error, and the boot ROM sends a crash report to the serial port and waits for a host. -->
+        <patch region="maincpu" bits="32" offset="0x6bc50" value="0x8e030100" expect="0x8e430100" />
+      </patches>
+      <region name="maincpu" stride="2" chunk_size="1">
+        <file offset="0" name="dh2vera.ic2" crc32="0x81BCA744" size="0x200000" />
+        <file offset="0x1" name="dh2vera.ic1" crc32="0xEA7DCF68" size="0x200000" />
+      </region>
+      <region name="subcpu" stride="1" chunk_size="1">
+        <file offset="0" name="dh3vera.ic3" crc32="0x98F9FC8B" size="0x80000" />
+      </region>
+      <region name="data" stride="2" chunk_size="1">
+        <file offset="0" name="dh1mtah.2j" crc32="0x3B56FAA7" size="0x800000" />
+        <file offset="0x1" name="dh1mtal.2h" crc32="0x9FA07BFE" size="0x800000" />
+      </region>
+      <region name="textile" stride="1" chunk_size="1">
+        <file offset="0" name="dh1cgll.4m" crc32="0xC0D5AD87" size="0x800000" />
+        <file offset="0x800000" name="dh1cglm.4k" crc32="0x5D9A5E35" size="0x800000" />
+        <file offset="0x1000000" name="dh1cgum.4j" crc32="0x1044D0A0" size="0x800000" />
+        <file offset="0x1800000" name="dh1cguu.5f" crc32="0x66CB0DD7" size="0x800000" />
+      </region>
+      <region name="textilemapl" stride="1" chunk_size="1">
+        <file offset="0" name="dh1ccrl.7f" crc32="0x65C857DF" size="0x400000" />
+      </region>
+      <region name="textilemaph" stride="1" chunk_size="1">
+        <file offset="0" name="dh1ccrh.7e" crc32="0xF21C482D" size="0x200000" />
+      </region>
+      <region name="pointrom" stride="4" chunk_size="2">
+        <file offset="0" name="dh1pt0h.7a" crc32="0x0E84A5D8" size="0x400000" />
+        <file offset="0x2" name="dh1pt0l.7c" crc32="0xD120EEE5" size="0x400000" />
+        <file offset="0x800000" name="dh1pt1h.5a" crc32="0x88CD4C90" size="0x400000" />
+        <file offset="0x800002" name="dh1pt1l.5c" crc32="0xDEE2F2BF" size="0x400000" />
+        <file offset="0x1000000" name="dh1pt2h.4a" crc32="0x7E167C65" size="0x400000" />
+        <file offset="0x1000002" name="dh1pt2l.4c" crc32="0x714E3090" size="0x400000" />
+      </region>
+      <region name="c352" stride="1" chunk_size="1">
+        <file offset="0" name="dh1wavel.2c" crc32="0x10954726" size="0x800000" />
+        <file offset="0x800000" name="dh1waveh.2a" crc32="0x2ADFA312" size="0x800000" />
+      </region>
+      <region name="nvram" stride="1" chunk_size="1">
+        <file offset="0" name="nvram" crc32="0x1195E532" size="0x10000" />
+      </region>
+      <region name="asca3" stride="1" chunk_size="1" required="false">
+        <file offset="0" name="asc3_io-c.ic14" crc32="0x2F272A7B" size="0x20000" />
+      </region>
+    </roms>
+  </game>
+  <game name="downhillu" parent="downhill">
+    <identity>
+      <title>Downhill Bikers</title>
+      <version>US, DH3 Ver. A</version>
+      <manufacturer>Namco</manufacturer>
+      <year>1997</year>
+    </identity>
+    <hardware>
+      <stepping>S23</stepping>
+      <inputs>
+        <input type="common" />
+        <input type="vehicle" />
+      </inputs>
+    </hardware>
+    <roms>
+      <region name="maincpu" stride="2" chunk_size="1">
+        <file offset="0" name="dh3vera.ic2" crc32="0x5D9952E9" size="0x200000" />
+        <file offset="1" name="dh3vera.ic1" crc32="0x64A236F3" size="0x200000" />
+      </region>
+    </roms>
+  </game>
+  <game name="crszone">
+    <identity>
+      <title>Crisis Zone</title>
+      <version>World, CSZO4 Ver. B</version>
+      <manufacturer>Namco</manufacturer>
+      <year>2000</year>
+    </identity>
+    <hardware>
+      <stepping>SS23E2</stepping>
+      <inputs>
+        <input type="common" />
+        <input type="gun1" />
+        <input type="gun_pedal" />
+      </inputs>
+    </hardware>
+    <roms>
+      <region name="maincpu" stride="1" chunk_size="1">
+        <file offset="0" name="cszo4verb.ic4" crc32="0x6192533D" size="0x800000" />
+      </region>
+      <region name="subcpu" stride="1" chunk_size="1">
+        <file offset="0" name="cszo3verb.ic1" crc32="0xC790743B" size="0x80000" />
+      </region>
+      <region name="data" stride="2" chunk_size="1">
+        <file offset="0" name="csz1mtah.2j" crc32="0x66B076AD" size="0x800000" />
+        <file offset="1" name="csz1mtal.2h" crc32="0x38DC639A" size="0x800000" />
+        <file offset="0x1000000" name="csz1mtbh.2m" crc32="0xBDEC4188" size="0x800000" />
+        <file offset="0x1000001" name="csz1mtbl.2f" crc32="0x9C8F8D7A" size="0x800000" />
+      </region>
+      <region name="textile" stride="1" chunk_size="1">
+        <file offset="0" name="csz1cgll.4m" crc32="0x0BCD41F2" size="0x800000" />
+        <file offset="0x800000" name="csz1cglm.4k" crc32="0xD4AF93D1" size="0x800000" />
+        <file offset="0x1000000" name="csz1cgum.4j" crc32="0x913C98B5" size="0x800000" />
+        <file offset="0x1800000" name="csz1cguu.5f" crc32="0xE1D1BF24" size="0x800000" />
+      </region>
+      <region name="textilemapl" stride="1" chunk_size="1">
+        <file offset="0" name="csz1ccrl.7f" crc32="0x1C20768D" size="0x400000" />
+      </region>
+      <region name="textilemaph" stride="1" chunk_size="1">
+        <file offset="0" name="csz1ccrh.7e" crc32="0xBC2FA03C" size="0x200000" />
+      </region>
+      <region name="pointrom" stride="4" chunk_size="2">
+        <file offset="0" name="csz1pt0h.7a" crc32="0xE82F1ABB" size="0x400000" />
+        <file offset="2" name="csz1pt0l.7c" crc32="0xB0D66AFE" size="0x400000" />
+        <file offset="0x800000" name="csz1pt1h.5a" crc32="0xE54F80AD" size="0x400000" />
+        <file offset="0x800002" name="csz1pt1l.5c" crc32="0x527171C8" size="0x400000" />
+        <file offset="0x1000000" name="csz1pt2h.4a" crc32="0xE295137A" size="0x400000" />
+        <file offset="0x1000002" name="csz1pt2l.4c" crc32="0xC87D6DBD" size="0x400000" />
+        <file offset="0x1800000" name="csz1pt3h.3a" crc32="0x05F65BDF" size="0x400000" />
+        <file offset="0x1800002" name="csz1pt3l.3c" crc32="0x5D077C0F" size="0x400000" />
+      </region>
+      <region name="c352" stride="1" chunk_size="1">
+        <file offset="0" name="csz1wavel.2c" crc32="0xD0D74132" size="0x800000" />
+        <file offset="0x800000" name="csz1waveh.2a" crc32="0xDE9D14A8" size="0x800000" />
+      </region>
+      <region name="csz1" stride="1" chunk_size="1" required="false">
+        <file offset="0" name="csz1prg0a.8f" crc32="0x8EDC36B3" size="0x20000" />
+      </region>
+    </roms>
+  </game>
+  <game name="crszonev4a" parent="crszone">
+    <identity>
+      <title>Crisis Zone</title>
+      <version>World, CSZO4 Ver. A</version>
+      <manufacturer>Namco</manufacturer>
+      <year>1999</year>
+    </identity>
+    <hardware>
+      <stepping>SS23E2</stepping>
+      <inputs>
+        <input type="common" />
+        <input type="gun1" />
+        <input type="gun_pedal" />
+      </inputs>
+    </hardware>
+    <roms>
+      <region name="maincpu" stride="1" chunk_size="1">
+        <file offset="0" name="cszo4vera.ic4" crc32="0x3755B402" size="0x800000" />
+      </region>
+    </roms>
+  </game>
+  <game name="crszonev3b" parent="crszone">
+    <identity>
+      <title>Crisis Zone</title>
+      <version>US, CSZO3 Ver. B, set 1</version>
+      <manufacturer>Namco</manufacturer>
+      <year>1999</year>
+    </identity>
+    <hardware>
+      <stepping>SS23E2</stepping>
+      <inputs>
+        <input type="common" />
+        <input type="gun1" />
+        <input type="gun_pedal" />
+      </inputs>
+    </hardware>
+    <roms>
+      <region name="maincpu" stride="1" chunk_size="1">
+        <file offset="0" name="cszo3verb.ic4" crc32="0x4CB26465" size="0x800000" />
+      </region>
+    </roms>
+  </game>
+  <game name="crszonev3b2" parent="crszone">
+    <identity>
+      <title>Crisis Zone</title>
+      <version>US, CSZO3 Ver. B, set 2</version>
+      <manufacturer>Namco</manufacturer>
+      <year>1999</year>
+    </identity>
+    <hardware>
+      <stepping>SS23E2</stepping>
+      <inputs>
+        <input type="common" />
+        <input type="gun1" />
+        <input type="gun_pedal" />
+      </inputs>
+    </hardware>
+    <roms>
+      <region name="maincpu" stride="1" chunk_size="1">
+        <file offset="0" name="cszo3verb_set2.ic4" crc32="0xCABEE8C3" size="0x800000" />
+      </region>
+    </roms>
+  </game>
+  <game name="crszonev3a" parent="crszone">
+    <identity>
+      <title>Crisis Zone</title>
+      <version>US, CSZO3 Ver. A</version>
+      <manufacturer>Namco</manufacturer>
+      <year>1999</year>
+    </identity>
+    <hardware>
+      <stepping>SS23E2</stepping>
+      <inputs>
+        <input type="common" />
+        <input type="gun1" />
+        <input type="gun_pedal" />
+      </inputs>
+    </hardware>
+    <roms>
+      <region name="maincpu" stride="1" chunk_size="1">
+        <file offset="0" name="cszo3vera.ic4" crc32="0x09B0C91E" size="0x800000" />
+      </region>
+    </roms>
+  </game>
+  <game name="crszonev2b" parent="crszone">
+    <identity>
+      <title>Crisis Zone</title>
+      <version>World, CSZO2 Ver. B</version>
+      <manufacturer>Namco</manufacturer>
+      <year>1999</year>
+    </identity>
+    <hardware>
+      <stepping>SS23E2</stepping>
+      <inputs>
+        <input type="common" />
+        <input type="gun1" />
+        <input type="gun_pedal" />
+      </inputs>
+    </hardware>
+    <roms>
+      <region name="maincpu" stride="1" chunk_size="1">
+        <file offset="0" name="cszo2verb.ic4" crc32="0x9A1A456D" size="0x800000" />
+      </region>
+    </roms>
+  </game>
+  <game name="crszonev2a" parent="crszone">
+    <identity>
+      <title>Crisis Zone</title>
+      <version>World, CSZO2 Ver. A</version>
+      <manufacturer>Namco</manufacturer>
+      <year>1999</year>
+    </identity>
+    <hardware>
+      <stepping>SS23E2</stepping>
+      <inputs>
+        <input type="common" />
+        <input type="gun1" />
+        <input type="gun_pedal" />
+      </inputs>
+    </hardware>
+    <roms>
+      <region name="maincpu" stride="1" chunk_size="1">
+        <file offset="0" name="cszo2vera.ic4" crc32="0x1426D8D0" size="0x800000" />
+      </region>
+    </roms>
+  </game>
 </games>

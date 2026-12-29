@@ -91,7 +91,12 @@ SOURCES_C := \
     $(CORE_DIR)/Src/Model1/Model1.c \
     $(CORE_DIR)/Src/Model1/Model1Comm.c \
     $(CORE_DIR)/Src/Model1/Model1Geometry.c \
+    $(CORE_DIR)/Src/CPU/H8/H8.c \
+    $(CORE_DIR)/Src/CPU/H8/H8Periph.c \
+    $(CORE_DIR)/Src/CPU/H8/H83002.c \
+    $(CORE_DIR)/Src/CPU/H8/H83334.c \
     $(CORE_DIR)/Src/CPU/M37710/M37710.c \
+    $(CORE_DIR)/Src/CPU/MIPS3/R4650.c \
     $(CORE_DIR)/Src/CPU/TMS32025/TMS32025.c \
     $(CORE_DIR)/Src/Namco22/Namco22.c \
     $(CORE_DIR)/Src/Namco22/Namco22Link.c \
@@ -99,6 +104,11 @@ SOURCES_C := \
     $(CORE_DIR)/Src/Namco22/Namco22Render.c \
     $(CORE_DIR)/Src/Namco22/Namco22RenderGL.c \
     $(CORE_DIR)/Src/Namco22/Namco22Video.c \
+    $(CORE_DIR)/Src/Namco23/Namco23.c \
+    $(CORE_DIR)/Src/Namco23/Namco23Camera.c \
+    $(CORE_DIR)/Src/Namco23/Namco23Geometry.c \
+    $(CORE_DIR)/Src/Namco23/Namco23IO.c \
+    $(CORE_DIR)/Src/Namco23/Namco23Picture.c \
     $(CORE_DIR)/Src/Sound/C352.c \
     $(CORE_DIR)/Src/CPU/V60/V60.c \
     $(CORE_DIR)/Src/Model2/Model2Quad.c \

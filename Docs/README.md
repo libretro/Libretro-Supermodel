@@ -17,7 +17,8 @@ Raspberry Pi and other ARM64 Linux systems.
   120 Hz displays, or the real Model 3 rate of 57.524 Hz for displays that can
   follow it (VRR).
 - **Audio:** stereo at the rate of the game's sound chips, 44.1 kHz or, on the
-  Model 1 and the original Model 2, 44,642.857 Hz, and on the Namco System 22 85,333.3 Hz. Resampling it is up to the frontend. Only chips of
+  Model 1 and the original Model 2, 44,642.857 Hz, on the Namco System 22 85,333.3 Hz and on the System 23
+  88.2 kHz. Resampling it is up to the frontend. Only chips of
   another rate on the same board are brought to it: the MPEG music and the YM3438. All of
   it is calculated in integers, with one rounding to the 16 bits of the output, and is the
   same on all machines.
@@ -40,6 +41,10 @@ Raspberry Pi and other ARM64 Linux systems.
   the picture is drawn by the CPU, as the board does it, and no GPU is asked for. A higher internal resolution,
   supersampling or widescreen, set before the game is started, has it drawn by the GPU: with every renderer but ARB2
   and Direct3D 9, which stay with the picture of the CPU. Cabinets can't be linked yet.
+- **Games of the Namco System 23, Super System 23 and System 22.5:** Time Crisis II, Crisis Zone, Panic Park,
+  Downhill Bikers, Final Furlong, Final Furlong 2, Rapid River, Gunmen Wars, Race On!, 500 GP and Angler King. The
+  picture is drawn by the CPU at the 640x480 pixels of the board: the options of the renderers are without effect.
+  Cabinets can't be linked yet.
 - **Video options:** internal resolution from half to 8x native, supersampling,
   edge anti-aliasing, CRT colour profiles, a widescreen hack (optionally with a wide background
   layer), 2D upscaling filters and crosshairs.
@@ -74,6 +79,19 @@ RetroArch take precedence over the matching `Supermodel.ini` settings.
 ROMs are the standard MAME-style ZIP sets named in `Games.xml`. Those of the Namco System 22 need
 `c71.bin`, the program of the DSPs, and but for a Super System 22 `c74.bin`, that of the sound MCU, in the
 ZIP of the game or its parent: without them there is no 3D and no sound.
+
+The controls of a System 23 are on a board with a program of its own, which has to be in the ZIP of the game or its
+parent too. A game starts without it, but nothing can be done in it:
+
+| Games | Program |
+| --- | --- |
+| Time Crisis II | `tssioprog.ic3` |
+| Crisis Zone | `csz1prg0a.8f` |
+| Panic Park, Final Furlong 2 | `asca-3a.ic14` |
+| Gunmen Wars, Race On! | `asc5_io-a.ic14`, or `asca-3a.ic14` |
+| Downhill Bikers | `asc3_io-c.ic14` |
+| Final Furlong, Rapid River | `asc1_io-a.ic13` |
+| 500 GP, Angler King | none |
 
 ## Saves and NVRAM
 

@@ -41,6 +41,7 @@
 #include "Model2/Model2.h"
 #include "Model3/Model3.h"
 #include "Namco22/Namco22.h"
+#include "Namco23/Namco23.h"
 #include "OSD/Outputs.h"
 #include "Util/Config.h"
 #include "Util/FrameTimings.h"
@@ -54,6 +55,7 @@ typedef struct machine
    model2_t *model2;
    model1_t *model1;
    namco22_t *namco22;
+   namco23_t *namco23;
 } machine_t;
 
 /* The one for a game, which has to stay there as do the settings. It has no ROMs yet.

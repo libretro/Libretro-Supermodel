@@ -1,0 +1,645 @@
+/**
+ ** Supermodel
+ ** A Sega Model 3 Arcade Emulator.
+ ** Copyright 2011 Bart Trzynadlowski, Nik Henson 
+ **
+ ** This file is part of Supermodel.
+ **
+ ** Supermodel is free software: you can redistribute it and/or modify it under
+ ** the terms of the GNU General Public License as published by the Free 
+ ** Software Foundation, either version 3 of the License, or (at your option)
+ ** any later version.
+ **
+ ** Supermodel is distributed in the hope that it will be useful, but WITHOUT
+ ** ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ ** FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License for
+ ** more details.
+ **
+ ** You should have received a copy of the GNU General Public License along
+ ** with Supermodel.  If not, see <http://www.gnu.org/licenses/>.
+ **/
+
+/*
+ * Namco23Picture.c
+ *
+ * See Namco23Picture.h.
+ *
+ * The polygons that nothing is seen through are drawn from the nearest on, so that a pixel gets only one of them.
+ * Then come the others, the farthest first. A polygon is drawn a line at a time: what it has at its edges changes
+ * evenly along them, and what a pixel has does between those.
+ */
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <compat/intrinsics.h>
+#include <retro_inline.h>
+#include <retro_miscellaneous.h>
+
+#include "Namco23Picture.h"
+
+/* What a run of pixels has. This is done in steps, most of them loops that can be done for several at a time. */
+typedef struct run
+{
+   INT32 u[NAMCO23_WIDTH], v[NAMCO23_WIDTH];
+   INT32 light[NAMCO23_WIDTH];           /* 40 for a colour as it is */
+   UINT32 rgb[NAMCO23_WIDTH];
+   UINT8 texel[NAMCO23_WIDTH];
+} run_t;
+
+struct namco23_picture
+{
+   namco23_picture_memory_t memory;
+   UINT32 pens[NAMCO23_COLOURS];
+   UINT32 image[NAMCO23_PIXELS];
+   UINT16 owners[NAMCO23_PIXELS];        /* the place of the polygon that a pixel has, from 1 on */
+   UINT32 open[NAMCO23_HEIGHT][NAMCO23_WIDTH / 32];      /* a bit for each pixel that has none yet, */
+   UINT32 sprite_open[NAMCO23_HEIGHT][NAMCO23_WIDTH / 32];               /* or no sprite */
+   UINT8 texel[8][256];                  /* where one of a tile is, by how that is turned */
+   run_t run;
+};
+
+/* A line of a polygon */
+typedef struct span
+{
+   int first, end;
+   double values[4], steps[4];           /* at the first pixel, and from one to the next */
+} span_t;
+
+/* How a texel gets its colour */
+typedef struct look
+{
+   const UINT32 *pens;
+   UINT32 pen_shift, pen_mask;
+   UINT32 fog, fog_rgb;                  /* 0xFF less the polygon's */
+} look_t;
+
+/******************************************************************************
+ Colours
+******************************************************************************/
+
+/* @factor: how much of @rgb, up to 0x100 */
+static INLINE UINT32 blend(UINT32 rgb, UINT32 other, UINT32 factor)
+{
+   const UINT32 rest = 0x100 - factor;
+   return ((((rgb & 0xFF00FF) * factor + (other & 0xFF00FF) * rest) >> 8) & 0xFF00FF)
+      | ((((rgb >> 8 & 0xFF) * factor + (other >> 8 & 0xFF) * rest)) & 0xFF00);
+}
+
+static INLINE UINT32 mixer_rgb(const UINT16 *mixer, unsigned at)
+{
+   return ((UINT32)(mixer[at] & 0xFF) << 16) | ((mixer[at + 1] & 0xFF) << 8) | (mixer[at + 2] & 0xFF);
+}
+
+/* @light: 0x40 for a colour as it is */
+static INLINE UINT32 shade(UINT32 rgb, UINT32 light)
+{
+   const UINT32 r = (rgb >> 16) * light >> 6;
+   const UINT32 g = (rgb >> 8 & 0xFF) * light >> 6;
+   const UINT32 b = (rgb & 0xFF) * light >> 6;
+   return MIN(r, 0xFF) << 16 | MIN(g, 0xFF) << 8 | MIN(b, 0xFF);
+}
+
+static void read_palette(namco23_picture_t *p)
+{
+   const UINT32 *red   = p->memory.palette;
+   const UINT32 *green = red + 0x10000 / 4;
+   const UINT32 *blue  = green + 0x10000 / 4;
+   int i;
+
+   for (i = 0; i < NAMCO23_COLOURS / 2; i++)
+   {
+      p->pens[2 * i]     = (red[i] & 0xFF0000) | (green[i] >> 8 & 0xFF00) | (blue[i] >> 16 & 0xFF);
+      p->pens[2 * i + 1] = (red[i] & 0xFF) << 16 | (green[i] & 0xFF) << 8 | (blue[i] & 0xFF);
+   }
+}
+
+/******************************************************************************
+ Polygons
+******************************************************************************/
+
+/* The first run of pixels from @from on that are open. It ends at the one returned, or 0 if there is none. */
+static int find_run(const UINT32 *open, int *from, int end)
+{
+   int x    = *from;
+   int word = x >> 5;
+   UINT32 bits;
+
+   if (x >= end)
+      return 0;
+   bits = open[word] & 0xFFFFFFFF << (x & 31);
+   while (!bits)
+   {
+      if (++word * 32 >= end)
+         return 0;
+      bits = open[word];
+   }
+   x     = word * 32 + compat_ctz(bits);
+   *from = x;
+   if (x >= end)
+      return 0;
+   bits  = ~open[word] & 0xFFFFFFFF << (x & 31);
+   while (!bits)
+   {
+      if (++word * 32 >= end)
+         return end;
+      bits = ~open[word];
+   }
+   return MIN(word * 32 + compat_ctz(bits), end);
+}
+
+/* To an integer without a sign, with what does not fit as x86 has it */
+static INLINE UINT32 to_texel(double value)
+{
+   const float v = (float)value;
+   return v > -2147483648.0f && v < 2147483648.0f ? (UINT32)(INT32)v : 0x80000000;
+}
+
+/* Its lines, up to @end. False for one that is empty. */
+static bool find_span(const namco23_corner_t *corners, int count, int y, span_t *span)
+{
+   const double centre = y + 0.5;
+   double left         = 1e30;
+   double right        = -1e30;
+   double a[4] = { 0, 0, 0, 0 };         /* what it has at its left end, and at the right one */
+   double b[4] = { 0, 0, 0, 0 };
+   int i, k;
+
+   for (i = 0; i < count; i++)
+   {
+      const namco23_corner_t *c1 = &corners[i];
+      const namco23_corner_t *c2 = &corners[i + 1 < count ? i + 1 : 0];
+      double t, x;
+
+      if ((c1->y <= centre) == (c2->y <= centre))
+         continue;
+      t = (centre - c1->y) / ((double)c2->y - c1->y);
+      x = c1->x + t * ((double)c2->x - c1->x);
+      if (x < left)
+      {
+         left = x;
+         for (k = 0; k < 4; k++)
+            a[k] = c1->values[k] + t * ((double)c2->values[k] - c1->values[k]);
+      }
+      if (x > right)
+      {
+         right = x;
+         for (k = 0; k < 4; k++)
+            b[k] = c1->values[k] + t * ((double)c2->values[k] - c1->values[k]);
+      }
+   }
+   if (!(right > left))
+      return false;
+   span->first = left > 0.5 ? (left < NAMCO23_WIDTH + 1 ? (int)ceil(left - 0.5) : NAMCO23_WIDTH) : 0;
+   span->end   = right < NAMCO23_WIDTH + 0.5 ? (right > 0 ? (int)ceil(right - 0.5) : 0) : NAMCO23_WIDTH;
+   if (span->first >= span->end)
+      return false;
+   for (k = 0; k < 4; k++)
+   {
+      span->steps[k]  = (b[k] - a[k]) / (right - left);
+      span->values[k] = a[k] + span->steps[k] * (span->first + 0.5 - left);
+   }
+   return true;
+}
+
+/* That these get one */
+static void close_run(UINT32 *open, int from, int end)
+{
+   const int last      = (end - 1) >> 5;
+   const UINT32 bits   = 0xFFFFFFFF << (from & 31);
+   const UINT32 others = 0xFFFFFFFF >> (31 - ((end - 1) & 31));
+   int word            = from >> 5;
+
+   if (word == last)
+   {
+      open[word] &= ~(bits & others);
+      return;
+   }
+   open[word++] &= ~bits;
+   while (word < last)
+      open[word++] = 0;
+   open[last] &= ~others;
+}
+
+/* @first: of the span. What is at both ends of a run fits into an integer if all between them does. */
+static void project_run(const namco23_polygon_t *q, const span_t *span, int first, int count, run_t *run)
+{
+   const double u_base = q->base[0], v_base = q->base[1], l_base = q->base[2];
+   const double *start = span->values;
+   const double *steps = span->steps;
+   const double inverse = start[0], inverse_step = steps[0];
+   const double u = start[1], u_step = steps[1];
+   const double v = start[2], v_step = steps[2];
+   const double l = start[3], l_step = steps[3];
+   bool fits = true;
+   int i;
+
+   for (i = 0; i < 2; i++)
+   {
+      const double at = first + (i ? count - 1 : 0);
+      const double z  = 1.0 / (inverse + at * inverse_step);
+      const double a  = fabs(u_base + (u + at * u_step) * z);
+      const double b  = fabs(v_base + (v + at * v_step) * z);
+      const double c  = fabs(l_base + (l + at * l_step) * z);
+      fits = fits && a < 2147483520.0 && b < 2147483520.0 && c < 2147483520.0;
+   }
+   if (fits)
+   {
+      for (i = 0; i < count; i++)
+      {
+         const double at = (double)(first + i);
+         const double z  = 1.0 / (inverse + at * inverse_step);
+         run->u[i]       = (INT32)(float)(u_base + (u + at * u_step) * z);
+         run->v[i]       = (INT32)(float)(v_base + (v + at * v_step) * z);
+         run->light[i]   = (INT32)(l_base + (l + at * l_step) * z);
+      }
+      for (i = 0; i < count; i++)
+      {
+         INT32 light   = run->light[i];
+         light         = light < 0 ? 0 : light;
+         run->light[i] = light > 0xFF ? 0xFF : light;
+      }
+      return;
+   }
+   for (i = 0; i < count; i++)
+   {
+      const double at    = (double)(first + i);
+      const double z     = 1.0 / (inverse + at * inverse_step);
+      const double light = l_base + (l + at * l_step) * z;
+      run->u[i]          = (INT32)to_texel(u_base + (u + at * u_step) * z);
+      run->v[i]          = (INT32)to_texel(v_base + (v + at * v_step) * z);
+      run->light[i]      = light > 0 ? (light < 0xFF ? (INT32)light : 0xFF) : 0;
+   }
+}
+
+/* Several of them in a row are mostly in one tile */
+static void read_texels(const namco23_picture_t *p, const namco23_polygon_t *q, int count, run_t *run)
+{
+   const UINT8 *texels    = p->memory.texels;
+   const UINT32 *tiles    = p->memory.tiles;
+   const UINT32 tile_mask = p->memory.tile_mask;
+   const UINT32 bank      = q->bank;
+   const UINT8 *turned    = p->texel[0];
+   UINT32 last            = 0xFFFFFFFF;
+   UINT32 tile            = 0;
+   int i;
+
+   for (i = 0; i < count; i++)
+   {
+      const UINT32 u      = (UINT32)run->u[i];
+      const UINT32 v      = (UINT32)run->v[i];
+      const UINT32 number = (((v + bank) << 4) & tile_mask) | (u >> 4 & 0xFF);
+
+      if (number != last)
+      {
+         last   = number;
+         tile   = tiles[number] & 0x1FFFFFFF;
+         turned = p->texel[tiles[number] >> 29];
+      }
+      run->texel[i] = texels[tile | turned[(v & 15) << 4 | (u & 15)]];
+   }
+}
+
+static void blend_run(UINT32 *rgb, UINT32 other, UINT32 factor, int count)
+{
+   int i;
+   for (i = 0; i < count; i++)
+      rgb[i] = blend(rgb[i], other, factor);
+}
+
+static void colour_run(const namco23_polygon_t *q, const look_t *look, int count, run_t *run)
+{
+   const UINT32 *pens   = look->pens;
+   const UINT32 shift   = look->pen_shift;
+   const UINT32 mask    = look->pen_mask;
+   UINT32 *rgb          = run->rgb;
+   int i;
+
+   for (i = 0; i < count; i++)
+      rgb[i] = pens[(UINT32)run->texel[i] >> shift & mask];
+   for (i = 0; i < count; i++)
+      rgb[i] = shade(rgb[i], (UINT32)run->light[i]);
+   if (q->polygon_fade != 0xFFFFFF)
+   {
+      const UINT32 r = q->polygon_fade >> 16;
+      const UINT32 g = q->polygon_fade >> 8 & 0xFF;
+      const UINT32 b = q->polygon_fade & 0xFF;
+      for (i = 0; i < count; i++)
+         rgb[i] = ((rgb[i] >> 16) * r << 8 & 0xFF0000) | ((rgb[i] >> 8 & 0xFF) * g & 0xFF00) | (rgb[i] & 0xFF) * b >> 8;
+   }
+   if (q->fog)
+      blend_run(rgb, look->fog_rgb, look->fog, count);
+   if (q->fade != 0xFF)
+      blend_run(rgb, q->fade_rgb, q->fade, count);
+}
+
+/* The pixels from @from to before @end. @solid: those that nothing is seen through, else the others. */
+static void draw_run(namco23_picture_t *p, const namco23_polygon_t *q, const look_t *look, const span_t *span,
+      int y, int from, int end, unsigned place, bool solid)
+{
+   const UINT16 *stencil = p->memory.stencil;
+   const int count       = end - from;
+   UINT32 *image         = &p->image[y * NAMCO23_WIDTH + from];
+   UINT16 *owners        = &p->owners[y * NAMCO23_WIDTH + from];
+   UINT32 *open          = p->open[y];
+   run_t *run            = &p->run;
+   int i;
+
+   project_run(q, span, from - span->first, count, run);
+   read_texels(p, q, count, run);
+   colour_run(q, look, count, run);
+   if (solid && !q->stencil && !q->half && q->alpha == 0xFF)
+   {
+      memcpy(image, run->rgb, (size_t)count * sizeof(*image));
+      for (i = 0; i < count; i++)
+         owners[i] = (UINT16)place;
+      close_run(open, from, end);
+      return;
+   }
+   for (i = 0; i < count; i++)
+   {
+      const UINT32 u   = (UINT32)run->u[i];
+      const int x      = from + i;
+      const bool alpha = q->alpha != 0xFF && (q->all_alpha || run->texel[i] == q->alpha_pen);
+
+      if (     alpha == solid || (!alpha && q->half && ((x ^ y) & 1))
+            || (q->stencil && !(stencil[(((UINT32)run->v[i] << 6) | (u >> 4)) & (NAMCO23_STENCIL - 1)] >> (~u & 15) & 1)))
+         continue;
+      if (solid)
+      {
+         image[i]      = run->rgb[i];
+         open[x >> 5] &= ~((UINT32)1 << (x & 31));
+      }
+      else if (owners[i] < place)
+         image[i]      = blend(run->rgb[i], image[i], q->alpha);
+      else
+         continue;
+      owners[i] = (UINT16)place;
+   }
+}
+
+static void draw_polygon(namco23_picture_t *p, const namco23_polygon_t *q, const namco23_corner_t *corners,
+      unsigned place, bool solid)
+{
+   const int count = q->corners;
+   float top       = corners[0].y;
+   float bottom    = corners[0].y;
+   look_t look;
+   int y, end, i;
+
+   for (i = 1; i < count; i++)
+   {
+      top    = MIN(top, corners[i].y);
+      bottom = MAX(bottom, corners[i].y);
+   }
+   if (!(bottom > 0.5f) || !(top < NAMCO23_HEIGHT))
+      return;
+   y   = top > 0.5f ? (int)ceil(top - 0.5) : 0;
+   end = bottom < NAMCO23_HEIGHT + 0.5f ? (int)ceil(bottom - 0.5) : NAMCO23_HEIGHT;
+
+   look.pens      = &p->pens[q->palette];
+   look.pen_mask  = 0xFF;
+   look.pen_shift = 0;
+   if (q->mode & 4)
+   {
+      look.pens     += 0xEC;
+      look.pen_mask  = 3;
+      look.pen_shift = 2 * (~q->mode & 3);
+   }
+   else if (q->mode & 2)
+   {
+      look.pens     += 0xE0;
+      look.pen_mask  = 15;
+      look.pen_shift = 4 * (~q->mode & 1);
+   }
+   look.fog     = 0xFFu - q->fog;
+   look.fog_rgb = mixer_rgb(p->memory.mixer, NAMCO23_FOG_COLOUR);
+
+   for (; y < end; y++)
+   {
+      span_t span;
+      int x, last;
+
+      if (!find_span(corners, count, y, &span))
+         continue;
+      if (solid)
+         for (x = span.first; (last = find_run(p->open[y], &x, span.end)) != 0; x = last)
+            draw_run(p, q, &look, &span, y, x, last, place, true);
+      else
+         draw_run(p, q, &look, &span, y, span.first, span.end, place, false);
+   }
+}
+
+static void draw_polygons(namco23_picture_t *p, const namco23_frame_t *frame)
+{
+   unsigned translucent = 0;
+   unsigned i;
+
+   memset(p->open, 0xFF, sizeof(p->open));
+   memset(p->owners, 0, sizeof(p->owners));
+   for (i = frame->count; i-- > 0; )
+   {
+      const namco23_polygon_t *q = &frame->polygons[frame->order[i]];
+
+      translucent += q->alpha != 0xFF;
+      if (q->alpha == 0xFF || !q->all_alpha)
+         draw_polygon(p, q, &frame->corners[q->first], i + 1, true);
+   }
+   for (i = 0; i < frame->count && translucent; i++)
+   {
+      const namco23_polygon_t *q = &frame->polygons[frame->order[i]];
+
+      if (q->alpha == 0xFF)
+         continue;
+      translucent--;
+      draw_polygon(p, q, &frame->corners[q->first], i + 1, false);
+   }
+}
+
+/******************************************************************************
+ Sprites
+
+ They make a layer of their own, in which the first is on top and what is under it isn't seen
+ through it. The mixer takes the nearer one of the layer and the polygons.
+******************************************************************************/
+
+static void draw_sprite(namco23_picture_t *p, const namco23_geometry_t *g, const namco23_sprite_t *s, bool drawn)
+{
+   const UINT16 *mixer    = p->memory.mixer;
+   const UINT32 fog_rgb   = mixer_rgb(mixer, NAMCO23_FOG_COLOUR);
+   const UINT32 fade_rgb  = mixer_rgb(mixer, NAMCO23_FADE_COLOUR);
+   const UINT32 fade      = 0xFFu - (mixer[NAMCO23_FADE_FACTOR] & 0xFF);
+   const unsigned first   = mixer[NAMCO23_ALPHA_PEN] & 0xFF;             /* of the pens that have the alpha */
+   const UINT32 *pens     = &p->pens[s->palette];
+   int number, x, y;
+
+   for (number = 0; number < s->rows * s->columns; number++)
+   {
+      const UINT8 *texels = &p->memory.sprite_texels[namco23_geometry_sprite_tile(g, s, (unsigned)number) * 32 * 32];
+      const int left      = s->x + number % s->columns * s->width;
+      const int top       = s->y + number / s->columns * s->height;
+      const int x_end     = MIN(MAX(left, left + s->width), s->right);
+      const int y_end     = MIN(MAX(top, top + s->height), s->bottom);
+
+      for (y = MAX(MIN(top, top + s->height), s->top); y < y_end; y++)
+      {
+         const int v          = (y - top + (y < top)) * 32 / s->height;
+         const UINT8 *row     = &texels[MIN(v, 31) * 32];
+         UINT32 *open         = p->sprite_open[y];
+         UINT32 *image        = &p->image[y * NAMCO23_WIDTH];
+         const UINT16 *owners = &p->owners[y * NAMCO23_WIDTH];
+
+         for (x = MAX(MIN(left, left + s->width), s->left); x < x_end; x++)
+         {
+            const int u           = (x - left + (x < left)) * 32 / s->width;
+            const unsigned pen    = row[MIN(u, 31)];
+            const UINT32 bit      = (UINT32)1 << (x & 31);
+            UINT32 rgb;
+
+            if (pen == 0xFF || !(open[x >> 5] & bit))
+               continue;
+            open[x >> 5] &= ~bit;
+            if (!drawn || owners[x] > s->behind)
+               continue;
+            rgb = pens[pen];
+            if (s->fog)
+               rgb = blend(rgb, fog_rgb, 0xFFu - s->fog);
+            if (s->fades)
+               rgb = blend(rgb, fade_rgb, fade);
+            image[x] = s->alpha != 0xFF && (s->all_alpha || pen >= first) ? blend(rgb, image[x], s->alpha) : rgb;
+         }
+      }
+   }
+}
+
+/* Those over the text, or the others */
+static void draw_sprites(namco23_picture_t *p, const namco23_geometry_t *g, const namco23_frame_t *frame, bool over_text)
+{
+   unsigned i;
+
+   for (i = 0; i < frame->sprite_count && frame->sprites[i].over_text != over_text; i++)
+      ;
+   if (i == frame->sprite_count)
+      return;
+   memset(p->sprite_open, 0xFF, sizeof(p->sprite_open));
+   for (i = 0; i < frame->sprite_count; i++)
+      draw_sprite(p, g, &frame->sprites[i], frame->sprites[i].over_text == over_text);
+}
+
+/******************************************************************************
+ The Text
+
+ A tile has 10 bits of its number, 400 turns it left to right, 800 upside down, and above are 16
+ colours of 16 pens. The last pen is none.
+******************************************************************************/
+
+static void draw_text(namco23_picture_t *p)
+{
+   const UINT16 *mixer   = p->memory.mixer;
+   const UINT32 *text    = p->memory.text;
+   const UINT32 fade_rgb = mixer_rgb(mixer, NAMCO23_FADE_COLOUR);
+   const UINT32 fade     = mixer[NAMCO23_FADE_FLAGS] & 2 ? 0xFFu - (mixer[NAMCO23_FADE_FACTOR] & 0xFF) : 0xFF;
+   const UINT32 alpha    = 0xFFu - (mixer[NAMCO23_TEXT_ALPHA] & 0xFF);
+   const unsigned pens   = (unsigned)(mixer[NAMCO23_TEXT_PALETTE] << 8) & 0x7F00;
+   UINT32 colours[256];
+   UINT8 translucent[256];
+   int i, y;
+
+   for (i = 0; i < 256; i++)
+   {
+      colours[i]     = p->pens[pens + (unsigned)i];
+      if (fade != 0xFF)
+         colours[i]  = blend(colours[i], fade_rgb, fade);
+      translucent[i] = alpha != 0xFF && ((i & 0xF) == (mixer[NAMCO23_TEXT_PEN] & 0xFF)
+         || (i >= (mixer[NAMCO23_TEXT_FIRST] & 0xFF) && i <= (mixer[NAMCO23_TEXT_LAST] & 0xFF)));
+   }
+   for (y = 0; y < NAMCO23_HEIGHT; y++)
+   {
+      const unsigned row  = ((unsigned)y + *p->memory.scroll_y) & 0x3FF;
+      const UINT32 *tiles = &text[(0x1E000 + (row >> 4) * 128) / 4];
+      /* a scroll that is written during a line is seen eight later */
+      unsigned from       = (unsigned)p->memory.scroll_x[MAX(y - 7, 0)] - 0x35C;
+      UINT32 *image       = &p->image[y * NAMCO23_WIDTH];
+      int left            = NAMCO23_WIDTH;
+
+      while (left > 0)
+      {
+         const unsigned column = from >> 4 & 0x3F;
+         const unsigned tile   = tiles[column >> 1] >> (column & 1 ? 0 : 16) & 0xFFFF;
+         const unsigned line   = tile & 0x800 ? 15 - (row & 15) : row & 15;
+         const UINT32 *pixels  = &text[(tile & 0x3FF) * 32 + line * 2];
+         const unsigned flip   = tile & 0x400 ? 15 : 0;
+         const int count       = MIN(16 - (int)(from & 15), left);
+
+         if ((pixels[0] & pixels[1]) != 0xFFFFFFFF)
+            for (i = 0; i < count; i++)
+            {
+               const unsigned at  = ((from & 15) + (unsigned)i) ^ flip;
+               const unsigned pen = pixels[at >> 3] >> (28 - 4 * (at & 7)) & 15;
+               const unsigned c   = (tile >> 8 & 0xF0) | pen;
+               if (pen != 15)
+                  image[i] = translucent[c] ? blend(colours[c], image[i], alpha) : colours[c];
+            }
+         image += count;
+         from  += (unsigned)count;
+         left  -= count;
+      }
+   }
+}
+
+/******************************************************************************
+ Interface
+******************************************************************************/
+
+void namco23_picture_draw(namco23_picture_t *p, const namco23_geometry_t *g, const namco23_frame_t *frame,
+      UINT32 *pixels, size_t pitch)
+{
+   const UINT16 *mixer = p->memory.mixer;
+   const UINT16 *gamma = &mixer[NAMCO23_GAMMA];
+   UINT32 background   = mixer_rgb(mixer, NAMCO23_BACKGROUND);
+   int x, y;
+
+   if ((mixer[NAMCO23_FADE_FLAGS] & 1) && (mixer[NAMCO23_FADE_FACTOR] & 0xFF))
+      background = blend(background, mixer_rgb(mixer, NAMCO23_FADE_COLOUR), 0xFFu - (mixer[NAMCO23_FADE_FACTOR] & 0xFF));
+   for (x = 0; x < NAMCO23_PIXELS; x++)
+      p->image[x] = background;
+   read_palette(p);
+   draw_polygons(p, frame);
+   draw_sprites(p, g, frame, false);
+   if (mixer[NAMCO23_LAYERS] & 4)
+      draw_text(p);
+   draw_sprites(p, g, frame, true);
+   for (y = 0; y < NAMCO23_HEIGHT; y++)
+   {
+      const UINT32 *from = &p->image[y * NAMCO23_WIDTH];
+      UINT32 *to         = (UINT32 *)((UINT8 *)pixels + (size_t)y * pitch);
+
+      for (x = 0; x < NAMCO23_WIDTH; x++)
+         to[x] = (UINT32)(gamma[from[x] >> 16] & 0xFF) << 16 | (gamma[0x100 + (from[x] >> 8 & 0xFF)] & 0xFF) << 8
+            | (gamma[0x200 + (from[x] & 0xFF)] & 0xFF);
+   }
+}
+
+void namco23_picture_free(namco23_picture_t *p)
+{
+   free(p);
+}
+
+namco23_picture_t *namco23_picture_create(const namco23_picture_memory_t *memory)
+{
+   namco23_picture_t *p = (namco23_picture_t *)calloc(1, sizeof(*p));
+   int turned, i;
+
+   if (!p)
+      return NULL;
+   p->memory = *memory;
+   for (turned = 0; turned < 8; turned++)
+      for (i = 0; i < 256; i++)
+      {
+         const int x = (i & 15) ^ (turned & 2 ? 15 : 0);
+         const int y = (i >> 4) ^ (turned & 1 ? 15 : 0);
+         p->texel[turned][i] = (UINT8)(turned & 4 ? x << 4 | y : y << 4 | x);
+      }
+   return p;
+}
