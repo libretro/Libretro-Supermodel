@@ -1608,7 +1608,8 @@ static bool metal_configure(const rhi_config_t *config)
       if (mt.outputs[i].size != config->output_size)
          ok = mtl_target_make(&mt.outputs[i], MTL_FORMAT_RGBA8, config->output_size,
                MTL_USAGE_RENDER_TARGET | MTL_USAGE_SHADER_READ);
-   if (ok && config->namco22 && mt.bank_pages != config->namco22)
+   /* One for the other boards can have as many pages */
+   if (ok && config->namco22 && (mt.bank_pages != config->namco22 || !mt.pipelines[MTL_PIPE_NAMCO22]))
    {
       mtl_release(&mt.bank);
       mt.bank       = mtl_texture_make(MTL_FORMAT_R16, (config->namco22 + MTL_SHEET_PAGES - 1) / MTL_SHEET_PAGES * RHI_BANK_WIDTH,

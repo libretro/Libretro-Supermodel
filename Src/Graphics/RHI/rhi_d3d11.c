@@ -120,7 +120,7 @@ static struct
    ID3D11Buffer *quad_indices;
    ID3D11Texture2D *bank;
    ID3D11ShaderResourceView *bank_srv;
-   unsigned bank_pages;
+   unsigned namco_pages;                        /* of a bank for those boards, whose shaders are there then. Else 0. */
    ID3D11Texture2D *tiles[2];
    ID3D11ShaderResourceView *tiles_srv[2];
    ID3D11ShaderResourceView *ui_srv[RHI_UI_TEXTURES];
@@ -957,7 +957,6 @@ static bool d3d11_bank_make(unsigned pages, unsigned levels)
    desc.Texture2DArray.MipLevels       = levels;
    desc.Texture2DArray.FirstArraySlice = 0;
    desc.Texture2DArray.ArraySize       = pages;
-   dx.bank_pages                       = pages;
    return SUCCEEDED(ID3D11Device_CreateShaderResourceView(dx.device, (ID3D11Resource *)dx.bank, &desc, &dx.bank_srv));
 }
 
@@ -969,10 +968,11 @@ static bool d3d11_configure(const rhi_config_t *config)
 
    d3d11_targets_free();
    dx.config              = *config;
-   if (config->namco22 && dx.bank_pages != config->namco22
+   if (config->namco22 && dx.namco_pages != config->namco22
          && (!d3d11_bank_make(config->namco22, 1) || !d3d11_vs_make(VS_NAMCO22, CODE(dxbc_namco22_vert))
             || !d3d11_ps_make(PS_NAMCO22, CODE(dxbc_namco22_frag)) || !d3d11_ps_make(PS_NAMCO22_MIX, CODE(dxbc_namco22_mix_frag))))
       return false;
+   dx.namco_pages         = config->namco22;
    dsv.Format             = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
    dsv.ViewDimension      = D3D11_DSV_DIMENSION_TEXTURE2D;
    dsv.Flags              = 0;
