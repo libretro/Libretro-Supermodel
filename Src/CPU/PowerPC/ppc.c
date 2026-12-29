@@ -869,6 +869,7 @@ int ppc_execute(int cycles)
 #ifdef PPC_JIT
 	bool arrived = false;	/* by a jump, or not known */
 	bool look    = true;
+	bool fits    = true;	/* what is left may have room for a block */
 #endif
 
 	ppc.cur_cycles = cycles;
@@ -898,7 +899,7 @@ int ppc_execute(int cycles)
 		if (look && s_ppc_jit_enabled && jit_init()
 				&& ppc.npc - ppc.cur_fetch.start <= ppc.cur_fetch.end - ppc.cur_fetch.start
 				&& ppc.op == &ppc.cur_fetch.ptr[(ppc.npc - ppc.cur_fetch.start) / 4]
-				&& jit_run(&ppc, arrived))
+				&& jit_run(&ppc, arrived, &fits))
 		{
 			if (ppc.icount <= 0 || ppc.fatalError)
 				break;
@@ -914,7 +915,8 @@ int ppc_execute(int cycles)
 
 		ppc.icount--;
 #ifdef PPC_JIT
-		look = arrived = ppc.npc != ppc.pc + 4;
+		arrived = ppc.npc != ppc.pc + 4;
+		look    = arrived && fits;
 #endif
 
 		if (ppc.icount == ppc.dec_trigger_cycle)
@@ -922,7 +924,7 @@ int ppc_execute(int cycles)
 			ppc.interrupt_pending |= 0x2;
 			ppc603_check_interrupts();
 #ifdef PPC_JIT
-			look = true;
+			look = fits = true;
 #endif
 		}
 

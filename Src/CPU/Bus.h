@@ -49,6 +49,12 @@ typedef struct bus
    void (*write64)(void *object, UINT32 addr, UINT64 data);
    UINT8 (*io_read8)(void *object, UINT32 addr);
    void (*io_write8)(void *object, UINT32 addr, UINT8 data);
+   /* Memory that does not change, and that reading does nothing else than read: processors may
+    * do without the handlers there. It has what they would give, for a 68K in 16-bit words of
+    * the host. */
+   const UINT8 *rom;
+   UINT32 rom_start;
+   UINT32 rom_size;
 } bus_t;
 
 /* An empty bus: reads give all ones and writes go nowhere. The machine then

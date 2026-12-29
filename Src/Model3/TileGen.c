@@ -44,6 +44,14 @@
 
 #include <retro_inline.h>
 
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#include <emmintrin.h>
+#define TILEGEN_SSE2
+#elif defined(__ARM_NEON) || defined(__ARM_NEON__) || defined(_M_ARM64)
+#include <arm_neon.h>
+#define TILEGEN_NEON
+#endif
+
 #include "TileGen.h"
 #include "OSD/Logger.h"
 
@@ -325,6 +333,170 @@ static UINT32 draw_8bit_pair(tilegen_t *tilegen, int pair, UINT32 tile_data, int
    return drawn;
 }
 
+/*
+ * Nearly all of what is drawn is whole pairs of tiles, many next to each other. These are
+ * four pixels of them at a time.
+ */
+#if defined(TILEGEN_SSE2)
+typedef __m128i drawn_t;
+
+#define NOTHING_DRAWN()       _mm_setzero_si128()
+#define HAS_DRAWN(drawn)      (_mm_movemask_ps(_mm_castsi128_ps(drawn)) != 0)
+
+static INLINE drawn_t put_4_pixels(UINT32 *dest, UINT32 a, UINT32 b, UINT32 c, UINT32 d, drawn_t drawn)
+{
+   const __m128i colours = _mm_unpacklo_epi64(_mm_unpacklo_epi32(_mm_cvtsi32_si128((int)a), _mm_cvtsi32_si128((int)b)),
+         _mm_unpacklo_epi32(_mm_cvtsi32_si128((int)c), _mm_cvtsi32_si128((int)d)));
+   const __m128i behind  = _mm_andnot_si128(_mm_srai_epi32(colours, 31), _mm_loadu_si128((const __m128i *)dest));
+
+   _mm_storeu_si128((__m128i *)dest, _mm_or_si128(colours, behind));
+   return _mm_or_si128(drawn, colours);
+}
+#elif defined(TILEGEN_NEON)
+typedef uint32x4_t drawn_t;
+
+#define NOTHING_DRAWN()       vdupq_n_u32(0)
+#define HAS_DRAWN(drawn)      ((vgetq_lane_u32(drawn, 0) | vgetq_lane_u32(drawn, 1) | vgetq_lane_u32(drawn, 2) \
+      | vgetq_lane_u32(drawn, 3)) >= OPAQUE)
+
+static INLINE drawn_t put_4_pixels(UINT32 *dest, UINT32 a, UINT32 b, UINT32 c, UINT32 d, drawn_t drawn)
+{
+   uint32x4_t colours = vdupq_n_u32(a);
+
+   colours = vsetq_lane_u32(b, colours, 1);
+   colours = vsetq_lane_u32(c, colours, 2);
+   colours = vsetq_lane_u32(d, colours, 3);
+   vst1q_u32(dest, vbslq_u32(vcltq_s32(vreinterpretq_s32_u32(colours), vdupq_n_s32(0)), colours, vld1q_u32(dest)));
+   return vorrq_u32(drawn, colours);
+}
+#else
+typedef UINT32 drawn_t;
+
+#define NOTHING_DRAWN()       0
+#define HAS_DRAWN(drawn)      ((drawn) >= OPAQUE)
+
+static INLINE drawn_t put_4_pixels(UINT32 *dest, UINT32 a, UINT32 b, UINT32 c, UINT32 d, drawn_t drawn)
+{
+   PUT_PIXEL(&dest[0], a);
+   PUT_PIXEL(&dest[1], b);
+   PUT_PIXEL(&dest[2], c);
+   PUT_PIXEL(&dest[3], d);
+   return drawn | a | b | c | d;
+}
+#endif
+
+/* @count pairs of 4-bit tiles, from @column of the 32 in the row @names on. Gives whether there
+ * is anything to see. */
+static bool draw_4bit_tiles(tilegen_t *tilegen, int pair, const UINT32 *names, unsigned column, int count, int v_fine,
+      UINT32 *dest)
+{
+   const UINT32 *vram    = (const UINT32 *)tilegen->vram;
+   const UINT32 *colours = NULL;
+   UINT32 last           = 0;
+   UINT32 highest        = 0;
+   UINT32 blank          = 0;
+   bool has_blank        = false;
+   drawn_t drawn         = NOTHING_DRAWN();
+
+   for (; count > 0; count--, column++)
+   {
+      const UINT32 data = names[column & 31];
+      bool is_blank     = true;
+      int tile;
+
+      /* Most of a layer is blank, and that mostly the same tiles again and again */
+      if (has_blank && data == blank)
+      {
+         dest += 16;
+         continue;
+      }
+      for (tile = 0; tile < 2; tile++, dest += 8)
+      {
+         const UINT32 name    = (tile ? data : data >> 16) & 0xFFFF;
+         const UINT32 at      = (((name & 0x3FFF) << 1) | (name >> 15)) * 8 + v_fine;
+         const UINT32 pattern = vram[at];
+
+         if (at > highest)
+            highest = at;
+         if (!colours || (name & 0x7FF0) != last)
+         {
+            last    = name & 0x7FF0;
+            colours = colours_16(tilegen, pair, last);
+         }
+         if (pattern == 0 && colours[0] < OPAQUE)
+            continue;
+         is_blank = false;
+         drawn    = put_4_pixels(dest, colours[pattern >> 28], colours[(pattern >> 24) & 15],
+               colours[(pattern >> 20) & 15], colours[(pattern >> 16) & 15], drawn);
+         drawn    = put_4_pixels(dest + 4, colours[(pattern >> 12) & 15], colours[(pattern >> 8) & 15],
+               colours[(pattern >> 4) & 15], colours[pattern & 15], drawn);
+      }
+      if (is_blank)
+      {
+         blank     = data;
+         has_blank = true;
+      }
+   }
+   tilegen->reads_tables |= highest >= TABLES / 4;
+   return HAS_DRAWN(drawn);
+}
+
+/* The same of 8-bit tiles */
+static bool draw_8bit_tiles(tilegen_t *tilegen, int pair, const UINT32 *names, unsigned column, int count, int v_fine,
+      UINT32 *dest)
+{
+   const UINT32 *vram    = (const UINT32 *)tilegen->vram;
+   const UINT32 *colours = NULL;
+   UINT32 last           = 0;
+   UINT32 highest        = 0;
+   UINT32 blank          = 0;
+   bool has_blank        = false;
+   drawn_t drawn         = NOTHING_DRAWN();
+
+   for (; count > 0; count--, column++)
+   {
+      const UINT32 data = names[column & 31];
+      bool is_blank     = true;
+      int tile;
+
+      /* Most of a layer is blank, and that mostly the same tiles again and again */
+      if (has_blank && data == blank)
+      {
+         dest += 16;
+         continue;
+      }
+      for (tile = 0; tile < 2; tile++, dest += 8)
+      {
+         const UINT32 name  = (tile ? data : data >> 16) & 0xFFFF;
+         const UINT32 at    = (name & 0x3FFF) * 16 + v_fine * 2;
+         const UINT32 left  = vram[at];
+         const UINT32 right = vram[at + 1];
+
+         if (at > highest)
+            highest = at;
+         if (!colours || (name & 0x7F00) != last)
+         {
+            last    = name & 0x7F00;
+            colours = colours_256(tilegen, pair, last);
+         }
+         if ((left | right) == 0 && colours[0] < OPAQUE)
+            continue;
+         is_blank = false;
+         drawn    = put_4_pixels(dest, colours[left >> 24], colours[(left >> 16) & 0xFF], colours[(left >> 8) & 0xFF],
+               colours[left & 0xFF], drawn);
+         drawn    = put_4_pixels(dest + 4, colours[right >> 24], colours[(right >> 16) & 0xFF],
+               colours[(right >> 8) & 0xFF], colours[right & 0xFF], drawn);
+      }
+      if (is_blank)
+      {
+         blank     = data;
+         has_blank = true;
+      }
+   }
+   tilegen->reads_tables |= highest >= TABLES / 4;
+   return HAS_DRAWN(drawn);
+}
+
 /* Whether there is nothing to see of a line of a pair of tiles, wherever it is drawn */
 static bool is_blank_4bit(tilegen_t *tilegen, int pair, UINT32 tile_data, int v_fine)
 {
@@ -399,6 +571,30 @@ static void draw_layers(tilegen_t *tilegen, int line, bool *used)
       {
          /* Zero in the mask means the alternate layer */
          const int layer = PIXEL_MASK(line_mask, x) ? 0 : 1;
+
+         if (has_layer[layer] && ((x + scroll_x[layer]) & 15) == 0)
+         {
+            /* Whole pairs up to where the mask changes */
+            const bool primary = layer == 0;
+            const int tile_y   = line + scroll_y[layer];
+            const UINT32 *row  = &vram[(NAMES + (pair * 2 + layer) * 0x2000) / 4 + ((tile_y / 8) & 0x3F) * 32];
+            int end            = (x | 31) + 1;
+            int count;
+
+            while (end < TILEGEN_SHOWN && PIXEL_MASK(line_mask, end) == primary)
+               end += 32;
+            count = (end - x) / 16;
+            if (count > 0)
+            {
+               const unsigned column = (unsigned)(x + scroll_x[layer]) / 16;
+
+               if (is_4bit[layer] ? draw_4bit_tiles(tilegen, pair, row, column, count, tile_y & 7, dest[layer] + x)
+                     : draw_8bit_tiles(tilegen, pair, row, column, count, tile_y & 7, dest[layer] + x))
+                  drawn[layer] = OPAQUE;
+               x += count * 16;
+               continue;
+            }
+         }
 
          if (has_layer[layer])
          {

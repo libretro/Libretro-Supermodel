@@ -1149,6 +1149,8 @@ dsb_t *dsb_create(enum dsb_type type, const UINT8 *prog_rom, const UINT8 *mpeg_r
    resampler_set_rates(&dsb->resampler, MPEG_RATE, OUTPUT_RATE);
 
    bus_init(&dsb->bus, dsb);
+   dsb->bus.rom      = prog_rom;
+   dsb->bus.rom_size = !prog_rom ? 0 : type == DSB_TYPE_1 ? 0x8000 : 128 * 1024;
    if (type == DSB_TYPE_1)
    {
       dsb->bus.read8     = dsb1_read8;

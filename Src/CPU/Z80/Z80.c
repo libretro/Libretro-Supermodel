@@ -31,6 +31,8 @@
 
 #include <stddef.h>
 
+#include <retro_inline.h>
+
 #include "Z80.h"
 #include "OSD/Logger.h"
 
@@ -40,17 +42,25 @@
 ******************************************************************************/
 
 /* Address space access */
-#define GetBYTE(a)    ( bus_read8(bus, a&0xFFFF) )
-#define GetBYTE_pp(a) ( bus_read8(bus, ((a)++)&0xFFFF) )
-#define GetBYTE_mm(a) ( bus_read8(bus, ((a)--)&0xFFFF) )
-#define mm_GetBYTE(a) ( bus_read8(bus, (--(a))&0xFFFF) )
+/* Nearly all reads are of the program */
+static INLINE UINT8 read_byte(const bus_t *bus, UINT32 addr)
+{
+  if (addr - bus->rom_start < bus->rom_size)
+    return bus->rom[addr - bus->rom_start];
+  return bus_read8(bus, addr);
+}
+
+#define GetBYTE(a)    ( read_byte(bus, a&0xFFFF) )
+#define GetBYTE_pp(a) ( read_byte(bus, ((a)++)&0xFFFF) )
+#define GetBYTE_mm(a) ( read_byte(bus, ((a)--)&0xFFFF) )
+#define mm_GetBYTE(a) ( read_byte(bus, (--(a))&0xFFFF) )
 
 #define PutBYTE(a,v)  bus_write8(bus, (a)&0xFFFF,v)
 #define PutBYTE_pp(a,v) bus_write8(bus, ((a)++)&0xFFFF,v)
 #define PutBYTE_mm(a,v) bus_write8(bus, ((a)--)&0xFFFF,v)
 #define mm_PutBYTE(a,v) bus_write8(bus, (--(a))&0xFFFF,v)
 
-#define GetWORD(a)    (bus_read8(bus, (a)&0xFFFF) | (bus_read8(bus, ((a)+1)&0xFFFF)<<8))
+#define GetWORD(a)    (read_byte(bus, (a)&0xFFFF) | (read_byte(bus, ((a)+1)&0xFFFF)<<8))
 
 #define PutWORD(a, v)         \
   do                          \

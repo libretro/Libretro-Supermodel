@@ -767,6 +767,9 @@ bool sound_board_init(sound_board_t *board, const UINT8 *sound_rom, const UINT8 
    board->bus.write8  = sound_write8;
    board->bus.write16 = sound_write16;
    board->bus.write32 = sound_write32;
+   board->bus.rom       = board->sound_rom;
+   board->bus.rom_start = 0x600000;
+   board->bus.rom_size  = board->sound_rom ? 0x80000 : 0;
    M68KInit(&board->bus, irq_ack);
    M68KGetContext(&board->m68k);
 

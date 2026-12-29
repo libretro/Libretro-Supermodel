@@ -25,6 +25,8 @@
  * The handlers of an address bus with nothing on it.
  */
 
+#include <stddef.h>
+
 #include "Bus.h"
 
 static UINT8 open_read8(void *object, UINT32 addr)
@@ -96,4 +98,7 @@ void bus_init(bus_t *bus, void *object)
    bus->write64   = open_write64;
    bus->io_read8  = open_read8;
    bus->io_write8 = open_write8;
+   bus->rom       = NULL;
+   bus->rom_start = 0;
+   bus->rom_size  = 0;
 }

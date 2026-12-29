@@ -430,5 +430,7 @@ void model2_drive_init(model2_drive_t *drive, int type, const drive_board_host_t
    drive->bus.write8    = write_memory;
    drive->bus.io_read8  = type == MODEL2_DRIVE_CTC ? ctc_read_port : timed_read_port;
    drive->bus.io_write8 = type == MODEL2_DRIVE_CTC ? ctc_write_port : timed_write_port;
+   drive->bus.rom       = drive->rom;
+   drive->bus.rom_size  = type == MODEL2_DRIVE_CTC ? 0x9000 : 0x8000;
    z80_init(&drive->z80, &drive->bus, NULL);
 }

@@ -1139,6 +1139,11 @@ bool drive_board_init(drive_board_t *board, int type, const UINT8 *rom, const dr
    board->bus.write8    = drive_write8;
    board->bus.io_read8  = drive_io_read8;
    board->bus.io_write8 = drive_io_write8;
+   if (type != DRIVE_BOARD_TYPE_SKI)
+   {
+      board->bus.rom      = rom;
+      board->bus.rom_size = ROM_SIZE;
+   }
    z80_init(&board->z80, &board->bus, NULL);
 
    board->attached = type != DRIVE_BOARD_TYPE_NONE;

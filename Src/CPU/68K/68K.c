@@ -38,6 +38,24 @@
 
 static const bus_t		*s_bus = NULL;
 static m68k_irq_ack_t	s_irq_ack = NULL;
+/* The bus' ROM: the last address that a long word can be read from is before the end */
+static const UINT8		*s_rom = NULL;
+static UINT32			s_rom_start = 0;
+static UINT32			s_rom_ends = 0;
+
+static void set_bus(const bus_t *bus)
+{
+	s_bus = bus;
+	s_rom = NULL;
+	s_rom_start = 0;
+	s_rom_ends = 0;
+	if (bus && bus->rom_size >= 4)
+	{
+		s_rom = bus->rom;
+		s_rom_start = bus->rom_start;
+		s_rom_ends = bus->rom_size - 3;
+	}
+}
 
 /* What a save state holds after three members of the context, in order. Some of
  * these are 68010 or 68020 registers, but changing the layout would mean
@@ -121,7 +139,7 @@ void M68KGetContext(M68KCtx *ctx)
 void M68KSetContext(const M68KCtx *ctx)
 {
 	s_irq_ack = ctx->irq_ack;
-	s_bus = ctx->bus;
+	set_bus(ctx->bus);
 	m68k_set_context((void *)&ctx->musashiCtx);
 }
 
@@ -135,7 +153,7 @@ void M68KInit(const bus_t *bus, m68k_irq_ack_t irq_ack)
 	m68k_init();
 	m68k_set_cpu_type(M68K_CPU_TYPE_68000);
 	m68k_set_int_ack_callback(M68KIRQCallback);
-	s_bus = bus;
+	set_bus(bus);
 	s_irq_ack = irq_ack;
 	DebugLog("Initialized 68K\n");
 }
@@ -157,11 +175,28 @@ unsigned int M68KFetch8(unsigned int a)
 
 unsigned int M68KFetch16(unsigned int a)
 {
+	const UINT32 at = a - s_rom_start;
+
+	if (at < s_rom_ends && !(at & 1))
+	{
+		UINT16 data;
+		memcpy(&data, &s_rom[at], sizeof(data));
+		return data;
+	}
 	return bus_read16(s_bus, a);
 }
 
 unsigned int M68KFetch32(unsigned int a)
 {
+	const UINT32 at = a - s_rom_start;
+
+	if (at < s_rom_ends && !(at & 1))
+	{
+		UINT16 high, low;
+		memcpy(&high, &s_rom[at], sizeof(high));
+		memcpy(&low, &s_rom[at + 2], sizeof(low));
+		return ((UINT32)high << 16) | low;
+	}
 	return bus_read32(s_bus, a);
 }
 

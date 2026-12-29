@@ -19,8 +19,9 @@ void jit_memory_written(UINT32 addr, UINT32 size);
  * the time slice, instruction for instruction as the interpreter would. Comes
  * back when the slice is over or the interpreter has to do the next
  * instruction; false if there was no block to run at all. One is only made for npc
- * if a jump has @arrived there. */
-bool jit_run(PPC_REGS *ppc, bool arrived);
+ * if a jump has @arrived there. @fits becomes false if the last one was too long for what is
+ * left up to the end of the slice or the decrementer running out. */
+bool jit_run(PPC_REGS *ppc, bool arrived, bool *fits);
 
 /* What the recompiler and its blocks use of the interpreter (ppc.c) */
 PPC_REGS *ppc_get_state(void);

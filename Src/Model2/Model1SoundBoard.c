@@ -462,6 +462,8 @@ void model1_sound_init(model1_sound_t *board, const UINT8 *rom, const UINT8 *sam
    board->bus.write8  = sound_write8;
    board->bus.write16 = sound_write16;
    board->bus.write32 = sound_write32;
+   board->bus.rom      = rom;
+   board->bus.rom_size = rom ? 0x40000 : 0;
    uart_init(&board->uart, board, transmit, check_uart);
    ym3438_init(&board->ym, YM_CLOCK);
    multipcm_init(&board->pcm[0], PCM_RATE);

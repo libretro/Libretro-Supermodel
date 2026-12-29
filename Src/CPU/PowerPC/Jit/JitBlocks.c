@@ -769,7 +769,7 @@ static block_t *compile(PPC_REGS *ppc, UINT32 start)
    return block;
 }
 
-bool jit_run(PPC_REGS *ppc, bool arrived)
+bool jit_run(PPC_REGS *ppc, bool arrived, bool *fits)
 {
    registers_t before;                 /* a turn of the loop at @waits_at */
    UINT32 waits_at = 1;
@@ -793,7 +793,12 @@ bool jit_run(PPC_REGS *ppc, bool arrived)
       /* Not past the end of the slice, and not past the decrementer running out */
       ppc->jit_limit = trigger < ppc->icount && trigger >= 0 ? trigger + 1 : 0;
       if (!block || ppc->icount - (int)block->len < ppc->jit_limit)
+      {
+         /* Others could be shorter, but to look for them takes longer than the few instructions
+          * that are left */
+         *fits = false;
          return ran;
+      }
       if (block->waits)
       {
          if (waits_at == block->pc && before.icount - ppc->icount == block->turn)
