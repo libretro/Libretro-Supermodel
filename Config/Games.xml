@@ -9498,6 +9498,11 @@
       </inputs>
     </hardware>
     <roms>
+      <patches>
+        <!-- Two bits that are wrong in the older dump of 315-5711 -->
+        <patch region="tgp_program" bits="8" offset="0x22C" value="0x9C" />
+        <patch region="tgp_program" bits="8" offset="0x19F8" value="0x00" />
+      </patches>
       <!-- The boot ROM also appears at 000000 -->
       <region name="rom_low" stride="1" chunk_size="1">
         <file offset="0" name="epr-18120.ic5" crc32="0xDE489762" size="0x80000" />
@@ -9513,9 +9518,9 @@
         <file offset="0x200000" name="epr-18126.ic10" crc32="0x43DC5CA8" size="0x80000" />
         <file offset="0x200001" name="epr-18127.ic11" crc32="0xD307A4CA" size="0x80000" />
       </region>
-      <!-- TGP program (MAME marks this dump as bad) -->
+      <!-- TGP program. The older dump is accepted too, as the patches correct it. -->
       <region name="tgp_program" stride="1" chunk_size="1">
-        <file offset="0" name="315-5711.bin" crc32="0x6A21F304" size="0x2000" />
+        <file offset="0" name="315-5711.bin" crc32="0x6A21F304" damaged_crc32="0xC5DDB8FC" size="0x2000" />
       </region>
       <region name="copro_tables" stride="4" chunk_size="2">
         <file offset="0" name="opr14742.bin" crc32="0x446A1085" size="0x20000" />
@@ -9566,6 +9571,11 @@
       </inputs>
     </hardware>
     <roms>
+      <patches>
+        <!-- Two bits that are wrong in the older dump of 315-5711 -->
+        <patch region="tgp_program" bits="8" offset="0x22C" value="0x9C" />
+        <patch region="tgp_program" bits="8" offset="0x19F8" value="0x00" />
+      </patches>
       <region name="rom_main" stride="2" chunk_size="1">
         <file offset="0" name="epr-16669.14" crc32="0x52E5E7E4" size="0x80000" />
         <file offset="1" name="epr-16670.15" crc32="0x1E7ECABD" size="0x80000" />
@@ -9578,9 +9588,9 @@
       <region name="rom_boot" stride="1" chunk_size="1">
         <file offset="0" name="epr-16668.5" crc32="0x9E112425" size="0x80000" />
       </region>
-      <!-- TGP program (MAME marks this dump as bad) -->
+      <!-- TGP program. The older dump is accepted too, as the patches correct it. -->
       <region name="tgp_program" stride="1" chunk_size="1">
-        <file offset="0" name="315-5711.bin" crc32="0x6A21F304" size="0x2000" />
+        <file offset="0" name="315-5711.bin" crc32="0x6A21F304" damaged_crc32="0xC5DDB8FC" size="0x2000" />
       </region>
       <region name="copro_tables" stride="4" chunk_size="2">
         <file offset="0" name="opr14742.bin" crc32="0x446A1085" size="0x20000" />
@@ -9641,6 +9651,11 @@
       </inputs>
     </hardware>
     <roms>
+      <patches>
+        <!-- Two bits that are wrong in the older dump of 315-5711 -->
+        <patch region="tgp_program" bits="8" offset="0x22C" value="0x9C" />
+        <patch region="tgp_program" bits="8" offset="0x19F8" value="0x00" />
+      </patches>
       <region name="rom_main" stride="2" chunk_size="1">
         <file offset="0" name="epr-16468.14" crc32="0x681D03C0" size="0x80000" />
         <file offset="1" name="epr-16469.15" crc32="0x6F281F7C" size="0x80000" />
@@ -9653,9 +9668,9 @@
       <region name="rom_boot" stride="1" chunk_size="1">
         <file offset="0" name="epr-16467.5" crc32="0x605068F5" size="0x80000" />
       </region>
-      <!-- TGP program (MAME marks this dump as bad) -->
+      <!-- TGP program. The older dump is accepted too, as the patches correct it. -->
       <region name="tgp_program" stride="1" chunk_size="1">
-        <file offset="0" name="315-5711.bin" crc32="0x6A21F304" size="0x2000" />
+        <file offset="0" name="315-5711.bin" crc32="0x6A21F304" damaged_crc32="0xC5DDB8FC" size="0x2000" />
       </region>
       <region name="copro_tables" stride="4" chunk_size="2">
         <file offset="0" name="opr14742.bin" crc32="0x446A1085" size="0x20000" />
@@ -9888,6 +9903,11 @@
       <netboard>true</netboard>
     </hardware>
     <roms>
+      <patches>
+        <!-- Two bits that are wrong in the older dump of 315-5711 -->
+        <patch region="tgp_program" bits="8" offset="0x22C" value="0x9C" />
+        <patch region="tgp_program" bits="8" offset="0x19F8" value="0x00" />
+      </patches>
       <region name="rom_main" stride="2" chunk_size="1">
         <file offset="0" name="epr-16729.14" crc32="0x7EDEC2CC" size="0x80000" />
         <file offset="1" name="epr-16730.15" crc32="0xBAB24DEE" size="0x80000" />
@@ -9909,9 +9929,9 @@
         <file offset="0x200000" name="mpr-16734.10" crc32="0xF76371C1" size="0x80000" />
         <file offset="0x200001" name="mpr-16733.11" crc32="0xE105847B" size="0x80000" />
       </region>
-      <!-- TGP program (MAME marks this dump as bad) -->
+      <!-- TGP program. The older dump is accepted too, as the patches correct it. -->
       <region name="tgp_program" stride="1" chunk_size="1">
-        <file offset="0" name="315-5711.bin" crc32="0x6A21F304" size="0x2000" />
+        <file offset="0" name="315-5711.bin" crc32="0x6A21F304" damaged_crc32="0xC5DDB8FC" size="0x2000" />
       </region>
       <region name="copro_tables" stride="4" chunk_size="2">
         <file offset="0" name="opr14742.bin" crc32="0x446A1085" size="0x20000" />
@@ -9966,6 +9986,11 @@
       <netboard>true</netboard>
     </hardware>
     <roms>
+      <patches>
+        <!-- Two bits that are wrong in the older dump of 315-5711 -->
+        <patch region="tgp_program" bits="8" offset="0x22C" value="0x9C" />
+        <patch region="tgp_program" bits="8" offset="0x19F8" value="0x00" />
+      </patches>
       <region name="rom_low" stride="1" chunk_size="1">
         <file offset="0x00000" name="epr-16951.4" crc32="0xFBE12D15" size="0x20000" />
         <file offset="0x20000" name="epr-16950.5" crc32="0x841E2195" size="0x20000" />
@@ -9998,6 +10023,11 @@
       <netboard>true</netboard>
     </hardware>
     <roms>
+      <patches>
+        <!-- Two bits that are wrong in the older dump of 315-5711 -->
+        <patch region="tgp_program" bits="8" offset="0x22C" value="0x9C" />
+        <patch region="tgp_program" bits="8" offset="0x19F8" value="0x00" />
+      </patches>
       <region name="rom_low" stride="1" chunk_size="1">
         <file offset="0x00000" name="epr-16728.4" crc32="0x194D58FF" size="0x20000" />
         <file offset="0x20000" name="epr-16727.5" crc32="0x430380EB" size="0x20000" />
@@ -10030,6 +10060,11 @@
       <netboard>true</netboard>
     </hardware>
     <roms>
+      <patches>
+        <!-- Two bits that are wrong in the older dump of 315-5711 -->
+        <patch region="tgp_program" bits="8" offset="0x22C" value="0x9C" />
+        <patch region="tgp_program" bits="8" offset="0x19F8" value="0x00" />
+      </patches>
       <region name="rom_low" stride="1" chunk_size="1">
         <file offset="0x00000" name="epr-17052.4" crc32="0x0F4743E7" size="0x20000" />
         <file offset="0x20000" name="epr-17053.5" crc32="0x83AF2415" size="0x20000" />

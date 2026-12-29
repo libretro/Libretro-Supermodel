@@ -50,6 +50,11 @@ static const char xml[] =
    "  <patchset name=\"c\"><patch region=\"code\" bits=\"8\" offset=\"1\" value=\"0x44\"/><patch region=\"code\" bits=\"8\" offset=\"2\" expect=\"0\" value=\"0x45\"/></patchset>\n"
    "  <patchset name=\"d\"><patch region=\"code\" bits=\"8\" offset=\"3\" expect=\"0\" value=\"0\"/></patchset>\n"
    "  </patches></roms></game>\n"
+   /* one that an older dump, which a patch corrects, will do for as well */
+   " <game name=\"repaired\">\n"
+   "  <roms><patches><patch region=\"program\" bits=\"8\" offset=\"1\" value=\"0x6F\"/></patches>\n"
+   "  <region name=\"program\" stride=\"1\" chunk_size=\"1\"><file offset=\"0\" name=\"program\" crc32=\"0x41\" damaged_crc32=\"0x42\"/></region>\n"
+   "  </roms></game>\n"
    "</games>\n";
 
 struct test_file
@@ -66,6 +71,9 @@ static const struct test_file extra   = { "extra", "xyz", 0x13 };
 static const struct test_file variant = { "code1", "stuvwxyz", 0x21 };
 
 static const struct test_file own     = { "own", "OWN", 0x31 };
+
+static const struct test_file good    = { "program", "good", 0x41 };
+static const struct test_file damaged = { "program", "gxod", 0x42 };
 
 static unsigned failures;
 static unsigned tracks;
@@ -185,6 +193,8 @@ int main(void)
    static const struct test_file *const both[]          = { &code1, &code0, &layout, &variant, NULL };
    static const struct test_file *const own_files[]     = { &own, NULL };
    static const struct test_file *const all_files[]     = { &code0, &code1, &layout, &extra, &variant, &own, NULL };
+   static const struct test_file *const good_files[]    = { &good, NULL };
+   static const struct test_file *const damaged_files[] = { &damaged, NULL };
    static const char music[] =
       "<games><game name=\"other\"><track mpeg_rom_start_offset=\"0\" filepath=\"b\"/></game>"
       "<game name=\"base\"><track filepath=\"c\"/>"
@@ -280,6 +290,15 @@ int main(void)
    CHECK(set && !strcmp(game.name, "variant"));
    if (set)
       CHECK(region_is(set, "code", 32, "ba\xAB\xCD" "dcvufexwhgzy", 16));
+   rom_set_close(set);
+
+   write_zip("test_any.zip", good_files);
+   set = open_set(&game, "test_any.zip");
+   CHECK(set && !strcmp(game.name, "repaired") && region_is(set, "program", 32, "good", 4));
+   rom_set_close(set);
+   write_zip("test_any.zip", damaged_files);
+   set = open_set(&game, "test_any.zip");
+   CHECK(set && !strcmp(game.name, "repaired") && region_is(set, "program", 32, "good", 4));
    rom_set_close(set);
 
    file = fopen("test_any.xml", "wb");

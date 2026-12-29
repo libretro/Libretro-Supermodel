@@ -67,8 +67,10 @@ struct rom_file
    const char *name;
    uint32_t    offset;
    uint32_t    crc32;
+   uint32_t    damaged_crc32;   /* of an older dump that patches repair */
    int         next;            /* of the region's, or NONE */
    bool        has_crc32;
+   bool        has_damaged;
    bool        found;
 };
 
@@ -344,25 +346,32 @@ static bool open_zip(rom_set_t *set)
    return true;
 }
 
+/* The last of the files in the archives with this CRC */
+static const struct zipped_file *find_crc32(const rom_set_t *set, uint32_t crc32)
+{
+   size_t first = 0;
+   size_t end   = set->zipped_array.count;
+   while (first < end)
+   {
+      const size_t middle = first + (end - first) / 2;
+      if (set->zipped[middle].crc32 <= crc32)
+         first = middle + 1;
+      else
+         end   = middle;
+   }
+   return first && set->zipped[first - 1].crc32 == crc32 ? &set->zipped[first - 1] : NULL;
+}
+
 /* The file in the archives by its CRC, or by its name if there is no CRC */
 static const struct zipped_file *find_zipped(const rom_set_t *set, const struct rom_file *file)
 {
    size_t i;
    if (file->has_crc32)
    {
-      /* the last of those with the CRC */
-      size_t first = 0;
-      size_t end   = set->zipped_array.count;
-      while (first < end)
-      {
-         const size_t middle = first + (end - first) / 2;
-         if (set->zipped[middle].crc32 <= file->crc32)
-            first = middle + 1;
-         else
-            end   = middle;
-      }
-      return first && set->zipped[first - 1].crc32 == file->crc32
-         ? &set->zipped[first - 1] : NULL;
+      const struct zipped_file *zipped = find_crc32(set, file->crc32);
+      if (!zipped && file->has_damaged)
+         zipped = find_crc32(set, file->damaged_crc32);
+      return zipped;
    }
    for (i = 0; i < set->zipped_array.count; i++)
       if (!strcasecmp(set->zipped[i].name, file->name))
@@ -550,7 +559,8 @@ static void read_files(rom_set_t *set, int region, rxml_node_t *node)
    node = find_node(node->children, "file");
    for (; node; node = find_node(node->next, "file"))
    {
-      const char *crc32 = rxml_node_attrib(node, "crc32");
+      const char *crc32   = rxml_node_attrib(node, "crc32");
+      const char *damaged = rxml_node_attrib(node, "damaged_crc32");
       const bool missing = missing_attribute(set, node, "name");
       struct rom_file *file;
       int index;
@@ -565,6 +575,8 @@ static void read_files(rom_set_t *set, int region, rxml_node_t *node)
       file->offset    = (uint32_t)config_parse_integer(rxml_node_attrib(node, "offset"));
       file->has_crc32 = crc32 != NULL;
       file->crc32     = crc32 ? (uint32_t)config_parse_integer(crc32) : 0;
+      file->has_damaged   = damaged != NULL;
+      file->damaged_crc32 = damaged ? (uint32_t)config_parse_integer(damaged) : 0;
       append_file(set, region, index);
    }
 }
