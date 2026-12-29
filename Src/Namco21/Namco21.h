@@ -44,13 +44,16 @@
 #include "CPU/TMS32025/TMS32025.h"
 #include "Game.h"
 #include "GameLoader.h"
+#include "Graphics/Render2D.h"
 #include "Inputs/Inputs.h"
+#include "Namco21Render.h"
 #include "Namco21Video.h"
 #include "Namco22/Namco22Link.h"
 #include "OSD/Outputs.h"
 #include "Sound/C140.h"
 #include "Sound/Resampler.h"
 #include "Sound/YM2151.h"
+
 #include "Types.h"
 #include "Util/Config.h"
 #include "Util/FrameTimings.h"
@@ -206,6 +209,10 @@ typedef struct namco21
 
    UINT32 *picture;                      /* where frames go to */
    size_t pitch;
+   bool uses_gpu;                        /* they are not to go there, but are drawn */
+   namco21_scene_t scene;
+   void *render;                         /* with this, or NULL, */
+   super_aa_t *super_aa;                 /* and this */
    frame_timings_t timings;
 } namco21_t;
 
@@ -232,8 +239,16 @@ void namco21_audio_rate(unsigned frame_rate, unsigned *rate, unsigned *part);
  * apart, or NULL for none */
 void namco21_set_picture(namco21_t *m, void *pixels, size_t pitch);
 
-/* Runs a frame, with stereo audio */
-void namco21_run_frame(namco21_t *m, INT16 *audio, unsigned audio_frames);
+/* Before anything is attached: the picture is a GPU's, at any size, and does not go to where the one above does */
+void namco21_use_gpu(namco21_t *m);
+/* @render: that of namco21_render_create(), or NULL before it goes */
+void namco21_attach_renderers(namco21_t *m, void *render, super_aa_t *super_aa);
+
+/* Draws what there is once more */
+void namco21_render_frame(namco21_t *m);
+
+/* Runs a frame. @skip_render: the GPU does not draw it. The audio is stereo. */
+void namco21_run_frame(namco21_t *m, bool skip_render, INT16 *audio, unsigned audio_frames);
 
 void namco21_save_state(namco21_t *m, blockfile_t *file);
 void namco21_load_state(namco21_t *m, blockfile_t *file);

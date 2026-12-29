@@ -60,6 +60,7 @@
 
 #include "Namco21.h"
 #include "OSD/Audio.h"
+#include "OSD/Video.h"
 #include "OSD/Logger.h"
 
 /* The board goes on in halves of a line */
@@ -1439,8 +1440,33 @@ static void run_link(namco21_t *m)
          set_line(m, cpu, levels[cpu].serial, true, false);
 }
 
+void namco21_use_gpu(namco21_t *m)
+{
+   m->uses_gpu = true;
+}
+
+void namco21_attach_renderers(namco21_t *m, void *render, super_aa_t *super_aa)
+{
+   m->render         = render;
+   m->super_aa       = super_aa;
+   if (render)
+   {
+      m->scene.video = m->video;
+      namco21_render_attach(render, &m->scene);
+   }
+}
+
+void namco21_render_frame(namco21_t *m)
+{
+   if (!m->render)
+      return;
+   namco21_render_draw(m->render);
+   super_aa_draw(m->super_aa);
+   video_end_frame();
+}
+
 /* From one blanking to the next, whose beginning draws the frame */
-void namco21_run_frame(namco21_t *m, INT16 *audio, unsigned audio_frames)
+void namco21_run_frame(namco21_t *m, bool skip_render, INT16 *audio, unsigned audio_frames)
 {
    namco21_state_t *s = &m->state;
    const UINT64 start = timing_ticks();
@@ -1461,7 +1487,13 @@ void namco21_run_frame(namco21_t *m, INT16 *audio, unsigned audio_frames)
    m740_set_line(&m->c68, M740_INT1, true);
    drawn              = timing_ticks();
    m->timings.ppc     = drawn - start;
-   if (m->picture)
+   if (m->uses_gpu)
+   {
+      m->scene.enabled = (s->video_enable & 0x40) != 0;
+      if (!skip_render)
+         namco21_render_frame(m);
+   }
+   else if (m->picture)
       namco21_video_draw(m->video, m->picture, m->pitch, (s->video_enable & 0x40) != 0);
    m->timings.render  = timing_ticks() - drawn;
    run_sound(m, audio, audio_frames);

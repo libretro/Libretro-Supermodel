@@ -16,10 +16,17 @@
 #define CHECK(x) do { if (!(x)) { printf("%s:%d: %s\n", __FILE__, __LINE__, #x); failures++; } } while (0)
 
 static int failures;
+static unsigned gpu_pictures;
 static UINT32 seed;
 static UINT32 hash;
 static UINT8 state[8 << 20];
 static config_t config;
+
+/* Nothing is drawn with a GPU: it is only counted */
+void namco21_render_attach(void *object, const namco21_scene_t *scene) { (void)object; (void)scene; }
+void namco21_render_draw(void *object) { (void)object; gpu_pictures++; }
+void super_aa_draw(super_aa_t *aa) { (void)aa; }
+void video_end_frame(void) { }
 
 static UINT32 next_random(void)
 {
@@ -642,7 +649,7 @@ static void test_machine(void)
       m->point_ram[12 + i] = quad[i];
    for (i = 1; i <= 5; i++)
    {
-      namco21_run_frame(m, audio, 933);
+      namco21_run_frame(m, false, audio, 933);
       if (m->state.dsps_run)
          start_dsps(m);
    }
@@ -662,7 +669,7 @@ static void test_machine(void)
    put_sprite_there(m, 1, 1, 2, 90, 100);
    put_sprite_there(m, 2, 0, 3, 150, 60);
    m->sprite_ram[0x1002] |= 0x100;
-   namco21_run_frame(m, audio, 933);
+   namco21_run_frame(m, false, audio, 933);
    CHECK(PIXEL(110, 60) == 0x00FF00 && PIXEL(141, 91) == 0x00FF00 && PIXEL(142, 91) == 0x204060 && PIXEL(109, 60) == 0x204060);
    CHECK(PIXEL(90, 100) == 0x00FF00 && PIXEL(99, 131) == 0x00FF00 && PIXEL(100, 110) == 0x204060);
    CHECK(PIXEL(150, 60) == 0x102030 && PIXEL(181, 91) == 0x102030);
@@ -671,7 +678,7 @@ static void test_machine(void)
    for (i = 0; i < 60; i++)
    {
       unsigned k;
-      namco21_run_frame(m, audio, 933);
+      namco21_run_frame(m, false, audio, 933);
       for (k = 0; k < 933; k++)
       {
          CHECK(audio[k * 2] == audio[k * 2 + 1]);
@@ -691,10 +698,10 @@ static void test_machine(void)
    namco21_load_state(other, &file);
    for (i = 0; i < 10; i++)
    {
-      namco21_run_frame(m, audio, 933);
+      namco21_run_frame(m, false, audio, 933);
       seen = PIXEL(150, 60);
       memset(picture, 0, sizeof(picture));
-      namco21_run_frame(other, again, 933);
+      namco21_run_frame(other, false, again, 933);
       CHECK(!memcmp(audio, again, 933 * 4) && PIXEL(150, 60) == seen && PIXEL(150, 100) == 0x800000);
    }
    namco21_free(other);
@@ -702,8 +709,13 @@ static void test_machine(void)
    /* Without a picture it goes on too */
    count = m->ram[0][1];
    namco21_set_picture(m, NULL, 0);
-   namco21_run_frame(m, audio, 933);
-   CHECK(m->ram[0][1] == count + 1);
+   namco21_run_frame(m, false, audio, 933);
+   CHECK(m->ram[0][1] == count + 1 && !gpu_pictures);
+   namco21_use_gpu(m);
+   namco21_attach_renderers(m, m, NULL);
+   namco21_run_frame(m, false, audio, 933);
+   namco21_run_frame(m, true, audio, 933);
+   CHECK(gpu_pictures == 1 && m->scene.video == m->video && m->scene.enabled);
    namco21_free(m);
 }
 
@@ -770,10 +782,10 @@ static void test_driver(void)
    for (i = 0; i < 0x1000; i++)
       write_word(m, MASTER, 0x280000 + i * 2, code[i], 0xFFFF);
    CHECK(m->state.dsps_run);
-   namco21_run_frame(m, audio, 933);
+   namco21_run_frame(m, false, audio, 933);
    CHECK(m->video->count[m->video->seen ^ 1] == 1);
    write_word(m, MASTER, 0x380004, 1, 0xFFFF);
-   namco21_run_frame(m, audio, 933);
+   namco21_run_frame(m, false, audio, 933);
    CHECK(PIXEL(10, 20) == 0x445566 && PIXEL(29, 39) == 0x445566 && PIXEL(30, 39) == 0);
    write_word(m, MASTER, 0x3C0000, 0x1234, 0xFFFF);
    CHECK(driver_read_data(m, 0x4000) == 0 && read_word(m, MASTER, 0x3C0000) == 0x1234);

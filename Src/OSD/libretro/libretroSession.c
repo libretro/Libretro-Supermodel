@@ -357,7 +357,8 @@ static bool configure_rhi(int crt_colors, int upscale_mode)
 {
    const unsigned aa = (unsigned)MAX(1, session.aa);
    const bool model2 = session.machine->model1 || session.machine->model2;   /* the same renderer */
-   const unsigned namco = session.machine->namco23 ? RHI_NAMCO23_PAGES : session.machine->namco22 ? RHI_NAMCO22_PAGES : 0;
+   const unsigned namco = session.machine->namco23 ? RHI_NAMCO23_PAGES : session.machine->namco22 ? RHI_NAMCO22_PAGES
+         : session.machine->namco21 ? RHI_NAMCO21_PAGES : 0;
    const bool quads  = !model2 && !namco && config_get_bool(&config, "QuadRendering", false);
    const bool edges  = !model2 && !namco && config_get_bool(&config, "EdgeAntiAliasing", false);
    /* At the resolution of the Model 3 there is nothing to filter */
@@ -400,12 +401,13 @@ static bool create_render3d(void)
 {
    new3d_config_t new3d;
 
-   if (session.machine->namco22 || session.machine->namco23)
+   if (session.machine->namco21 || session.machine->namco22 || session.machine->namco23)
    {
       const bool wide  = config_get_bool(&config, "WideScreen", false);
-      const bool there = session.machine->namco23 ? namco23_render_create(&render3d, g_rhi, wide) : namco22_render_create(&render3d, g_rhi, wide);
+      const bool there = session.machine->namco23 ? namco23_render_create(&render3d, g_rhi, wide)
+            : session.machine->namco22 ? namco22_render_create(&render3d, g_rhi, wide) : namco21_render_create(&render3d, g_rhi, wide);
       if (!there)
-         ErrorLog("%s: no renderer for the Namco System %d.", g_rhi ? g_rhi->label : "OpenGL", session.machine->namco23 ? 23 : 22);
+         ErrorLog("%s: no renderer for the Namco System %d.", g_rhi ? g_rhi->label : "OpenGL", session.machine->namco23 ? 23 : session.machine->namco22 ? 22 : 21);
       return there;
    }
    if (session.machine->model1 || session.machine->model2)

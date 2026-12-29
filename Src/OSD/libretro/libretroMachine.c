@@ -145,7 +145,7 @@ void machine_attach_renderers(machine_t *machine, render2d_t *render2d, render3d
    else if (machine->namco22)
       namco22_attach_renderers(machine->namco22, render3d->real3d.object, super_aa);
    else if (machine->namco21)
-      return;                         /* it has none */
+      namco21_attach_renderers(machine->namco21, render3d->real3d.object, super_aa);
    else if (machine->model1)
       model1_attach_renderers(machine->model1, render2d, render3d->real3d.object, super_aa);
    else if (machine->model2)
@@ -161,7 +161,7 @@ void machine_detach_renderers(machine_t *machine)
    else if (machine->namco22)
       namco22_attach_renderers(machine->namco22, NULL, NULL);
    else if (machine->namco21)
-      return;                         /* it has none */
+      namco21_attach_renderers(machine->namco21, NULL, NULL);
    else if (machine->model1)
       model1_attach_renderers(machine->model1, NULL, NULL, NULL);
    else if (machine->model2)
@@ -183,7 +183,7 @@ bool machine_picture_size(const machine_t *machine, unsigned *width, unsigned *h
 
    *width  = namco ? NAMCO22_WIDTH : 496;
    *height = namco ? NAMCO22_HEIGHT : machine->namco21 ? NAMCO21_HEIGHT : 384;
-   return machine->namco21 || (machine->namco23 && !machine->namco23->uses_gpu) || (machine->namco22 && !machine->namco22->uses_gpu);
+   return (machine->namco21 && !machine->namco21->uses_gpu) || (machine->namco23 && !machine->namco23->uses_gpu) || (machine->namco22 && !machine->namco22->uses_gpu);
 }
 
 void machine_use_gpu(machine_t *machine)
@@ -192,6 +192,8 @@ void machine_use_gpu(machine_t *machine)
       namco23_use_gpu(machine->namco23);
    else if (machine->namco22)
       namco22_use_gpu(machine->namco22);
+   else if (machine->namco21)
+      namco21_use_gpu(machine->namco21);
 }
 
 void machine_set_picture(machine_t *machine, void *pixels, size_t pitch)
@@ -227,7 +229,7 @@ void machine_run_frame(machine_t *machine, bool skip_render, INT16 *audio, unsig
    else if (machine->namco22)
       namco22_run_frame(machine->namco22, skip_render, audio, audio_frames);
    else if (machine->namco21)
-      namco21_run_frame(machine->namco21, audio, audio_frames);
+      namco21_run_frame(machine->namco21, skip_render, audio, audio_frames);
    else if (machine->model1)
       model1_run_frame(machine->model1, skip_render, audio, audio_frames);
    else if (machine->model2)
@@ -243,7 +245,7 @@ void machine_render_frame(machine_t *machine)
    else if (machine->namco22)
       namco22_render_frame(machine->namco22);
    else if (machine->namco21)
-      return;                         /* it has none */
+      namco21_render_frame(machine->namco21);
    else if (machine->model1)
       model1_render_frame(machine->model1);
    else if (machine->model2)

@@ -294,12 +294,13 @@ static void draw_tile(namco21_video_t *v, const area_t *clip, UINT32 code, UINT3
    for (; y < bottom; y++, from_y += step_y)
    {
       const UINT8 *row = &texels[(from_y >> 16) * 16];
+      UINT16 *to       = &v->sprites[y * NAMCO21_WIDTH];
       INT32 at         = from_x;
       INT32 i;
 
       for (i = x; i < right; i++, at += step_x)
          if (row[at >> 16] != 0xFF)
-            v->sprites[y][i] = (UINT16)(colour | row[at >> 16]);
+            to[i] = (UINT16)(colour | row[at >> 16]);
    }
 }
 
@@ -376,7 +377,7 @@ static void draw_sprite(namco21_video_t *v, const UINT16 *sprite, INT32 scroll_x
    }
 }
 
-static void draw_sprites(namco21_video_t *v)
+void namco21_video_draw_sprites(namco21_video_t *v)
 {
    const UINT16 *ram    = v->memory.sprite_ram;
    const INT32 scroll_x = SIGN_EXTEND(v->memory.sprite_position[1], 10);
@@ -400,7 +401,7 @@ static void draw_sprites(namco21_video_t *v)
 ******************************************************************************/
 
 /* How far the sprites of layer 0 are, by bits 8 to 11 of the pen */
-static const UINT16 sprite_depths[16] =
+const UINT16 namco21_sprite_depths[16] =
 {
    0x7FC0, 0x6706, 0x5315, 0x4300, 0x3608, 0x2B92, 0x2323, 0x1C56,
    0x16DA, 0x126D, 0x0EDC, 0x0BFB, 0x09A9, 0x07CA, 0x0648, 0x0510
@@ -433,7 +434,7 @@ static UINT32 mix(UINT32 sprite, INT32 quad, bool by_depth)
       return below;
    pen = put_sprite(below, sprite);
    if (layer == 0 && by_depth && pen >= 0x1000
-         && (!(pen & 0x5000) || sprite_depths[pen >> 8 & 15] > (quad >> 16) + 0x8000))
+         && (!(pen & 0x5000) || namco21_sprite_depths[pen >> 8 & 15] > (quad >> 16) + 0x8000))
       return below;
    return pen;
 }
@@ -449,27 +450,33 @@ static UINT32 mix_driver(UINT32 sprite, INT32 quad)
    return layer == 15 ? put_sprite(below, sprite) : below;
 }
 
+bool namco21_video_mixes_by_depth(const namco21_video_t *v)
+{
+   const unsigned way = v->memory.palette_more[0] >> 8 & 7;
+   return way != 0 && way != 2;
+}
+
 void namco21_video_set_colour(namco21_video_t *v, UINT32 index)
 {
    v->colours[index] = (UINT32)v->memory.palette[index] << 8 | (v->memory.palette_more[index] & 0xFF);
+   v->colours_changed = true;
 }
 
 void namco21_video_draw(namco21_video_t *v, UINT32 *out, size_t pitch, bool enabled)
 {
-   const unsigned way  = v->memory.palette_more[0] >> 8 & 7;
-   const bool by_depth = way != 0 && way != 2;
+   const bool by_depth = namco21_video_mixes_by_depth(v);
    int x, y;
 
    if (enabled)
    {
       if (!v->drawn)
          draw_quads(v);
-      draw_sprites(v);
+      namco21_video_draw_sprites(v);
    }
    for (y = 0; y < NAMCO21_HEIGHT; y++, out = (UINT32 *)((UINT8 *)out + pitch))
    {
       const INT32 *quads    = v->frame[y];
-      const UINT16 *sprites = v->sprites[y];
+      const UINT16 *sprites = &v->sprites[y * NAMCO21_WIDTH];
 
       if (!enabled)
          memset(out, 0, NAMCO21_WIDTH * sizeof(*out));

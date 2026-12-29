@@ -51,6 +51,7 @@ extern "C" {
 #define NAMCO21_MAX_QUADS     8192       /* in a list. A frame has some hundreds. */
 #define NAMCO21_POINT_RAM     0x20000    /* bytes */
 #define NAMCO21_SPRITE_WORDS  0x10000
+#define NAMCO21_LAYER_PIXELS  (117 * 2048)   /* those of the picture, and up to a whole row of a GPU's memory */
 
 typedef struct namco21_quad
 {
@@ -81,10 +82,11 @@ typedef struct namco21_video
 
    namco21_video_memory_t memory;
    UINT32 colours[NAMCO21_COLOURS];      /* 0x00RRGGBB */
+   bool colours_changed;                 /* for whoever sends them to a GPU, and clears this */
    bool drawn;                           /* what is seen is in the frame buffer */
    bool full;                            /* it was said that there were too many */
    INT32 frame[NAMCO21_HEIGHT][NAMCO21_WIDTH];     /* Z - 0x8000 above the pen. 0 where there is no quad. */
-   UINT16 sprites[NAMCO21_HEIGHT][NAMCO21_WIDTH];  /* priority above the pen, FFFF for none */
+   UINT16 sprites[NAMCO21_LAYER_PIXELS]; /* priority above the pen, FFFF for none */
 } namco21_video_t;
 
 void namco21_video_init(namco21_video_t *video, const namco21_video_memory_t *memory);
@@ -103,6 +105,12 @@ void namco21_video_set_colour(namco21_video_t *video, UINT32 index);
 
 /* Rows of @pitch bytes. Without @enabled it is black. */
 void namco21_video_draw(namco21_video_t *video, UINT32 *out, size_t pitch, bool enabled);
+
+/* What a GPU gets for the same: the sprites, in rows of NAMCO21_WIDTH pixels, */
+void namco21_video_draw_sprites(namco21_video_t *video);
+/* and whether those of layer 0 mix by how far they are, and how far that is by bits 8 to 11 of the pen */
+bool namco21_video_mixes_by_depth(const namco21_video_t *video);
+extern const UINT16 namco21_sprite_depths[16];
 
 void namco21_video_save_state(const namco21_video_t *video, blockfile_t *file);
 void namco21_video_load_state(namco21_video_t *video, blockfile_t *file);

@@ -104,6 +104,7 @@ SOURCES_C := \
     $(CORE_DIR)/Src/CPU/MIPS3/R4650.c \
     $(CORE_DIR)/Src/CPU/TMS32025/TMS32025.c \
     $(CORE_DIR)/Src/Namco21/Namco21.c \
+    $(CORE_DIR)/Src/Namco21/Namco21Render.c \
     $(CORE_DIR)/Src/Namco21/Namco21Video.c \
     $(CORE_DIR)/Src/Namco22/Namco22.c \
     $(CORE_DIR)/Src/Namco22/Namco22Link.c \

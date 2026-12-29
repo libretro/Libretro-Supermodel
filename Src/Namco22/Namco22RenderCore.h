@@ -22,7 +22,8 @@
 /*
  * Namco22RenderCore.h
  *
- * What Namco22Render.c and Namco23/Namco23Render.c have in common: a GPU's picture of the Namco System 22 or 23.
+ * What Namco22Render.c, Namco21/Namco21Render.c and Namco23/Namco23Render.c have in common: a GPU's picture of the
+ * Namco Systems.
  */
 
 #ifndef INCLUDED_NAMCO22RENDERCORE_H
@@ -35,8 +36,9 @@
 #include "Namco22RenderGL.h"
 #include "Types.h"
 
-/* The same of both */
+/* The System 21 is less wide, and what it has in the place of the text takes less rows */
 #define SCREEN_WIDTH    640
+#define SCREEN_21_WIDTH 496
 #define SCREEN_HEIGHT   480
 #define SCREEN_PIXELS   (SCREEN_WIDTH * SCREEN_HEIGHT)
 #define SCREEN_ROWS     (SCREEN_PIXELS / RHI_BANK_WIDTH)
@@ -71,6 +73,13 @@
 #define KIND_SYSTEM_23  0x20000
 #define KIND_STENCIL    0x40000
 #define KIND_HALF       0x80000
+#define KIND_SYSTEM_21  0x100000     /* the distance is below that */
+/* What place 6 says, as in namco22_mix.frag */
+#define MIX_IS_UP       1
+#define MIX_SYSTEM_21   2
+#define MIX_IS_ON       4
+#define MIX_BY_DEPTH    8
+#define MIX_DRIVER      16
 
 #define CORNERS         24           /* that a polygon can have */
 #define MOST_PARTS      (2 * CORNERS)
@@ -101,6 +110,7 @@ struct namco22_render;
 typedef struct namco22_render_system
 {
    const char *name;
+   int width;                        /* of the screen */
    unsigned pages;
    unsigned looks, look_words;       /* how many there can be of them, and what one takes */
    bool one_depth;                   /* what is over the text is still behind polygons that are nearer */
@@ -152,10 +162,10 @@ typedef struct render_corner
 void namco22_render_upload(namco22_render_t *r, unsigned page, unsigned row, unsigned count, const void *data);
 /* In parts, as it has to go through a buffer */
 void namco22_render_upload_all(namco22_render_t *r, unsigned page, unsigned row, unsigned count, const void *data);
-/* SCREEN_PIXELS */
+/* The rows of the screen, up to a whole one of the memory */
 void namco22_render_send_text(namco22_render_t *r, const UINT16 *text);
-/* With the places */
-void namco22_render_send_tables(namco22_render_t *r);
+/* With the places. @mix: MIX_... of a System 21, else 0. */
+void namco22_render_send_tables(namco22_render_t *r, unsigned mix);
 
 /* False if there is no room for so many vertices */
 bool namco22_render_has_room(namco22_render_t *r, int count);

@@ -106,6 +106,14 @@ Copyright (c) superctr
 Copyright (c) windyfairy
 Copyright (c) Nathan Woods
 Copyright (c) John Butler
+Copyright (c) Naibo
+Copyright (c) K.Wilkins
+Copyright (c) Bryan McPhail
+Copyright (c) Ryan Holtz
+Copyright (c) Fabio Priuli
+Copyright (c) Philip Bennett
+Copyright (c) Alex W. Jackson
+Copyright (c) Vas Crabb
 Copyright (c) Aaron Giles
 Copyright (c) 2021, Aaron Giles (ymfm)
 All rights reserved.

@@ -104,7 +104,7 @@ static unsigned send_frame(namco22_render_t *r)
    to->background[0] = (UINT16)layers->background;
    to->background[1] = (UINT16)(layers->background >> 16);
    to->place[7]      = (UINT16)(memory->tile_mask >> 8);
-   namco22_render_send_tables(r);
+   namco22_render_send_tables(r, 0);
    r->look_count     = scene->frame.count + scene->frame.sprite_count;
    return scene->frame.count * VERTICES + MOST_VERTICES + (scene->frame.sprite_count + 1) * 6;
 }
@@ -210,7 +210,7 @@ bool namco23_render_create(render3d_t *render, const rhi_backend_t *rhi, bool wi
 {
    static const namco22_render_system_t system =
    {
-      "Namco System 23", RHI_NAMCO23_PAGES, NAMCO23_MAX_POLYGONS + NAMCO23_MAX_SPRITES, LOOK, true, true, send_memory, send_frame, put
+      "Namco System 23", SCREEN_WIDTH, RHI_NAMCO23_PAGES, NAMCO23_MAX_POLYGONS + NAMCO23_MAX_SPRITES, LOOK, true, true, send_memory, send_frame, put
    };
    return namco22_render_create_for(render, rhi, wide_screen, &system);
 }

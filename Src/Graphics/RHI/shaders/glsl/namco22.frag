@@ -2,7 +2,8 @@
 #include "scene.inc"
 #include "scene_bank.inc"
 #include "namco22_bank.inc"
-/* A pixel of a polygon of the Namco System 22 or 23, or a sprite, or the background, before the text.
+/* A pixel of a polygon of the Namco System 22 or 23, or a sprite, or the background, before the text. On a System 21
+ * it is no colour, but the pen of a polygon, low byte first, and how far it is.
  * Alpha is what there is then: 0 none that text is over, 1/2 that, and 1 what is over the text. With
  * view.viewMisc.x it is how much of the colour there is.
  *
@@ -29,6 +30,7 @@ layout(location = 0) out vec4 fragColour;
 #define KIND_SYSTEM_23 0x20000
 #define KIND_STENCIL   0x40000
 #define KIND_HALF      0x80000
+#define KIND_SYSTEM_21 0x100000             /* the distance is below that */
 
 ivec3 Mix(ivec3 a, ivec3 b, int factor)
 {
@@ -98,6 +100,11 @@ void main()
    ivec3 rgb, other;
    vec3 colour;
 
+   if (kind >= KIND_SYSTEM_21)
+   {
+      fragColour = vec4(float(pen & 255), float(pen >> 8), float(kind & 255), float((kind >> 8) & 255)) / 255.0;
+      return;
+   }
    if ((bits & IS_BACKGROUND) != 0)
    {
       int text = TextAt(at);

@@ -51,7 +51,6 @@
 #include "OSD/Audio.h"
 #include "OSD/Logger.h"
 #include "OSD/Video.h"
-#include "OSD/Video.h"
 
 #define LINES          525
 /* A line has 814 pixels, of which there are 25.6 million a second */

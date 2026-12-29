@@ -965,7 +965,7 @@ static void reset_state(void)
    memset(&averages, 0, sizeof(averages));
 }
 
-/* The pictures of the Namco System 22 and 23 are for the renderers that have integers */
+/* The pictures of the Namco System 21, 22 and 23 are for the renderers that have integers */
 static bool draws_namco(const rhi_backend_t *backend)
 {
    return !backend || (strcmp(backend->name, "arb2") && strcmp(backend->name, "d3d9"));
@@ -983,7 +983,7 @@ static bool set_up_picture(void)
 {
    unsigned width, height;
 
-   if ((session.machine->namco22 || session.machine->namco23) && wants_gpu())
+   if ((session.machine->namco21 || session.machine->namco22 || session.machine->namco23) && wants_gpu())
       machine_use_gpu(session.machine);
    if (!machine_picture_size(session.machine, &width, &height))
    {

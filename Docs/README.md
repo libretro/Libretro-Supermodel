@@ -36,8 +36,8 @@ Raspberry Pi and other ARM64 Linux systems.
   Wing War and NetMerc, with the same renderers too. Cabinets of it can't be linked yet: a game sees one that is
   alone.
 - **Games of the Namco System 21:** Starblade, Solvalou, Air Combat, Cyber Sled and, with the screen in the middle,
-  Driver's Eyes. The picture is drawn by the CPU, as the board does it, at its 496x480 pixels: the options of the
-  renderers do nothing there yet.
+  Driver's Eyes. The picture is drawn as that of a System 22: by the CPU, or above the 496x480 pixels of the board by
+  the GPU.
 - **Games of the Namco System 22 and Super System 22:** Ridge Racer, Ridge Racer 2, Rave Racer, Ace Driver,
   Victory Lap, Cyber Commando, Time Crisis, Air Combat 22, Alpine Racer, Alpine Racer 2, Alpine Surfer, Aqua Jet,
   Armadillo Racing, Cyber Cycles, Dirt Dash, Prop Cycle and Tokyo Wars. At the 640x480 pixels that the board has

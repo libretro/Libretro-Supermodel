@@ -22,7 +22,8 @@
 /*
  * Namco22RenderCore.c
  *
- * A GPU's picture of the Namco System 22 or 23: see Namco22Render.h and Namco23/Namco23Render.h.
+ * A GPU's picture of the Namco System 21, 22 or 23: see Namco22Render.h, Namco21/Namco21Render.h and
+ * Namco23/Namco23Render.h.
  *
  * The boards draw a polygon row by row: on each they go along the edges, and then from the left end to the
  * right one. Triangles are the same if it is flat. One that is not is cut into parts that have an edge at the
@@ -83,12 +84,13 @@ void namco22_render_upload_all(namco22_render_t *r, unsigned page, unsigned row,
 /* The text is mostly that of the frame before */
 void namco22_render_send_text(namco22_render_t *r, const UINT16 *text)
 {
-   unsigned row = 0;
+   const unsigned rows = ((unsigned)r->system->width * SCREEN_HEIGHT + RHI_BANK_WIDTH - 1) / RHI_BANK_WIDTH;
+   unsigned row        = 0;
 
-   while (row < SCREEN_ROWS)
+   while (row < rows)
    {
       const unsigned first = row;
-      while (row < SCREEN_ROWS && memcmp(&r->sent_text[row * RHI_BANK_WIDTH], &text[row * RHI_BANK_WIDTH],
+      while (row < rows && memcmp(&r->sent_text[row * RHI_BANK_WIDTH], &text[row * RHI_BANK_WIDTH],
                RHI_BANK_WIDTH * sizeof(*text)))
          row++;
       if (row == first)
@@ -102,7 +104,7 @@ void namco22_render_send_text(namco22_render_t *r, const UINT16 *text)
    }
 }
 
-void namco22_render_send_tables(namco22_render_t *r)
+void namco22_render_send_tables(namco22_render_t *r, unsigned mix)
 {
    tables_t *to = &r->tables;
 
@@ -112,7 +114,7 @@ void namco22_render_send_tables(namco22_render_t *r)
    to->place[3] = (UINT16)r->height;
    to->place[4] = (UINT16)r->extension;
    to->place[5] = (UINT16)r->last_row;
-   to->place[6] = !r->rhi;
+   to->place[6] = (UINT16)(mix | (r->rhi ? 0 : MIX_IS_UP));
    namco22_render_upload(r, PAGE_FRAME, ROW_TABLES, sizeof(*to) / (RHI_BANK_WIDTH * sizeof(UINT16)), to);
 }
 
@@ -404,7 +406,7 @@ void namco22_render_put_background(namco22_render_t *r, unsigned bits)
    memset(&c, 0, sizeof(c));
    c.bits = (UINT8)(IS_BACKGROUND | bits);
    c.fog  = 0xFF;
-   namco22_render_put_rectangle(r, &c, -r->extension, 0, SCREEN_WIDTH + r->extension, SCREEN_HEIGHT);
+   namco22_render_put_rectangle(r, &c, -r->extension, 0, r->system->width + r->extension, SCREEN_HEIGHT);
 }
 
 /******************************************************************************
@@ -426,7 +428,7 @@ static void put_all(namco22_render_t *r, const rhi_vertex_t *start)
 
 static void set_view(namco22_render_t *r, bool blends)
 {
-   const float width = (float)(SCREEN_WIDTH + 2 * r->extension);
+   const float width = (float)(r->system->width + 2 * r->extension);
    rhi_view_t view;
 
    /* A column and a line of the board's screen, and the first of them */
@@ -570,8 +572,10 @@ static bool configure(void *object, unsigned x_offset, unsigned y_offset, unsign
    if (r->wide_screen && total_x_res > x_res)
    {
       /* In whole pixels of the board, which reach a bit out of the display */
-      r->extension      = (int)(((total_x_res - x_res) * SCREEN_WIDTH + 2 * x_res - 1) / (2 * x_res));
-      r->viewport.width = (int)((x_res * (SCREEN_WIDTH + 2 * (unsigned)r->extension) + SCREEN_WIDTH / 2) / SCREEN_WIDTH);
+      const unsigned columns = (unsigned)r->system->width;
+
+      r->extension      = (int)(((total_x_res - x_res) * columns + 2 * x_res - 1) / (2 * x_res));
+      r->viewport.width = (int)((x_res * (columns + 2 * (unsigned)r->extension) + columns / 2) / columns);
       r->viewport.x     = (int)x_offset - (r->viewport.width - (int)x_res) / 2;
    }
    return r->rhi || namco22_gl_resize(&r->gl, total_x_res, total_y_res);

@@ -76,7 +76,7 @@ static unsigned send_frame(namco22_render_t *r)
    memcpy(to->light, from.light, sizeof(from.light));
    to->background[0] = (UINT16)from.background;
    to->background[1] = (UINT16)(from.background >> 16);
-   namco22_render_send_tables(r);
+   namco22_render_send_tables(r, 0);
    r->look_count     = p->count + p->sprite_count;
    return p->count * VERTICES + MOST_VERTICES + (2 * p->sprite_count + 1) * 6;
 }
@@ -226,7 +226,7 @@ bool namco22_render_create(render3d_t *render, const rhi_backend_t *rhi, bool wi
 {
    static const namco22_render_system_t system =
    {
-      "Namco System 22", RHI_NAMCO22_PAGES, MAX_QUADS + MAX_SPRITES, LOOK, false, false, send_memory, send_frame, put
+      "Namco System 22", SCREEN_WIDTH, RHI_NAMCO22_PAGES, MAX_QUADS + MAX_SPRITES, LOOK, false, false, send_memory, send_frame, put
    };
    return namco22_render_create_for(render, rhi, wide_screen, &system);
 }

@@ -59,7 +59,9 @@ extern "C" {
 #define RHI_BANK_WIDTH  2048
 #define RHI_BANK_HEIGHT 1024
 #define RHI_BANK_LEVELS 12
-/* or with rhi_config_t.namco22 so many, of one level: see shaders/glsl/namco22_bank.inc */
+/* or with rhi_config_t.namco22 so many, of one level: see shaders/glsl/namco22_bank.inc. The
+ * System 21 only needs one, but a texture of one layer is no array for some of the APIs. */
+#define RHI_NAMCO21_PAGES 2
 #define RHI_NAMCO22_PAGES 6
 #define RHI_NAMCO23_PAGES 10
 
@@ -185,7 +187,7 @@ typedef struct rhi_config
    bool quads;                  /* geometry comes as quads */
    bool edges;                  /* the scene has the edges of polygons in its alpha */
    bool model2;                 /* the scene is of the Model 2: see Model2/Model2Render.c. No quads. */
-   unsigned namco22;            /* and here of the Namco System 22 or 23, whose text is part of it: how many pages the
+   unsigned namco22;            /* and here of the Namco System 21 to 23, whose text is part of it: how many pages the
                                    texture memory has for it, 0 for none. See Namco22/Namco22RenderCore.c. */
 } rhi_config_t;
 
