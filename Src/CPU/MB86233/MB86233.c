@@ -251,17 +251,38 @@ static INLINE void finish_float(mb86233_t *tgp, UINT32 alu, const result_t *resu
 /* The banks of RAM: every 100 there is one, but for the second */
 #define IS_RAM(addr) ((addr) < 0x400 && ((addr) & 0x300) != 0x100)
 
-static INLINE UINT32 read_data(const mb86233_t *tgp, UINT32 addr)
+/* The rest is the machine's, if it has something there */
+static UINT32 read_outside(const mb86233_t *tgp, UINT32 addr)
 {
-   addr &= 0xFFFF;
-   return IS_RAM(addr) ? tgp->ram[addr] : 0;
+   return tgp->ports->read_data ? tgp->ports->read_data(tgp->ports->object, addr) : 0;
 }
+
+static void write_outside(const mb86233_t *tgp, UINT32 addr, UINT32 data)
+{
+   if (tgp->ports->write_data)
+      tgp->ports->write_data(tgp->ports->object, addr, data);
+}
+
+/* Within an instruction: ends it if it has to be executed again */
+#define READ_DATA(tgp, from, to) do { \
+   const UINT32 at = (from) & 0xFFFF; \
+   if (IS_RAM(at)) \
+      (to) = (tgp)->ram[at]; \
+   else \
+   { \
+      (to) = read_outside(tgp, at); \
+      if ((tgp)->stalled) \
+         return false; \
+   } \
+} while (0)
 
 static INLINE void write_data(mb86233_t *tgp, UINT32 addr, UINT32 data)
 {
    addr &= 0xFFFF;
    if (IS_RAM(addr))
       tgp->ram[addr] = data;
+   else
+      write_outside(tgp, addr, data);
 }
 
 #define READ_PROGRAM(tgp, addr) ((addr) < (tgp)->program_words ? (tgp)->program[addr] : 0)
@@ -478,7 +499,7 @@ static ALWAYS_INLINE bool load_ab(mb86233_t *tgp, UINT32 op)
       calculate(tgp, alu, &result);
    if (kind == 0 || kind == 1 || kind == 3 || kind == 4)
    {
-      a = read_data(tgp, ADDRESS0(field0) + (kind == 4 ? 0x200 : 0));
+      READ_DATA(tgp, ADDRESS0(field0) + (kind == 4 ? 0x200 : 0), a);
       if (kind < 2)
       {
          b = tgp->ports->read_io(tgp->ports->object, ADDRESS1(field1));
@@ -486,7 +507,7 @@ static ALWAYS_INLINE bool load_ab(mb86233_t *tgp, UINT32 op)
             return false;
       }
       else
-         b = read_data(tgp, ADDRESS1(field1) + (kind == 3 ? 0x200 : 0));
+         READ_DATA(tgp, ADDRESS1(field1) + (kind == 3 ? 0x200 : 0), b);
       ADVANCE0(field0);
       ADVANCE1(field1);
       tgp->a = a;
@@ -515,7 +536,7 @@ static ALWAYS_INLINE bool move(mb86233_t *tgp, UINT32 op)
    {
       case 0:                       /* data to I/O */
       case 1:
-         data = read_data(tgp, ADDRESS0(field0));
+         READ_DATA(tgp, ADDRESS0(field0), data);
          ADVANCE0(field0);
          finish_int(tgp, alu, &result);
          addr = ADDRESS1(field1);
@@ -532,14 +553,14 @@ static ALWAYS_INLINE bool move(mb86233_t *tgp, UINT32 op)
          ADVANCE1(field1);
          break;
       case 3:                       /* data to data, in the upper bank */
-         data = read_data(tgp, ADDRESS0(field0));
+         READ_DATA(tgp, ADDRESS0(field0), data);
          ADVANCE0(field0);
          finish_int(tgp, alu, &result);
          write_data(tgp, ADDRESS1(field1) + 0x200, data);
          ADVANCE1(field1);
          break;
       case 4:                       /* and from there */
-         data = read_data(tgp, ADDRESS0(field0) + 0x200);
+         READ_DATA(tgp, ADDRESS0(field0) + 0x200, data);
          ADVANCE0(field0);
          finish_int(tgp, alu, &result);
          write_data(tgp, ADDRESS1(field1), data);
@@ -572,13 +593,13 @@ static ALWAYS_INLINE bool move(mb86233_t *tgp, UINT32 op)
          ADVANCE1(field0);
          break;
       case 10:                      /* data in the upper bank to register */
-         data = read_data(tgp, ADDRESS1(field0) + 0x200);
+         READ_DATA(tgp, ADDRESS1(field0) + 0x200, data);
          ADVANCE1(field0);
          finish_int(tgp, alu, &result);
          write_register(tgp, field1, data);
          break;
       case 11:                      /* data to register */
-         data = read_data(tgp, ADDRESS1(field0));
+         READ_DATA(tgp, ADDRESS1(field0), data);
          ADVANCE1(field0);
          finish_int(tgp, alu, &result);
          write_register(tgp, field1, data);
@@ -678,7 +699,7 @@ static bool branch(mb86233_t *tgp, UINT32 op)
       }
       else
       {
-         to = read_data(tgp, ADDRESS0(op));
+         READ_DATA(tgp, ADDRESS0(op), to);
          ADVANCE0(op);
       }
    }
@@ -699,7 +720,7 @@ static bool branch(mb86233_t *tgp, UINT32 op)
          memmove(&tgp->callers[0], &tgp->callers[1], 3 * sizeof(tgp->callers[0]));
          break;
       case 6:                       /* a conditional load */
-         to = read_data(tgp, ADDRESS0(op));
+         READ_DATA(tgp, ADDRESS0(op), to);
          ADVANCE0(op);
          write_register(tgp, op >> 9, to);
          break;

@@ -47,7 +47,10 @@ enum game_inputs
    GAME_INPUT_SKI             = 0x00080000,
    GAME_INPUT_MAGTRUCK        = 0x00100000,
    GAME_INPUT_FISHING         = 0x00200000,
-   GAME_INPUT_ALL             = 0x003FFFFF
+   GAME_INPUT_THROTTLE        = 0x00400000, /* a lever */
+   GAME_INPUT_ANALOG_JOYSTICK2 = 0x00800000, /* of a second player */
+   GAME_INPUT_FLIGHT_VIEW4    = 0x01000000, /* four view buttons of an aeroplane */
+   GAME_INPUT_ALL             = 0x01FFFFFF
 };
 
 /* What Games.xml says of a game. No game has all of it zero. */

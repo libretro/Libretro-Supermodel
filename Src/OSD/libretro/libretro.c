@@ -423,7 +423,7 @@ static void open_link(void)
    const char *family  = model2 ? model2_comm_family(game->name, game->parent) : net_board_family_name(game->name, game->parent);
    char name[48];
 
-   if (!family || !most || (!model2 && (!game->netboard_present || !strcmp(game->stepping, "1.0"))))
+   if (model1_is_for(game) || !family || !most || (!model2 && (!game->netboard_present || !strcmp(game->stepping, "1.0"))))
       return;
    snprintf(name, sizeof(name), model2 ? "model2-net-%s" : "model3-net-%s", family);
    net_link_open(environ_cb, name, session.frame_rate, most);

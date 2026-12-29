@@ -54,7 +54,7 @@ extern "C" {
  * that once it has the row. */
 typedef struct model2_tables
 {
-   const UINT32 *sheets[2];
+   const UINT32 *sheets[2];           /* and the lumas may be NULL if no polygon has a texture */
    const UINT8 *lumas;                /* 32 KB */
    UINT32 colours[MODEL2_COLOURS][64];    /* by the brightness, as model2_video_colours() has them */
    UINT8 sheet_changed[2][MODEL2_SHEET_ROWS];
@@ -71,8 +71,16 @@ typedef struct model2_tables
  */
 bool model2_render_create(render3d_t *render, const rhi_backend_t *rhi, bool wide_screen, bool quads);
 
+/* Where the polygons are from: see model2_video_build() and model2_video_set_extension() */
+typedef struct model2_polygons
+{
+   void *object;
+   unsigned (*build)(void *object, const model2_vertex_t **vertices, bool *changed);
+   void (*set_extension)(void *object, int pixels);
+} model2_polygons_t;
+
 /* Once, before a frame. All of the tables count as changed then. */
-void model2_render_attach(void *object, model2_video_t *video, model2_tables_t *tables);
+void model2_render_attach(void *object, const model2_polygons_t *polygons, model2_tables_t *tables);
 
 /* A frame: gives the GPU what has changed before anything is drawn, */
 void model2_render_begin(void *object);

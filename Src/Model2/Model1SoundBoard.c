@@ -329,6 +329,8 @@ static void run_board(model1_sound_t *board, UINT64 end)
    const UINT64 length     = end > s->now ? end - s->now : 0;
    unsigned i;
 
+   board->frame_start      = s->now;
+   board->frame_end        = end;
    for (i = 0; i < s->queued; i++)
       s->queue[i].time     = s->now + ((length * s->queue[i].time) >> 16);
    board->sent             = 0;
@@ -358,6 +360,15 @@ static void run_board(model1_sound_t *board, UINT64 end)
    }
    /* All of them were for a time in this frame */
    s->queued               = 0;
+}
+
+UINT32 model1_sound_time(const model1_sound_t *board)
+{
+   const UINT64 now = time_of(board);
+
+   if (now <= board->frame_start)
+      return 0;
+   return now >= board->frame_end ? 65535 : (UINT32)(((now - board->frame_start) << 16) / (board->frame_end - board->frame_start));
 }
 
 /* Takes what is in the output from a queue of two channels */
@@ -529,4 +540,72 @@ void model1_sound_load_state(model1_sound_t *board, blockfile_t *file)
    ym3438_load_state(&board->ym, file, "Model 1 Sound YM3438");
    multipcm_load_state(&board->pcm[0], file, "Model 1 Sound PCM 1");
    multipcm_load_state(&board->pcm[1], file, "Model 1 Sound PCM 2");
+}
+
+/******************************************************************************
+ Along with another board
+******************************************************************************/
+
+void model1_sound_mixer_init(model1_sound_mixer_t *mixer)
+{
+   memset(mixer, 0, sizeof(*mixer));
+   mixer->resampler.filter = mixer->filter;
+   mixer->resampler.rows   = MODEL1_SOUND_MIXER_ROWS;
+   resampler_set_rates(&mixer->resampler, 3125, MODEL1_SOUND_MIXER_ROWS);
+}
+
+void model1_sound_mixer_reset(model1_sound_mixer_t *mixer)
+{
+   memset(mixer->resampler.history, 0, sizeof(mixer->resampler.history));
+   mixer->resampler.newest = 0;
+   mixer->resampler.phase  = 0;
+}
+
+void model1_sound_mixer_run_frame(model1_sound_mixer_t *mixer, model1_sound_t *board, const INT32 *other, INT16 *out,
+      unsigned frames, int volume, bool flip_stereo)
+{
+   resampler_t *r       = &mixer->resampler;
+   /* As many samples as the output takes */
+   const unsigned count = (r->phase + frames * r->from) / r->to;
+   const INT32 *next    = mixer->samples;
+   unsigned i;
+
+   model1_sound_run_frame(board, NULL, mixer->samples, count, volume, flip_stereo);
+   for (i = 0; i < frames * 2; i += 2)
+   {
+      INT32 both[2];
+      INT64 left, right;
+      unsigned k;
+
+      resampler_get(r, both);
+      left       = ((other ? other[i] : (INT64)out[i] * 4096) + both[0]) * AUDIO_FACTOR(1, 1);
+      right      = ((other ? other[i + 1] : (INT64)out[i + 1] * 4096) + both[1]) * AUDIO_FACTOR(1, 1);
+      out[i]     = AUDIO_OUTPUT(left);
+      out[i + 1] = AUDIO_OUTPUT(right);
+      for (k = resampler_advance(r); k; k--, next += 2)
+         resampler_put(r, next[0], next[1]);
+   }
+}
+
+void model1_sound_mixer_save_state(const model1_sound_mixer_t *mixer, blockfile_t *file, const char *name)
+{
+   const resampler_t *r = &mixer->resampler;
+
+   blockfile_new_block(file, name, "");
+   blockfile_write(file, r->history, sizeof(r->history));
+   blockfile_write(file, &r->newest, sizeof(r->newest));
+   blockfile_write(file, &r->phase, sizeof(r->phase));
+}
+
+void model1_sound_mixer_load_state(model1_sound_mixer_t *mixer, blockfile_t *file, const char *name)
+{
+   resampler_t *r = &mixer->resampler;
+
+   if (!blockfile_find_block(file, name))
+      return;
+   blockfile_read(file, r->history, sizeof(r->history));
+   blockfile_read(file, &r->newest, sizeof(r->newest));
+   blockfile_read(file, &r->phase, sizeof(r->phase));
+   r->newest     &= RESAMPLER_TAPS - 1;
+   r->phase      %= r->to;
 }

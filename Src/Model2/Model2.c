@@ -1946,28 +1946,9 @@ static void run_line(model2_t *m)
    s->uart_time     %= UART_CLOCK;
 }
 
-/* The layers are as the 2D of the Model 3, which begins two pixels above and to the
- * left of the display */
-#define LAYER_ROW(m, layer, line) (&(m)->layers[layer].data[((line) + 2) * TILEGEN_WIDTH + 2])
-
-/* A layer has other pixels from the row @first to @last. The renderer only gets those,
- * if it has all of what was there before. */
-static void change_layer(tilegen_buffer_t *layer, int first, int last)
-{
-   if (first > last)
-      return;
-   layer->base      = layer->version;
-   layer->first_row = first;
-   layer->num_rows  = last - first + 1;
-   if (!++layer->version)
-      layer->version = 1;
-}
-
 /* Games change tilemaps while the frame is shown. Most lines are as in the last one. */
 static void draw_line(model2_t *m, unsigned line)
 {
-   UINT32 behind[MODEL2_WIDTH], front[MODEL2_WIDTH];
-
    if (m->palette_changed)
    {
       unsigned i;
@@ -1976,42 +1957,7 @@ static void draw_line(model2_t *m, unsigned line)
          update_colour(m, i);
       m->palette_changed = false;
    }
-   if (!model2_tilemap_draw_line(&m->tilemap, line, behind, front))
-      return;
-   if (!m->render3d || memcmp(LAYER_ROW(m, 0, line), behind, sizeof(behind)))
-   {
-      memcpy(LAYER_ROW(m, 0, line), behind, sizeof(behind));
-      m->first_changed[0] = MIN(m->first_changed[0], (int)line + 2);
-      m->last_changed[0]  = (int)line + 2;
-   }
-   if (memcmp(LAYER_ROW(m, 1, line), front, sizeof(front)))
-   {
-      unsigned i;
-
-      memcpy(LAYER_ROW(m, 1, line), front, sizeof(front));
-      for (i = 0; i < MODEL2_WIDTH && !front[i]; i++);
-      m->line_used[line]  = i < MODEL2_WIDTH;
-      m->first_changed[1] = MIN(m->first_changed[1], (int)line + 2);
-      m->last_changed[1]  = (int)line + 2;
-   }
-}
-
-/* Before the first line, and after the last */
-static void begin_layers(model2_t *m)
-{
-   m->first_changed[0] = m->first_changed[1] = TILEGEN_HEIGHT;
-   m->last_changed[0]  = m->last_changed[1]  = 0;
-}
-
-static void end_layers(model2_t *m)
-{
-   unsigned line;
-
-   change_layer(&m->layers[0], m->first_changed[0], m->last_changed[0]);
-   change_layer(&m->layers[1], m->first_changed[1], m->last_changed[1]);
-   m->layers[0].used = true;
-   for (line = 0; line < MODEL2_HEIGHT && !m->line_used[line]; line++);
-   m->layers[1].used = line < MODEL2_HEIGHT;
+   model2_layers_draw_line(&m->layers, &m->tilemap, line, m->render3d != NULL);
 }
 
 /* What the i960 has drawn itself takes the place of the 3D and all behind it */
@@ -2024,7 +1970,7 @@ static void draw_frame_buffer(model2_t *m)
    model2_video_get_offset(m->video, &x_offset, &y_offset);
    for (y = 0; y < MODEL2_HEIGHT; y++)
    {
-      UINT32 *row = LAYER_ROW(m, 0, y);
+      UINT32 *row = MODEL2_LAYER_ROW(&m->layers, 0, y);
 
       for (x = 0; x < MODEL2_WIDTH; x++)
       {
@@ -2036,27 +1982,17 @@ static void draw_frame_buffer(model2_t *m)
          row[x]              = 0xFF000000 | (blue << 16) | (green << 8) | red;
       }
    }
-   m->first_changed[0] = 2;
-   m->last_changed[0]  = MODEL2_HEIGHT + 1;
+   model2_layers_change(&m->layers, 0, 0, MODEL2_HEIGHT - 1);
    model2_tilemap_forget(&m->tilemap);
 }
 
 /* Without a GPU: the 3D, and the tilemaps in front of it, over what is behind */
 static void draw_picture(model2_t *m)
 {
-   int x, y;
-
    model2_tilemap_forget(&m->tilemap);
    if (!(m->state.render_mode & 1))
-      model2_video_draw(m->video, LAYER_ROW(m, 0, 0), TILEGEN_WIDTH);
-   for (y = 0; y < MODEL2_HEIGHT; y++)
-   {
-      const UINT32 *front = LAYER_ROW(m, 1, y);
-      UINT32 *row         = LAYER_ROW(m, 0, y);
-
-      for (x = 0; m->line_used[y] && x < MODEL2_WIDTH; x++)
-         row[x]           = front[x] ? front[x] : row[x];
-   }
+      model2_video_draw(m->video, MODEL2_LAYER_ROW(&m->layers, 0, 0), TILEGEN_WIDTH);
+   model2_layers_join(&m->layers);
 }
 
 /* The colours that are other ones, for the GPU */
@@ -2080,9 +2016,9 @@ void model2_render_frame(model2_t *m)
    const bool has_3d   = m->render3d && !(m->state.render_mode & 1);
    render2d_t *layers  = m->render2d;
 
-   if (layers && m->layers[0].used)
+   if (layers && m->layers.buffers[0].used)
    {
-      render2d_attach_draw_buffers(layers, &m->layers[0], m->render3d ? &m->layers[1] : NULL);
+      render2d_attach_draw_buffers(layers, &m->layers.buffers[0], m->render3d ? &m->layers.buffers[1] : NULL);
       render2d_set_wide_background(layers, m->render3d && config_get_bool(m->config, "WideBackground", false));
       if (has_3d)
       {
@@ -2102,6 +2038,16 @@ void model2_render_frame(model2_t *m)
    m->timings.render   = timing_ticks() - start;
 }
 
+static unsigned build_polygons(void *object, const model2_vertex_t **vertices, bool *changed)
+{
+   return model2_video_build((model2_video_t*)object, vertices, changed);
+}
+
+static void set_extension(void *object, int pixels)
+{
+   model2_video_set_extension((model2_video_t*)object, pixels);
+}
+
 void model2_attach_renderers(model2_t *m, render2d_t *render2d, void *render3d, super_aa_t *super_aa)
 {
    m->render2d         = render2d;
@@ -2109,34 +2055,15 @@ void model2_attach_renderers(model2_t *m, render2d_t *render2d, void *render3d, 
    m->super_aa         = super_aa;
    model2_tilemap_forget(&m->tilemap);
    if (render3d)
-      model2_render_attach(render3d, m->video, &m->tables);
-   all_colours_changed(m);
-}
-
-/* The second board of a deluxe cabinet, for a frame of the first one's */
-static void add_second_board(model2_t *m, INT16 *audio, unsigned audio_frames, int volume, bool flip)
-{
-   model2_second_sound_t *s = m->second_sound;
-   /* As many samples as the output takes */
-   const unsigned count     = (s->resampler.phase + audio_frames * s->resampler.from) / s->resampler.to;
-   const INT32 *next        = s->samples;
-   unsigned i;
-
-   model1_sound_run_frame(m->model1_sound, NULL, s->samples, count, volume, flip);
-   for (i = 0; i < audio_frames * 2; i += 2)
    {
-      INT32 both[2];
-      INT64 l, r;
-      unsigned k;
+      model2_polygons_t polygons;
 
-      resampler_get(&s->resampler, both);
-      l                     = ((INT64)audio[i] * 4096 + both[0]) * AUDIO_FACTOR(1, 1);
-      r                     = ((INT64)audio[i + 1] * 4096 + both[1]) * AUDIO_FACTOR(1, 1);
-      audio[i]              = AUDIO_OUTPUT(l);
-      audio[i + 1]          = AUDIO_OUTPUT(r);
-      for (k = resampler_advance(&s->resampler); k; k--, next += 2)
-         resampler_put(&s->resampler, next[0], next[1]);
+      polygons.object        = m->video;
+      polygons.build         = build_polygons;
+      polygons.set_extension = set_extension;
+      model2_render_attach(render3d, &polygons, &m->tables);
    }
+   all_colours_changed(m);
 }
 
 static void run_sound(model2_t *m, INT16 *audio, unsigned audio_frames)
@@ -2148,17 +2075,17 @@ static void run_sound(model2_t *m, INT16 *audio, unsigned audio_frames)
 
    if (emulate && m->has_sound)
       sound_board_run_frame(&m->sound_board, audio, audio_frames, volume, config_get_int(m->config, "MusicVolume", 0), flip);
-   else if (emulate && m->model1_sound && !m->second_sound)
+   else if (emulate && m->model1_sound && !m->sound_mixer)
       model1_sound_run_frame(m->model1_sound, audio, NULL, audio_frames, volume, flip);
    else
       memset(audio, 0, audio_frames * 2 * sizeof(*audio));
-   if (emulate && m->second_sound)
-      add_second_board(m, audio, audio_frames, volume, flip);
+   if (emulate && m->sound_mixer)
+      model1_sound_mixer_run_frame(m->sound_mixer, m->model1_sound, NULL, audio, audio_frames, volume, flip);
 }
 
 void model2_audio_rate(const model2_t *m, unsigned *rate, unsigned *part)
 {
-   const bool is_first = m->model1_sound && !m->second_sound;
+   const bool is_first = m->model1_sound && !m->sound_mixer;
 
    *rate = is_first ? MODEL1_SOUND_RATE : 44100;
    *part = is_first ? MODEL1_SOUND_RATE_PART : 1;
@@ -2172,7 +2099,7 @@ void model2_run_frame(model2_t *m, bool skip_render, INT16 *audio, unsigned audi
    read_controls(m);
    if (m->board == MODEL2_ORIGINAL)
       run_io_board(m);
-   begin_layers(m);
+   model2_layers_begin(&m->layers);
    for (s->line = 0; s->line < LINES; s->line++)
    {
       if (s->line == MODEL2_HEIGHT)
@@ -2193,7 +2120,7 @@ void model2_run_frame(model2_t *m, bool skip_render, INT16 *audio, unsigned audi
    m->timings.ppc   = timing_ticks() - start;
    if (!m->render3d && !skip_render)
       draw_picture(m);
-   end_layers(m);
+   model2_layers_end(&m->layers);
    if (!skip_render)
       model2_render_frame(m);
    if (m->drive)
@@ -2231,15 +2158,8 @@ void model2_save_state(model2_t *m, blockfile_t *file)
       sound_board_save_state(&m->sound_board, file);
    if (m->model1_sound)
       model1_sound_save_state(m->model1_sound, file);
-   if (m->second_sound)
-   {
-      const resampler_t *r = &m->second_sound->resampler;
-
-      blockfile_new_block(file, "Model 2 Second Sound", "");
-      blockfile_write(file, r->history, sizeof(r->history));
-      blockfile_write(file, &r->newest, sizeof(r->newest));
-      blockfile_write(file, &r->phase, sizeof(r->phase));
-   }
+   if (m->sound_mixer)
+      model1_sound_mixer_save_state(m->sound_mixer, file, "Model 2 Second Sound");
    if (m->drive)
       model2_drive_save_state(m->drive, file);
 }
@@ -2282,16 +2202,8 @@ void model2_load_state(model2_t *m, blockfile_t *file)
       sound_board_load_state(&m->sound_board, file);
    if (m->model1_sound)
       model1_sound_load_state(m->model1_sound, file);
-   if (m->second_sound && blockfile_find_block(file, "Model 2 Second Sound"))
-   {
-      resampler_t *r = &m->second_sound->resampler;
-
-      blockfile_read(file, r->history, sizeof(r->history));
-      blockfile_read(file, &r->newest, sizeof(r->newest));
-      blockfile_read(file, &r->phase, sizeof(r->phase));
-      r->newest     &= RESAMPLER_TAPS - 1;
-      r->phase      %= r->to;
-   }
+   if (m->sound_mixer)
+      model1_sound_mixer_load_state(m->sound_mixer, file, "Model 2 Second Sound");
    if (m->drive)
       model2_drive_load_state(m->drive, file);
    update_waits(m);
@@ -2302,14 +2214,14 @@ void model2_load_state(model2_t *m, blockfile_t *file)
    model2_tilemap_forget(&m->tilemap);
 
    /* The frame that is shown */
-   begin_layers(m);
+   model2_layers_begin(&m->layers);
    for (i = 0; i < MODEL2_HEIGHT; i++)
       draw_line(m, (unsigned)i);
    if (s->render_mode & 1)
       draw_frame_buffer(m);
    if (!m->render3d)
       draw_picture(m);
-   end_layers(m);
+   model2_layers_end(&m->layers);
 }
 
 void model2_save_nvram(model2_t *m, blockfile_t *file)
@@ -2414,12 +2326,8 @@ void model2_reset(model2_t *m)
       sound_board_reset(&m->sound_board);
    if (m->model1_sound)
       model1_sound_reset(m->model1_sound);
-   if (m->second_sound)
-   {
-      memset(m->second_sound->resampler.history, 0, sizeof(m->second_sound->resampler.history));
-      m->second_sound->resampler.newest = 0;
-      m->second_sound->resampler.phase  = 0;
-   }
+   if (m->sound_mixer)
+      model1_sound_mixer_reset(m->sound_mixer);
    if (m->drive)
       model2_drive_reset(m->drive, config_get_bool(m->config, "ForceFeedback", false),
             config_get_unsigned(m->config, "ForceFeedbackStrength", 5));
@@ -2450,47 +2358,6 @@ static void receive_from_sound(void *object, UINT8 data)
    uart_receive(&((model2_t*)object)->uart, data);
 }
 
-/* ROMs are in the order that a little endian CPU has bytes in */
-static void swap_words(void *data, size_t size, size_t word)
-{
-#ifdef MSB_FIRST
-   UINT8 *bytes = (UINT8*)data;
-   size_t i, k;
-
-   for (i = 0; i + word <= size; i += word)
-      for (k = 0; k < word / 2; k++)
-      {
-         const UINT8 byte            = bytes[i + k];
-
-         bytes[i + k]                = bytes[i + word - 1 - k];
-         bytes[i + word - 1 - k]     = byte;
-      }
-#else
-   (void)data;
-   (void)size;
-   (void)word;
-#endif
-}
-
-static bool load_region(rom_set_t *roms, const char *region, void *data, size_t capacity, size_t word)
-{
-   if (!rom_set_read_region(roms, region, (uint8_t*)data, capacity))
-      return false;
-   if (word > 1)
-      swap_words(data, capacity, word);
-   return true;
-}
-
-static bool load_needed_region(rom_set_t *roms, const char *region, void *data, size_t capacity, size_t word)
-{
-   if (!rom_set_region_size(roms, region))
-   {
-      ErrorLog("ROM region '%s' is missing.", region);
-      return false;
-   }
-   return load_region(roms, region, data, capacity, word);
-}
-
 /* Some games write over their interrupt table, which they branch around here */
 static void patch_program(model2_t *m)
 {
@@ -2512,14 +2379,14 @@ static bool load_roms(model2_t *m, rom_set_t *roms)
    const size_t samples = rom_set_region_size(roms, "samples");
 
    memset(m->texture_rom, 0xFF, TEXTURE_ROM);
-   if (     !load_needed_region(roms, "program", m->program, PROGRAM_SIZE, 4)
-         || !load_needed_region(roms, "main_data", m->main_data, DATA_SIZE, 4)
-         || !(m->board >= MODEL2_B || load_needed_region(roms, "copro_tables", m->copro_tables, COPRO_TABLES, 4))
-         || !load_needed_region(roms, "polygons", m->polygon_rom, POLYGON_SIZE, 4)
-         || !load_region(roms, "copro_data", m->copro_data, COPRO_DATA, 4)
-         || !load_region(roms, "textures", m->texture_rom, TEXTURE_ROM, 2)
-         || !load_region(roms, "sound_program", m->sound_rom, SOUND_SIZE, 2)
-         || !load_region(roms, "samples", m->sample_rom, SAMPLE_SIZE, 2))
+   if (     !rom_set_load_region(roms, "program", m->program, PROGRAM_SIZE, 4, true)
+         || !rom_set_load_region(roms, "main_data", m->main_data, DATA_SIZE, 4, true)
+         || !(m->board >= MODEL2_B || rom_set_load_region(roms, "copro_tables", m->copro_tables, COPRO_TABLES, 4, true))
+         || !rom_set_load_region(roms, "polygons", m->polygon_rom, POLYGON_SIZE, 4, true)
+         || !rom_set_load_region(roms, "copro_data", m->copro_data, COPRO_DATA, 4, false)
+         || !rom_set_load_region(roms, "textures", m->texture_rom, TEXTURE_ROM, 2, false)
+         || !rom_set_load_region(roms, "sound_program", m->sound_rom, SOUND_SIZE, 2, false)
+         || !rom_set_load_region(roms, "samples", m->sample_rom, SAMPLE_SIZE, 2, false))
       return false;
    if (samples && samples <= SAMPLE_SIZE / 2)
       memcpy(m->sample_rom + SAMPLE_SIZE / 2, m->sample_rom, SAMPLE_SIZE / 2);
@@ -2647,9 +2514,9 @@ static bool init_model1_sound(model2_t *m, rom_set_t *roms, const char *region, 
 {
    if (!rom_set_region_size(roms, region))
       return true;
-   if (     !load_region(roms, region, program, SOUND_SIZE, 2)
-         || !load_region(roms, "mpcm1", samples, PCM_SIZE, 1)
-         || !load_region(roms, "mpcm2", samples + PCM_SIZE, PCM_SIZE, 1))
+   if (     !rom_set_load_region(roms, region, program, SOUND_SIZE, 2, false)
+         || !rom_set_load_region(roms, "mpcm1", samples, PCM_SIZE, 1, false)
+         || !rom_set_load_region(roms, "mpcm2", samples + PCM_SIZE, PCM_SIZE, 1, false))
       return false;
    if (!(m->model1_sound = (model1_sound_t*)malloc(sizeof(*m->model1_sound))))
       return false;
@@ -2665,8 +2532,8 @@ static bool init_music(model2_t *m, rom_set_t *roms)
    if (!rom_set_region_size(roms, "mpeg_program") || !(is_type2 || !strcmp(m->game.mpeg_board, "DSB1")))
       return true;
    if (     !(m->music_rom = (UINT8*)calloc(1, DSB_MPEG_ROM_SIZE + MUSIC_PROGRAM_SIZE))
-         || !load_region(roms, "mpeg_music", m->music_rom, DSB_MPEG_ROM_SIZE, 1)
-         || !load_region(roms, "mpeg_program", m->music_rom + DSB_MPEG_ROM_SIZE, MUSIC_PROGRAM_SIZE, is_type2 ? 2 : 1))
+         || !rom_set_load_region(roms, "mpeg_music", m->music_rom, DSB_MPEG_ROM_SIZE, 1, false)
+         || !rom_set_load_region(roms, "mpeg_program", m->music_rom + DSB_MPEG_ROM_SIZE, MUSIC_PROGRAM_SIZE, is_type2 ? 2 : 1, false))
       return false;
    m->dsb = dsb_create(is_type2 ? DSB_TYPE_2 : DSB_TYPE_1, m->music_rom + DSB_MPEG_ROM_SIZE, m->music_rom,
          config_get_bool(m->config, "EmulateDSB", false));
@@ -2682,12 +2549,10 @@ static bool init_sound(model2_t *m, rom_set_t *roms)
    if (rom_set_region_size(roms, "m1_sound_program"))
    {
       /* A deluxe cabinet, which has both */
-      if (!(m->second_sound = (model2_second_sound_t*)calloc(1, sizeof(*m->second_sound) + SOUND_SIZE + 2 * PCM_SIZE)))
+      if (!(m->sound_mixer = (model1_sound_mixer_t*)calloc(1, sizeof(*m->sound_mixer) + SOUND_SIZE + 2 * PCM_SIZE)))
          return false;
-      m->second_sound->resampler.filter = m->second_sound->filter;
-      m->second_sound->resampler.rows   = MODEL2_SOUND_ROWS;
-      resampler_set_rates(&m->second_sound->resampler, 3125, MODEL2_SOUND_ROWS);
-      program                           = (UINT8*)(m->second_sound + 1);
+      model1_sound_mixer_init(m->sound_mixer);
+      program = (UINT8*)(m->sound_mixer + 1);
       if (!init_model1_sound(m, roms, "m1_sound_program", program, program + SOUND_SIZE))
          return false;
    }
@@ -2869,7 +2734,7 @@ void model2_free(model2_t *m)
    free(m->dsb);
    free(m->music_rom);
    free(m->model1_sound);
-   free(m->second_sound);
+   free(m->sound_mixer);
    free(m->drive);
    model2_video_free(m->video);
    free(m->protection_rom);

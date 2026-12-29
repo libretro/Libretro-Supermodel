@@ -128,6 +128,11 @@ SOURCES_C := $(CORE_DIR)/Src/CPU/68K/Musashi/m68kcpu.c \
              $(CORE_DIR)/Src/Model2/Decompressor.c \
              $(CORE_DIR)/Src/Model2/Model1SoundBoard.c \
              $(CORE_DIR)/Src/Model2/Model2.c \
+             $(CORE_DIR)/Src/Model2/Model2Layers.c \
+             $(CORE_DIR)/Src/Model1/Model1.c \
+             $(CORE_DIR)/Src/Model1/Model1Comm.c \
+             $(CORE_DIR)/Src/Model1/Model1Geometry.c \
+             $(CORE_DIR)/Src/CPU/V60/V60.c \
              $(CORE_DIR)/Src/Model2/Model2Comm.c \
              $(CORE_DIR)/Src/Model2/Model2Drive.c \
              $(CORE_DIR)/Src/Model2/Model2Quad.c \
@@ -746,8 +751,8 @@ endif
 $(CORE_DIR)/Src/CPU/PowerPC/ppc.o: CFLAGS := $(filter-out -ffast-math -funsafe-math-optimizations,$(CFLAGS))
 $(CORE_DIR)/Src/CPU/PowerPC/ppc.o: CFLAGS += -Wno-unused-parameter
 
-# The same for the CPUs of the Model 2, its geometry and the tables of its sound chip
-MODEL2_FLOAT := $(CORE_DIR)/Src/CPU/I960/I960.o $(CORE_DIR)/Src/CPU/MB86233/MB86233.o $(CORE_DIR)/Src/CPU/MB86235/MB86235.o $(CORE_DIR)/Src/Model2/Model2Quad.o $(CORE_DIR)/Src/Model2/Model2Video.o $(CORE_DIR)/Src/Sound/MultiPCM.o
+# The same for the CPUs of the Model 1 and 2, their geometry and the tables of its sound chip
+MODEL2_FLOAT := $(CORE_DIR)/Src/CPU/I960/I960.o $(CORE_DIR)/Src/CPU/MB86233/MB86233.o $(CORE_DIR)/Src/CPU/MB86235/MB86235.o $(CORE_DIR)/Src/CPU/V60/V60.o $(CORE_DIR)/Src/Model1/Model1Geometry.o $(CORE_DIR)/Src/Model2/Model2Quad.o $(CORE_DIR)/Src/Model2/Model2Video.o $(CORE_DIR)/Src/Sound/MultiPCM.o
 $(MODEL2_FLOAT): CFLAGS := $(filter-out -ffast-math -funsafe-math-optimizations,$(CFLAGS))
 
 # The sound is the same on all machines: the MPEG decoder has some floating point before it

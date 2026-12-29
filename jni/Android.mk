@@ -87,6 +87,11 @@ SOURCES_C := \
     $(CORE_DIR)/Src/Model2/Model2.c \
     $(CORE_DIR)/Src/Model2/Model2Comm.c \
     $(CORE_DIR)/Src/Model2/Model2Drive.c \
+    $(CORE_DIR)/Src/Model2/Model2Layers.c \
+    $(CORE_DIR)/Src/Model1/Model1.c \
+    $(CORE_DIR)/Src/Model1/Model1Comm.c \
+    $(CORE_DIR)/Src/Model1/Model1Geometry.c \
+    $(CORE_DIR)/Src/CPU/V60/V60.c \
     $(CORE_DIR)/Src/Model2/Model2Quad.c \
     $(CORE_DIR)/Src/Model2/Model2Render.c \
     $(CORE_DIR)/Src/Model2/Model2RenderGL.c \

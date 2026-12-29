@@ -415,6 +415,9 @@ static const struct name_value input_types[] = {
    { "gun1",            GAME_INPUT_GUN1 },
    { "gun2",            GAME_INPUT_GUN2 },
    { "analog_joystick", GAME_INPUT_ANALOG_JOYSTICK },
+   { "analog_joystick2", GAME_INPUT_ANALOG_JOYSTICK2 },
+   { "throttle",        GAME_INPUT_THROTTLE },
+   { "flight_view4",    GAME_INPUT_FLIGHT_VIEW4 },
    { "height_lever",    GAME_INPUT_ANALOG_JOYSTICK },   /* its vertical axis, */
    { "desert_tank",     GAME_INPUT_ANALOG_JOYSTICK },   /* and its two triggers */
    { "twin_joysticks",  GAME_INPUT_TWIN_JOYSTICKS },
@@ -1515,6 +1518,42 @@ bool rom_set_read_region(rom_set_t *set, const char *name, uint8_t *dest, size_t
    if (!region->required)
       ErrorLog("Optional ROM region '%s' could not be loaded.", name);
    return !region->required;
+}
+
+/* ROMs are in the order that a little endian CPU has bytes in */
+static void swap_words(void *data, size_t size, size_t word)
+{
+#ifdef MSB_FIRST
+   uint8_t *bytes = (uint8_t*)data;
+   size_t i, k;
+
+   for (i = 0; i + word <= size; i += word)
+      for (k = 0; k < word / 2; k++)
+      {
+         const uint8_t byte          = bytes[i + k];
+
+         bytes[i + k]                = bytes[i + word - 1 - k];
+         bytes[i + word - 1 - k]     = byte;
+      }
+#else
+   (void)data;
+   (void)size;
+   (void)word;
+#endif
+}
+
+bool rom_set_load_region(rom_set_t *set, const char *name, void *dest, size_t capacity, size_t word, bool needed)
+{
+   if (needed && !rom_set_region_size(set, name))
+   {
+      ErrorLog("ROM region '%s' is missing.", name);
+      return false;
+   }
+   if (!rom_set_read_region(set, name, (uint8_t*)dest, capacity))
+      return false;
+   if (word > 1)
+      swap_words(dest, capacity, word);
+   return true;
 }
 
 /******************************************************************************

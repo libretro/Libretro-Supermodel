@@ -37,6 +37,7 @@
 #include "Graphics/Render2D.h"
 #include "Graphics/Render3D.h"
 #include "Inputs/Inputs.h"
+#include "Model1/Model1.h"
 #include "Model2/Model2.h"
 #include "Model3/Model3.h"
 #include "OSD/Outputs.h"
@@ -48,8 +49,9 @@ RETRO_BEGIN_DECLS
 typedef struct machine
 {
    const game_t *game;
-   model3_t *model3;             /* one of these, NULL for the other */
+   model3_t *model3;             /* one of these, NULL for the others */
    model2_t *model2;
+   model1_t *model1;
 } machine_t;
 
 /* The one for a game, which has to stay there as do the settings. It has no ROMs yet.

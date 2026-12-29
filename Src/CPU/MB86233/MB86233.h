@@ -22,7 +22,7 @@
 /*
  * MB86233.h
  *
- * Fujitsu MB86233 and MB86234, the "TGP": the coprocessor of the Sega Model 2
+ * Fujitsu MB86233 and MB86234, the "TGP": the coprocessor of the Sega Model 1, 2
  * and 2A.
  *
  * The instructions are those of MAME's mb86233 (Olivier Galibert), with the
@@ -30,8 +30,8 @@
  * Galibert, used under the BSD 3-Clause License: see Docs/THIRD_PARTY_NOTICES.txt.
  *
  * All memory consists of 32-bit words, with an address for each. There are two
- * banks of RAM in the chip, at 000-0FF and 200-3FF. Nothing is connected to the
- * rest of the data space, so it reads as 0.
+ * banks of RAM in the chip, at 000-0FF and 200-3FF. The Model 1 has its FIFOs in the
+ * rest of the data space, and the Model 2 nothing: it reads as 0.
  *
  * A cycle is a third of a clock. Instructions take one, those that calculate with
  * floating point two.
@@ -67,6 +67,9 @@ typedef struct mb86233_ports
    void (*write_io)(void *object, UINT32 addr, UINT32 data);
    UINT32 (*read_port)(void *object, UINT32 port);             /* 0 to 15 */
    void (*write_port)(void *object, UINT32 port, UINT32 data);
+   /* The data space but for the RAM in the chip. NULL if there is nothing. */
+   UINT32 (*read_data)(void *object, UINT32 addr);
+   void (*write_data)(void *object, UINT32 addr, UINT32 data);
 } mb86233_ports_t;
 
 typedef struct mb86233

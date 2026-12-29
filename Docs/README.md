@@ -17,7 +17,7 @@ Raspberry Pi and other ARM64 Linux systems.
   120 Hz displays, or the real Model 3 rate of 57.524 Hz for displays that can
   follow it (VRR).
 - **Audio:** stereo at the rate of the game's sound chips, 44.1 kHz or, on the
-  original Model 2, 44,642.857 Hz. Resampling it is up to the frontend. Only chips of
+  Model 1 and the original Model 2, 44,642.857 Hz. Resampling it is up to the frontend. Only chips of
   another rate on the same board are brought to it: the MPEG music and the YM3438. All of
   it is calculated in integers, with one rounding to the 16 bits of the output, and is the
   same on all machines.
@@ -31,6 +31,9 @@ Raspberry Pi and other ARM64 Linux systems.
   get the same picture from the ARB2 and Direct3D 9 renderers.
 - **Games of the Model 2, 2A, 2B and 2C:** with the same renderers, resolutions and widescreen
   hack.
+- **Games of the Model 1:** Virtua Fighter, Virtua Racing, Virtua Formula, Star Wars Arcade,
+  Wing War and NetMerc, with the same renderers too. Cabinets of it can't be linked yet: a game sees one that is
+  alone.
 - **Video options:** internal resolution from half to 8x native, supersampling,
   edge anti-aliasing, CRT colour profiles, a widescreen hack (optionally with a wide background
   layer), 2D upscaling filters and crosshairs.
@@ -205,6 +208,13 @@ treats a mouse shot within 5% of the screen edge the same way.
 `Show Crosshairs` is Automatic by default: player 1's crosshair in The Lost
 World, whose gun needs an aim marker, and none in L.A. Machineguns and The
 Ocean Hunter, which draw their own. The other values force a fixed choice.
+
+### Star Wars Arcade and Wing War
+
+The stick is that of Star Wars Trilogy, with the same `Star Wars Trilogy Input Mode`. The throttle is on
+R2, which sets it as far as it is pressed, or on the right stick up and down (X and Z on the
+keyboard), which move it and leave it there. The view buttons of Wing War are on the D-Pad. The gunner
+of Star Wars Arcade is player 2: left stick, B and A.
 
 ### Star Wars Trilogy Arcade
 

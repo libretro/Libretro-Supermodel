@@ -343,7 +343,7 @@ void session_free_renderers(void)
 static bool configure_rhi(int crt_colors, int upscale_mode)
 {
    const unsigned aa = (unsigned)MAX(1, session.aa);
-   const bool model2 = session.machine->model2 != NULL;
+   const bool model2 = session.machine->model1 || session.machine->model2;   /* the same renderer */
    const bool quads  = !model2 && config_get_bool(&config, "QuadRendering", false);
    const bool edges  = !model2 && config_get_bool(&config, "EdgeAntiAliasing", false);
    /* At the resolution of the Model 3 there is nothing to filter */
@@ -385,11 +385,11 @@ static bool create_render3d(void)
 {
    new3d_config_t new3d;
 
-   if (session.machine->model2)
+   if (session.machine->model1 || session.machine->model2)
    {
       if (!model2_render_create(&render3d, g_rhi, config_get_bool(&config, "WideScreen", false),
-               config_get_bool(&config, "QuadRendering", false)))
-         InfoLog("The 3D of the Model 2 is drawn without the GPU here, at its own resolution.");
+               session.machine->model2 && config_get_bool(&config, "QuadRendering", false)))
+         InfoLog("The 3D of the Model %d is drawn without the GPU here, at its own resolution.", session.machine->model1 ? 1 : 2);
       return true;
    }
    new3d.rhi            = g_rhi;

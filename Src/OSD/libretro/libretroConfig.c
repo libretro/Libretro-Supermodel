@@ -194,6 +194,25 @@ static const config_default_t defaults[] = {
    { "InputAnalogJoyTrigger2", "MOUSE7_BUTTON4" },
    { "InputAnalogJoyEvent2", "MOUSE7_BUTTON5" },
 
+   /* Throttle and view buttons (Star Wars Arcade, Wing War) */
+   { "InputThrottle", "JOY1_RZAXIS_POS" },  /* R2 */
+   { "InputThrottleUp", "KEY_X,JOY1_RYAXIS_NEG" },  /* the right stick */
+   { "InputThrottleDown", "KEY_Z,JOY1_RYAXIS_POS" },
+   { "InputFlightView1", "KEY_Q,JOY1_BUTTON25" },  /* D-Pad Up */
+   { "InputFlightView2", "KEY_W,JOY1_BUTTON26" },  /* D-Pad Down */
+   { "InputFlightView3", "KEY_E,JOY1_BUTTON27" },  /* D-Pad Left */
+   { "InputFlightView4", "KEY_R,JOY1_BUTTON28" },  /* D-Pad Right */
+
+   /* The gunner's joystick (Star Wars Arcade) */
+   { "InputAnalogJoy2Left", "NONE" },
+   { "InputAnalogJoy2Right", "NONE" },
+   { "InputAnalogJoy2Up", "NONE" },
+   { "InputAnalogJoy2Down", "NONE" },
+   { "InputAnalogJoy2X", "JOY2_XAXIS" },
+   { "InputAnalogJoy2Y", "JOY2_YAXIS" },
+   { "InputAnalogJoy2Trigger", "JOY2_BUTTON1" },
+   { "InputAnalogJoy2Trigger2", "JOY2_BUTTON2" },
+
    /* Light guns (Lost World) */
    { "InputGunLeft", "KEY_LEFT" },
    { "InputGunRight", "KEY_RIGHT" },

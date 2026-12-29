@@ -46,6 +46,12 @@ bool rom_set_read_region(rom_set_t *set, const char *region, uint8_t *dest,
       size_t capacity);
 
 /*
+ * The same for a region of words, 1, 2 or 4 bytes each with the lowest first, which then
+ * are in the order of the host. One that is @needed has to be there: an error is logged if it is not.
+ */
+bool rom_set_load_region(rom_set_t *set, const char *region, void *dest, size_t capacity, size_t word, bool needed);
+
+/*
  * Custom music: tracks that play in place of the MPEG ROM's.
  *
  * <games>

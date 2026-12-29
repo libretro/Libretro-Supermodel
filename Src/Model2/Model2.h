@@ -49,6 +49,7 @@
 #include "Model2/Decompressor.h"
 #include "Model2/Model2Comm.h"
 #include "Model2/Model2Drive.h"
+#include "Model2/Model2Layers.h"
 #include "Model2/Model2Render.h"
 #include "Model2/Model1SoundBoard.h"
 #include "Model2/Model2Tilemap.h"
@@ -150,16 +151,6 @@ enum model2_area
    MODEL2_AREAS
 };
 
-/* The sound board of a deluxe cabinet that is there in addition to the other one, whose rate
- * the output has. Its ROMs are after this. */
-#define MODEL2_SOUND_ROWS 3087        /* 44100 / 14 1/7, and MODEL1_SOUND_RATE's are 3125 of that */
-typedef struct model2_second_sound
-{
-   resampler_t resampler;
-   INT32 filter[MODEL2_SOUND_ROWS][RESAMPLER_TAPS];
-   INT32 samples[2 * MODEL1_SOUND_MAX_FRAMES];
-} model2_second_sound_t;
-
 typedef struct model2
 {
    const config_t *config;
@@ -215,7 +206,7 @@ typedef struct model2
    sound_board_t sound_board;
    dsb_t *dsb;                        /* the MPEG board, or NULL */
    model1_sound_t *model1_sound;      /* NULL if there is none */
-   model2_second_sound_t *second_sound;   /* if there is another board as well */
+   model1_sound_mixer_t *sound_mixer;     /* a deluxe cabinet has both boards. The ROMs of this one are after it. */
    model2_drive_t *drive;             /* the board behind the wheel, NULL without its ROM */
    model2_state_t state;
    game_t game;
@@ -244,11 +235,7 @@ typedef struct model2
    UINT8 colour_changed[MODEL2_COLOURS];  /* those of the 3D */
    model2_tables_t tables;
    frame_timings_t timings;
-   /* What the tilemaps have behind the 3D and in front of it. Without a GPU the first
-    * becomes all of the picture. */
-   tilegen_buffer_t layers[2];
-   int first_changed[2], last_changed[2];         /* rows of the frame being run */
-   UINT8 line_used[MODEL2_HEIGHT];    /* there is something in front */
+   model2_layers_t layers;
 } model2_t;
 
 /* A machine without a game. The settings have to stay where they are. NULL if there

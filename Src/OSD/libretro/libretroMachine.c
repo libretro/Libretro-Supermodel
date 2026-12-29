@@ -36,11 +36,13 @@ machine_t *machine_create(const config_t *config, const game_t *game)
    if (!machine)
       return NULL;
    machine->game      = game;
-   if (model2_is_for(game))
+   if (model1_is_for(game))
+      machine->model1 = model1_create(config);
+   else if (model2_is_for(game))
       machine->model2 = model2_create(config);
    else
       machine->model3 = model3_create(config);
-   if (machine->model2 || machine->model3)
+   if (machine->model1 || machine->model2 || machine->model3)
       return machine;
    free(machine);
    return NULL;
@@ -50,6 +52,7 @@ void machine_free(machine_t *machine)
 {
    if (!machine)
       return;
+   model1_free(machine->model1);
    model2_free(machine->model2);
    model3_free(machine->model3);
    free(machine);
@@ -57,7 +60,14 @@ void machine_free(machine_t *machine)
 
 bool machine_start(machine_t *machine, rom_set_t *roms, inputs_t *inputs, outputs_t *outputs)
 {
-   if (machine->model2)
+   if (machine->model1)
+   {
+      if (!model1_load(machine->model1, machine->game, roms))
+         return false;
+      machine->model1->inputs  = inputs;
+      machine->model1->outputs = outputs;
+   }
+   else if (machine->model2)
    {
       if (!model2_load(machine->model2, machine->game, roms))
          return false;
@@ -77,7 +87,9 @@ bool machine_start(machine_t *machine, rom_set_t *roms, inputs_t *inputs, output
 
 void machine_reset(machine_t *machine)
 {
-   if (machine->model2)
+   if (machine->model1)
+      model1_reset(machine->model1);
+   else if (machine->model2)
       model2_reset(machine->model2);
    else
       model3_reset(machine->model3);
@@ -91,7 +103,9 @@ void machine_wait(machine_t *machine)
 
 void machine_attach_renderers(machine_t *machine, render2d_t *render2d, render3d_t *render3d, super_aa_t *super_aa)
 {
-   if (machine->model2)
+   if (machine->model1)
+      model1_attach_renderers(machine->model1, render2d, render3d->real3d.object, super_aa);
+   else if (machine->model2)
       model2_attach_renderers(machine->model2, render2d, render3d->real3d.object, super_aa);
    else
       model3_attach_renderers(machine->model3, render2d, &render3d->real3d, super_aa);
@@ -99,7 +113,9 @@ void machine_attach_renderers(machine_t *machine, render2d_t *render2d, render3d
 
 void machine_detach_renderers(machine_t *machine)
 {
-   if (machine->model2)
+   if (machine->model1)
+      model1_attach_renderers(machine->model1, NULL, NULL, NULL);
+   else if (machine->model2)
       model2_attach_renderers(machine->model2, NULL, NULL, NULL);
    else
       model3_detach_renderers(machine->model3);
@@ -109,13 +125,17 @@ void machine_audio_rate(const machine_t *machine, unsigned *rate, unsigned *part
 {
    *rate    = 44100;                  /* the SCSP's */
    *part    = 1;
-   if (machine->model2)
+   if (machine->model1)
+      model1_audio_rate(machine->model1, rate, part);
+   else if (machine->model2)
       model2_audio_rate(machine->model2, rate, part);
 }
 
 void machine_run_frame(machine_t *machine, bool skip_render, INT16 *audio, unsigned audio_frames)
 {
-   if (machine->model2)
+   if (machine->model1)
+      model1_run_frame(machine->model1, skip_render, audio, audio_frames);
+   else if (machine->model2)
       model2_run_frame(machine->model2, skip_render, audio, audio_frames);
    else
       model3_run_frame(machine->model3, skip_render, audio, audio_frames);
@@ -123,7 +143,9 @@ void machine_run_frame(machine_t *machine, bool skip_render, INT16 *audio, unsig
 
 void machine_render_frame(machine_t *machine)
 {
-   if (machine->model2)
+   if (machine->model1)
+      model1_render_frame(machine->model1);
+   else if (machine->model2)
       model2_render_frame(machine->model2);
    else
       model3_render_frame(machine->model3);
@@ -131,12 +153,14 @@ void machine_render_frame(machine_t *machine)
 
 const frame_timings_t *machine_timings(const machine_t *machine)
 {
-   return machine->model2 ? &machine->model2->timings : &machine->model3->timings;
+   return machine->model1 ? &machine->model1->timings : machine->model2 ? &machine->model2->timings : &machine->model3->timings;
 }
 
 void machine_save_state(machine_t *machine, blockfile_t *file)
 {
-   if (machine->model2)
+   if (machine->model1)
+      model1_save_state(machine->model1, file);
+   else if (machine->model2)
       model2_save_state(machine->model2, file);
    else
       model3_save_state(machine->model3, file);
@@ -144,7 +168,9 @@ void machine_save_state(machine_t *machine, blockfile_t *file)
 
 void machine_load_state(machine_t *machine, blockfile_t *file)
 {
-   if (machine->model2)
+   if (machine->model1)
+      model1_load_state(machine->model1, file);
+   else if (machine->model2)
       model2_load_state(machine->model2, file);
    else
       model3_load_state(machine->model3, file);
@@ -152,7 +178,9 @@ void machine_load_state(machine_t *machine, blockfile_t *file)
 
 void machine_save_nvram(machine_t *machine, blockfile_t *file)
 {
-   if (machine->model2)
+   if (machine->model1)
+      model1_save_nvram(machine->model1, file);
+   else if (machine->model2)
       model2_save_nvram(machine->model2, file);
    else
       model3_save_nvram(machine->model3, file);
@@ -160,7 +188,9 @@ void machine_save_nvram(machine_t *machine, blockfile_t *file)
 
 void machine_load_nvram(machine_t *machine, blockfile_t *file)
 {
-   if (machine->model2)
+   if (machine->model1)
+      model1_load_nvram(machine->model1, file);
+   else if (machine->model2)
       model2_load_nvram(machine->model2, file);
    else
       model3_load_nvram(machine->model3, file);
@@ -168,7 +198,9 @@ void machine_load_nvram(machine_t *machine, blockfile_t *file)
 
 void machine_clear_nvram(machine_t *machine)
 {
-   if (machine->model2)
+   if (machine->model1)
+      model1_clear_nvram(machine->model1);
+   else if (machine->model2)
       model2_clear_nvram(machine->model2);
    else
       model3_clear_nvram(machine->model3);

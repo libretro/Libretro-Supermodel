@@ -270,6 +270,23 @@ static const struct input_definition definitions[] = {
    SWITCH("AnalogJoyEvent", ANALOG_JOYSTICK, analog_joy_event1),
    SWITCH("AnalogJoyEvent2", ANALOG_JOYSTICK, analog_joy_event2),
 
+   ANALOG("Throttle", THROTTLE, throttle),
+   SWITCH("ThrottleUp", THROTTLE, throttle_up),
+   SWITCH("ThrottleDown", THROTTLE, throttle_down),
+   SWITCH("FlightView1", FLIGHT_VIEW4, flight_view[0]),
+   SWITCH("FlightView2", FLIGHT_VIEW4, flight_view[1]),
+   SWITCH("FlightView3", FLIGHT_VIEW4, flight_view[2]),
+   SWITCH("FlightView4", FLIGHT_VIEW4, flight_view[3]),
+
+   ANALOG("AnalogJoy2Left", ANALOG_JOYSTICK2, analog_joy2_left),
+   ANALOG("AnalogJoy2Right", ANALOG_JOYSTICK2, analog_joy2_right),
+   ANALOG("AnalogJoy2Up", ANALOG_JOYSTICK2, analog_joy2_up),
+   ANALOG("AnalogJoy2Down", ANALOG_JOYSTICK2, analog_joy2_down),
+   AXIS("AnalogJoy2X", ANALOG_JOYSTICK2, analog_joy2_x, analog_joy2_left, analog_joy2_right, 0, 0x80, 0xFF),
+   AXIS("AnalogJoy2Y", ANALOG_JOYSTICK2, analog_joy2_y, analog_joy2_up, analog_joy2_down, 0, 0x80, 0xFF),
+   SWITCH("AnalogJoy2Trigger", ANALOG_JOYSTICK2, analog_joy2_trigger1),
+   SWITCH("AnalogJoy2Trigger2", ANALOG_JOYSTICK2, analog_joy2_trigger2),
+
    ANALOG("GunLeft", GUN1, gun_left[0]),
    ANALOG("GunRight", GUN1, gun_right[0]),
    ANALOG("GunUp", GUN1, gun_up[0]),

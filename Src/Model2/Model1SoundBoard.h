@@ -98,6 +98,7 @@ typedef struct model1_sound
    bool running;                      /* the 68K is */
    UINT64 slice;                      /* when it was given time last */
    unsigned sent;                     /* bytes of the queue that are on the link */
+   UINT64 frame_start, frame_end;     /* of the one that is being run */
    model1_sound_state_t state;
    INT32 ym_samples[2][MODEL1_SOUND_SAMPLES];
    INT32 pcm_samples[2][2][MODEL1_SOUND_SAMPLES];
@@ -116,6 +117,8 @@ void model1_sound_reset(model1_sound_t *board);
 
 /* A byte from the main board that is sent at @time of 65536 of the next frame */
 void model1_sound_write(model1_sound_t *board, UINT8 data, UINT32 time);
+/* When that is for one that @transmit gets */
+UINT32 model1_sound_time(const model1_sound_t *board);
 
 /* Runs for @frames samples at MODEL1_SOUND_RATE and writes as many stereo frames to @out,
  * or to @mix, as OSD/Audio.h has them before the output, for a mixer that comes after it. The
@@ -125,6 +128,25 @@ void model1_sound_run_frame(model1_sound_t *board, INT16 *out, INT32 *mix, unsig
 
 void model1_sound_save_state(model1_sound_t *board, blockfile_t *file);
 void model1_sound_load_state(model1_sound_t *board, blockfile_t *file);
+
+/* For a machine with another sound board, whose rate of 44.1 kHz the output has */
+#define MODEL1_SOUND_MIXER_ROWS 3087  /* 44100 / 14 1/7, and MODEL1_SOUND_RATE's are 3125 of that */
+typedef struct model1_sound_mixer
+{
+   resampler_t resampler;
+   INT32 filter[MODEL1_SOUND_MIXER_ROWS][RESAMPLER_TAPS];
+   INT32 samples[2 * MODEL1_SOUND_MAX_FRAMES];
+} model1_sound_mixer_t;
+
+void model1_sound_mixer_init(model1_sound_mixer_t *mixer);
+void model1_sound_mixer_reset(model1_sound_mixer_t *mixer);
+/* Runs the board for @frames samples of the output and adds it to what is there: @other, which is as
+ * OSD/Audio.h has it before the output, or @out itself if that is NULL */
+void model1_sound_mixer_run_frame(model1_sound_mixer_t *mixer, model1_sound_t *board, const INT32 *other, INT16 *out,
+      unsigned frames, int volume, bool flip_stereo);
+/* @name: the block's. There may be none in a state. */
+void model1_sound_mixer_save_state(const model1_sound_mixer_t *mixer, blockfile_t *file, const char *name);
+void model1_sound_mixer_load_state(model1_sound_mixer_t *mixer, blockfile_t *file, const char *name);
 
 #ifdef __cplusplus
 }

@@ -55,7 +55,7 @@
 typedef struct model2_render
 {
    const rhi_backend_t *rhi;              /* NULL for OpenGL */
-   model2_video_t *video;
+   model2_polygons_t polygons;
    model2_tables_t *tables;
    model2_gl_t gl;
    unsigned target;
@@ -101,10 +101,12 @@ void model2_render_begin(void *object)
    model2_render_t *r = (model2_render_t*)object;
    model2_tables_t *t = r->tables;
 
-   upload_changed(r, 0, 0, t->sheet_changed[0], MODEL2_SHEET_ROWS, (const UINT8*)t->sheets[0]);
-   upload_changed(r, 1, 0, t->sheet_changed[1], MODEL2_SHEET_ROWS, (const UINT8*)t->sheets[1]);
+   if (t->sheets[0])
+      upload_changed(r, 0, 0, t->sheet_changed[0], MODEL2_SHEET_ROWS, (const UINT8*)t->sheets[0]);
+   if (t->sheets[1])
+      upload_changed(r, 1, 0, t->sheet_changed[1], MODEL2_SHEET_ROWS, (const UINT8*)t->sheets[1]);
    upload_changed(r, 0, ROW_COLOURS, t->colour_changed, MODEL2_COLOUR_ROWS, (const UINT8*)t->colours);
-   if (t->lumas_changed)
+   if (t->lumas_changed && t->lumas)
       upload(r, 0, ROW_LUMAS, LUMA_ROWS, t->lumas);
    t->lumas_changed   = false;
    if (!r->logs_sent)
@@ -298,7 +300,7 @@ void model2_render_draw(void *object)
    unsigned count, room, i;
    bool changed;
 
-   count = model2_video_build(r->video, &corners, &changed) / 4;
+   count = r->polygons.build(r->polygons.object, &corners, &changed) / 4;
    if (!count)
       return;
    /* A quad that has a corner cut off is of three triangles */
@@ -348,17 +350,17 @@ void model2_render_draw(void *object)
  The renderer
 ******************************************************************************/
 
-void model2_render_attach(void *object, model2_video_t *video, model2_tables_t *tables)
+void model2_render_attach(void *object, const model2_polygons_t *polygons, model2_tables_t *tables)
 {
    model2_render_t *r    = (model2_render_t*)object;
 
-   r->video              = video;
+   r->polygons           = *polygons;
    r->tables             = tables;
    r->logs_sent          = false;
    memset(tables->sheet_changed, 1, sizeof(tables->sheet_changed));
    memset(tables->colour_changed, 1, sizeof(tables->colour_changed));
    tables->lumas_changed = true;
-   model2_video_set_extension(video, r->extension);
+   polygons->set_extension(polygons->object, r->extension);
 }
 
 static bool configure(void *object, unsigned x_offset, unsigned y_offset, unsigned x_res, unsigned y_res,

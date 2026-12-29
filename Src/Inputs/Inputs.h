@@ -128,6 +128,22 @@ typedef struct inputs
    input_t analog_joy_event1;
    input_t analog_joy_event2;
 
+   /* With it, for aeroplanes: the position of the throttle, and what moves it from there */
+   input_t throttle;
+   input_t throttle_up;
+   input_t throttle_down;
+   input_t flight_view[4];
+
+   /* and that of a second player */
+   input_t analog_joy2_left;
+   input_t analog_joy2_right;
+   input_t analog_joy2_up;
+   input_t analog_joy2_down;
+   input_t analog_joy2_x;
+   input_t analog_joy2_y;
+   input_t analog_joy2_trigger1;
+   input_t analog_joy2_trigger2;
+
    /* Light guns (players 1 and 2) */
    input_t gun_left[2];
    input_t gun_right[2];
