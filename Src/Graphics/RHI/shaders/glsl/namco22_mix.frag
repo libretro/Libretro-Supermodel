@@ -20,6 +20,7 @@ float Place(int number)
 #define IS_ON         4
 #define IS_BY_DEPTH   8
 #define IS_DRIVER     16
+#define IS_BITMAP     32
 #define NO_SPRITE     0xFFFF
 #define BACKGROUND    255
 
@@ -57,6 +58,18 @@ int MixSystem21(int polygon, int distant, int sprite, int bits)
    return pen;
 }
 
+/* See mix_bitmap(). -1 for black. */
+int MixBitmap(int polygon, int look)
+{
+   int quad = (look >> 13) & 3;
+
+   if (look >= 0x8000)
+      return -1;
+   if (polygon == 0 || quad == 3)
+      return look & 0x1FFF;
+   return (quad == 0) ? polygon & 0x7FFF : ((quad == 1) ? 0x4000 : 0x6000) | (polygon & 0x1FFF);
+}
+
 void main()
 {
    ivec2 pixel = ivec2(int(gl_FragCoord.x), int(gl_FragCoord.y));
@@ -75,11 +88,21 @@ void main()
       discard;
    if ((bits & IS_SYSTEM_21) != 0)
    {
-      int sprite = inside ? Word(int(at.y) * 496 + int(at.x), PAGE_FRAME, 0) : NO_SPRITE;
+      int polygon = (full.y << 8) | full.x;
+      int sprite  = NO_SPRITE;
+      int pen     = -1;
 
+      if (inside)
+         sprite   = Word(int(at.y) * 496 + int(at.x), PAGE_FRAME, 0);
+      else if ((bits & IS_BITMAP) != 0)
+         sprite   = Word(496 * 480 + int(at.y), PAGE_FRAME, 0);
+      if ((bits & IS_BITMAP) != 0)
+         pen      = MixBitmap(polygon, sprite);
+      else
+         pen      = MixSystem21(polygon, (full.w << 8) | full.z, sprite, bits);
       rgb        = ivec3(0);
-      if ((bits & IS_ON) != 0)
-         rgb     = Pen(MixSystem21((full.y << 8) | full.x, (full.w << 8) | full.z, sprite, bits));
+      if ((bits & IS_ON) != 0 && pen >= 0)
+         rgb     = Pen(pen);
       fragColour = vec4(vec3(rgb) / 255.0, 1.0);
       return;
    }

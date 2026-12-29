@@ -86,7 +86,10 @@ static void add(namco21_video_t *v, const INT32 *x, const INT32 *y, const INT32 
    }
    quad->z   = (UINT16)depth;
    /* The palettes are for how far it is, and of the short fades there are two sets */
-   quad->pen = (UINT16)((PEN_QUADS | fades | (colour & 0xFF) | (!v->memory.long_fades && !(colour & 0x200) ? 0x100 : 0))
+   if (v->memory.bitmap)
+      quad->pen = (UINT16)(PEN_QUADS | (colour & 0xFF) | ((UINT32)depth >> 2 & fades));
+   else
+      quad->pen = (UINT16)((PEN_QUADS | fades | (colour & 0xFF) | (!v->memory.long_fades && !(colour & 0x200) ? 0x100 : 0))
       - ((UINT32)depth >> 2 & fades));
 }
 
@@ -397,6 +400,55 @@ void namco21_video_draw_sprites(namco21_video_t *v)
 }
 
 /******************************************************************************
+ The Bitmap
+******************************************************************************/
+
+/* The modes: 0 without quads, 5 with quads in front of all, else they are behind. Two of its pens are shadows then. */
+static void find_looks(namco21_video_t *v, UINT32 colour, unsigned mode)
+{
+   const UINT32 above = (colour & 15) << 8;
+   int i;
+
+   for (i = 0; i < 256; i++)
+      v->looks[i] = (UINT16)(0x1000 | above | (UINT32)i | (mode == 5 ? NAMCO21_QUAD_IS_SEEN : NAMCO21_QUAD_IS_HIDDEN));
+   for (i = 0; i < 2; i++)
+      v->looks[i] = (UINT16)(above | (UINT32)i
+            | (mode == 5 ? NAMCO21_QUAD_IS_SEEN : mode == 0 ? NAMCO21_QUAD_IS_HIDDEN : i ? NAMCO21_QUAD_IS_SHADED : NAMCO21_QUAD_IS_DARKER));
+   v->looks[0xFF]  = (UINT16)(above | 0xFF | (mode == 0 ? NAMCO21_QUAD_IS_HIDDEN : NAMCO21_QUAD_IS_SEEN));
+}
+
+void namco21_video_draw_bitmap(namco21_video_t *v, const UINT8 *bitmap, unsigned first, unsigned end,
+      UINT32 scroll_x, UINT32 scroll_y, UINT32 colour, bool enabled)
+{
+   const unsigned mode  = v->memory.palette_more[1] >> 8 & 7;
+   const UINT32 looks   = (colour & 15) << 3 | mode;
+   const unsigned left  = scroll_x & 0xFF;
+   const unsigned whole = MIN(NAMCO21_BITMAP_LINE - left, NAMCO21_WIDTH);
+   unsigned x;
+
+   if (looks != v->looks_of)
+      find_looks(v, colour, mode);
+   v->looks_of = looks;
+   for (; first < end; first++, scroll_y++)
+   {
+      const UINT8 *row = &bitmap[(scroll_y * NAMCO21_BITMAP_LINE) & (NAMCO21_BITMAP_SIZE - 1)];
+      UINT16 *to       = &v->sprites[first * NAMCO21_WIDTH];
+
+      v->sprites[NAMCO21_SIDES + first] = enabled ? v->looks[0xFF] : NAMCO21_IS_BLACK;
+      if (!enabled)
+      {
+         for (x = 0; x < NAMCO21_WIDTH; x++)
+            to[x] = NAMCO21_IS_BLACK;
+         continue;
+      }
+      for (x = 0; x < whole; x++)
+         to[x] = v->looks[row[left + x]];
+      for (; x < NAMCO21_WIDTH; x++)     /* from the start of the line again */
+         to[x] = v->looks[row[left + x - NAMCO21_BITMAP_LINE]];
+   }
+}
+
+/******************************************************************************
  The Mix
 ******************************************************************************/
 
@@ -450,6 +502,18 @@ static UINT32 mix_driver(UINT32 sprite, INT32 quad)
    return layer == 15 ? put_sprite(below, sprite) : below;
 }
 
+static INLINE UINT32 mix_bitmap(UINT32 look, INT32 quad)
+{
+   if (quad)
+      switch (look & NAMCO21_QUAD_BITS)
+      {
+         case NAMCO21_QUAD_IS_SEEN:   return (UINT32)quad & 0x7FFF;
+         case NAMCO21_QUAD_IS_DARKER: return 0x4000 | ((UINT32)quad & 0x1FFF);
+         case NAMCO21_QUAD_IS_SHADED: return 0x6000 | ((UINT32)quad & 0x1FFF);
+      }
+   return look & 0x1FFF;
+}
+
 bool namco21_video_mixes_by_depth(const namco21_video_t *v)
 {
    const unsigned way = v->memory.palette_more[0] >> 8 & 7;
@@ -471,7 +535,8 @@ void namco21_video_draw(namco21_video_t *v, UINT32 *out, size_t pitch, bool enab
    {
       if (!v->drawn)
          draw_quads(v);
-      namco21_video_draw_sprites(v);
+      if (!v->memory.bitmap)
+         namco21_video_draw_sprites(v);
    }
    for (y = 0; y < NAMCO21_HEIGHT; y++, out = (UINT32 *)((UINT8 *)out + pitch))
    {
@@ -480,6 +545,9 @@ void namco21_video_draw(namco21_video_t *v, UINT32 *out, size_t pitch, bool enab
 
       if (!enabled)
          memset(out, 0, NAMCO21_WIDTH * sizeof(*out));
+      else if (v->memory.bitmap)
+         for (x = 0; x < NAMCO21_WIDTH; x++)
+            out[x] = sprites[x] & NAMCO21_IS_BLACK ? 0 : v->colours[mix_bitmap(sprites[x], quads[x])];
       else
          for (x = 0; x < NAMCO21_WIDTH; x++)
          {
@@ -498,7 +566,8 @@ void namco21_video_draw(namco21_video_t *v, UINT32 *out, size_t pitch, bool enab
 void namco21_video_init(namco21_video_t *v, const namco21_video_memory_t *memory)
 {
    memset(v, 0, sizeof(*v));
-   v->memory = *memory;
+   v->memory   = *memory;
+   v->looks_of = ~(UINT32)0;
 }
 
 void namco21_video_save_state(const namco21_video_t *v, blockfile_t *file)

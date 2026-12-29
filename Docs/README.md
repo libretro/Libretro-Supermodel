@@ -36,7 +36,8 @@ Raspberry Pi and other ARM64 Linux systems.
   Wing War and NetMerc, with the same renderers too. Cabinets of it can't be linked yet: a game sees one that is
   alone.
 - **Games of the Namco System 21:** Starblade, Solvalou, Air Combat, Cyber Sled and, with the screen in the middle,
-  Driver's Eyes. The picture is drawn as that of a System 22: by the CPU, or above the 496x480 pixels of the board by
+  Driver's Eyes; and Winning Run, Winning Run: Suzuka GP and Winning Run '91, which have an older board. Those three
+  are only tested with programs made for that, not with the games. The picture is drawn as that of a System 22: by the CPU, or above the 496x480 pixels of the board by
   the GPU.
 - **Games of the Namco System 22 and Super System 22:** Ridge Racer, Ridge Racer 2, Rave Racer, Ace Driver,
   Victory Lap, Cyber Commando, Time Crisis, Air Combat 22, Alpine Racer, Alpine Racer 2, Alpine Surfer, Aqua Jet,
@@ -86,8 +87,9 @@ be in the ZIP of the game or its parent too:
 
 | Board | Program | Without it there is no |
 | --- | --- | --- |
-| Namco System 21 | `c67.bin`, but not for Driver's Eyes | 3D |
-| Namco System 21 | `c68.bin` | control |
+| Namco System 21 | `c67.bin`, but not for Driver's Eyes and Winning Run | 3D |
+| Namco System 21 | `c68.bin`, but not for Winning Run | control |
+| Winning Run | `sys2mcpu.bin` | control |
 | Namco System 22 and Super System 22 | `c71.bin` | 3D |
 | Namco System 22 | `c74.bin` | sound |
 

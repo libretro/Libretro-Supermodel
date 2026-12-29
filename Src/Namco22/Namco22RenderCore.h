@@ -80,6 +80,7 @@
 #define MIX_IS_ON       4
 #define MIX_BY_DEPTH    8
 #define MIX_DRIVER      16
+#define MIX_BITMAP      32
 
 #define CORNERS         24           /* that a polygon can have */
 #define MOST_PARTS      (2 * CORNERS)

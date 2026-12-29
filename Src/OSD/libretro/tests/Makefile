@@ -125,13 +125,14 @@ model1_test$(EXE): $(MODEL1_SOURCES) $(ROOT)/Src/Model1/Model1.c $(ROOT)/Src/Mod
 
 # The test includes Namco21.c
 NAMCO21_SOURCES := namco21_test.c $(ROOT)/Src/Namco21/Namco21Video.c $(ROOT)/Src/Namco22/Namco22Link.c $(ROOT)/Src/CPU/M740/M740.c \
+                   $(ROOT)/Src/CPU/HD63705/HD63705.c \
                    $(ROOT)/Src/CPU/M6809/M6809.c $(ROOT)/Src/CPU/TMS32025/TMS32025.c $(ROOT)/Src/Sound/C140.c $(ROOT)/Src/Sound/YM2151.c \
                    $(ROOT)/Src/Sound/YMOperator.c $(ROOT)/Src/Sound/Resampler.c \
                    $(ROOT)/Src/Util/Config.c $(ROOT)/Src/OSD/Logger.c $(COMMON)/string/rstrtod.c $(ROOT)/Src/CPU/68K/68K.c \
                    $(MUSASHI)/m68kcpu.c $(MUSASHI_OPS) $(ROOT)/Src/CPU/Bus.c $(ROOT)/Src/BlockFile.c \
                    $(COMMON)/features/features_cpu.c $(COMMON)/compat/compat_strl.c $(COMMON)/time/rtime.c
 
-namco21_test$(EXE): $(NAMCO21_SOURCES) $(ROOT)/Src/Namco21/Namco21.c $(wildcard $(ROOT)/Src/Namco21/*.h) $(ROOT)/Src/CPU/M740/M740.h $(ROOT)/Src/CPU/M6809/M6809.h $(ROOT)/Src/CPU/TMS32025/TMS32025.h
+namco21_test$(EXE): $(NAMCO21_SOURCES) $(ROOT)/Src/Namco21/Namco21.c $(wildcard $(ROOT)/Src/Namco21/*.h) $(ROOT)/Src/CPU/M740/M740.h $(ROOT)/Src/CPU/HD63705/HD63705.h $(ROOT)/Src/CPU/M6809/M6809.h $(ROOT)/Src/CPU/TMS32025/TMS32025.h
 	$(CC) $(CFLAGS) -std=gnu99 -w -I$(MUSASHI) -I$(MUSASHI)/generated $(NAMCO21_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
 
 # The test includes Namco22.c

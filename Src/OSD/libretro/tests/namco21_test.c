@@ -1,6 +1,6 @@
 /*
- * Tests of the Namco System 21: its C68, 6809, C140 and YM2151 with random programs, whose results are what
- * they were when all four did the same as upstream's, loops of a DSP that are skipped, and the machine with
+ * Tests of the Namco System 21: its C68, C65, 6809, C140 and YM2151 with random programs, whose results are what
+ * they were when all of them did the same as upstream's, loops of a DSP that are skipped, and the machine with
  * programs of a few instructions.
  * Run by hand: make check
  *
@@ -138,6 +138,48 @@ static UINT32 run_c68(bool saves)
       }
       for (i = 0; i < sizeof(memory); i++)
          add_to_hash(memory[i]);
+   }
+   return hash;
+}
+
+static UINT32 run_c65(bool saves)
+{
+   static hd63705_t cpu;
+   static hd63705_bus_t bus;
+   unsigned run, i;
+
+   hash      = 2166136261u;
+   bus.rom   = memory;
+   bus.read  = get;
+   bus.write = put;
+   for (run = 1; run <= 60; run++)
+   {
+      seed   = run * 2654435761u;
+      for (i = 0; i < sizeof(memory); i++)
+         memory[i] = (UINT8)(next_random() >> 8);
+      hd63705_init(&cpu, &bus);
+      hd63705_reset(&cpu);
+      for (i = 0; i < 300; i++)
+      {
+         if (!(next_random() & 7))
+            hd63705_interrupt(&cpu, (enum hd63705_line)(next_random() % HD63705_LINES));
+         if (!(next_random() & 63))
+            hd63705_reset(&cpu);
+         add_to_hash((UINT32)hd63705_run(&cpu, 100));
+         add_to_hash((UINT32)cpu.pc << 16 | cpu.s);
+         add_to_hash((UINT32)cpu.a << 24 | (UINT32)cpu.x << 16 | cpu.cc);
+         add_to_hash(cpu.ram[i]);
+         if (saves && !(i & 15))
+         {
+            blockfile_t file;
+            begin_save(&file);
+            hd63705_save_state(&cpu, &file, "CPU");
+            begin_load(&file);
+            memset(&cpu, 0x55, sizeof(cpu));
+            hd63705_init(&cpu, &bus);
+            hd63705_load_state(&cpu, &file, "CPU");
+         }
+      }
    }
    return hash;
 }
@@ -635,13 +677,12 @@ static void test_machine(void)
    namco21_t *m, *other;
    UINT32 seen, count;
 
-   namco21_audio_rate(NAMCO21_FRAME_RATE, &rate, &part);
-   CHECK(rate / part == 55930);
-   namco21_audio_rate(60000000, &rate, &part);
-   CHECK(rate / part == 55986);
-
    make_programs();
    m = start("starblad");
+   namco21_audio_rate(m, namco21_frame_rate(m), &rate, &part);
+   CHECK(rate / part == 55930);
+   namco21_audio_rate(m, 60000000, &rate, &part);
+   CHECK(rate / part == 55986);
    set_colour(m, 0xFF, 0x010203);                      /* the background */
    set_colour(m, 0x3E11, 0x204060);                    /* the master's: as near as it can be */
    set_colour(m, 0x3F22, 0x800000);
@@ -794,12 +835,116 @@ static void test_driver(void)
    namco21_free(m);
 }
 
+static UINT16 look_at(const namco21_t *m, int x, int y)
+{
+   return m->video->sprites[y * NAMCO21_WIDTH + x];
+}
+
+/* The bitmap of Winning Run, what the 68000s and the C65 have to do with it, and the mix with quads */
+static void test_race(void)
+{
+   static const UINT8 pens[4] = { 0x00, 0x01, 0x45, 0xFF };
+   static INT16 audio[2 * 1000];
+   namco21_t *m = start("winrun91");
+   unsigned rate, part, i;
+   UINT16 words[12];
+
+   CHECK(namco21_frame_rate(m) == 60000000);
+   namco21_audio_rate(m, 60000000, &rate, &part);
+   CHECK(rate / part == 55930);
+
+   /* 16 pixels of each pen from the left on, in all lines that are seen */
+   for (i = 0; i < 480 * 4; i++)
+   {
+      write_graphics(m, 0xC00000 + ((i / 4) * 512 + (i & 3) * 16) * 2, (UINT32)pens[i & 3] << 8 | 0xFF, 0xFFFF);
+      write_graphics(m, 0xC00000 + ((i / 4) * 512 + (i & 3) * 16 + 8) * 2, (UINT32)pens[i & 3] << 8 | 0xFF, 0xFFFF);
+   }
+   write_graphics(m, 0xC00000 + 40 * 2, 0x5509, 0xFFFF);
+   CHECK(m->bitmap[40] == 0x55 && m->bitmap[41] == 0x45 && m->bitmap[43] == 0x55 && read_graphics(m, 0xC00000 + 40 * 2) == 0x5509);
+   write_graphics(m, 0x100000, 3, 0xFFFF);
+   write_graphics(m, 0x410002, 0x100, 0xFF00);
+   write_graphics(m, 0x1E2000, 2, 0xFFFF);
+
+   /* Each part begins with the line that is for the top */
+   m->is_seen     = true;
+   m->line        = 100;
+   write_graphics(m, 0xD00000, 16, 0xFFFF);
+   m->line        = 200;
+   write_graphics(m, 0xD00002, 0x3FF, 0xFFFF);
+   m->line        = 300;
+   write_graphics(m, 0x1E2000, 0, 0xFFFF);
+   draw_bitmap(m, 300);
+   CHECK(m->lines_drawn == 300);
+   CHECK(look_at(m, 0, 50) == (0x300 | NAMCO21_QUAD_IS_DARKER) && look_at(m, 16, 99) == (0x301 | NAMCO21_QUAD_IS_SHADED));
+   CHECK(look_at(m, 32, 0) == (0x1345 | NAMCO21_QUAD_IS_HIDDEN) && look_at(m, 48, 50) == 0x3FF && look_at(m, 47, 1) == (0x1345 | NAMCO21_QUAD_IS_HIDDEN));
+   CHECK(look_at(m, 0, 100) == (0x301 | NAMCO21_QUAD_IS_SHADED) && look_at(m, 24, 100) == (0x1355 | NAMCO21_QUAD_IS_HIDDEN));
+   CHECK(look_at(m, 0, 200) == NAMCO21_IS_BLACK && m->video->sprites[NAMCO21_SIDES + 200] == NAMCO21_IS_BLACK);
+   CHECK(m->video->sprites[NAMCO21_SIDES + 99] == 0x3FF);
+
+   /* What a quad does in each of those places, and in the other modes */
+   make_corners(words, 0, 0, 100, 100, 0x400);
+   namco21_video_add_quad(m->video, words, 0x8022);
+   namco21_video_swap(m->video);
+   write_graphics(m, 0x400000 + 0x2122 * 2, 0x1111, 0xFFFF);
+   write_graphics(m, 0x400000 + 0x4122 * 2, 0x2222, 0xFFFF);
+   write_graphics(m, 0x400000 + 0x6122 * 2, 0x3333, 0xFFFF);
+   write_graphics(m, 0x400000 + 0x1345 * 2, 0x4444, 0xFFFF);
+   write_graphics(m, 0x400000 + 0x03FF * 2, 0x5555, 0xFFFF);
+   m->state.bitmap_place[0] = 0;
+   m->state.bitmap_place[1] = 0;
+   m->state.bitmap_on       = 1;
+   m->lines_drawn           = 0;
+   draw_bitmap(m, NAMCO21_HEIGHT);
+   namco21_video_draw(m->video, picture, NAMCO21_WIDTH * sizeof(*picture), true);
+   CHECK(PIXEL(5, 50) == 0x222200 && PIXEL(20, 50) == 0x333300 && PIXEL(36, 50) == 0x444400 && PIXEL(50, 50) == 0x111100);
+   CHECK(PIXEL(200, 50) == 0 && PIXEL(50, 150) == 0x555500);
+   write_graphics(m, 0x410002, 0x500, 0xFF00);
+   m->lines_drawn           = 0;
+   draw_bitmap(m, NAMCO21_HEIGHT);
+   namco21_video_draw(m->video, picture, NAMCO21_WIDTH * sizeof(*picture), true);
+   CHECK(PIXEL(5, 50) == 0x111100 && PIXEL(36, 50) == 0x111100 && PIXEL(36, 150) == 0x444400);
+   write_graphics(m, 0x410002, 0x000, 0xFF00);
+   m->lines_drawn           = 0;
+   draw_bitmap(m, NAMCO21_HEIGHT);
+   namco21_video_draw(m->video, picture, NAMCO21_WIDTH * sizeof(*picture), true);
+   CHECK(PIXEL(36, 50) == 0x444400 && PIXEL(50, 50) == 0x555500);
+
+   /* The interrupt is that many lines of 240 from here on, and only the third has it */
+   m->line = 100;
+   write_graphics(m, 0x1CA000, 5, 0xFFFF);
+   write_graphics(m, 0xE0000C, ~10u, 0xFFFF);
+   CHECK(m->state.position == 60);
+   namco21_run_frame(m, false, audio, 932);
+   CHECK(m->state.lines[GRAPHICS] == 1 << 5 && !(m->state.lines[SLAVE] >> 5 & 1));
+   CHECK(read_graphics(m, 0x1E0000) == 1 && read_word(m, SLAVE, 0x1E0000) == 7);
+   write_graphics(m, 0x1DA000, 0, 0xFFFF);
+   CHECK(!m->state.lines[GRAPHICS]);
+
+   /* RAM that is shared, and what is not there */
+   write_graphics(m, 0x200010, 0x1234, 0xFFFF);
+   CHECK(read_word(m, MASTER, 0x600010) == 0x1234 && read_word(m, SLAVE, 0x600010) == 0x1234);
+   write_word(m, MASTER, 0x260000, 0x5678, 0xFFFF);
+   CHECK(read_word(m, MASTER, 0x260000) == 0x5678 && !read_word(m, SLAVE, 0x260000) && !read_word(m, MASTER, 0xC00000));
+
+   /* The converter of the C65 says that it is done until the value was read after that */
+   m->analog[2]   = 0x5A;
+   m->c65.pending = 0;
+   c65_write(m, 0x10, 0x40 | 2 << 2);
+   CHECK(c65_read(m, 0x11) == 0x5A && c65_read(m, 0x10) == (0x80 | 2 << 2) && c65_read(m, 0x11) == 0x5A && !(c65_read(m, 0x10) & 0x80));
+   CHECK(!m->c65.pending);
+   c65_write(m, 0x10, 0x60);
+   CHECK(m->c65.pending == 1 << HD63705_ADC);
+   namco21_free(m);
+}
+
 int main(void)
 {
    config_set_bool(&config, "EmulateSound", true);
    config_set_int(&config, "SoundVolume", 100);
    check_hash("C68", run_c68(false), 0xD67E9524);
    check_hash("C68 with states", run_c68(true), 0xD67E9524);
+   check_hash("C65", run_c65(false), 0x132B3450);
+   check_hash("C65 with states", run_c65(true), 0x132B3450);
    check_hash("6809", run_6809(false), 0xF9963E1F);
    check_hash("6809 with states", run_6809(true), 0xF9963E1F);
    check_hash("C140", run_c140(false), 0x50C242AE);
@@ -811,6 +956,7 @@ int main(void)
    test_machine();
    test_transfer();
    test_driver();
+   test_race();
    printf("namco21_test: %s\n", failures ? "FAILED" : "ok");
    return failures != 0;
 }

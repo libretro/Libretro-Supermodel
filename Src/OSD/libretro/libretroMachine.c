@@ -173,7 +173,7 @@ void machine_detach_renderers(machine_t *machine)
 unsigned machine_frame_rate(const machine_t *machine)
 {
    if (machine->namco21)
-      return NAMCO21_FRAME_RATE;
+      return namco21_frame_rate(machine->namco21);
    return machine->namco23 ? NAMCO23_FRAME_RATE : machine->namco22 ? NAMCO22_FRAME_RATE : FRAME_RATE_NATIVE;
 }
 
@@ -215,7 +215,7 @@ void machine_audio_rate(const machine_t *machine, unsigned frame_rate, unsigned 
    else if (machine->namco22)
       namco22_audio_rate(frame_rate, rate, part);
    else if (machine->namco21)
-      namco21_audio_rate(frame_rate, rate, part);
+      namco21_audio_rate(machine->namco21, frame_rate, rate, part);
    else if (machine->model1)
       model1_audio_rate(machine->model1, rate, part);
    else if (machine->model2)

@@ -25,7 +25,7 @@
  * The picture of the Namco System 21 on a GPU: see Namco21Render.h.
  *
  * Namco22/Namco22RenderCore.c draws the quads, which leave their pen and how far they are in the place of a colour.
- * Then they are mixed with the sprites for each pixel of the picture, and only that has colours (namco22_mix.frag).
+ * Then they are mixed with the sprites, or a bitmap, for each pixel of the picture, and only that has colours (namco22_mix.frag).
  */
 
 #include <string.h>
@@ -55,14 +55,17 @@ static unsigned send_frame(namco22_render_t *r)
 
    if (scene->enabled)
    {
-      namco21_video_draw_sprites(video);
+      if (!video->memory.bitmap)
+         namco21_video_draw_sprites(video);
       namco22_render_send_text(r, video->sprites);
       mix |= MIX_IS_ON;
    }
    if (video->colours_changed)
       namco22_render_upload(r, PAGE_FRAME, ROW_PENS, NAMCO21_COLOURS * 2 / RHI_BANK_WIDTH, video->colours);
    video->colours_changed = false;
-   if (video->memory.driver)
+   if (video->memory.bitmap)
+      mix |= MIX_BITMAP;
+   else if (video->memory.driver)
       mix |= MIX_DRIVER;
    else if (namco21_video_mixes_by_depth(video))
       mix |= MIX_BY_DEPTH;

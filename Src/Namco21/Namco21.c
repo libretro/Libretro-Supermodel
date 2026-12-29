@@ -46,6 +46,15 @@
  * The master of Driver's Eyes has at 250000 the RAM for models and at 280000 the program of its DSP, at 380000 which
  * half of the RAM at 3C0000 it has, while the DSP has the other.
  *
+ * Winning Run has a master and a slave like that, with less of it: no 200000, 480000, 700000 to 760000 and C00000, but
+ * at 600000 the RAM that they have with the third 68000. That one has
+ *
+ *    000000   its ROM, 512 KB                    400000   the palette, two times 64 KB
+ *    100000   the colour of the bitmap           600000   data ROM, 1 MB
+ *    180000   RAM, 128 KB                        C00000   the bitmap, 1024 lines of 512 pixels: a word is a colour
+ *    1C0000   C148, also video on or off                  and a mask for the 8 from there on
+ *    200000   the RAM that all three have        D00000   where the bitmap is, and at E0000C the next interrupt
+ *
  * The master DSP makes a list of models with their positions, and starts a transfer that sends these to the slaves,
  * with all of the points. A slave gives back the corners on the screen, and the number of the first quad between
  * them, which are in the point RAM.
@@ -67,12 +76,10 @@
 #define LINES            525
 #define SLICES           2
 
-/* Cycles in such a slice, as fractions: 68000s of 12.288 MHz, DSPs of 40 MHz, C68 and 6809 of 2.048 MHz */
-#define PART             276923
-#define MAIN_CYCLES      54067200
-#define DSP_CYCLES       176000000
-#define SLAVE_CYCLES     (4 * DSP_CYCLES)
-#define SUB_CYCLES       9011200
+/* Cycles in such a slice, as fractions: 68000s of 12.288 MHz, DSPs of 40 MHz, C68 and 6809 of 2.048 MHz. That of a C65
+ * is as long as four of those. */
+static const namco21_cycles_t cycles_c67  = { 276923, 54067200, 176000000, 9011200, 9011200 };
+static const namco21_cycles_t cycles_race = { 63, 12288, 40000, 2048, 512 };
 
 /* The C140 makes a sample in as many cycles of the 6809, and that has 409600 while the YM2151 has 715909 clocks */
 #define C140_CYCLES      96
@@ -82,7 +89,7 @@
 #define YM_RATE          2147727
 #define FILTER_ROWS      513
 
-#define RAM_SIZE(cpu)     ((cpu) ? 0x40000u : 0x10000u)
+#define RAM_SIZE(cpu)     ((cpu) == MASTER ? 0x10000u : (cpu) == SLAVE ? 0x40000u : 0x20000u)
 #define PROGRAM_SIZE(cpu) ((cpu) ? 0x80000u : 0x100000u)
 #define DATA_SIZE        0x100000
 #define DUAL_SIZE        0x800
@@ -96,11 +103,17 @@
 #define C68_SIZE         0x8000
 #define BANK_SIZE        0x4000
 
-enum { STARBLADE = 0, SOLVALOU, AIR_COMBAT, CYBER_SLED, DRIVERS_EYES };
+enum { STARBLADE = 0, SOLVALOU, AIR_COMBAT, CYBER_SLED, DRIVERS_EYES, WINNING_RUN, WINNING_RUN_GP, WINNING_RUN_91 };
 
-static const char *const names[] = { "starblad", "solvalou", "aircomb", "cybsled", "driveyes" };
+static const char *const names[] =
+{
+   "starblad", "solvalou", "aircomb", "cybsled", "driveyes", "winrun", "winrungp", "winrun91"
+};
 
-enum { MASTER = 0, SLAVE };
+#define HAS_ONE_DSP(m) ((m)->kind >= DRIVERS_EYES)
+#define IS_RACE(m)     ((m)->kind >= WINNING_RUN)
+
+enum { MASTER = 0, SLAVE, GRAPHICS };
 
 /* The board whose 68000 acknowledges an interrupt */
 static namco21_t *running_board;
@@ -180,11 +193,17 @@ static int acknowledge_irq(int irq)
    return M68K_IRQ_AUTOVECTOR;
 }
 
-static void reset_main(namco21_t *m, int cpu)
+/* All but the master */
+static void reset_mains(namco21_t *m)
 {
-   M68KSetContext(&m->main[cpu].context);
-   M68KReset();
-   M68KGetContext(&m->main[cpu].context);
+   int i;
+
+   for (i = SLAVE; i < m->mains; i++)
+   {
+      M68KSetContext(&m->main[i].context);
+      M68KReset();
+      M68KGetContext(&m->main[i].context);
+   }
 }
 
 /* The transfer to the slaves and what they make starts again */
@@ -240,18 +259,19 @@ static void control_sound(namco21_t *m, unsigned data)
    if (!runs || !m->state.sound_runs)
       m6809_reset(&m->sound);
    m->state.sound_runs = runs;
-   if ((data & 4) && m->state.needs_start && m->kind != DRIVERS_EYES)
+   if ((data & 4) && m->state.needs_start && !HAS_ONE_DSP(m))
    {
       m->state.needs_start = 0;
       start_dsps(m);
    }
 }
 
-/* and the slave, the C68 and the DSPs */
+/* and the other 68000s, the C68 and the DSPs */
 static void control_others(namco21_t *m, bool run)
 {
    namco21_state_t *s = &m->state;
    const bool runs    = m->slave_reset >= 0 ? !m->slave_reset : s->second_runs != 0;
+   int i;
 
    if (!run || !runs)
    {
@@ -259,14 +279,16 @@ static void control_others(namco21_t *m, bool run)
          m->slave_reset = run ? 0 : 1;
       else
       {
-         reset_main(m, SLAVE);
+         reset_mains(m);
          s->second_runs = run;
       }
    }
-   if (!run || !s->c68_runs)
+   if (IS_RACE(m) && run && !s->c68_runs)
+      hd63705_reset(&m->c65);
+   else if (!IS_RACE(m) && (!run || !s->c68_runs))
       m740_reset(&m->c68);
    s->c68_runs = run;
-   if (m->kind != DRIVERS_EYES)
+   if (!HAS_ONE_DSP(m))
    {
       if (!run)
          reset_transfer(m);
@@ -277,15 +299,15 @@ static void control_others(namco21_t *m, bool run)
       }
       s->dsps_run = run;
    }
-   if (!run)
+   for (i = SLAVE; !run && i < m->mains; i++)
    {
-      namco21_levels_t *l = &s->levels[SLAVE];
+      namco21_levels_t *l = &s->levels[i];
       const UINT8 bus     = l->bus;
-      set_line(m, SLAVE, l->blanking, false, false);
-      set_line(m, SLAVE, l->position, false, false);
-      set_line(m, SLAVE, l->cpu, false, false);
-      set_line(m, SLAVE, l->ex, false, false);
-      set_line(m, SLAVE, l->serial, false, false);
+      set_line(m, i, l->blanking, false, false);
+      set_line(m, i, l->position, false, false);
+      set_line(m, i, l->cpu, false, false);
+      set_line(m, i, l->ex, false, false);
+      set_line(m, i, l->serial, false, false);
       memset(l, 0, sizeof(*l));
       l->bus              = bus;
    }
@@ -315,7 +337,9 @@ static UINT16 read_levels(namco21_t *m, int cpu, unsigned reg)
       return *find_level(l, reg);
    if (reg >= 0xB && reg <= 0xF)
       set_line(m, cpu, *find_level(l, reg - 8), false, false);
-   return reg == 0x10 ? 7 : 0;           /* the EEPROM is ready */
+   if (reg != 0x10)
+      return 0;
+   return cpu == GRAPHICS ? m->state.frame & 1 : 7;                      /* the EEPROM is ready */
 }
 
 static void write_levels(namco21_t *m, int cpu, unsigned reg, UINT32 data)
@@ -330,12 +354,14 @@ static void write_levels(namco21_t *m, int cpu, unsigned reg, UINT32 data)
       set_line(m, cpu, *level, false, false);
       *level       = data & 7;
    }
-   else if (reg == 8)                    /* for the other 68000 */
+   else if (reg == 8 && cpu != GRAPHICS) /* for the other 68000 */
       set_line(m, cpu ^ 1, m->state.levels[cpu ^ 1].cpu, true, false);
    else if (reg >= 0xB && reg <= 0xF)
       set_line(m, cpu, *find_level(l, reg - 8), false, false);
    else if (reg == 0x11 && cpu == MASTER)
       control_sound(m, data);
+   else if (reg == 0x11 && cpu == GRAPHICS)
+      m->state.bitmap_on = data >> 1 & 1;
    else if (reg == 0x12 && cpu == MASTER)
       control_others(m, (data & 1) != 0);
 }
@@ -473,7 +499,7 @@ static UINT16 read_key(const namco21_t *m)
    unsigned i;
 
    for (i = 0; i < ARRAY_SIZE(answers); i++)
-      if (answers[i].kind == m->kind && answers[i].pc == m->dsp[MASTER].pc)
+      if (answers[i].kind == MIN(m->kind, DRIVERS_EYES) && answers[i].pc == m->dsp[MASTER].pc)
          return answers[i].answer;
    return 0;
 }
@@ -640,7 +666,7 @@ static bool slave_bio(void *object)
 }
 
 /******************************************************************************
- The DSP of Driver's Eyes
+ The DSP of Driver's Eyes and Winning Run
 ******************************************************************************/
 
 /* The half of the RAM that the DSP has. The master has the other. */
@@ -788,6 +814,113 @@ static bool write_driver(namco21_t *m, UINT32 addr, UINT32 data, UINT32 mask)
 }
 
 /******************************************************************************
+ The Graphics of Winning Run
+******************************************************************************/
+
+/* The lines up to this one, as the bitmap is now. Each part begins with the line that is for the top. */
+static void draw_bitmap(namco21_t *m, unsigned end)
+{
+   const namco21_state_t *s = &m->state;
+
+   if (end <= m->lines_drawn)
+      return;
+   if (m->is_seen)
+      namco21_video_draw_bitmap(m->video, m->bitmap, m->lines_drawn, end, s->bitmap_place[0], s->bitmap_place[1],
+            s->bitmap_colour, s->bitmap_on != 0);
+   m->lines_drawn = end;
+}
+
+static UINT16 read_graphics(namco21_t *m, UINT32 addr)
+{
+   const namco21_state_t *s = &m->state;
+   const UINT32 index       = addr >> 1;
+
+   if (addr < PROGRAM_SIZE(GRAPHICS))
+      return m->program[GRAPHICS][index];
+   if (addr >= 0x600000 && addr < 0x700000)
+      return m->more_data[index & (DATA_SIZE / 2 - 1)];
+   if (addr >= 0xC00000 && addr < 0xD00000)
+      return (UINT16)(m->bitmap[index & (NAMCO21_BITMAP_SIZE - 1)] << 8 | s->bitmap_mask);
+   if (addr >= 0x1C0000 && addr < 0x200000)
+      return read_levels(m, GRAPHICS, (addr - 0x1C0000) >> 13);
+   switch (addr >> 16)
+   {
+      case 0x10: return addr < 0x100002 ? s->bitmap_colour : 0;
+      case 0x18:
+      case 0x19: return m->ram[GRAPHICS][index & 0xFFFF];
+      case 0x20: return m->graphics_ram[index & 0x7FFF];
+      case 0x40: return m->palette_ram[index & 0x7FFF];
+      case 0x41: return m->palette_more[index & 0x7FFF];
+      case 0xD0: return addr < 0xD00010 ? s->bitmap_place[index & 7] : 0;
+   }
+   return 0;
+}
+
+static void write_graphics(namco21_t *m, UINT32 addr, UINT32 data, UINT32 mask)
+{
+   namco21_state_t *s = &m->state;
+   const UINT32 index = addr >> 1;
+   UINT32 i;
+
+   if (addr >= 0xC00000 && addr < 0xD00000)
+   {
+      s->bitmap_mask = (UINT8)data;
+      for (i = 0; i < 8; i++)
+         if (data >> i & 1)
+            m->bitmap[(index + i) & (NAMCO21_BITMAP_SIZE - 1)] = (UINT8)(data >> 8);
+      return;
+   }
+   if (addr >= 0x1C0000 && addr < 0x200000)
+   {
+      write_levels(m, GRAPHICS, (addr - 0x1C0000) >> 13, data);
+      return;
+   }
+   switch (addr >> 16)
+   {
+      case 0x10:
+         if (addr < 0x100002)
+            write_half(&s->bitmap_colour, data, mask);
+         break;
+      case 0x18:
+      case 0x19:
+         write_half(&m->ram[GRAPHICS][index & 0xFFFF], data, mask);
+         break;
+      case 0x20:
+         write_half(&m->graphics_ram[index & 0x7FFF], data, mask);
+         break;
+      case 0x40:
+      case 0x41:
+         write_half(&(addr < 0x410000 ? m->palette_ram : m->palette_more)[index & 0x7FFF], data, mask);
+         namco21_video_set_colour(m->video, index & 0x7FFF);
+         break;
+      case 0xD0:
+         if (addr >= 0xD00010)
+            break;
+         if (m->line < NAMCO21_HEIGHT)
+            draw_bitmap(m, m->line);
+         write_half(&s->bitmap_place[index & 7], data, mask);
+         break;
+      case 0xE0:                         /* lines from here on, inverted */
+         if (addr == 0xE0000C && (mask & 0xFF))
+            s->position = (UINT8)((m->line < NAMCO21_HEIGHT ? m->line / 2 : 0) + (~data & 0xFF));
+         break;
+   }
+}
+
+/* What of the memory below both others have, or only the master */
+static bool is_there_in_race(int cpu, UINT32 page)
+{
+   switch (page)
+   {
+      case 0x60: case 0x90: case 0xA0: case 0xB0: case 0xB8:
+         return true;
+      case 0x26: case 0x40: case 0x44:
+         return cpu == MASTER;
+   }
+   return page >= 0x80 && page < 0x88;
+}
+
+/******************************************************************************
  The Bus of the 68000s
 ******************************************************************************/
 
@@ -807,10 +940,14 @@ static UINT16 read_word(namco21_t *m, int cpu, UINT32 addr)
          return m->nvram[index - 0xC0000];
       return addr >= 0x1C0000 ? read_levels(m, cpu, (addr - 0x1C0000) >> 13) : 0;
    }
-   if (m->kind == DRIVERS_EYES && cpu == MASTER && read_driver(m, addr, &data))
+   if (HAS_ONE_DSP(m) && cpu == MASTER && read_driver(m, addr, &data))
       return data;
+   if (IS_RACE(m) && !is_there_in_race(cpu, addr >> 16))
+      return 0;
    switch (addr >> 16)
    {
+      case 0x26: return IS_RACE(m) ? m->more_ram[index & 0x7FFF] : 0;
+      case 0x60: return IS_RACE(m) ? m->graphics_ram[index & 0x7FFF] : 0;
       case 0x20: return m->dsp_ram[index & 0x7FFF];
       case 0x44: return addr < 0x440002 ? m->point_ram[s->point_ram_address] : 0;
       case 0x48: return addr < 0x480800 ? s->depth_cue[s->point_ram_control >> 5 & 1][index & 0x3FF] : 0;
@@ -854,10 +991,20 @@ static void write_word(namco21_t *m, int cpu, UINT32 addr, UINT32 data, UINT32 m
          write_levels(m, cpu, (addr - 0x1C0000) >> 13, data);
       return;
    }
-   if (m->kind == DRIVERS_EYES && cpu == MASTER && write_driver(m, addr, data, mask))
+   if (HAS_ONE_DSP(m) && cpu == MASTER && write_driver(m, addr, data, mask))
+      return;
+   if (IS_RACE(m) && !is_there_in_race(cpu, addr >> 16))
       return;
    switch (addr >> 16)
    {
+      case 0x26:
+         if (IS_RACE(m))
+            write_half(&m->more_ram[index & 0x7FFF], data, mask);
+         break;
+      case 0x60:
+         if (IS_RACE(m))
+            write_half(&m->graphics_ram[index & 0x7FFF], data, mask);
+         break;
       case 0x20:
          write_dsp_ram(m, index & 0x7FFF, data, mask);
          break;
@@ -926,6 +1073,8 @@ static void write_word(namco21_t *m, int cpu, UINT32 addr, UINT32 data, UINT32 m
 static UINT16 read16(void *object, UINT32 addr)
 {
    const namco21_main_t *cpu = (const namco21_main_t *)object;
+   if (cpu->index == GRAPHICS)
+      return read_graphics(cpu->board, addr & 0xFFFFFE);
    return read_word(cpu->board, cpu->index, addr & 0xFFFFFE);
 }
 
@@ -940,19 +1089,25 @@ static UINT32 read32(void *object, UINT32 addr)
    return high << 16 | read16(object, addr + 2);
 }
 
+static void write_part(const namco21_main_t *cpu, UINT32 addr, UINT32 data, UINT32 mask)
+{
+   if (cpu->index == GRAPHICS)
+      write_graphics(cpu->board, addr & 0xFFFFFE, data, mask);
+   else
+      write_word(cpu->board, cpu->index, addr & 0xFFFFFE, data, mask);
+}
+
 static void write16(void *object, UINT32 addr, UINT16 data)
 {
-   const namco21_main_t *cpu = (const namco21_main_t *)object;
-   write_word(cpu->board, cpu->index, addr & 0xFFFFFE, data, 0xFFFF);
+   write_part((const namco21_main_t *)object, addr, data, 0xFFFF);
 }
 
 static void write8(void *object, UINT32 addr, UINT8 data)
 {
-   const namco21_main_t *cpu = (const namco21_main_t *)object;
    if (addr & 1)
-      write_word(cpu->board, cpu->index, addr & 0xFFFFFE, data, 0xFF);
+      write_part((const namco21_main_t *)object, addr, data, 0xFF);
    else
-      write_word(cpu->board, cpu->index, addr & 0xFFFFFE, (UINT32)data << 8, 0xFF00);
+      write_part((const namco21_main_t *)object, addr, (UINT32)data << 8, 0xFF00);
 }
 
 static void write32(void *object, UINT32 addr, UINT32 data)
@@ -1019,6 +1174,69 @@ static UINT8 c68_read_analog(void *object, unsigned channel)
 }
 
 /******************************************************************************
+ The C65
+******************************************************************************/
+
+/* Its ports and its converter, 2000 the DIP switches, 3000 inputs that are not used, 5000 the RAM that the others have
+ * too, 8000 its program */
+static UINT8 c65_read(void *object, UINT32 addr)
+{
+   namco21_t *m       = (namco21_t *)object;
+   namco21_state_t *s = &m->state;
+   unsigned data      = 0;
+   int i;
+
+   if (addr >= 0x8000)
+      return m->c68_program[addr - 0x8000];
+   if (addr >= 0x5000 && addr < 0x5800)
+      return m->dual_ram[addr - 0x5000];
+   switch (addr)
+   {
+      case 0x00: return 0;
+      case 0x01: return m->buttons;
+      case 0x02: return m->coins;
+      case 0x03:                         /* the same as at the converter */
+         for (i = 0; i < 8; i++)
+            data |= (unsigned)m->analog[i] >> 7 << i;
+         return (UINT8)data;
+      case 0x07: return m->more_buttons;
+      case 0x10:                         /* bit 7 goes off by reading this and then the value */
+         if (s->analog_done == 2)
+            s->analog_done = 1;
+         return (UINT8)((s->analog_done ? 0x80 : 0) | (s->analog_control & 0x3F));
+      case 0x11:
+         if (s->analog_done == 1)
+            s->analog_done = 0;
+         return s->analog_data;
+      case 0x2000: return m->dips;
+   }
+   if (addr < sizeof(s->registers))
+      return s->registers[addr];
+   return addr >= 0x3000 && addr < 0x3004 ? 0xFF : 0;
+}
+
+static void c65_write(void *object, UINT32 addr, UINT8 data)
+{
+   namco21_t *m       = (namco21_t *)object;
+   namco21_state_t *s = &m->state;
+
+   if (addr >= 0x5000 && addr < 0x5800)
+      m->dual_ram[addr - 0x5000] = data;
+   else if (addr == 0x10)
+   {
+      s->analog_control = data;
+      if (!(data & 0x40))
+         return;
+      s->analog_done    = 2;
+      s->analog_data    = m->analog[data >> 2 & 7];
+      if (data & 0x20)
+         hd63705_interrupt(&m->c65, HD63705_ADC);
+   }
+   else if (addr < sizeof(s->registers) && addr != 0x03 && addr != 0x11)
+      s->registers[addr] = data;
+}
+
+/******************************************************************************
  Sound
 ******************************************************************************/
 
@@ -1045,7 +1263,7 @@ static INT64 volume_gain(unsigned volume)
 }
 
 /* Half of the C140 and 0.3 of the YM2151. Cyber Sled has a speaker in front for the right one, and one in the back
- * for the left one, both in the middle. Driver's Eyes has two at each side, with a volume for each. */
+ * for the left one, both in the middle. Driver's Eyes and Winning Run have two at each side, with a volume for each. */
 static void update_gains(namco21_t *m)
 {
    int chip, side;
@@ -1061,7 +1279,7 @@ static void update_gains(namco21_t *m)
          gains[1]       = 0;
          if (m->kind == CYBER_SLED)
             gains[0]    = gains[1] = level / 2;
-         else if (m->kind == DRIVERS_EYES)
+         else if (HAS_ONE_DSP(m))
          {
             const UINT16 *volumes = &m->state.volumes[chip][side ? 0 : 2];
             gains[side] = level * (volume_gain(volumes[0]) + volume_gain(volumes[1])) >> 17;
@@ -1154,7 +1372,7 @@ static void set_bank(namco21_t *m, unsigned bank)
       m->sound_bus.page[i] = &m->sound_program[(bank % m->sound_banks) * BANK_SIZE + (UINT32)i * 0x1000];
 }
 
-/* 0000 a bank of its program, 4000 the YM2151, 5000 the C140, 6000 the volumes of Driver's Eyes, 7000 the RAM that
+/* 0000 a bank of its program, 4000 the YM2151, 5000 the C140, 6000 the volumes of those with one DSP, 7000 the RAM that
  * the others have too, 8000 RAM, C000 the first bank, and at C001 which of them is below. Reading memory comes
  * without this. */
 static UINT8 sound_read(void *object, UINT32 addr)
@@ -1196,7 +1414,7 @@ static void sound_write(void *object, UINT32 addr, UINT8 data)
    }
    else if (addr == 0xC001)
       set_bank(m, data >> 4);
-   else if ((addr & 0xF7FE) == 0x6000 && m->kind == DRIVERS_EYES)
+   else if ((addr & 0xF7FE) == 0x6000 && HAS_ONE_DSP(m))
    {
       const unsigned chip           = addr >> 11 & 1;
       const unsigned control        = s->volume_control[chip];
@@ -1212,17 +1430,23 @@ static void sound_write(void *object, UINT32 addr, UINT8 data)
    }
 }
 
-void namco21_audio_rate(unsigned frame_rate, unsigned *rate, unsigned *part)
+unsigned namco21_frame_rate(const namco21_t *m)
 {
-   if (frame_rate == NAMCO21_FRAME_RATE)
+   return IS_RACE(m) ? 60000000 : 59940043;
+}
+
+void namco21_audio_rate(const namco21_t *m, unsigned frame_rate, unsigned *rate, unsigned *part)
+{
+   if (frame_rate == namco21_frame_rate(m))
    {
       *rate = 3579545;
       *part = 64;
    }
    else
    {
-      /* 5775 * 715909 / (16 * 276923) samples a frame */
-      *rate = (unsigned)((UINT64)frame_rate * ((UINT64)5775 * 715909) / ((UINT64)16 * PART * 1000));
+      /* 5775 * 715909 / (16 * 276923) samples a frame, or 715909 / 768 */
+      *rate = (unsigned)(IS_RACE(m) ? (UINT64)frame_rate * 715909 / (768 * 1000)
+            : (UINT64)frame_rate * ((UINT64)5775 * 715909) / ((UINT64)16 * 276923 * 1000));
       *part = 1000;
    }
 }
@@ -1301,7 +1525,18 @@ static void read_controls(namco21_t *m)
       return;
    }
 
-   m->dips &= 0xDF;                      /* the ROMs of samples have 4 Mbit */
+   if (m->kind != WINNING_RUN)
+      m->dips      &= 0xDF;              /* the ROMs of samples have 4 Mbit */
+   if (IS_RACE(m))
+   {
+      m->analog[1]    = scale(in->accelerator.value, 0, 0x40);
+      m->analog[2]    = scale(in->steering.value, 0, 0xFF);
+      m->analog[3]    = scale(in->brake.value, 0, 0x40);
+      m->buttons      = (UINT8)~(BUTTON(in->start[0], 5) | BUTTON(in->start[1], 4));
+      m->more_buttons = (UINT8)~(BUTTON(in->gear_shift_down, 3) | BUTTON(in->gear_shift_up, 5));
+      return;
+   }
+
    pressed  = BUTTON(in->start[0], 7) | BUTTON(in->start[1], 6);
    more     = BUTTON(in->analog_joy_trigger1, 5) | BUTTON(in->analog_joy_trigger2, 3);
    switch (m->kind)
@@ -1338,15 +1573,15 @@ static void read_controls(namco21_t *m)
 ******************************************************************************/
 
 /* The whole cycles of what is to be run, of which the rest stays */
-static int take_cycles(INT32 *credit, int cycles)
+static int take_cycles(INT32 *credit, INT32 cycles, INT32 part)
 {
    int whole;
 
    *credit += cycles;
-   if (*credit < PART)
+   if (*credit < part)
       return 0;
-   whole    = *credit / PART;
-   *credit -= whole * PART;
+   whole    = *credit / part;
+   *credit -= whole * part;
    return whole;
 }
 
@@ -1365,11 +1600,11 @@ static void run_main(namco21_t *m, int cpu, int cycles)
    }
    m->running         = -1;
    M68KGetContext(&m->main[cpu].context);
-   s->main_credit[cpu] += cycles * PART;
+   s->main_credit[cpu] += cycles * m->cycles->part;
 
    if (m->slave_reset >= 0)
    {
-      reset_main(m, SLAVE);
+      reset_mains(m);
       s->second_runs  = !m->slave_reset;
       m->slave_reset  = -1;
    }
@@ -1394,36 +1629,38 @@ static int run_dsp(namco21_t *m, tms32025_t *dsp, int clocks)
 static void run_slice(namco21_t *m)
 {
    namco21_state_t *s = &m->state;
-   int cycles         = take_cycles(&s->main_credit[MASTER], MAIN_CYCLES);
-   int slaves;
+   const INT32 part   = m->cycles->part;
+   int cycles, slaves, i;
 
-   run_main(m, MASTER, cycles);
-   cycles             = take_cycles(&s->main_credit[SLAVE], MAIN_CYCLES);
-   if (s->second_runs)
-      run_main(m, SLAVE, cycles);
-
-   cycles             = take_cycles(&s->dsp_credit[MASTER], DSP_CYCLES);
-   slaves             = take_cycles(&s->dsp_credit[SLAVE], SLAVE_CYCLES);
-   if (s->dsps_run && m->kind == DRIVERS_EYES)
-      s->dsp_credit[MASTER] += run_dsp(m, &m->dsp[MASTER], cycles) * PART;
-   else if (s->dsps_run && m->has_dsps)
+   for (i = 0; i < m->mains; i++)
    {
-      s->dsp_credit[MASTER] -= (tms32025_run(&m->dsp[MASTER], cycles) - cycles) * PART;
-      s->dsp_credit[SLAVE]  += run_dsp(m, &m->dsp[SLAVE], slaves) * PART;
+      cycles          = take_cycles(&s->main_credit[i], m->cycles->main, part);
+      if (i == MASTER || s->second_runs)
+         run_main(m, i, cycles);
    }
 
-   cycles             = take_cycles(&s->c68_credit, SUB_CYCLES);
-   if (s->c68_runs && m->has_c68)
-      s->c68_credit  -= (m740_run(&m->c68, cycles) - cycles) * PART;
+   cycles             = take_cycles(&s->dsp_credit[MASTER], m->cycles->dsp, part);
+   slaves             = take_cycles(&s->dsp_credit[SLAVE], 4 * m->cycles->dsp, part);
+   if (s->dsps_run && HAS_ONE_DSP(m))
+      s->dsp_credit[MASTER] += run_dsp(m, &m->dsp[MASTER], cycles) * part;
+   else if (s->dsps_run && m->has_dsps)
+   {
+      s->dsp_credit[MASTER] -= (tms32025_run(&m->dsp[MASTER], cycles) - cycles) * part;
+      s->dsp_credit[SLAVE]  += run_dsp(m, &m->dsp[SLAVE], slaves) * part;
+   }
 
-   cycles             = take_cycles(&s->sound_credit, SUB_CYCLES);
+   cycles             = take_cycles(&s->c68_credit, m->cycles->controls, part);
+   if (s->c68_runs && m->has_c68)
+      s->c68_credit  -= ((IS_RACE(m) ? hd63705_run(&m->c65, cycles) : m740_run(&m->c68, cycles)) - cycles) * part;
+
+   cycles             = take_cycles(&s->sound_credit, m->cycles->sound, part);
    if (s->sound_runs)
    {
       int used;
       m->sound_cpu_runs = true;
       used              = m6809_run(&m->sound, cycles);
       m->sound_cpu_runs = false;
-      s->sound_credit  -= (used - cycles) * PART;
+      s->sound_credit  -= (used - cycles) * part;
       cycles            = used;
    }
    s->sound_time     += (UINT64)(INT64)cycles;
@@ -1471,30 +1708,45 @@ void namco21_run_frame(namco21_t *m, bool skip_render, INT16 *audio, unsigned au
    namco21_state_t *s = &m->state;
    const UINT64 start = timing_ticks();
    UINT64 drawn;
+   bool enabled;
    int i, k;
 
    running_board      = m;
+   m->is_seen         = m->uses_gpu ? !skip_render : m->picture != NULL;
+   m->lines_drawn     = 0;
    read_controls(m);
    for (i = 0; i < LINES; i++)
    {
+      m->line         = (unsigned)(NAMCO21_HEIGHT + i) % LINES;
+      if (IS_RACE(m) && m->line == s->position * 2u)
+         set_line(m, GRAPHICS, s->levels[GRAPHICS].position, true, false);
       for (k = 0; k < SLICES; k++)
          run_slice(m);
       if (m->kind == DRIVERS_EYES)
          run_link(m);
    }
-   set_line(m, MASTER, s->levels[MASTER].blanking, true, true);
-   set_line(m, SLAVE, s->levels[SLAVE].blanking, true, true);
-   m740_set_line(&m->c68, M740_INT1, true);
+   m->line            = NAMCO21_HEIGHT;
+   if (IS_RACE(m))
+   {
+      draw_bitmap(m, NAMCO21_HEIGHT);
+      hd63705_interrupt(&m->c65, HD63705_IRQ1);
+   }
+   else
+      m740_set_line(&m->c68, M740_INT1, true);
+   for (i = 0; i < m->mains; i++)
+      set_line(m, i, s->levels[i].blanking, true, true);
+   s->frame++;
+   enabled            = IS_RACE(m) || (s->video_enable & 0x40);          /* Winning Run has that for each line */
    drawn              = timing_ticks();
    m->timings.ppc     = drawn - start;
    if (m->uses_gpu)
    {
-      m->scene.enabled = (s->video_enable & 0x40) != 0;
+      m->scene.enabled = enabled;
       if (!skip_render)
          namco21_render_frame(m);
    }
    else if (m->picture)
-      namco21_video_draw(m->video, m->picture, m->pitch, (s->video_enable & 0x40) != 0);
+      namco21_video_draw(m->video, m->picture, m->pitch, enabled);
    m->timings.render  = timing_ticks() - drawn;
    run_sound(m, audio, audio_frames);
    m->timings.frame   = timing_ticks() - start;
@@ -1516,12 +1768,20 @@ static size_t state_size(const namco21_t *m)
    return (size_t)(m->nvram + NVRAM_SIZE - m->memory);
 }
 
+#define STATE_BLOCK "Namco System 21 2"
+
+static const char *const main_blocks[NAMCO21_MAINS] =
+{
+   "Namco System 21 Master 68000", "Namco System 21 Slave 68000", "Namco System 21 Graphics 68000"
+};
+
 void namco21_save_state(namco21_t *m, blockfile_t *file)
 {
    const UINT32 mixed = m->mixed_count;
    const UINT32 c140  = m->c140_count;
+   int i;
 
-   blockfile_new_block(file, "Namco System 21", "");
+   blockfile_new_block(file, STATE_BLOCK, "");
    blockfile_write(file, m->memory, state_size(m));
    blockfile_write(file, &m->state, sizeof(m->state));
    blockfile_write(file, &mixed, sizeof(mixed));
@@ -1531,13 +1791,17 @@ void namco21_save_state(namco21_t *m, blockfile_t *file)
    blockfile_write(file, m->resampler.history, sizeof(m->resampler.history));
    blockfile_write(file, &m->resampler.newest, sizeof(m->resampler.newest));
    blockfile_write(file, &m->resampler.phase, sizeof(m->resampler.phase));
-   M68KSetContext(&m->main[MASTER].context);
-   M68KSaveState(file, "Namco System 21 Master 68000");
-   M68KSetContext(&m->main[SLAVE].context);
-   M68KSaveState(file, "Namco System 21 Slave 68000");
+   for (i = 0; i < m->mains; i++)
+   {
+      M68KSetContext(&m->main[i].context);
+      M68KSaveState(file, main_blocks[i]);
+   }
    tms32025_save_state(&m->dsp[MASTER], file, "Namco System 21 Master DSP");
    tms32025_save_state(&m->dsp[SLAVE], file, "Namco System 21 Slave DSP");
-   m740_save_state(&m->c68, file, "Namco System 21 C68");
+   if (IS_RACE(m))
+      hd63705_save_state(&m->c65, file, "Namco System 21 C65");
+   else
+      m740_save_state(&m->c68, file, "Namco System 21 C68");
    m6809_save_state(&m->sound, file, "Namco System 21 6809");
    c140_save_state(&m->c140, file, "Namco System 21 C140");
    ym2151_save_state(&m->ym, file, "Namco System 21 YM2151");
@@ -1561,7 +1825,7 @@ static void check_state(namco21_t *m)
    s->half              &= 1;
    if (s->polygon_words >= ARRAY_SIZE(s->polygon))
       s->polygon_words   = 0;
-   for (i = 0; i < 2; i++)
+   for (i = 0; i < m->mains; i++)
       s->irq_level[i]    = highest_line(s, i);
    m->resampler.newest   = (int)((unsigned)m->resampler.newest % RESAMPLER_TAPS);
    m->resampler.phase   %= YM_RATE;
@@ -1570,8 +1834,9 @@ static void check_state(namco21_t *m)
 void namco21_load_state(namco21_t *m, blockfile_t *file)
 {
    UINT32 mixed = 0, c140 = 0;
+   int i;
 
-   if (!blockfile_find_block(file, "Namco System 21"))
+   if (!blockfile_find_block(file, STATE_BLOCK))
    {
       ErrorLog("Unable to load the state of a Namco System 21.");
       return;
@@ -1588,15 +1853,18 @@ void namco21_load_state(namco21_t *m, blockfile_t *file)
    m->mixed_count = MIN(mixed, NAMCO21_SOUND_LEFT);
    m->c140_count  = MIN(c140, NAMCO21_SOUND_LEFT);
    check_state(m);
-   M68KSetContext(&m->main[MASTER].context);
-   M68KLoadState(file, "Namco System 21 Master 68000");
-   M68KGetContext(&m->main[MASTER].context);
-   M68KSetContext(&m->main[SLAVE].context);
-   M68KLoadState(file, "Namco System 21 Slave 68000");
-   M68KGetContext(&m->main[SLAVE].context);
+   for (i = 0; i < m->mains; i++)
+   {
+      M68KSetContext(&m->main[i].context);
+      M68KLoadState(file, main_blocks[i]);
+      M68KGetContext(&m->main[i].context);
+   }
    tms32025_load_state(&m->dsp[MASTER], file, "Namco System 21 Master DSP");
    tms32025_load_state(&m->dsp[SLAVE], file, "Namco System 21 Slave DSP");
-   m740_load_state(&m->c68, file, "Namco System 21 C68");
+   if (IS_RACE(m))
+      hd63705_load_state(&m->c65, file, "Namco System 21 C65");
+   else
+      m740_load_state(&m->c68, file, "Namco System 21 C68");
    m6809_load_state(&m->sound, file, "Namco System 21 6809");
    c140_load_state(&m->c140, file, "Namco System 21 C140");
    ym2151_load_state(&m->ym, file, "Namco System 21 YM2151");
@@ -1643,6 +1911,7 @@ void namco21_reset(namco21_t *m)
    memset(s->volume_control, 0, sizeof(s->volume_control));
    memset(s->output, 0xFF, sizeof(s->output));
    memset(s->polygon, 0xFF, sizeof(s->polygon));
+   memset(s->bitmap_place, 0, sizeof(s->bitmap_place));
    for (i = 0; i < 8; i++)
       s->volumes[i >> 2][i & 3] = 0x7F;  /* all of it */
    s->c68_credit    = 0;
@@ -1657,6 +1926,12 @@ void namco21_reset(namco21_t *m)
    s->port_address  = 0;
    s->busy          = 0;
    s->complete      = 0;
+   s->bitmap_colour = 0;
+   s->bitmap_on     = 0;
+   s->position      = 0;
+   s->analog_control = 0;
+   s->analog_data   = 0xAA;
+   s->analog_done   = 0;
    m->running       = -1;
    m->slave_reset   = -1;
    m->dsp_reset     = false;
@@ -1669,7 +1944,7 @@ void namco21_reset(namco21_t *m)
    m6809_set_line(&m->sound, M6809_FIRQ, false);
    ym2151_reset(&m->ym);
    namco22_link_reset(&m->link);
-   for (i = SLAVE; i >= MASTER; i--)
+   for (i = m->mains - 1; i >= MASTER; i--)
    {
       M68KSetContext(&m->main[i].context);
       M68KSetIRQ(0);
@@ -1677,7 +1952,9 @@ void namco21_reset(namco21_t *m)
       M68KGetContext(&m->main[i].context);
    }
    control_others(m, false);
-   if (m->kind == DRIVERS_EYES)
+   if (IS_RACE(m))
+      hd63705_reset(&m->c65);
+   if (HAS_ONE_DSP(m))
    {
       reset_transfer(m);
       tms32025_reset(&m->dsp[MASTER]);
@@ -1702,6 +1979,7 @@ static size_t divide_memory(namco21_t *m, UINT8 *memory)
    static UINT8 origin[16];
    UINT8 *at          = memory ? memory : origin;
    UINT8 *const start = at;
+   const bool race    = IS_RACE(m);
 
    m->ram[MASTER]         = (UINT16 *)take(&at, RAM_SIZE(MASTER));
    m->ram[SLAVE]          = (UINT16 *)take(&at, RAM_SIZE(SLAVE));
@@ -1709,29 +1987,38 @@ static size_t divide_memory(namco21_t *m, UINT8 *memory)
    m->dsp_ram             = (UINT16 *)take(&at, 0x10000);
    m->palette_ram         = (UINT16 *)take(&at, NAMCO21_COLOURS * sizeof(UINT16));
    m->palette_more        = (UINT16 *)take(&at, NAMCO21_COLOURS * sizeof(UINT16));
-   m->sprite_ram          = (UINT16 *)take(&at, NAMCO21_SPRITE_WORDS * sizeof(UINT16));
+   m->sprite_ram          = (UINT16 *)take(&at, race ? 0 : NAMCO21_SPRITE_WORDS * sizeof(UINT16));
    m->link_ram            = (UINT16 *)take(&at, LINK_SIZE);
    m->dsp_program[MASTER] = (UINT16 *)take(&at, 0x8000);
    m->dsp_program[SLAVE]  = (UINT16 *)take(&at, 0x2000);
    m->point_ram           = (UINT8 *)take(&at, NAMCO21_POINT_RAM);
    m->dual_ram            = (UINT8 *)take(&at, DUAL_SIZE);
    m->sound_ram           = (UINT8 *)take(&at, SOUND_RAM_SIZE);
-   if (m->kind == DRIVERS_EYES)
+   if (HAS_ONE_DSP(m))
    {
       m->model_ram        = (UINT16 *)take(&at, 0x10000);
       m->exchange_ram     = (UINT16 *)take(&at, 0x2000);
+   }
+   if (race)
+   {
+      m->ram[GRAPHICS]    = (UINT16 *)take(&at, RAM_SIZE(GRAPHICS));
+      m->more_ram         = (UINT16 *)take(&at, 0x10000);
+      m->graphics_ram     = (UINT16 *)take(&at, 0x10000);
+      m->bitmap           = (UINT8 *)take(&at, NAMCO21_BITMAP_SIZE);
    }
    m->nvram               = (UINT8 *)take(&at, NVRAM_SIZE);
    m->default_nvram       = (UINT8 *)take(&at, NVRAM_SIZE);
    m->program[MASTER]     = (UINT16 *)take(&at, PROGRAM_SIZE(MASTER));
    m->program[SLAVE]      = (UINT16 *)take(&at, PROGRAM_SIZE(SLAVE));
+   m->program[GRAPHICS]   = (UINT16 *)take(&at, race ? PROGRAM_SIZE(GRAPHICS) : 0);
    m->data                = (UINT16 *)take(&at, DATA_SIZE);
    m->more_data           = (UINT16 *)take(&at, DATA_SIZE);
    m->points              = (UINT32 *)take(&at, POINT_SIZE);
    m->sample_rom          = (UINT16 *)take(&at, SAMPLE_SIZE);
    m->c67_program         = (UINT16 *)take(&at, C67_WORDS * sizeof(UINT16));
    m->c68_program         = (UINT8 *)take(&at, C68_SIZE);
-   m->sprite_texels       = (UINT8 *)take(&at, SPRITE_SIZE);
+   m->c65_program         = (UINT8 *)take(&at, race ? HD63705_ROM_SIZE : 0);
+   m->sprite_texels       = (UINT8 *)take(&at, race ? 0 : SPRITE_SIZE);
    m->sound_program       = (UINT8 *)take(&at, m->sound_banks * BANK_SIZE);
    m->filter              = (INT32 (*)[RESAMPLER_TAPS])take(&at, FILTER_ROWS * sizeof(*m->filter));
    return (size_t)(at - start);
@@ -1754,35 +2041,44 @@ static bool load_roms(namco21_t *m, rom_set_t *roms)
    UINT8 *bytes        = (UINT8 *)m->points;
    size_t i;
 
-   if (!rom_set_region_size(roms, "edata"))
+   if (!IS_RACE(m) && !rom_set_region_size(roms, "edata"))
       memset(m->more_data, 0xFF, DATA_SIZE);
    if (     !rom_set_load_region(roms, "maincpu", m->program[MASTER], PROGRAM_SIZE(MASTER), 1, true)
          || !rom_set_load_region(roms, "slave", m->program[SLAVE], PROGRAM_SIZE(SLAVE), 1, true)
          || !rom_set_load_region(roms, "audiocpu", m->sound_program, m->sound_banks * BANK_SIZE, 1, true)
-         || !rom_set_load_region(roms, "sprite", m->sprite_texels, SPRITE_SIZE, 1, true)
          || !rom_set_load_region(roms, "data", m->data, DATA_SIZE, 1, true)
-         || !rom_set_load_region(roms, "edata", m->more_data, DATA_SIZE, 1, false)
          || !rom_set_load_region(roms, "pointrom", m->points, POINT_SIZE, 1, true)
          || !rom_set_load_region(roms, "c140", m->sample_rom, SAMPLE_SIZE, 1, true)
-         || !rom_set_load_region(roms, "nvram", m->default_nvram, NVRAM_SIZE, 1, false)
+         || !rom_set_load_region(roms, "nvram", m->default_nvram, NVRAM_SIZE, 1, false))
+      return false;
+   if (IS_RACE(m))
+   {
+      if (     !rom_set_load_region(roms, "gpu", m->program[GRAPHICS], PROGRAM_SIZE(GRAPHICS), 1, true)
+            || !rom_set_load_region(roms, "gdata", m->more_data, DATA_SIZE, 1, true)
+            || !rom_set_load_region(roms, "c65ext", m->c68_program, C68_SIZE, 1, true)
+            || !rom_set_load_region(roms, "c65", m->c65_program, HD63705_ROM_SIZE, 1, false))
+         return false;
+   }
+   else if (!rom_set_load_region(roms, "sprite", m->sprite_texels, SPRITE_SIZE, 1, true)
+         || !rom_set_load_region(roms, "edata", m->more_data, DATA_SIZE, 1, false)
          || !rom_set_load_region(roms, "c67", m->c67_program, C67_WORDS * sizeof(UINT16), 1, false)
          || !rom_set_load_region(roms, "c68", m->c68_program, C68_SIZE, 1, false))
       return false;
-   m->has_dsps = m->kind != DRIVERS_EYES && rom_set_region_size(roms, "c67") != 0;
-   m->has_c68  = rom_set_region_size(roms, "c68") != 0;
-   if (!m->has_dsps && m->kind != DRIVERS_EYES)
+   m->has_dsps = !HAS_ONE_DSP(m) && rom_set_region_size(roms, "c67") != 0;
+   m->has_c68  = rom_set_region_size(roms, IS_RACE(m) ? "c65" : "c68") != 0;
+   if (!m->has_dsps && !HAS_ONE_DSP(m))
       ErrorLog("There is no 3D without c67.bin, the program of the DSPs.");
    if (!m->has_c68)
-      ErrorLog("There are no controls without c68.bin, the program of what reads them.");
+      ErrorLog("There are no controls without %s, the program of what reads them.", IS_RACE(m) ? "sys2mcpu.bin" : "c68.bin");
 
-   for (i = 0; i < 2; i++)
+   for (i = 0; i < (size_t)m->mains; i++)
       order_words(m->program[i], PROGRAM_SIZE(i) / 2);
    order_words(m->data, DATA_SIZE / 2);
    order_words(m->more_data, DATA_SIZE / 2);
    order_words(m->sample_rom, SAMPLE_SIZE / 2);
    order_words(m->c67_program, C67_WORDS);
    m->point_mask = POINT_SIZE / 4 - 1;
-   if (m->kind == DRIVERS_EYES)
+   if (HAS_ONE_DSP(m))
    {
       /* Words of 16 bits, from the last one for the room that they need */
       m->point_mask    = 1;
@@ -1812,7 +2108,7 @@ static void init_mains(namco21_t *m)
 {
    int i;
 
-   for (i = 0; i < 2; i++)
+   for (i = 0; i < m->mains; i++)
    {
       namco21_main_t *cpu = &m->main[i];
       cpu->board          = m;
@@ -1844,7 +2140,7 @@ static void init_dsps(namco21_t *m)
       m->dsp_bus[i].write_data    = no_write;
       m->dsp_bus[i].bio           = slave_bio;
    }
-   if (m->kind == DRIVERS_EYES)
+   if (HAS_ONE_DSP(m))
    {
       bus->program[0]   = m->dsp_program[MASTER];
       bus->write_program = driver_write_program;
@@ -1865,7 +2161,7 @@ static void init_dsps(namco21_t *m)
       bus->steady       = master_steady;
       bus->write_io     = master_write_io;
    }
-   tms32025_init(&m->dsp[MASTER], bus, m->kind == DRIVERS_EYES ? NULL : m->c67_program);
+   tms32025_init(&m->dsp[MASTER], bus, HAS_ONE_DSP(m) ? NULL : m->c67_program);
 
    bus                  = &m->dsp_bus[SLAVE];
    bus->program[8]      = m->dsp_program[SLAVE];
@@ -1909,7 +2205,8 @@ static bool init_video(namco21_t *m)
    memory.sprite_position = m->state.sprite_position;
    memory.sprite_texels   = m->sprite_texels;
    memory.sprite_tiles    = SPRITE_SIZE / 0x100;
-   memory.long_fades      = m->kind == SOLVALOU || m->kind == DRIVERS_EYES;
+   memory.long_fades      = m->kind == SOLVALOU || HAS_ONE_DSP(m);
+   memory.bitmap          = IS_RACE(m);
    memory.driver          = m->kind == DRIVERS_EYES;
    namco21_video_init(m->video, &memory);
    return true;
@@ -1930,6 +2227,8 @@ bool namco21_load(namco21_t *m, const game_t *game, rom_set_t *roms)
       ErrorLog("Namco System 21: '%s' is not a game that is known.", game->name);
       return false;
    }
+   m->mains       = IS_RACE(m) ? 3 : 2;
+   m->cycles      = IS_RACE(m) ? &cycles_race : &cycles_c67;
    m->sound_banks = (UINT32)MAX(rom_set_region_size(roms, "audiocpu") / BANK_SIZE, 1);
    m->memory      = (UINT8 *)calloc(1, divide_memory(m, NULL));
    if (m->memory)
@@ -1949,6 +2248,11 @@ bool namco21_load(namco21_t *m, const game_t *game, rom_set_t *roms)
    m->c68_bus.write_port  = c68_write_port;
    m->c68_bus.read_analog = c68_read_analog;
    m740_init(&m->c68, &m->c68_bus);
+   m->c65_bus.object      = m;
+   m->c65_bus.rom         = m->c65_program;
+   m->c65_bus.read        = c65_read;
+   m->c65_bus.write       = c65_write;
+   hd63705_init(&m->c65, &m->c65_bus);
    init_mains(m);
    init_dsps(m);
    init_sound(m);
