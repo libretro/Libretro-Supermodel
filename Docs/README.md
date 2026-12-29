@@ -17,9 +17,9 @@ Raspberry Pi and other ARM64 Linux systems.
   120 Hz displays, or the real Model 3 rate of 57.524 Hz for displays that can
   follow it (VRR).
 - **Audio:** stereo at the rate of the game's sound chips, 44.1 kHz or, on the
-  Model 1 and the original Model 2, 44,642.857 Hz, on the Namco System 22 85,333.3 Hz and on the System 23
-  88.2 kHz. Resampling it is up to the frontend. Only chips of
-  another rate on the same board are brought to it: the MPEG music and the YM3438. All of
+  Model 1 and the original Model 2, 44,642.857 Hz, on the Namco System 21 55,930.4 Hz, on the System 22 85,333.3 Hz
+  and on the System 23 88.2 kHz. Resampling it is up to the frontend. Only chips of
+  another rate on the same board are brought to it: the MPEG music, the YM3438 and the C140. All of
   it is calculated in integers, with one rounding to the 16 bits of the output, and is the
   same on all machines.
 - **Save states and NVRAM:** full save-state support (also used by RetroArch
@@ -35,6 +35,9 @@ Raspberry Pi and other ARM64 Linux systems.
 - **Games of the Model 1:** Virtua Fighter, Virtua Racing, Virtua Formula, Star Wars Arcade,
   Wing War and NetMerc, with the same renderers too. Cabinets of it can't be linked yet: a game sees one that is
   alone.
+- **Games of the Namco System 21:** Starblade, Solvalou, Air Combat, Cyber Sled and, with the screen in the middle,
+  Driver's Eyes. The picture is drawn by the CPU, as the board does it, at its 496x480 pixels: the options of the
+  renderers do nothing there yet.
 - **Games of the Namco System 22 and Super System 22:** Ridge Racer, Ridge Racer 2, Rave Racer, Ace Driver,
   Victory Lap, Cyber Commando, Time Crisis, Air Combat 22, Alpine Racer, Alpine Racer 2, Alpine Surfer, Aqua Jet,
   Armadillo Racing, Cyber Cycles, Dirt Dash, Prop Cycle and Tokyo Wars. At the 640x480 pixels that the board has
@@ -76,12 +79,18 @@ writable, the built-in copies are used directly. Files in the older
 `supermodel/Config/` folder are still found. The core options listed in
 RetroArch take precedence over the matching `Supermodel.ini` settings.
 
-ROMs are the standard MAME-style ZIP sets named in `Games.xml`. Those of the Namco System 22 need
-`c71.bin`, the program of the DSPs, and but for a Super System 22 `c74.bin`, that of the sound MCU, in the
-ZIP of the game or its parent: without them there is no 3D and no sound.
+ROMs are the standard MAME-style ZIP sets named in `Games.xml`. Some chips have a program of their own, which has to
+be in the ZIP of the game or its parent too:
 
-The controls of a System 23 are on a board with a program of its own, which has to be in the ZIP of the game or its
-parent too. A game starts without it, but nothing can be done in it:
+| Board | Program | Without it there is no |
+| --- | --- | --- |
+| Namco System 21 | `c67.bin`, but not for Driver's Eyes | 3D |
+| Namco System 21 | `c68.bin` | control |
+| Namco System 22 and Super System 22 | `c71.bin` | 3D |
+| Namco System 22 | `c74.bin` | sound |
+
+The controls of a System 23 are on a board with a program of its own. A game starts without it, but nothing can be
+done in it:
 
 | Games | Program |
 | --- | --- |

@@ -29,7 +29,8 @@
  * below 2^30.
  *
  * The position between two samples is counted in fractions of @to, so that streams of any
- * rate play at their speed, and exactly.
+ * rate play at their speed, and exactly. If there are more such positions than rows in the filter, it
+ * has as many of them as there are, and between these is a line.
  */
 
 #ifndef INCLUDED_RESAMPLER_H
@@ -52,6 +53,7 @@ typedef struct resampler
    UINT32 step;                 /* of the phase from one row of the filter to the next */
    INT32 (*filter)[RESAMPLER_TAPS];
    unsigned rows;               /* that there is room for */
+   bool between;                /* it has not a row for each position */
 
    /* What changes: the last samples of each channel, twice, where the oldest is, and where
     * the output is between the two in the middle (in 1 / @to) */
@@ -60,7 +62,7 @@ typedef struct resampler
    UINT32 phase;
 } resampler_t;
 
-/* Makes the filter, which needs @to / (the greatest common divisor of both) rows */
+/* Makes the filter, for which @to / (the greatest common divisor of both) rows are best */
 void resampler_set_rates(resampler_t *r, UINT32 from, UINT32 to);
 
 /* The next sample of the output. Then as many of the input have to be put in as

@@ -652,6 +652,13 @@ static void master_write_io(void *object, UINT32 port, UINT32 data)
    }
 }
 
+/* All but the ones that go on in the points, start the PDP or begin an upload */
+static bool master_steady(void *object, UINT32 port)
+{
+   (void)object;
+   return port == 1 || port > 3;
+}
+
 static bool master_bio(void *object)
 {
    return ((namco22_t *)object)->state.bio != 0;
@@ -683,6 +690,13 @@ static UINT16 slave_read_io(void *object, UINT32 port)
 {
    (void)object;
    return port == 3 ? 0x10 : 0;
+}
+
+static bool slave_steady(void *object, UINT32 port)
+{
+   (void)object;
+   (void)port;
+   return true;
 }
 
 static bool slave_bio(void *object)
@@ -2316,6 +2330,7 @@ static void init_chips(namco22_t *m)
    m->master_bus.read_io       = master_read_io;
    m->master_bus.write_io      = master_write_io;
    m->master_bus.bio           = master_bio;
+   m->master_bus.steady        = master_steady;
    m->master_bus.receive       = master_receive;
    for (i = 1; i < 8; i++)
       m->master_bus.data[i]    = &m->master_ram[i << TMS32025_PAGE_SHIFT];
@@ -2330,6 +2345,7 @@ static void init_chips(namco22_t *m)
    m->slave_bus.read_io        = slave_read_io;
    m->slave_bus.write_io       = no_write;
    m->slave_bus.bio            = slave_bio;
+   m->slave_bus.steady         = slave_steady;
    m->slave_bus.transmit       = slave_transmit;
    for (i = 8; i < 10; i++)
       m->slave_bus.program[i]  = &m->slave_ram[(i - 8) << TMS32025_PAGE_SHIFT];

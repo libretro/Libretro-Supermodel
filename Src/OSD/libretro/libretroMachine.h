@@ -40,6 +40,7 @@
 #include "Model1/Model1.h"
 #include "Model2/Model2.h"
 #include "Model3/Model3.h"
+#include "Namco21/Namco21.h"
 #include "Namco22/Namco22.h"
 #include "Namco23/Namco23.h"
 #include "OSD/Outputs.h"
@@ -54,6 +55,7 @@ typedef struct machine
    model3_t *model3;             /* one of these, NULL for the others */
    model2_t *model2;
    model1_t *model1;
+   namco21_t *namco21;
    namco22_t *namco22;
    namco23_t *namco23;
 } machine_t;

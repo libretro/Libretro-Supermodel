@@ -39,6 +39,7 @@
 #include <string.h>
 
 #include <retro_inline.h>
+#include <retro_miscellaneous.h>
 
 #include "OSD/Logger.h"
 #include "TMS32025.h"
@@ -115,6 +116,7 @@ static void write_program(tms32025_t *c, UINT32 addr, UINT32 value)
       c->b0[addr & 0xFF] = (UINT16)value;
    else
       c->bus->write_program(c->bus->object, addr, value);
+   c->changed = 1;
 }
 
 static UINT32 read_chip(tms32025_t *c, UINT32 addr)
@@ -129,7 +131,7 @@ static UINT32 read_chip(tms32025_t *c, UINT32 addr)
    {
       case 0: return c->drr;
       case 1: return c->dxr;
-      case 2: return c->tim;
+      case 2: c->changed = 1; return c->tim;
       case 3: return c->prd;
       case 4: return c->imr;
       case 5: return c->greg;
@@ -150,24 +152,31 @@ static INLINE UINT32 read_data(tms32025_t *c, UINT32 addr)
    return c->bus->read_data(c->bus->object, addr);
 }
 
+static INLINE void write_word(tms32025_t *c, UINT16 *word, UINT32 value)
+{
+   c->changed |= *word != (UINT16)value;
+   *word       = (UINT16)value;
+}
+
 static void write_chip(tms32025_t *c, UINT32 addr, UINT32 value)
 {
    if (addr >= 0x300)
    {
-      c->b1[addr & 0xFF] = (UINT16)value;
+      write_word(c, &c->b1[addr & 0xFF], value);
       return;
    }
    if (addr >= 0x200)
    {
       if (!CNF)
-         c->b0[addr & 0xFF] = (UINT16)value;
+         write_word(c, &c->b0[addr & 0xFF], value);
       return;
    }
    if (addr >= 0x60 && addr < 0x80)
    {
-      c->b2[addr & 0x1F] = (UINT16)value;
+      write_word(c, &c->b2[addr & 0x1F], value);
       return;
    }
+   c->changed = 1;
    switch (addr)
    {
       case 0:
@@ -211,9 +220,12 @@ static INLINE void write_data(tms32025_t *c, UINT32 addr, UINT32 value)
    }
    page = c->bus->data[addr >> TMS32025_PAGE_SHIFT];
    if (page)
-      page[addr & TMS32025_PAGE_MASK] = (UINT16)value;
+      write_word(c, &page[addr & TMS32025_PAGE_MASK], value);
    else
+   {
+      c->changed = 1;
       c->bus->write_data(c->bus->object, addr, value & 0xFFFF);
+   }
 }
 
 /******************************************************************************
@@ -761,6 +773,8 @@ static void op_idle(tms32025_t *c)
 
 static void op_in(tms32025_t *c)
 {
+   if (c->bus->steady && !c->bus->steady(c->bus->object, OP_H & 0xf))
+      c->changed = 1;
    SET_LO16(c->alu, c->bus->read_io(c->bus->object, OP_H & 0xf));
    write_operand(c, LO16(c->alu));
 }
@@ -1012,6 +1026,7 @@ static void op_ork(tms32025_t *c)
 static void op_out(tms32025_t *c)
 {
    read_operand(c, 0, 0, true);
+   c->changed = 1;
    c->bus->write_io(c->bus->object, OP_H & 0xf, LO16(c->alu));
 }
 
@@ -1579,6 +1594,7 @@ static int take_interrupt(tms32025_t *c)
       c->pc   = vectors[i];
       c->idle = 0;
       c->ifr &= (UINT8)~(1u << i);
+      c->changed = 1;
       set0(c, INTM_FLAG);
       break;
    }
@@ -1611,6 +1627,7 @@ static void run_timer(tms32025_t *c, int clocks)
       c->timer_clocks = 0;
       c->tim          = c->prd;
       c->ifr         |= 1 << TMS32025_TINT;
+      c->changed      = 1;
       clocks          = take_interrupt(c);
    }
 }
@@ -1663,11 +1680,43 @@ static void repeat_next(tms32025_t *c)
    c->repeat = 1;
 }
 
+/* The last instruction went back to a place close to it. If nothing is different from the last time there, but for the
+ * timer, it goes on like that: as many times as fit into the run and before the timer ends are left out. */
+static void check_loop(tms32025_t *c)
+{
+   const bool same = !c->changed && c->loop_known && c->loop_pc == c->pc;
+
+   if (same && c->loop_ifr == c->ifr && !memcmp(c->loop, c, sizeof(c->loop)))
+   {
+      const int length = c->loop_icount - c->icount;
+      const int timer  = CLK - c->timer_clocks + CLK * c->tim;
+      const int most   = MIN(c->icount, timer) - 1;
+
+      if (length > 0 && most >= length)
+         run_timer(c, most / length * length);
+   }
+   else if (!c->changed)
+   {
+      memcpy(c->loop, c, sizeof(c->loop));
+      c->loop_ifr = c->ifr;
+   }
+   c->loop_known  = !c->changed;
+   c->loop_pc     = c->pc;
+   c->loop_icount = c->icount;
+   c->changed     = 0;
+}
+
+#define LONGEST_LOOP 8                  /* words */
+
 int tms32025_run(tms32025_t *c, int clocks)
 {
    if (c->dead)
       return clocks;
    c->icount = clocks;
+   c->left   = 0;
+   /* It may be another world since the last time */
+   c->changed    = 1;
+   c->loop_known = 0;
 
    if (c->idle && c->ifr && c->icount > 0)
       c->icount -= take_interrupt(c);
@@ -1688,8 +1737,16 @@ int tms32025_run(tms32025_t *c, int clocks)
       run_timer(c, c->cycles);
       while (c->idle && c->icount > 0)
          run_timer(c, c->icount);
+      if ((UINT16)(c->ppc - c->pc) < LONGEST_LOOP && c->bus->steady && c->icount > 0)
+         check_loop(c);
    }
-   return clocks - c->icount;
+   return clocks - c->left - c->icount;
+}
+
+void tms32025_stop(tms32025_t *c)
+{
+   c->left  += c->icount;
+   c->icount = 0;
 }
 
 void tms32025_interrupt(tms32025_t *c, enum tms32025_irq irq)

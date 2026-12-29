@@ -49,6 +49,9 @@ extern "C" {
 /* A cycle takes 4 clocks, and clocks are what is counted here */
 #define TMS32025_CLOCKS 4
 
+/* The registers up to the timer */
+#define TMS32025_LOOP_WORDS 17
+
 enum tms32025_irq
 {
    TMS32025_INT0 = 0,
@@ -74,6 +77,10 @@ typedef struct tms32025_bus
    UINT16 (*read_io)(void *object, UINT32 port);               /* 0 to 15 */
    void (*write_io)(void *object, UINT32 port, UINT32 value);
    bool (*bio)(void *object);       /* the pin that BIOZ branches on is low */
+   /* Whether reading this port once more in the same run gives the same, and does nothing. If there is such a
+    * handler that has to be so for read_data and bio too, and loops that only wait are skipped to the end of the
+    * run or of the timer: the result is the same. */
+   bool (*steady)(void *object, UINT32 port);
    UINT16 (*receive)(void *object);                            /* the serial port */
    void (*transmit)(void *object, UINT32 value);               /* NULL without one */
 } tms32025_bus_t;
@@ -109,6 +116,15 @@ typedef struct tms32025
    const UINT16 *program[TMS32025_PAGES];
    int cycles;                      /* clocks of this instruction */
    int icount;
+   int left;                        /* clocks that tms32025_stop() took from this run */
+   /* A loop that may only wait: whether anything but the registers has changed in it, what those were at its
+    * start, and when that was */
+   UINT8 changed;
+   UINT8 loop_known;
+   UINT8 loop_ifr;
+   UINT16 loop_pc;
+   int loop_icount;
+   UINT32 loop[TMS32025_LOOP_WORDS];
 } tms32025_t;
 
 /* @rom: the 1000 words in the chip, or NULL if program memory is all outside.
@@ -119,6 +135,8 @@ void tms32025_reset(tms32025_t *dsp);
 
 /* Returns the clocks used: some more than asked for */
 int tms32025_run(tms32025_t *dsp, int clocks);
+/* From a handler: this is the last instruction of the run, and what is left of it does not count as used */
+void tms32025_stop(tms32025_t *dsp);
 /* Not from a handler */
 void tms32025_interrupt(tms32025_t *dsp, enum tms32025_irq irq);
 

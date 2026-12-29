@@ -1,0 +1,804 @@
+/*
+ * Tests of the Namco System 21: its C68, 6809, C140 and YM2151 with random programs, whose results are what
+ * they were when all four did the same as upstream's, loops of a DSP that are skipped, and the machine with
+ * programs of a few instructions.
+ * Run by hand: make check
+ *
+ * This includes Namco21.c for what is inside of it.
+ */
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "Namco21/Namco21.c"
+
+#define CHECK(x) do { if (!(x)) { printf("%s:%d: %s\n", __FILE__, __LINE__, #x); failures++; } } while (0)
+
+static int failures;
+static UINT32 seed;
+static UINT32 hash;
+static UINT8 state[8 << 20];
+static config_t config;
+
+static UINT32 next_random(void)
+{
+   seed ^= seed << 13;
+   seed ^= seed >> 17;
+   seed ^= seed << 5;
+   return seed;
+}
+
+static void add_to_hash(UINT32 value)
+{
+   int i;
+   for (i = 0; i < 4; i++, value >>= 8)
+      hash = (hash ^ (value & 0xFF)) * 16777619u;
+}
+
+static void check_hash(const char *name, UINT32 value, UINT32 expected)
+{
+   if (value == expected)
+      return;
+   printf("%s: %08X, not %08X\n", name, (unsigned)value, (unsigned)expected);
+   failures++;
+}
+
+static void begin_save(blockfile_t *file)
+{
+   blockfile_open_write(file, state, sizeof(state));
+}
+
+static void begin_load(blockfile_t *file)
+{
+   size_t size;
+   CHECK(blockfile_finish(file));
+   size = file->offset;
+   blockfile_open_read(file, state, size);
+}
+
+/******************************************************************************
+ The Small CPUs
+******************************************************************************/
+
+static UINT8 memory[0x10000];
+
+static UINT8 get(void *object, UINT32 addr)
+{
+   (void)object;
+   return memory[addr & 0xFFFF];
+}
+
+static void put(void *object, UINT32 addr, UINT8 data)
+{
+   (void)object;
+   memory[addr & 0xFFFF] = data;
+}
+
+static UINT8 get_port(void *object, unsigned port)
+{
+   (void)object;
+   return (UINT8)(next_random() ^ port);
+}
+
+static void put_port(void *object, unsigned port, UINT8 data)
+{
+   (void)object;
+   add_to_hash(port << 8 | data);
+}
+
+static UINT32 run_c68(bool saves)
+{
+   static m740_t cpu;
+   m740_bus_t bus;
+   unsigned run, i;
+
+   hash           = 2166136261u;
+   bus.object     = NULL;
+   bus.read       = get;
+   bus.write      = put;
+   bus.read_port  = get_port;
+   bus.write_port = put_port;
+   bus.read_analog = get_port;
+   for (run = 1; run <= 60; run++)
+   {
+      seed        = run * 2654435761u;
+      for (i = 0; i < sizeof(memory); i++)
+         memory[i] = (UINT8)(next_random() >> 8);
+      for (i = 0xFFE1; i < 0x10000; i += 2)
+         memory[i] |= 4;
+      m740_init(&cpu, &bus);
+      m740_reset(&cpu);
+      for (i = 0; i < 300; i++)
+      {
+         if (!(next_random() & 7))
+            m740_set_line(&cpu, (enum m740_line)(next_random() % 3), (next_random() & 1) != 0);
+         add_to_hash((UINT32)m740_run(&cpu, 100));
+         add_to_hash((UINT32)cpu.pc << 16 | cpu.sp);
+         add_to_hash((UINT32)cpu.a << 24 | (UINT32)cpu.x << 16 | (UINT32)cpu.y << 8 | cpu.p);
+         if (cpu.state > 1)
+            m740_reset(&cpu);
+         if (saves && !(i & 15))
+         {
+            blockfile_t file;
+            begin_save(&file);
+            m740_save_state(&cpu, &file, "CPU");
+            begin_load(&file);
+            memset(&cpu, 0x55, sizeof(cpu));
+            m740_init(&cpu, &bus);
+            m740_load_state(&cpu, &file, "CPU");
+         }
+      }
+      for (i = 0; i < sizeof(memory); i++)
+         add_to_hash(memory[i]);
+   }
+   return hash;
+}
+
+static UINT32 run_6809(bool saves)
+{
+   static m6809_t cpu;
+   static m6809_bus_t bus;
+   unsigned run, i;
+
+   hash         = 2166136261u;
+   bus.read     = get;
+   bus.write    = put;
+   bus.page[7]  = saves ? NULL : &memory[0x7000];
+   bus.page[15] = saves ? NULL : &memory[0xF000];
+   for (run = 1; run <= 60; run++)
+   {
+      seed      = run * 2654435761u;
+      for (i = 0; i < sizeof(memory); i++)
+         memory[i] = (UINT8)(next_random() >> 8);
+      m6809_init(&cpu, &bus);
+      m6809_reset(&cpu);
+      for (i = 0; i < 300; i++)
+      {
+         if (!(next_random() & 7))
+            m6809_set_line(&cpu, (enum m6809_line)(next_random() % M6809_LINES), (next_random() & 3) == 0);
+         add_to_hash((UINT32)m6809_run(&cpu, 100));
+         add_to_hash((UINT32)cpu.x << 16 | cpu.y);
+         add_to_hash((UINT32)cpu.u << 16 | cpu.s);
+         add_to_hash((UINT32)cpu.a << 24 | (UINT32)cpu.b << 16 | (UINT32)cpu.dp << 8 | cpu.cc);
+         add_to_hash(cpu.pc);
+         if (cpu.runs_away)
+            m6809_reset(&cpu);
+         if (saves && !(i & 15))
+         {
+            blockfile_t file;
+            begin_save(&file);
+            m6809_save_state(&cpu, &file, "CPU");
+            begin_load(&file);
+            memset(&cpu, 0x55, sizeof(cpu));
+            m6809_init(&cpu, &bus);
+            m6809_load_state(&cpu, &file, "CPU");
+         }
+      }
+      for (i = 0; i < sizeof(memory); i++)
+         add_to_hash(memory[i]);
+   }
+   return hash;
+}
+
+/******************************************************************************
+ The Sound Chips
+******************************************************************************/
+
+static UINT16 samples[0x40000];
+
+static UINT32 run_c140(bool saves)
+{
+   static c140_t chip;
+   static INT16 out[256];
+   unsigned i, k;
+
+   hash = 2166136261u;
+   seed = 1;
+   for (i = 0; i < ARRAY_SIZE(samples); i++)
+      samples[i] = (UINT16)next_random();
+   c140_init(&chip, samples, ARRAY_SIZE(samples));
+   for (i = 0; i < 3000; i++)
+   {
+      for (k = next_random() % 6; k; k--)
+      {
+         const unsigned reg = next_random() & 7 ? next_random() % 0x180 : 0x1F8 + (next_random() & 7);
+         c140_write(&chip, reg, (UINT8)((reg & 15) == 2 ? next_random() & 3 : next_random()));
+      }
+      k = 1 + next_random() % 128;
+      c140_render(&chip, out, k);
+      while (k--)
+         add_to_hash((UINT32)(UINT16)out[k * 2] << 16 | (UINT16)out[k * 2 + 1]);
+      add_to_hash((UINT32)chip.interrupt << 8 | c140_read(&chip, next_random() & 0x1FF));
+      if (saves && !(i & 15))
+      {
+         blockfile_t file;
+         begin_save(&file);
+         c140_save_state(&chip, &file, "C140");
+         begin_load(&file);
+         memset(&chip, 0x55, sizeof(chip));
+         c140_init(&chip, samples, ARRAY_SIZE(samples));
+         c140_load_state(&chip, &file, "C140");
+      }
+   }
+   return hash;
+}
+
+static UINT32 run_ym2151(bool saves)
+{
+   static ym2151_t chip;
+   static INT16 out[256];
+   UINT64 now = 0;
+   unsigned i, k;
+
+   hash = 2166136261u;
+   seed = 1;
+   ym2151_init(&chip);
+   for (i = 0x20; i < 0x100; i++)
+   {
+      ym2151_write(&chip, 0, (UINT8)i, now);
+      ym2151_write(&chip, 1, (UINT8)(i >= 0x60 && i < 0x80 ? next_random() & 31 : next_random()), now);
+   }
+   for (i = 0; i < 6000; i++)
+   {
+      static const UINT8 regs[] = { 0x08, 0x08, 0x08, 0x08, 0x0F, 0x10, 0x11, 0x12, 0x14, 0x18, 0x19, 0x1A, 0x1B };
+      if (next_random() & 1)
+      {
+         const UINT8 reg = next_random() & 3 ? regs[next_random() % ARRAY_SIZE(regs)] : (UINT8)(0x20 + next_random() % 0xE0);
+         ym2151_write(&chip, 0, reg, now);
+         ym2151_write(&chip, 1, (UINT8)next_random(), now);
+      }
+      k    = 1 + next_random() % 64;
+      ym2151_generate(&chip, out, k);
+      now += k * YM2151_CLOCKS;
+      while (k--)
+         add_to_hash((UINT32)(UINT16)out[k * 2] << 16 | (UINT16)out[k * 2 + 1]);
+      ym2151_run_timers(&chip, now);
+      add_to_hash(ym2151_read(&chip, 1, now + (next_random() & 127)));
+      if (saves && !(i & 15))
+      {
+         blockfile_t file;
+         begin_save(&file);
+         ym2151_save_state(&chip, &file, "YM2151");
+         begin_load(&file);
+         memset(&chip, 0x55, sizeof(chip));
+         ym2151_init(&chip);
+         ym2151_load_state(&chip, &file, "YM2151");
+      }
+   }
+   return hash;
+}
+
+/* A sine of one rate at the other, with fewer rows in the filter than places */
+static void test_resampler(void)
+{
+   static INT32 filter[FILTER_ROWS][RESAMPLER_TAPS];
+   static resampler_t r;
+   const double step = 2.0 * 3.14159265358979323846 * 1000.0 / 21333.0;
+   double worst      = 0.0;
+   unsigned taken    = 0;
+   unsigned i;
+
+   r.filter = filter;
+   r.rows   = FILTER_ROWS;
+   resampler_set_rates(&r, C140_RATE, YM_RATE);
+   CHECK(r.between);
+   for (i = 0; i < 50000; i++)
+   {
+      const double place = (double)i * C140_RATE / YM_RATE - RESAMPLER_TAPS / 2 - 1;
+      INT32 out[2];
+      unsigned next;
+
+      resampler_get(&r, out);
+      if (taken > 2 * RESAMPLER_TAPS)
+      {
+         const double error = fabs(out[0] - 100000000.0 * sin(place * step));
+         worst              = MAX(worst, error);
+         CHECK(out[1] == 1000);
+      }
+      for (next = resampler_advance(&r); next; next--, taken++)
+         resampler_put(&r, (INT32)floor(100000000.0 * sin(taken * step) + 0.5), 1000);
+   }
+   if (worst > 2000.0)                                 /* -94 dB */
+   {
+      printf("The resampler is %f off.\n", worst);
+      failures++;
+   }
+}
+
+/******************************************************************************
+ Loops of a DSP
+******************************************************************************/
+
+typedef struct test_dsp
+{
+   tms32025_t dsp;
+   tms32025_bus_t bus;
+   UINT16 ram[0x1000];
+   UINT32 written;
+} test_dsp_t;
+
+static UINT16 test_read(void *object, UINT32 addr) { return ((test_dsp_t *)object)->ram[addr & 0xFFF]; }
+static UINT16 test_read_io(void *object, UINT32 port) { return ((test_dsp_t *)object)->ram[port]; }
+static bool test_steady(void *object, UINT32 port) { (void)object; (void)port; return true; }
+static bool test_bio(void *object) { return (((test_dsp_t *)object)->ram[0] & 1) != 0; }
+
+static void test_write(void *object, UINT32 addr, UINT32 data)
+{
+   test_dsp_t *t = (test_dsp_t *)object;
+   t->written    = t->written * 31 + addr * 7 + data;
+   t->ram[addr & 0xFFF] = (UINT16)data;
+}
+
+/* One that skips and one that does not have to be the same after each run */
+static void test_loops(void)
+{
+   static const UINT16 first[]    = { 0x2060, 0x2061, 0x2080, 0x1060, 0x4061, 0x8260, 0x8361, 0x6062, 0xCA01, 0xD001, 0xCC05, 0x5590, 0x0061, 0x2002 };
+   static const UINT16 branches[] = { 0xF580, 0xF680, 0xF180, 0xF380, 0xFA80, 0xFF80, 0xFB90 };
+   static UINT16 code[0x1000];
+   static test_dsp_t pair[2];
+   unsigned run, i, k, skipped = 0;
+
+   for (run = 1; run <= 2000; run++)
+   {
+      unsigned at = 0x40;
+
+      seed = run * 2654435761u;
+      for (i = 0; i < ARRAY_SIZE(code); i += 2)
+      {
+         code[i]     = 0xFF80;                         /* B 40 */
+         code[i + 1] = 0x40;
+      }
+      for (i = 2; i < 0x20; i += 4)                    /* interrupts: ADDK 1, EINT, RET */
+      {
+         code[i]     = 0xCE00;
+         code[i + 1] = 0xCE26;
+      }
+      code[at++]     = 0xC800;                         /* LDPK 0 */
+      code[at++]     = 0xD100;                         /* LRLK AR1, 8000 */
+      code[at++]     = 0x8000 + (next_random() & 7);
+      code[at++]     = (UINT16)(0xCA00 | (next_random() & 15));   /* LACK, SACL IMR */
+      code[at++]     = 0x6004;
+      code[at++]     = (UINT16)(0xCA00 | (next_random() & 0xFF)); /* LACK, SACL PRD */
+      code[at++]     = 0x6003;
+      if (next_random() & 1)
+         code[at++]  = 0xCE00;
+      for (k = 0; k < 20; k++)
+      {
+         const unsigned begin = at;
+         for (i = 1 + next_random() % 3; i; i--)
+         {
+            code[at]     = first[next_random() % ARRAY_SIZE(first)];
+            if (code[at++] == 0xD001)
+               code[at++] = (UINT16)next_random();
+         }
+         code[at++]      = branches[next_random() % ARRAY_SIZE(branches)];
+         code[at++]      = (UINT16)begin;
+      }
+      for (k = 0; k < 2; k++)
+      {
+         test_dsp_t *t     = &pair[k];
+         memset(t, 0, sizeof(*t));
+         t->bus.object        = t;
+         t->bus.read_program  = test_read;
+         t->bus.write_program = test_write;
+         t->bus.read_data     = test_read;
+         t->bus.write_data    = test_write;
+         t->bus.read_io       = test_read_io;
+         t->bus.write_io      = test_write;
+         t->bus.bio           = test_bio;
+         t->bus.steady        = k ? test_steady : NULL;
+         tms32025_init(&t->dsp, &t->bus, code);
+         tms32025_reset(&t->dsp);
+      }
+      for (i = 0; i < 60; i++)
+      {
+         const UINT32 place = next_random() & 7;
+         const UINT16 value = (UINT16)(next_random() & 3);
+         const int clocks   = 1 + (int)(next_random() % 3000);
+         const bool irq     = (next_random() & 7) == 0;
+         int used[2];
+         for (k = 0; k < 2; k++)
+         {
+            pair[k].ram[place] = value;
+            if (irq)
+               tms32025_interrupt(&pair[k].dsp, TMS32025_INT0);
+            used[k]            = tms32025_run(&pair[k].dsp, clocks);
+         }
+         if (used[0] != used[1] || memcmp(&pair[0].dsp, &pair[1].dsp, offsetof(tms32025_t, bus)) || pair[0].written != pair[1].written)
+         {
+            printf("A loop of the DSP was skipped wrongly: %u %u\n", run, i);
+            failures++;
+            return;
+         }
+         skipped += pair[1].dsp.loop_known;
+      }
+   }
+   CHECK(skipped > 10000);
+}
+
+/******************************************************************************
+ The Machine
+******************************************************************************/
+
+#define PIXEL(x, y) picture[(y) * NAMCO21_WIDTH + (x)]
+static UINT32 picture[NAMCO21_WIDTH * NAMCO21_HEIGHT];
+static UINT16 programs[2][0x400], dsp_code[0x1000];
+static UINT8 sound_code[0x4000], texels[0x200];
+static unsigned at;
+
+size_t rom_set_region_size(const rom_set_t *set, const char *region)
+{
+   (void)set;
+   return !strcmp(region, "audiocpu") ? sizeof(sound_code) : !strcmp(region, "c67") ? sizeof(dsp_code) : 0;
+}
+
+bool rom_set_load_region(rom_set_t *set, const char *region, void *dest, size_t capacity, size_t word, bool needed)
+{
+   const UINT16 *words = !strcmp(region, "maincpu") ? programs[0] : !strcmp(region, "slave") ? programs[1] : !strcmp(region, "c67") ? dsp_code : NULL;
+   size_t i;
+
+   (void)set;
+   (void)word;
+   (void)needed;
+   if (words)
+      for (i = 0; i < (words == dsp_code ? ARRAY_SIZE(dsp_code) : ARRAY_SIZE(programs[0])); i++)
+      {
+         ((UINT8 *)dest)[i * 2]     = (UINT8)(words[i] >> 8);
+         ((UINT8 *)dest)[i * 2 + 1] = (UINT8)words[i];
+      }
+   else if (!strcmp(region, "audiocpu"))
+      memcpy(dest, sound_code, sizeof(sound_code));
+   else if (!strcmp(region, "sprite"))
+      memcpy(dest, texels, sizeof(texels));
+   CHECK(capacity >= 0x2000);
+   return true;
+}
+
+static void add_words(int cpu, unsigned count, unsigned a, unsigned b, unsigned c, unsigned d)
+{
+   const unsigned words[4] = { a, b, c, d };
+   unsigned i;
+   for (i = 0; i < count; i++)
+      programs[cpu][at++] = (UINT16)words[i];
+}
+
+static void sound_write_code(unsigned reg, unsigned data)
+{
+   static const UINT8 instructions[] = { 0x86, 0, 0xB7, 0x40, 0x00, 0x86, 0, 0xB7, 0x40, 0x01, 0xF6, 0x40, 0x01, 0x2B, 0xFB };
+   memcpy(&sound_code[at], instructions, sizeof(instructions));
+   sound_code[at + 1] = (UINT8)reg;
+   sound_code[at + 6] = (UINT8)data;
+   at                += sizeof(instructions);
+}
+
+/* The DSP sends these words to a port */
+static void send_code(UINT16 *code, unsigned port, const UINT16 *words, unsigned count)
+{
+   while (count--)
+   {
+      code[at++] = 0xD001;                             /* LALK */
+      code[at++] = *words++;
+      code[at++] = 0x6060;                             /* SACL 60 */
+      code[at++] = (UINT16)(0xE060 | port << 8);       /* OUT 60 */
+   }
+}
+
+static void make_corners(UINT16 *words, int left, int top, int right, int bottom, int depth)
+{
+   int i;
+   for (i = 0; i < 4; i++)
+   {
+      words[i * 3]     = (UINT16)((i == 1 || i == 2 ? left : right) - NAMCO21_WIDTH / 2);
+      words[i * 3 + 1] = (UINT16)((i >= 2 ? bottom : top) - NAMCO21_HEIGHT / 2);
+      words[i * 3 + 2] = (UINT16)depth;
+   }
+}
+
+static void set_colour(namco21_t *m, unsigned pen, UINT32 rgb)
+{
+   write_word(m, SLAVE, 0x740000 + pen * 2, rgb >> 8, 0xFFFF);
+   write_word(m, SLAVE, 0x750000 + pen * 2, rgb & 0xFF, 0xFF);
+}
+
+static namco21_t *start(const char *name)
+{
+   game_t game;
+   namco21_t *m;
+
+   memset(&game, 0, sizeof(game));
+   strcpy(game.name, name);
+   strcpy(game.stepping, "S21");
+   CHECK(namco21_is_for(&game));
+   m = namco21_create(&config);
+   CHECK(m && namco21_load(m, &game, NULL));
+   namco21_reset(m);
+   namco21_set_picture(m, picture, NAMCO21_WIDTH * sizeof(*picture));
+   return m;
+}
+
+static void make_programs(void)
+{
+   UINT16 words[16];
+   int cpu;
+   unsigned i;
+
+   /* Both count the vertical blanking, the master in its RAM and the slave where the other sees it. The master
+    * lets the others go. */
+   for (cpu = 0; cpu < 2; cpu++)
+   {
+      at = 0;
+      add_words(cpu, 4, cpu ? 0x0014 : 0x0011, 0x0000, 0, 0x100);
+      at = 0x70 / 2;
+      add_words(cpu, 2, 0, 0x200, 0, 0);
+      at = 0x100 / 2;
+      add_words(cpu, 4, 0x33FC, 0x0004, 0x001C, 0xE000);         /* MOVE.W #4, 1CE000 */
+      if (!cpu)
+      {
+         add_words(cpu, 4, 0x33FC, 0x0040, 0x0076, 0x0000);
+         add_words(cpu, 4, 0x33FC, 0x0001, 0x001E, 0x4000);
+         add_words(cpu, 4, 0x33FC, 0x0001, 0x001E, 0x2000);
+      }
+      add_words(cpu, 3, 0x46FC, 0x2000, 0x60FE, 0);              /* MOVE #2000, SR; BRA to itself */
+      at = 0x200 / 2;
+      add_words(cpu, 3, 0x52B9, cpu ? 0x0090 : 0x0010, 0x0000, 0);     /* ADDQ.L #1 */
+      add_words(cpu, 1, 0x4E73, 0, 0, 0);                        /* RTE */
+   }
+
+   /* The master sends a quad itself when it is told to begin, and a slave one that is in the point RAM */
+   dsp_code[0] = 0xFF80;
+   dsp_code[1] = 0x20;
+   dsp_code[2] = 0xFF80;
+   dsp_code[3] = 0x40;
+   at = 0x20;
+   dsp_code[at++] = 0xC800;                            /* LDPK 0 */
+   dsp_code[at++] = 0x8F60;                            /* IN 60, F */
+   dsp_code[at++] = 0x2060;                            /* LAC 60 */
+   dsp_code[at++] = 0xF580;                            /* BNZ */
+   dsp_code[at++] = 0x100;
+   dsp_code[at++] = 0xCA01;                            /* LACK 1, SACL IMR, EINT, B to itself */
+   dsp_code[at++] = 0x6004;
+   dsp_code[at++] = 0xCE00;
+   dsp_code[at]   = 0xFF80;
+   dsp_code[at + 1] = (UINT16)at;
+   at = 0x40;
+   words[0] = 0;
+   send_code(dsp_code, 0xB, words, 1);
+   words[0] = 0x8000 | 0x200 | 0x11;
+   make_corners(&words[1], 100, 50, 200, 150, 400);
+   send_code(dsp_code, 0xC, words, 13);
+   words[0] = 1;
+   send_code(dsp_code, 0xB, words, 1);
+   dsp_code[at++] = 0xCE00;
+   dsp_code[at]   = 0xFF80;
+   dsp_code[at + 1] = (UINT16)at;
+   at = 0x100;
+   words[0] = 13;
+   words[1] = 2;                                       /* the number of the quad */
+   make_corners(&words[2], 150, 100, 250, 200, 40);
+   send_code(dsp_code, 0x0, words, 14);
+   dsp_code[at]   = 0xFF80;
+   dsp_code[at + 1] = (UINT16)at;
+
+   /* An A of 440 Hz, and then it counts */
+   at = 0;
+   sound_write_code(0x20, 0xC7);
+   sound_write_code(0x28, 0x4A);
+   for (i = 0; i < 4; i++)
+   {
+      sound_write_code(0x40 + i * 8, 0x01);
+      sound_write_code(0x60 + i * 8, i ? 0x7F : 0x00);
+      sound_write_code(0x80 + i * 8, 0x1F);
+      sound_write_code(0xE0 + i * 8, 0x0F);
+   }
+   sound_write_code(0x08, 0x78);
+   sound_code[at++] = 0x7C;                            /* INC 8000 */
+   sound_code[at++] = 0x80;
+   sound_code[at++] = 0x00;
+   sound_code[at++] = 0x20;                            /* BRA */
+   sound_code[at++] = 0xFB;
+   sound_code[0x3FFE] = 0xC0;
+   memset(&texels[0x100], 5, 0x100);                   /* the first tile is shadow */
+}
+
+static void put_sprite_there(namco21_t *m, unsigned number, unsigned tile, unsigned priority, int x, int y)
+{
+   UINT16 *sprite = &m->sprite_ram[number * 8];
+
+   sprite[0] = 0;
+   sprite[1] = (UINT16)tile;
+   sprite[2] = (UINT16)x;
+   sprite[3] = (UINT16)(y + 0x20);
+   sprite[4] = 32;                                     /* twice its size */
+   sprite[5] = 32;
+   sprite[6] = (UINT16)(priority << 4 | 2);
+   m->sprite_ram[0x1000 + number] = (UINT16)number;
+   m->sprite_ram[0x1201] = 0x3FF;                      /* the window */
+   m->sprite_ram[0x1203] = 0x3FF;
+   m->sprite_ram[0x2001] = 0x11;                       /* one tile */
+}
+
+static void test_machine(void)
+{
+   static INT16 audio[2 * 1000], again[2 * 1000];
+   static const UINT8 quad[6] = { 0x80, 0x22, 0, 1, 2, 3 };
+   unsigned rate, part, i, crossings = 0;
+   int before = 0, loudest = 0;
+   blockfile_t file;
+   namco21_t *m, *other;
+   UINT32 seen, count;
+
+   namco21_audio_rate(NAMCO21_FRAME_RATE, &rate, &part);
+   CHECK(rate / part == 55930);
+   namco21_audio_rate(60000000, &rate, &part);
+   CHECK(rate / part == 55986);
+
+   make_programs();
+   m = start("starblad");
+   set_colour(m, 0xFF, 0x010203);                      /* the background */
+   set_colour(m, 0x3E11, 0x204060);                    /* the master's: as near as it can be */
+   set_colour(m, 0x3F22, 0x800000);
+   for (i = 0; i < 6; i++)
+      m->point_ram[12 + i] = quad[i];
+   for (i = 1; i <= 5; i++)
+   {
+      namco21_run_frame(m, audio, 933);
+      if (m->state.dsps_run)
+         start_dsps(m);
+   }
+   CHECK((m->ram[0][0] << 16 | m->ram[0][1]) == 4);    /* the last is not taken yet */
+   CHECK((m->shared_ram[0] << 16 | m->shared_ram[1]) == 4);
+   CHECK(m->sound_ram[0] != 0);
+   CHECK(m->video->count[m->video->seen] == 2 && !m->video->count[m->video->seen ^ 1]);
+   CHECK(PIXEL(0, 0) == 0x010203);
+   CHECK(PIXEL(100, 50) == 0x204060 && PIXEL(199, 149) == 0x800000 && PIXEL(199, 99) == 0x204060 && PIXEL(99, 50) == 0x010203
+         && PIXEL(100, 49) == 0x010203);
+   CHECK(PIXEL(150, 100) == 0x800000 && PIXEL(249, 199) == 0x800000 && PIXEL(250, 199) == 0x010203 && PIXEL(249, 200) == 0x010203);
+
+   /* A sprite in front, one behind, and one that is a shadow */
+   set_colour(m, 0x1D05, 0x00FF00);
+   set_colour(m, 0x4000 | 0x1E11, 0x102030);
+   put_sprite_there(m, 0, 1, 3, 110, 60);
+   put_sprite_there(m, 1, 1, 2, 90, 100);
+   put_sprite_there(m, 2, 0, 3, 150, 60);
+   m->sprite_ram[0x1002] |= 0x100;
+   namco21_run_frame(m, audio, 933);
+   CHECK(PIXEL(110, 60) == 0x00FF00 && PIXEL(141, 91) == 0x00FF00 && PIXEL(142, 91) == 0x204060 && PIXEL(109, 60) == 0x204060);
+   CHECK(PIXEL(90, 100) == 0x00FF00 && PIXEL(99, 131) == 0x00FF00 && PIXEL(100, 110) == 0x204060);
+   CHECK(PIXEL(150, 60) == 0x102030 && PIXEL(181, 91) == 0x102030);
+
+   /* The tone */
+   for (i = 0; i < 60; i++)
+   {
+      unsigned k;
+      namco21_run_frame(m, audio, 933);
+      for (k = 0; k < 933; k++)
+      {
+         CHECK(audio[k * 2] == audio[k * 2 + 1]);
+         loudest    = MAX(loudest, audio[k * 2]);
+         crossings += before < 0 && audio[k * 2] >= 0;
+         before     = audio[k * 2];
+      }
+   }
+   CHECK(crossings >= 438 && crossings <= 443);
+   CHECK(loudest > 2300 && loudest < 2500);            /* 0.3 of 8100 */
+
+   /* A state goes on in another machine */
+   begin_save(&file);
+   namco21_save_state(m, &file);
+   begin_load(&file);
+   other = start("starblad");
+   namco21_load_state(other, &file);
+   for (i = 0; i < 10; i++)
+   {
+      namco21_run_frame(m, audio, 933);
+      seen = PIXEL(150, 60);
+      memset(picture, 0, sizeof(picture));
+      namco21_run_frame(other, again, 933);
+      CHECK(!memcmp(audio, again, 933 * 4) && PIXEL(150, 60) == seen && PIXEL(150, 100) == 0x800000);
+   }
+   namco21_free(other);
+
+   /* Without a picture it goes on too */
+   count = m->ram[0][1];
+   namco21_set_picture(m, NULL, 0);
+   namco21_run_frame(m, audio, 933);
+   CHECK(m->ram[0][1] == count + 1);
+   namco21_free(m);
+}
+
+/* A list of the master with one model of two parts, and what the slaves are sent of it */
+static void test_transfer(void)
+{
+   static const UINT16 list[]     = { 2, 0x11, 0x22, 5, 2, 0x33, 0x44, 0xFFFF, 0x8010 + 7 };
+   static const UINT16 expected[] =
+   {
+      3, 0x11, 0x22,
+      0, 3, 0x33, 0x44, 0, 4, 0x101, 0x102, 0x103,
+      0, 3, 0x33, 0x44, 0, 5, 0x201, 0x202, 0x203, 0x204
+   };
+   namco21_t *m = start("starblad");
+   unsigned i;
+
+   memcpy(&m->dsp_ram[0x10], list, sizeof(list));
+   m->points[5]     = 0x40;                            /* where the parts are */
+   m->points[0x40]  = 0x100;
+   m->points[0x41]  = 0x300;
+   m->points[0x42]  = 0x200;
+   m->points[0x43]  = 0xFFFFFF;
+   for (i = 0; i < 5; i++)
+   {
+      m->points[0x100 + i] = i ? 0x100 + i : 3;
+      m->points[0x200 + i] = i ? 0x200 + i : 4;
+   }
+   m->points[0x300] = 2;                               /* nothing */
+   master_write_io(m, 2, 0x8010);
+   CHECK(m->state.queued == ARRAY_SIZE(expected) && m->state.list_address == 0x8017);
+   CHECK(!memcmp(m->state.queue, expected, sizeof(expected)));
+   /* It goes on where the master changes the jump */
+   m->dsp_ram[0x20] = 5;
+   m->dsp_ram[0x21] = 1;
+   m->dsp_ram[0x22] = 0x55;
+   m->dsp_ram[0x23] = 0xFFFF;
+   m->dsp_ram[0x24] = 0x23;
+   master_write_data(m, 0x8018, 0x20);
+   CHECK(m->state.queued == ARRAY_SIZE(expected) + 17 && m->state.list_address == 0x23);
+   CHECK(!slave_steady(m, 2) && slave_read_io(m, 2) == 1 && slave_read_io(m, 0) == 3 && slave_read_io(m, 2) == 1);
+   namco21_free(m);
+}
+
+/* The DSP of Driver's Eyes gets its program from the master */
+static void test_driver(void)
+{
+   static INT16 audio[2 * 1000];
+   static UINT16 code[0x1000];
+   UINT16 words[13];
+   namco21_t *m = start("driveyes");
+   unsigned i;
+
+   memset(code, 0, sizeof(code));
+   at         = 0;
+   code[at++] = 0xC800;
+   code[at++] = 0xC103;                                /* LARK AR1, 3 */
+   words[0]   = 0x8033;
+   make_corners(&words[1], 10, 20, 30, 40, 0x400);
+   send_code(code, 0xA, words, 13);
+   code[at]   = 0xFF80;
+   code[at + 1] = (UINT16)at;
+   set_colour(m, 0x3F33 - 0x100, 0x445566);
+   set_colour(m, 0xFF, 0);
+   for (i = 0; i < 0x1000; i++)
+      write_word(m, MASTER, 0x280000 + i * 2, code[i], 0xFFFF);
+   CHECK(m->state.dsps_run);
+   namco21_run_frame(m, audio, 933);
+   CHECK(m->video->count[m->video->seen ^ 1] == 1);
+   write_word(m, MASTER, 0x380004, 1, 0xFFFF);
+   namco21_run_frame(m, audio, 933);
+   CHECK(PIXEL(10, 20) == 0x445566 && PIXEL(29, 39) == 0x445566 && PIXEL(30, 39) == 0);
+   write_word(m, MASTER, 0x3C0000, 0x1234, 0xFFFF);
+   CHECK(driver_read_data(m, 0x4000) == 0 && read_word(m, MASTER, 0x3C0000) == 0x1234);
+   write_word(m, MASTER, 0x380004, 0, 0xFFFF);
+   CHECK(driver_read_data(m, 0x4000) == 0x1234 && read_word(m, MASTER, 0x3C0000) == 0);
+   namco21_free(m);
+}
+
+int main(void)
+{
+   config_set_bool(&config, "EmulateSound", true);
+   config_set_int(&config, "SoundVolume", 100);
+   check_hash("C68", run_c68(false), 0xD67E9524);
+   check_hash("C68 with states", run_c68(true), 0xD67E9524);
+   check_hash("6809", run_6809(false), 0xF9963E1F);
+   check_hash("6809 with states", run_6809(true), 0xF9963E1F);
+   check_hash("C140", run_c140(false), 0x50C242AE);
+   check_hash("C140 with states", run_c140(true), 0x50C242AE);
+   check_hash("YM2151", run_ym2151(false), 0x7A141FD6);
+   check_hash("YM2151 with states", run_ym2151(true), 0x7A141FD6);
+   test_resampler();
+   test_loops();
+   test_machine();
+   test_transfer();
+   test_driver();
+   printf("namco21_test: %s\n", failures ? "FAILED" : "ok");
+   return failures != 0;
+}

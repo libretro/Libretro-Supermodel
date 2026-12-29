@@ -65,79 +65,12 @@
 
 #define STATUS_BUSY    0x80
 #define PREPARE_AFTER  4096            /* samples, to notice that a channel has faded */
-#define SILENT         0x380           /* attenuation */
-#define ATTENUATION    0x3FF
 
 #define KEY_WRITTEN    1               /* key_sources */
 #define KEY_TIMER      4
 
-enum { ATTACK = 0, DECAY, SUSTAIN, RELEASE };
-
 /* The registers of the operators, in the order that they are connected in */
 static const UINT8 operator_offsets[YM3438_OPERATORS] = { 0, 8, 4, 12 };
-
-/* The logarithm of a quarter of a sine */
-static const UINT16 sines[256] =
-{
-   0x859, 0x6C3, 0x607, 0x58B, 0x52E, 0x4E4, 0x4A6, 0x471, 0x443, 0x41A, 0x3F5, 0x3D3, 0x3B5, 0x398, 0x37E, 0x365,
-   0x34E, 0x339, 0x324, 0x311, 0x2FF, 0x2ED, 0x2DC, 0x2CD, 0x2BD, 0x2AF, 0x2A0, 0x293, 0x286, 0x279, 0x26D, 0x261,
-   0x256, 0x24B, 0x240, 0x236, 0x22C, 0x222, 0x218, 0x20F, 0x206, 0x1FD, 0x1F5, 0x1EC, 0x1E4, 0x1DC, 0x1D4, 0x1CD,
-   0x1C5, 0x1BE, 0x1B7, 0x1B0, 0x1A9, 0x1A2, 0x19B, 0x195, 0x18F, 0x188, 0x182, 0x17C, 0x177, 0x171, 0x16B, 0x166,
-   0x160, 0x15B, 0x155, 0x150, 0x14B, 0x146, 0x141, 0x13C, 0x137, 0x133, 0x12E, 0x129, 0x125, 0x121, 0x11C, 0x118,
-   0x114, 0x10F, 0x10B, 0x107, 0x103, 0x0FF, 0x0FB, 0x0F8, 0x0F4, 0x0F0, 0x0EC, 0x0E9, 0x0E5, 0x0E2, 0x0DE, 0x0DB,
-   0x0D7, 0x0D4, 0x0D1, 0x0CD, 0x0CA, 0x0C7, 0x0C4, 0x0C1, 0x0BE, 0x0BB, 0x0B8, 0x0B5, 0x0B2, 0x0AF, 0x0AC, 0x0A9,
-   0x0A7, 0x0A4, 0x0A1, 0x09F, 0x09C, 0x099, 0x097, 0x094, 0x092, 0x08F, 0x08D, 0x08A, 0x088, 0x086, 0x083, 0x081,
-   0x07F, 0x07D, 0x07A, 0x078, 0x076, 0x074, 0x072, 0x070, 0x06E, 0x06C, 0x06A, 0x068, 0x066, 0x064, 0x062, 0x060,
-   0x05E, 0x05C, 0x05B, 0x059, 0x057, 0x055, 0x053, 0x052, 0x050, 0x04E, 0x04D, 0x04B, 0x04A, 0x048, 0x046, 0x045,
-   0x043, 0x042, 0x040, 0x03F, 0x03E, 0x03C, 0x03B, 0x039, 0x038, 0x037, 0x035, 0x034, 0x033, 0x031, 0x030, 0x02F,
-   0x02E, 0x02D, 0x02B, 0x02A, 0x029, 0x028, 0x027, 0x026, 0x025, 0x024, 0x023, 0x022, 0x021, 0x020, 0x01F, 0x01E,
-   0x01D, 0x01C, 0x01B, 0x01A, 0x019, 0x018, 0x017, 0x017, 0x016, 0x015, 0x014, 0x014, 0x013, 0x012, 0x011, 0x011,
-   0x010, 0x00F, 0x00F, 0x00E, 0x00D, 0x00D, 0x00C, 0x00C, 0x00B, 0x00A, 0x00A, 0x009, 0x009, 0x008, 0x008, 0x007,
-   0x007, 0x007, 0x006, 0x006, 0x005, 0x005, 0x005, 0x004, 0x004, 0x004, 0x003, 0x003, 0x003, 0x002, 0x002, 0x002,
-   0x002, 0x001, 0x001, 0x001, 0x001, 0x001, 0x001, 0x001, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000, 0x000
-};
-
-/* 2 to the power of a fraction, without the first bit */
-static const UINT16 powers[256] =
-{
-   0x3FA, 0x3F5, 0x3EF, 0x3EA, 0x3E4, 0x3DF, 0x3DA, 0x3D4, 0x3CF, 0x3C9, 0x3C4, 0x3BF, 0x3B9, 0x3B4, 0x3AE, 0x3A9,
-   0x3A4, 0x39F, 0x399, 0x394, 0x38F, 0x38A, 0x384, 0x37F, 0x37A, 0x375, 0x370, 0x36A, 0x365, 0x360, 0x35B, 0x356,
-   0x351, 0x34C, 0x347, 0x342, 0x33D, 0x338, 0x333, 0x32E, 0x329, 0x324, 0x31F, 0x31A, 0x315, 0x310, 0x30B, 0x306,
-   0x302, 0x2FD, 0x2F8, 0x2F3, 0x2EE, 0x2E9, 0x2E5, 0x2E0, 0x2DB, 0x2D6, 0x2D2, 0x2CD, 0x2C8, 0x2C4, 0x2BF, 0x2BA,
-   0x2B5, 0x2B1, 0x2AC, 0x2A8, 0x2A3, 0x29E, 0x29A, 0x295, 0x291, 0x28C, 0x288, 0x283, 0x27F, 0x27A, 0x276, 0x271,
-   0x26D, 0x268, 0x264, 0x25F, 0x25B, 0x257, 0x252, 0x24E, 0x249, 0x245, 0x241, 0x23C, 0x238, 0x234, 0x230, 0x22B,
-   0x227, 0x223, 0x21E, 0x21A, 0x216, 0x212, 0x20E, 0x209, 0x205, 0x201, 0x1FD, 0x1F9, 0x1F5, 0x1F0, 0x1EC, 0x1E8,
-   0x1E4, 0x1E0, 0x1DC, 0x1D8, 0x1D4, 0x1D0, 0x1CC, 0x1C8, 0x1C4, 0x1C0, 0x1BC, 0x1B8, 0x1B4, 0x1B0, 0x1AC, 0x1A8,
-   0x1A4, 0x1A0, 0x19C, 0x199, 0x195, 0x191, 0x18D, 0x189, 0x185, 0x181, 0x17E, 0x17A, 0x176, 0x172, 0x16F, 0x16B,
-   0x167, 0x163, 0x160, 0x15C, 0x158, 0x154, 0x151, 0x14D, 0x149, 0x146, 0x142, 0x13E, 0x13B, 0x137, 0x134, 0x130,
-   0x12C, 0x129, 0x125, 0x122, 0x11E, 0x11B, 0x117, 0x114, 0x110, 0x10C, 0x109, 0x106, 0x102, 0x0FF, 0x0FB, 0x0F8,
-   0x0F4, 0x0F1, 0x0ED, 0x0EA, 0x0E7, 0x0E3, 0x0E0, 0x0DC, 0x0D9, 0x0D6, 0x0D2, 0x0CF, 0x0CC, 0x0C8, 0x0C5, 0x0C2,
-   0x0BE, 0x0BB, 0x0B8, 0x0B5, 0x0B1, 0x0AE, 0x0AB, 0x0A8, 0x0A4, 0x0A1, 0x09E, 0x09B, 0x098, 0x094, 0x091, 0x08E,
-   0x08B, 0x088, 0x085, 0x082, 0x07E, 0x07B, 0x078, 0x075, 0x072, 0x06F, 0x06C, 0x069, 0x066, 0x063, 0x060, 0x05D,
-   0x05A, 0x057, 0x054, 0x051, 0x04E, 0x04B, 0x048, 0x045, 0x042, 0x03F, 0x03C, 0x039, 0x036, 0x033, 0x030, 0x02D,
-   0x02A, 0x028, 0x025, 0x022, 0x01F, 0x01C, 0x019, 0x016, 0x014, 0x011, 0x00E, 0x00B, 0x008, 0x006, 0x003, 0x000
-};
-
-/* How much an envelope changes by its rate, in each of eight steps */
-static const UINT32 increments[64] =
-{
-   0x00000000, 0x00000000, 0x10101010, 0x10101010,
-   0x10101010, 0x10101010, 0x11101110, 0x11101110,
-   0x10101010, 0x10111010, 0x11101110, 0x11111110,
-   0x10101010, 0x10111010, 0x11101110, 0x11111110,
-   0x10101010, 0x10111010, 0x11101110, 0x11111110,
-   0x10101010, 0x10111010, 0x11101110, 0x11111110,
-   0x10101010, 0x10111010, 0x11101110, 0x11111110,
-   0x10101010, 0x10111010, 0x11101110, 0x11111110,
-   0x10101010, 0x10111010, 0x11101110, 0x11111110,
-   0x10101010, 0x10111010, 0x11101110, 0x11111110,
-   0x10101010, 0x10111010, 0x11101110, 0x11111110,
-   0x10101010, 0x10111010, 0x11101110, 0x11111110,
-   0x11111111, 0x21112111, 0x21212121, 0x22212221,
-   0x22222222, 0x42224222, 0x42424242, 0x44424442,
-   0x44444444, 0x84448444, 0x84848484, 0x88848884,
-   0x88888888, 0x88888888, 0x88888888, 0x88888888
-};
 
 /******************************************************************************
  What the registers say
@@ -152,24 +85,6 @@ static INLINE unsigned channel_offset(unsigned channel)
 static INLINE unsigned frequency_at(const UINT8 *regs, unsigned low, unsigned high)
 {
    return ((regs[high] & 0x3Fu) << 8) | regs[low];
-}
-
-static INT32 detune_of(unsigned detune, unsigned key)
-{
-   static const UINT8 steps[32][4] =
-   {
-      { 0,  0,  1,  2 }, { 0,  0,  1,  2 }, { 0,  0,  1,  2 }, { 0,  0,  1,  2 },
-      { 0,  1,  2,  2 }, { 0,  1,  2,  3 }, { 0,  1,  2,  3 }, { 0,  1,  2,  3 },
-      { 0,  1,  2,  4 }, { 0,  1,  3,  4 }, { 0,  1,  3,  4 }, { 0,  1,  3,  5 },
-      { 0,  2,  4,  5 }, { 0,  2,  4,  6 }, { 0,  2,  4,  6 }, { 0,  2,  5,  7 },
-      { 0,  2,  5,  8 }, { 0,  3,  6,  8 }, { 0,  3,  6,  9 }, { 0,  3,  7, 10 },
-      { 0,  4,  8, 11 }, { 0,  4,  8, 12 }, { 0,  4,  9, 13 }, { 0,  5, 10, 14 },
-      { 0,  5, 11, 16 }, { 0,  6, 12, 17 }, { 0,  6, 13, 19 }, { 0,  7, 14, 20 },
-      { 0,  8, 16, 22 }, { 0,  8, 16, 22 }, { 0,  8, 16, 22 }, { 0,  8, 16, 22 }
-   };
-   const INT32 step = steps[key][detune & 3];
-
-   return (detune & 4) ? -step : step;
 }
 
 /* What the LFO adds to a frequency. By how much it does, and where the LFO is, that is
@@ -208,13 +123,6 @@ static UINT32 phase_step(const ym3438_setting_t *o, unsigned depth, INT32 lfo)
    return (step * o->multiple) >> 1;
 }
 
-static UINT8 envelope_rate(unsigned rate, unsigned scaling)
-{
-   if (!rate)
-      return 0;
-   return (UINT8)(rate + scaling > 63 ? 63 : rate + scaling);
-}
-
 static void set_up(ym3438_t *chip, unsigned channel, unsigned index)
 {
    const UINT8 *regs    = chip->state.regs;
@@ -233,7 +141,7 @@ static void set_up(ym3438_t *chip, unsigned channel, unsigned index)
    /* The upper bits of the frequency */
    key                  = ((o->frequency >> 10) & 15) << 1;
    key                 |= (0xFE80u >> ((o->frequency >> 7) & 15)) & 1;
-   o->detune            = detune_of((r[0x30] >> 4) & 7, key);
+   o->detune            = ym_detune((r[0x30] >> 4) & 7, key);
    o->multiple          = (r[0x30] & 15) ? (r[0x30] & 15) * 2u : 1;
    o->modulated         = (regs[REG_LFO] & 8) && (regs[c + 0xB4] & 7);
    if (!o->modulated)
@@ -242,10 +150,10 @@ static void set_up(ym3438_t *chip, unsigned channel, unsigned index)
    o->sustain           = r[0x80] >> 4;
    o->sustain           = (o->sustain | ((o->sustain + 1) & 0x10)) << 5;
    scaling              = key >> ((r[0x50] >> 6) ^ 3);
-   o->rates[ATTACK]     = envelope_rate((r[0x50] & 31) * 2u, scaling);
-   o->rates[DECAY]      = envelope_rate((r[0x60] & 31) * 2u, scaling);
-   o->rates[SUSTAIN]    = envelope_rate((r[0x70] & 31) * 2u, scaling);
-   o->rates[RELEASE]    = envelope_rate((r[0x80] & 15) * 4u + 2, scaling);
+   o->rates[YM_ATTACK]     = ym_envelope_rate((r[0x50] & 31) * 2u, scaling);
+   o->rates[YM_DECAY]      = ym_envelope_rate((r[0x60] & 31) * 2u, scaling);
+   o->rates[YM_SUSTAIN]    = ym_envelope_rate((r[0x70] & 31) * 2u, scaling);
+   o->rates[YM_RELEASE]    = ym_envelope_rate((r[0x80] & 15) * 4u + 2, scaling);
 }
 
 /******************************************************************************
@@ -254,8 +162,8 @@ static void set_up(ym3438_t *chip, unsigned channel, unsigned index)
 
 static void start_attack(ym3438_operator_t *op, const ym3438_setting_t *o)
 {
-   op->envelope       = ATTACK;
-   if (o->rates[ATTACK] >= 62)
+   op->envelope       = YM_ATTACK;
+   if (o->rates[YM_ATTACK] >= 62)
       op->attenuation = 0;
 }
 
@@ -264,17 +172,17 @@ static void key_changed(ym3438_operator_t *op, const ym3438_setting_t *o, unsign
    op->key ^= 1;
    if (op->key)
    {
-      if (op->envelope == ATTACK)
+      if (op->envelope == YM_ATTACK)
          return;
       op->inverted       = (ssg & 0x0C) == 0x0C;
       op->phase          = 0;
       start_attack(op, o);
    }
-   else if (op->envelope != RELEASE)
+   else if (op->envelope != YM_RELEASE)
    {
-      op->envelope       = RELEASE;
+      op->envelope       = YM_RELEASE;
       if (op->inverted)
-         op->attenuation = (UINT16)((0x200 - op->attenuation) & ATTENUATION);
+         op->attenuation = (UINT16)((0x200 - op->attenuation) & YM_ATTENUATION);
       op->inverted       = 0;
    }
 }
@@ -287,50 +195,19 @@ static void clock_ssg(ym3438_operator_t *op, const ym3438_setting_t *o, unsigned
    if (ssg & 1)
    {
       op->inverted       = (UINT8)(((ssg >> 2) ^ (ssg >> 1)) & 1);
-      if (op->envelope != ATTACK)
-         op->attenuation = op->inverted ? 0x200 : ATTENUATION;
+      if (op->envelope != YM_ATTACK)
+         op->attenuation = op->inverted ? 0x200 : YM_ATTENUATION;
    }
    else
    {
       op->inverted      ^= (ssg >> 1) & 1;
-      if (op->envelope == DECAY || op->envelope == SUSTAIN)
+      if (op->envelope == YM_DECAY || op->envelope == YM_SUSTAIN)
          start_attack(op, o);
       if (!(ssg & 2))
          op->phase       = 0;
    }
-   if (op->envelope == RELEASE)
-      op->attenuation    = ATTENUATION;
-}
-
-static void clock_envelope(ym3438_operator_t *op, const ym3438_setting_t *o, UINT32 clock, bool ssg)
-{
-   unsigned rate, shift;
-   UINT32 increment;
-
-   if (op->envelope == ATTACK && !op->attenuation)
-      op->envelope = DECAY;
-   if (op->envelope == DECAY && op->attenuation >= o->sustain)
-      op->envelope = SUSTAIN;
-
-   rate            = o->rates[op->envelope];
-   shift           = rate >> 2;
-   clock         <<= shift;
-   if (clock & 0x7FF)
-      return;
-   increment       = (increments[rate] >> (((clock >> (shift <= 11 ? 11 : shift)) & 7) * 4)) & 15;
-
-   if (op->envelope == ATTACK)
-   {
-      if (rate < 62)
-         op->attenuation = (UINT16)(op->attenuation + ((~(INT32)op->attenuation * (INT32)increment) >> 4));
-      return;
-   }
-   if (!ssg)
-      op->attenuation    = (UINT16)(op->attenuation + increment);
-   else if (op->attenuation < 0x200)
-      op->attenuation    = (UINT16)(op->attenuation + 4 * increment);
-   if (op->attenuation > ATTENUATION)
-      op->attenuation    = ATTENUATION;
+   if (op->envelope == YM_RELEASE)
+      op->attenuation    = YM_ATTENUATION;
 }
 
 /* 14 bits. @input is what modulates the phase. */
@@ -338,18 +215,15 @@ static INLINE INT32 output_of(const ym3438_operator_t *op, const ym3438_setting_
 {
    const UINT32 phase = (op->phase >> 10) + (UINT32)input;
    UINT32 level       = op->attenuation;
-   INT32 value;
 
-   if (level > SILENT)
+   if (level > YM_SILENT)
       return 0;
    if (op->inverted)
-      level           = (0x200 - level) & ATTENUATION;
+      level           = (0x200 - level) & YM_ATTENUATION;
    level             += tremolo + o->total_level;
-   if (level > ATTENUATION)
-      level           = ATTENUATION;
-   level              = (level << 2) + sines[((phase & 0x100) ? ~phase : phase) & 0xFF];
-   value              = (INT32)(((powers[level & 0xFF] | 0x400u) << 2) >> (level >> 8));
-   return (phase & 0x200) ? -value : value;
+   if (level > YM_ATTENUATION)
+      level           = YM_ATTENUATION;
+   return ym_volume(phase, level);
 }
 
 /******************************************************************************
@@ -419,7 +293,7 @@ static void prepare(ym3438_t *chip)
          if ((op->key_sources != 0) != op->key)
             key_changed(op, &chip->settings[channel][i], s->regs[channel_offset(channel) + operator_offsets[i] + 0x90]);
          op->key_sources      &= ~KEY_TIMER;
-         if (op->envelope != RELEASE || op->attenuation < SILENT)
+         if (op->envelope != YM_RELEASE || op->attenuation < YM_SILENT)
             s->active         |= 1 << channel;
       }
    }
@@ -474,7 +348,7 @@ static void clock_operators(ym3438_t *chip, INT32 lfo)
          else
             op->inverted  = 0;
          if (!(s->envelope_clock & 3))
-            clock_envelope(op, o, s->envelope_clock >> 2, (ssg & 8) != 0);
+            ym_clock_envelope(op, o->rates, o->sustain, s->envelope_clock >> 2, (ssg & 8) != 0);
          op->phase       += o->modulated ? phase_step(o, r[0xB4] & 7, lfo) : o->step;
       }
    }
@@ -695,8 +569,8 @@ void ym3438_reset(ym3438_t *chip)
       s->regs[channel_offset(channel) + 0xB4]   = 0xC0;
       for (i = 0; i < YM3438_OPERATORS; i++)
       {
-         s->operators[channel][i].attenuation   = ATTENUATION;
-         s->operators[channel][i].envelope      = RELEASE;
+         s->operators[channel][i].attenuation   = YM_ATTENUATION;
+         s->operators[channel][i].envelope      = YM_RELEASE;
       }
    }
 }

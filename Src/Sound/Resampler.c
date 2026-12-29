@@ -44,7 +44,7 @@ void resampler_set_rates(resampler_t *r, UINT32 from, UINT32 to)
    const double cutoff = from > to ? (double)to / from : 1.0;
    UINT32 step         = to;
    UINT32 rest         = from;
-   unsigned row;
+   unsigned rows, row;
    int i;
 
    while (rest)
@@ -57,9 +57,12 @@ void resampler_set_rates(resampler_t *r, UINT32 from, UINT32 to)
    r->to     = to;
    r->step   = step;
    r->phase -= r->phase % step;
-   for (row = 0; row < to / step && row < r->rows; row++)
+   r->between = to / step > r->rows;
+   rows      = r->between ? r->rows : to / step;
+   for (row = 0; row < rows; row++)
    {
-      const double at = (double)row * step / to + (RESAMPLER_TAPS / 2 - 1);
+      /* The last one is that of the next sample, if there have to be lines between them */
+      const double at = (r->between ? (double)row / (rows - 1) : (double)row * step / to) + (RESAMPLER_TAPS / 2 - 1);
       double sum      = 0.0;
       INT32 rounded;
       double values[RESAMPLER_TAPS];
@@ -86,9 +89,26 @@ void resampler_set_rates(resampler_t *r, UINT32 from, UINT32 to)
    }
 }
 
+/* The filter for this position */
+static const INT32 *filter_of(const resampler_t *r, INT32 *made)
+{
+   const UINT64 at     = r->between ? ((UINT64)r->phase * (r->rows - 1) << 16) / r->to : 0;
+   const INT64 further = (INT64)(at & 0xFFFF);
+   const INT32 (*rows)[RESAMPLER_TAPS] = (const INT32 (*)[RESAMPLER_TAPS])r->filter;
+   int i;
+
+   if (!r->between)
+      return rows[r->phase / r->step];
+   rows               += at >> 16;
+   for (i = 0; i < RESAMPLER_TAPS; i++)
+      made[i]          = rows[0][i] + (INT32)((rows[1][i] - rows[0][i]) * further >> 16);
+   return made;
+}
+
 void resampler_get(const resampler_t *r, INT32 *out)
 {
-   const INT32 *filter = r->filter[r->phase / r->step];
+   INT32 made[RESAMPLER_TAPS];
+   const INT32 *filter = filter_of(r, made);
    const INT32 *left   = r->history[0] + r->newest;
    const INT32 *right  = r->history[1] + r->newest;
    INT64 sum[2];

@@ -297,7 +297,7 @@ static bool nvram_set_up(bool always)
    uint32_t checksum;
    unsigned i;
 
-   if (machine->model1 || machine->namco22 || machine->namco23)
+   if (machine->model1 || machine->namco21 || machine->namco22 || machine->namco23)
       return false;
    if (machine->model2)
       return set_up_model2(always);

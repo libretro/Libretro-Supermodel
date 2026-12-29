@@ -96,7 +96,10 @@ SOURCES_C := $(CORE_DIR)/Src/CPU/68K/Musashi/m68kcpu.c \
              $(CORE_DIR)/Src/Sound/MultiPCM.c \
              $(CORE_DIR)/Src/Sound/Resampler.c \
              $(CORE_DIR)/Src/Sound/SCSP.c \
+             $(CORE_DIR)/Src/Sound/C140.c \
+             $(CORE_DIR)/Src/Sound/YM2151.c \
              $(CORE_DIR)/Src/Sound/YM3438.c \
+             $(CORE_DIR)/Src/Sound/YMOperator.c \
              $(CORE_DIR)/Src/Sound/SCSPKernels.c \
              $(CORE_DIR)/Src/Sound/MPEG/MpegAudio.c \
              $(CORE_DIR)/Src/Model3/DSB.c \
@@ -137,8 +140,12 @@ SOURCES_C := $(CORE_DIR)/Src/CPU/68K/Musashi/m68kcpu.c \
              $(CORE_DIR)/Src/CPU/H8/H83002.c \
              $(CORE_DIR)/Src/CPU/H8/H83334.c \
              $(CORE_DIR)/Src/CPU/M37710/M37710.c \
+             $(CORE_DIR)/Src/CPU/M6809/M6809.c \
+             $(CORE_DIR)/Src/CPU/M740/M740.c \
              $(CORE_DIR)/Src/CPU/MIPS3/R4650.c \
              $(CORE_DIR)/Src/CPU/TMS32025/TMS32025.c \
+             $(CORE_DIR)/Src/Namco21/Namco21.c \
+             $(CORE_DIR)/Src/Namco21/Namco21Video.c \
              $(CORE_DIR)/Src/Namco22/Namco22.c \
              $(CORE_DIR)/Src/Namco22/Namco22Link.c \
              $(CORE_DIR)/Src/Namco22/Namco22Polygons.c \

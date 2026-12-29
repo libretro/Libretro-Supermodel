@@ -38,6 +38,7 @@
 
 #include "BlockFile.h"
 #include "Types.h"
+#include "YMOperator.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -48,16 +49,7 @@ extern "C" {
 #define YM3438_CLOCKS    144          /* of its clock to a sample */
 #define YM3438_NEVER     (~(UINT64)0)
 
-typedef struct ym3438_operator
-{
-   UINT32 phase;                      /* 10 bits of a period, and 10 of a fraction */
-   UINT16 attenuation;
-   UINT8 envelope;
-   UINT8 inverted;
-   UINT8 key;                         /* on or off */
-   UINT8 key_sources;                 /* what holds it down */
-   UINT8 unused[2];
-} ym3438_operator_t;
+typedef ym_operator_t ym3438_operator_t;
 
 /* All that changes */
 typedef struct ym3438_state
