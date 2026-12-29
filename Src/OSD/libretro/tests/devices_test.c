@@ -386,6 +386,17 @@ static void test_motors(void)
    run_motor(&wheel, 0x9F, 2);
    CHECK(model2_drive_read(&wheel.drive) == 0x40);
 
+   /* Daytona USA's gets the centre of the wheel when it says that it is ready */
+   for (i = 0; i < 2; i++)
+   {
+      wheel.drive.is_daytona = i != 0;
+      wheel.drive.bus.write8(&wheel.drive, 0xE122, 0);
+      wheel.drive.bus.write8(&wheel.drive, 0xE001, 0);
+      CHECK(wheel.drive.bus.read8(&wheel.drive, 0xE122) == 0x00);
+      wheel.drive.bus.write8(&wheel.drive, 0xE001, 1);
+      CHECK(wheel.drive.bus.read8(&wheel.drive, 0xE122) == (i ? 0x80 : 0x00));
+   }
+
    /* The power of the other one is the wrong way round. Commands wait for their frame. */
    start_motor(&wheel, MODEL2_DRIVE_CTC, ctc_program, sizeof(ctc_program), true);
    start_motor(&other, MODEL2_DRIVE_CTC, ctc_program, sizeof(ctc_program), true);

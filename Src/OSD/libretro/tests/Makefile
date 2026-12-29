@@ -80,7 +80,9 @@ tilegen_test$(EXE): $(TILEGEN_SOURCES) $(ROOT)/Src/Model3/TileGen.h
 
 DEVICES_SOURCES := devices_test.c $(ROOT)/Src/Model2/Decompressor.c $(ROOT)/Src/Model2/Model2Drive.c $(ROOT)/Src/Model3/53C810.c $(ROOT)/Src/Model3/Crypto.c $(ROOT)/Src/Model3/IRQ.c \
                    $(ROOT)/Src/Model3/DriveBoard/DriveBoard.c $(ROOT)/Src/Model3/DriveBoard/Z80CTC.c \
-                   $(ROOT)/Src/CPU/Z80/Z80.c $(ROOT)/Src/CPU/Bus.c $(ROOT)/Src/BlockFile.c
+                   $(ROOT)/Src/CPU/Z80/Z80.c $(ROOT)/Src/CPU/Bus.c $(ROOT)/Src/BlockFile.c \
+                   $(COMMON)/encodings/encoding_crc32.c $(COMMON)/features/features_cpu.c $(COMMON)/compat/compat_strl.c \
+                   $(COMMON)/time/rtime.c
 
 devices_test$(EXE): $(DEVICES_SOURCES) $(ROOT)/Src/Model3/DriveBoard/DriveBoard.h $(ROOT)/Src/Model2/Model2Drive.h
 	$(CC) $(CFLAGS) $(DEVICES_SOURCES) $(LDFLAGS) $(LIBS) -o $@

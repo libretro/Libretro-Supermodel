@@ -82,6 +82,7 @@ typedef struct model2_drive
    bus_t bus;
    drive_board_host_t host;
    int type;
+   bool is_daytona;         /* the program */
    bool on;                 /* there is force feedback */
    UINT8 dip;
    model2_drive_state_t state;

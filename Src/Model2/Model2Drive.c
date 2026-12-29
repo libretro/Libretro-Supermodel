@@ -27,6 +27,8 @@
 
 #include <string.h>
 
+#include <encodings/crc32.h>
+
 #include "Model2Drive.h"
 
 #define STATE_BLOCK       "Model 2 Drive"
@@ -42,6 +44,10 @@
 
 #define WHEEL_UNIT        64
 #define WHEEL_CENTRE      0x80
+/* EPR-16488A only has the centre of the wheel, to which its springs pull, from the measurement when it is turned on. A
+ * DIP switch has it leave that out, and then they would pull to the left all the time. */
+#define DAYTONA_CRC       0x546C5D1A
+#define DAYTONA_CENTRE    0x122     /* in the RAM */
 #define WHEEL_REST        8         /* a stick that is let go is at most this far off */
 
 /*
@@ -133,8 +139,13 @@ static UINT8 read_memory(void *object, UINT32 addr)
 
 static void write_memory(void *object, UINT32 addr, UINT8 data)
 {
+   model2_drive_t *drive = (model2_drive_t*)object;
+
    if (addr >= 0xE000)
-      ((model2_drive_t*)object)->state.ram[addr & (MODEL2_DRIVE_RAM_SIZE - 1)] = data;
+      drive->state.ram[addr & (MODEL2_DRIVE_RAM_SIZE - 1)] = data;
+   /* It is ready */
+   if (addr == 0xE001 && data == 1 && drive->is_daytona)
+      drive->state.ram[DAYTONA_CENTRE] = WHEEL_CENTRE;
 }
 
 /* The ADC gives its value one bit at a time */
@@ -430,6 +441,7 @@ void model2_drive_init(model2_drive_t *drive, int type, const drive_board_host_t
    drive->bus.write8    = write_memory;
    drive->bus.io_read8  = type == MODEL2_DRIVE_CTC ? ctc_read_port : timed_read_port;
    drive->bus.io_write8 = type == MODEL2_DRIVE_CTC ? ctc_write_port : timed_write_port;
+   drive->is_daytona    = encoding_crc32(0, drive->rom, sizeof(drive->rom)) == DAYTONA_CRC;
    drive->bus.rom       = drive->rom;
    drive->bus.rom_size  = type == MODEL2_DRIVE_CTC ? 0x9000 : 0x8000;
    z80_init(&drive->z80, &drive->bus, NULL);
