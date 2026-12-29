@@ -132,6 +132,15 @@ void machine_reset(machine_t *machine)
       model3_reset(machine->model3);
 }
 
+bool machine_has_moved(const machine_t *machine)
+{
+   if (machine->namco23)
+      return namco22_link_has_moved(&machine->namco23->link);
+   if (machine->namco22)
+      return namco22_link_has_moved(&machine->namco22->link);
+   return machine->namco21 && namco22_link_has_moved(&machine->namco21->link);
+}
+
 void machine_wait(machine_t *machine)
 {
    if (machine)

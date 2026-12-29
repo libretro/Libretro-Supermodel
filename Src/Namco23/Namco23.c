@@ -1037,6 +1037,8 @@ static void read_controls(namco23_t *m)
    SWITCH(in->service[0], SERVICE);
    SWITCH(in->service[1], UP);
    SWITCH(in->test[1], DOWN);
+   if (namco22_link_place(&m->link))
+      c.switches |= NAMCO23_SW_LINK_RIGHT;
    switch (m->controls)
    {
       case CONTROLS_GUN:
@@ -1313,6 +1315,7 @@ void namco23_run_frame(namco23_t *m, bool skip_render, INT16 *audio, unsigned au
       m->state.line = (NAMCO23_HEIGHT + i) % LINES;
       run_line(m);
    }
+   namco22_link_exchange(&m->link);
    m->timings.ppc = timing_ticks() - start;
    draw_frame(m);
    rtc_run_frame(&m->clock);
@@ -1434,6 +1437,8 @@ void namco23_reset(namco23_t *m)
    s->port_a           = 0;
    s->port_b           = 0x50;
 
+   namco22_link_connect(&m->link, m->game.name, m->game.parent,
+         config_get_bool(m->config, "Network", false) ? config_get_unsigned(m->config, "NetworkCabinets", 1) : 1);
    namco22_link_reset(&m->link);
    namco23_camera_reset(&m->camera);
    r4650_reset(&m->main);
@@ -1736,6 +1741,7 @@ void namco23_free(namco23_t *m)
 {
    if (!m)
       return;
+   namco22_link_disconnect();
    namco23_geometry_free(m->geometry);
    namco23_picture_free(m->picture);
    free(m->memory);

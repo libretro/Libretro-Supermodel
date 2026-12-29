@@ -15,6 +15,7 @@
 #include "net_link.h"
 #include "net_packet.h"
 #include "nvram_model2.h"
+#include "nvram_namco22.h"
 #include "nvram_settings.h"
 
 static unsigned failures;
@@ -32,6 +33,11 @@ uint16_t net_packet_local_id(void) { return 2; }
 const char *model2_comm_family(const char *name, const char *parent)
 {
    return !strcmp(name, "daytona") || !strcmp(parent, "daytona") ? "daytona" : NULL;
+}
+
+const char *namco22_link_family(const char *name, const char *parent)
+{
+   return !strcmp(name, "raverace") || !strcmp(parent, "raverace") ? "raverace" : NULL;
 }
 
 #define MAX_SHOWN 512
@@ -370,24 +376,66 @@ static void test_model2_roles(void)
    set_key       = NULL;
    cabinets      = 1;
    options_read();
-   CHECK(!strcmp(options_model2_role(), NVRAM_ROLE_ALONE) && !options_link_role());
+   CHECK(!strcmp(options_cabinet_role(), NVRAM_ROLE_ALONE) && !options_link_role());
    set_key       = "supermodel_network_cabinets_daytona";
    set_value     = "3";
-   CHECK(!options_model2_role());     /* netplay is not on yet */
+   CHECK(!options_cabinet_role());     /* netplay is not on yet */
    packet_active = true;
-   CHECK(!strcmp(options_model2_role(), "3"));
+   CHECK(!strcmp(options_cabinet_role(), "3"));
    packet_active = false;
    cabinets      = 4;
    cabinet_index = 0;
-   CHECK(!strcmp(options_model2_role(), "1"));
+   CHECK(!strcmp(options_cabinet_role(), "1"));
    cabinet_index = 3;
-   CHECK(!strcmp(options_model2_role(), "4"));
+   CHECK(!strcmp(options_cabinet_role(), "4"));
+   strlcpy(game.name, "raveracej", sizeof(game.name));
+   strlcpy(game.parent, "raverace", sizeof(game.parent));
+   options_set_game(&game);
+   CHECK(!strcmp(options_cabinet_role(), "4") && options_max_cabinets() == 8);
    g_options.link_cable = false;
-   CHECK(!strcmp(options_model2_role(), NVRAM_ROLE_ALONE));
+   CHECK(!strcmp(options_cabinet_role(), NVRAM_ROLE_ALONE));
    set_key       = NULL;
    cabinets      = 1;
    options_read();
    options_set_game(NULL);
+}
+
+/* The settings of games as they are when they have set them up, and what they have themselves with another number */
+static void test_namco22_numbers(void)
+{
+   static const uint8_t rave_racer[] =
+   {
+      0x00, 0x00, 0x04, 0x04, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
+      0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 'V',  '1',  '5',  '4',  0xFE, 0xFF
+   };
+   static const uint8_t ridge_racer_2[] =
+   {
+      0x03, 0x02, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3F, 0x3F, 0x3F, 0x3F, 0x00,
+      0x04, 0x04, 0x04, 0x04, 0x04, 0x02, 0x03, 0x03, 0x03, 0x03, 0x00, 0x00, 0x00, 0x00, 0x6A, 0x6D
+   };
+   static uint8_t eeprom[0x2000];
+
+   memset(eeprom, 0xFF, sizeof(eeprom));
+   CHECK(nvram_namco22_apply("raverace", 2, eeprom) == NVRAM_INVALID && nvram_namco22_apply("ridgera2", 2, eeprom) == NVRAM_INVALID);
+   memset(eeprom, 0, sizeof(eeprom));
+   CHECK(nvram_namco22_apply("raverace", 2, eeprom) == NVRAM_INVALID && nvram_namco22_apply("ridgera2", 2, eeprom) == NVRAM_INVALID);
+   memcpy(&eeprom[0x2C0], rave_racer, sizeof(rave_racer));
+   memcpy(&eeprom[0x700], ridge_racer_2, sizeof(ridge_racer_2));
+
+   CHECK(nvram_namco22_apply("raverace", 1, eeprom) == NVRAM_UNCHANGED);
+   CHECK(nvram_namco22_apply("raverace", 2, eeprom) == NVRAM_CHANGED);
+   CHECK(eeprom[0x2C0] == 1 && eeprom[0x2C1] == 1 && eeprom[0x2DE] == 0xFE && eeprom[0x2DF] == 0xFD);
+   /* Another car stays */
+   eeprom[0x2C1] = 0;
+   eeprom[0x2DF] = 0xFE;
+   CHECK(nvram_namco22_apply("raverace", 2, eeprom) == NVRAM_UNCHANGED && !eeprom[0x2C1]);
+   eeprom[0x2C4]++;
+   CHECK(nvram_namco22_apply("raverace", 1, eeprom) == NVRAM_INVALID);
+
+   CHECK(nvram_namco22_apply("ridgera2", 3, eeprom) == NVRAM_CHANGED);
+   CHECK(eeprom[0x71C] == 2 && eeprom[0x71D] == 2 && eeprom[0x71E] == 0x68 && eeprom[0x71F] == 0x6B);
+   CHECK(nvram_namco22_apply("ridgera2", 20, eeprom) == NVRAM_CHANGED && eeprom[0x71C] == 7);
+   CHECK(nvram_namco22_numbers("ridgera2") == 8 && !nvram_namco22_numbers("tokyowar") && !nvram_namco22_numbers(NULL));
 }
 
 int main(void)
@@ -396,6 +444,7 @@ int main(void)
    test_game_options();
    test_nvram();
    test_model2_roles();
+   test_namco22_numbers();
    if (failures)
    {
       printf("options: %u failed\n", failures);

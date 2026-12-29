@@ -70,6 +70,10 @@ void machine_free(machine_t *machine);
 bool machine_start(machine_t *machine, rom_set_t *roms, inputs_t *inputs, outputs_t *outputs);
 void machine_reset(machine_t *machine);
 
+/* Which of the linked cabinets it is was not known yet, or is not true any more: it has to be reset, as the wires
+ * that tell the game are only looked at then */
+bool machine_has_moved(const machine_t *machine);
+
 /* Before anything but a frame is done with it from outside: some boards have threads.
  * Nothing with NULL. */
 void machine_wait(machine_t *machine);

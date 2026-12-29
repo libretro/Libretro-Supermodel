@@ -929,7 +929,11 @@ static UINT32 read_bus(namco22_t *m, UINT32 addr, UINT32 mask)
          return (addr & 0xFFFFFF) < 0x20 ? read_system(m, addr) : 0;
       case 0x50:                    /* switches that are off, and no pads of developers */
          if ((addr & 0xFFFFFF) < 4)
-            return 0xFFFFFFFF;
+         {
+            /* The boards of the three-monitor Ridge Racer have one for their screen */
+            static const UINT32 screens[3] = { 0xFFFDFFFF, 0xFFFEFFFF, 0xFFFFFFFF };
+            return strcmp(m->game.name, "ridgerac3m") ? 0xFFFFFFFF : screens[MIN(namco22_link_place(&m->link), 2)];
+         }
          return (addr & 0xFFFFFC) == 8 ? 0x00010001 & mask : 0;
       case 0x58:
          return (addr & 0xFFFFFF) < EEPROM_SIZE ? get_long(&m->eeprom[addr & (EEPROM_SIZE - 1)]) : 0;
@@ -2116,6 +2120,7 @@ void namco22_run_frame(namco22_t *m, bool skip, INT16 *audio, unsigned audio_fra
    s->line        = NAMCO22_HEIGHT;
    m->timings.ppc = timing_ticks() - start;
    begin_line(m);
+   namco22_link_exchange(&m->link);
    M68KGetContext(&m->main);
    run_sound(m, audio, audio_frames);
    m->timings.frame = timing_ticks() - start;
@@ -2246,6 +2251,8 @@ void namco22_reset(namco22_t *m)
    if (m->inputs)
       inputs_effect(m->inputs, &m->inputs->steering, DRIVE_EFFECT_STOP, 0.0f);
 
+   namco22_link_connect(&m->link, m->game.name, m->game.parent,
+         config_get_bool(m->config, "Network", false) ? config_get_unsigned(m->config, "NetworkCabinets", 1) : 1);
    namco22_link_reset(&m->link);
    namco22_video_reset(&m->video);
    m37710_reset(&m->mcu);
@@ -2548,6 +2555,7 @@ void namco22_free(namco22_t *m)
 {
    if (!m)
       return;
+   namco22_link_disconnect();
    namco22_polygons_free(m->polygons);
    namco22_video_free(&m->video);
    free(m->memory);

@@ -89,6 +89,7 @@ SOURCES_C := $(CORE_DIR)/Src/CPU/68K/Musashi/m68kcpu.c \
              $(CORE_DIR)/Src/OSD/libretro/libretroOverlay.c \
              $(CORE_DIR)/Src/OSD/libretro/nvram_settings.c \
              $(CORE_DIR)/Src/OSD/libretro/nvram_model2.c \
+             $(CORE_DIR)/Src/OSD/libretro/nvram_namco22.c \
              $(CORE_DIR)/Src/OSD/libretro/nvram_templates.c \
              $(CORE_DIR)/Src/OSD/libretro/libretroInput.c \
              $(CORE_DIR)/Src/CPU/Bus.c \

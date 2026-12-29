@@ -35,8 +35,8 @@ Raspberry Pi and other ARM64 Linux systems.
 - **Games of the Model 1:** Virtua Fighter, Virtua Racing, Virtua Formula, Star Wars Arcade,
   Wing War and NetMerc, with the same renderers too. Cabinets of it can't be linked yet: a game sees one that is
   alone.
-- **Games of the Namco System 21:** Starblade, Solvalou, Air Combat, Cyber Sled and, with the screen in the middle,
-  Driver's Eyes; and Winning Run, Winning Run: Suzuka GP and Winning Run '91, which have an older board. Those three
+- **Games of the Namco System 21:** Starblade, Solvalou, Air Combat, Cyber Sled and Driver's Eyes, with its screens to
+  the left and right as [linked cabinets](#linked-cabinet-networking); and Winning Run, Winning Run: Suzuka GP and Winning Run '91, which have an older board. Those three
   are only tested with programs made for that, not with the games. The picture is drawn as that of a System 22: by the CPU, or above the 496x480 pixels of the board by
   the GPU.
 - **Games of the Namco System 22 and Super System 22:** Ridge Racer, Ridge Racer 2, Rave Racer, Ace Driver,
@@ -44,11 +44,12 @@ Raspberry Pi and other ARM64 Linux systems.
   Armadillo Racing, Cyber Cycles, Dirt Dash, Prop Cycle and Tokyo Wars. At the 640x480 pixels that the board has
   the picture is drawn by the CPU, as the board does it, and no GPU is asked for. A higher internal resolution,
   supersampling or widescreen, set before the game is started, has it drawn by the GPU: with every renderer but ARB2
-  and Direct3D 9, which stay with the picture of the CPU. Cabinets can't be linked yet.
+  and Direct3D 9, which stay with the picture of the CPU. Cabinets
+  [can be linked](#linked-cabinet-networking).
 - **Games of the Namco System 23, Super System 23 and System 22.5:** Time Crisis II, Crisis Zone, Panic Park,
   Downhill Bikers, Final Furlong, Final Furlong 2, Rapid River, Gunmen Wars, Race On!, 500 GP and Angler King. The
-  picture is drawn as that of a System 22: by the CPU, or above the 640x480 pixels of the board by the GPU. Cabinets
-  can't be linked yet.
+  picture is drawn as that of a System 22: by the CPU, or above the 640x480 pixels of the board by the GPU. Two
+  cabinets of Time Crisis II [can be linked](#linked-cabinet-networking).
 - **Video options:** internal resolution from half to 8x native, supersampling,
   edge anti-aliasing, CRT colour profiles, a widescreen hack (optionally with a wide background
   layer), 2D upscaling filters and crosshairs.
@@ -328,6 +329,29 @@ which resets the machine. Motor Raid, Sega Rally and Manx TT also have a cabinet
 watches, for the last one. A cabinet that is not linked any more is taken off the link, as it
 would wait for the others. If one leaves during play, the others stop and have to be
 restarted. Power Sled is not tested, and has to be set up in its Service Menu.
+
+Games of the Namco boards can be linked too:
+
+| Game | Cabinets |
+| --- | --- |
+| Rave Racer, Ridge Racer 2, Ace Driver, Victory Lap, Cyber Commando, Cyber Cycles, Tokyo Wars | 2 to 8 |
+| Time Crisis II | 2 |
+| Ridge Racer (Three Monitor Version), Driver's Eyes | 3 |
+
+Set `Linked Cabinets` to the same number everywhere. Each cabinet waits for what the others have sent in a frame. One
+that does not answer for a moment is as a cable that was pulled: the others go on, and link again when it is back.
+
+- **Rave Racer, Ridge Racer 2:** `Auto Network Role Settings` gives every cabinet its own number and car. Another car
+  can be chosen in the Test menu, and stays.
+- **Ace Driver, Victory Lap, Cyber Commando, Cyber Cycles, Tokyo Wars:** give every cabinet its own number in the game
+  options of the Test menu once: `PCB ID NUMBER`, `CPU NO.`, or `ID NUMBER`, and for Tokyo Wars `ID NO.` and
+  `TEAM COLOR`. Cabinets with the same number do not see each other.
+- **Time Crisis II:** the RetroArch host is the cabinet to the left, and the client the one to the right.
+- **Ridge Racer (Three Monitor Version), Driver's Eyes:** the host is the screen in the middle, which has the
+  controls, the first client the one to the left and the second the one to the right.
+
+Rave Racer, Ridge Racer 2 and Time Crisis II have been tested, with two cabinets, and Rave Racer with three. The rest
+works as in Supermodel, but was not tested here.
 
 Every peer must use the same ROM set, core version and `Linked Cabinets` value.
 Two- and three-cabinet sessions of the Model 3 have been tested; larger sessions are

@@ -1509,9 +1509,17 @@ static void read_controls(namco21_t *m)
    memset(m->analog, 0xFF, sizeof(m->analog));
    m->coins   = (UINT8)~(BUTTON(in->coin[0], 5) | BUTTON(in->coin[1], 4) | BUTTON(in->service[0], 7));
    m->gearbox = 0xFF;
+   m->buttons = 0xFF;
    m->dips    = (UINT8)(m->state.test && m->kind != AIR_COMBAT ? 0xFE : 0xFF);
    if (m->kind == DRIVERS_EYES)
    {
+      m->more_buttons = 0xFF;
+      /* The boards of the screens to the left and to the right have no controls, and a switch each */
+      if (namco22_link_place(&m->link))
+      {
+         m->dips     &= namco22_link_place(&m->link) == 1 ? 0xFB : 0xF7;
+         return;
+      }
       if (INPUT_PRESSED(in->gear_shift_up) && m->state.gear < 6)
          m->state.gear++;
       if (INPUT_PRESSED(in->gear_shift_down) && m->state.gear > 0)
@@ -1520,7 +1528,6 @@ static void read_controls(namco21_t *m)
       m->analog[1]    = scale(in->accelerator.value, 0, 0x40);
       m->analog[2]    = scale(in->steering.value, 0, 0xFF);
       m->analog[3]    = scale(in->brake.value, 0, 0x40);
-      m->buttons      = 0xFF;
       m->more_buttons = (UINT8)~(BUTTON(in->start[0], 5) | BUTTON(in->start[1], 3));
       return;
    }
@@ -1672,7 +1679,8 @@ static void run_link(namco21_t *m)
    const namco21_levels_t *levels = m->state.levels;
    int cpu;
 
-   if (namco22_link_run(&m->link, levels[MASTER].serial || levels[SLAVE].serial))
+   /* It stays until its cause was looked at, even if a processor has acknowledged it */
+   if (namco22_link_run(&m->link, levels[MASTER].serial || levels[SLAVE].serial) || namco22_link_requests(&m->link))
       for (cpu = 0; cpu < 2; cpu++)
          set_line(m, cpu, levels[cpu].serial, true, false);
 }
@@ -1725,6 +1733,7 @@ void namco21_run_frame(namco21_t *m, bool skip_render, INT16 *audio, unsigned au
       if (m->kind == DRIVERS_EYES)
          run_link(m);
    }
+   namco22_link_exchange(&m->link);
    m->line            = NAMCO21_HEIGHT;
    if (IS_RACE(m))
    {
@@ -1943,6 +1952,8 @@ void namco21_reset(namco21_t *m)
    c140_reset(&m->c140);
    m6809_set_line(&m->sound, M6809_FIRQ, false);
    ym2151_reset(&m->ym);
+   namco22_link_connect(&m->link, m->game.name, m->game.parent,
+         config_get_bool(m->config, "Network", false) ? config_get_unsigned(m->config, "NetworkCabinets", 1) : 1);
    namco22_link_reset(&m->link);
    for (i = m->mains - 1; i >= MASTER; i--)
    {
@@ -2283,6 +2294,7 @@ void namco21_free(namco21_t *m)
 {
    if (!m)
       return;
+   namco22_link_disconnect();
    if (running_board == m)
       running_board = NULL;
    free(m->video);

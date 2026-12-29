@@ -38,6 +38,7 @@
 
 #include "Graphics/RHI/rhi.h"
 #include "Model2/Model2Comm.h"
+#include "Namco22/Namco22Link.h"
 #include "Network/net_board.h"
 
 #include "libretro_cbs.h"
@@ -46,6 +47,7 @@
 #include "net_link.h"
 #include "net_packet.h"
 #include "nvram_model2.h"
+#include "nvram_namco22.h"
 
 /******************************************************************************
  The definitions
@@ -109,7 +111,18 @@ static const option_link_t option_links[] =
    { "srallyc",    5 },
    { "stcc",       8 },
    { "von",        2 },
-   { "waverunr",   4 }
+   { "waverunr",   4 },
+   /* Of the Namco boards */
+   { "acedrive",   8 },
+   { "cybrcomm",   8 },
+   { "cybrcycc",   8 },
+   { "driveyes",   3 },
+   { "raverace",   8 },
+   { "ridgera2",   8 },
+   { "ridgerac3m", 3 },
+   { "timecrs2",   2 },
+   { "tokyowar",   8 },
+   { "victlap",    8 }
 };
 
 /* The game and the kind of a definition that is not always shown */
@@ -134,6 +147,24 @@ static void *legacy_options;
 static const game_t *loaded_game;
 static bool visibility_changed;
 
+/* What games of the Model 2 and of the Namco boards are called that can be linked with the one that is loaded, or
+ * NULL */
+static const char *link_family(void)
+{
+   const char *family = loaded_game ? model2_comm_family(loaded_game->name, loaded_game->parent) : NULL;
+
+   if (!family && loaded_game)
+      family          = namco22_link_family(loaded_game->name, loaded_game->parent);
+   return family;
+}
+
+/* The cabinets that these can tell apart, 0 if their settings are not known */
+static unsigned known_numbers(const char *family)
+{
+   const unsigned roles = nvram_model2_roles(family);
+   return roles ? roles : nvram_namco22_numbers(family);
+}
+
 /* Whether what there is for @name is for the game that is loaded */
 static bool is_for_game(const char *name)
 {
@@ -143,7 +174,7 @@ static bool is_for_game(const char *name)
       return false;
    if (!strcmp(name, loaded_game->name))
       return true;
-   family = model2_comm_family(loaded_game->name, loaded_game->parent);
+   family = link_family();
    return family && !strcmp(name, family);
 }
 
@@ -310,7 +341,7 @@ static void add_role_values(struct retro_core_option_v2_definition *d, const gam
 }
 
 /* Of the Model 2 */
-static void add_model2_role_values(struct retro_core_option_v2_definition *d, const char *family, unsigned roles)
+static void add_cabinet_values(struct retro_core_option_v2_definition *d, const char *family, unsigned roles)
 {
    const char *relay = nvram_model2_relay(family);
    unsigned i;
@@ -318,7 +349,8 @@ static void add_model2_role_values(struct retro_core_option_v2_definition *d, co
    set_value(d, 0, "auto", "Automatic");
    set_value(d, 1, "-1", "Disabled");
    for (i = 1; i <= roles; i++)
-      set_value(d, i + 1, numbers[i], add_text("Cabinet %u (%s)", i, i == 1 ? "Master" : "Slave"));
+      set_value(d, i + 1, numbers[i], nvram_model2_roles(family) ? add_text("Cabinet %u (%s)", i, i == 1 ? "Master" : "Slave")
+            : add_text("Cabinet %u", i));
    if (relay)
       set_value(d, roles + 2, NVRAM_ROLE_RELAY, relay);
    d->default_value  = "auto";
@@ -339,6 +371,8 @@ static void add_link_definitions(void)
       "Write this cabinet's link role and number into the game's NVRAM, whatever NVRAM Settings says, so no Service Menu visit is needed: the RetroArch host is the Master, clients are Slaves with their own number. In a session of linked consoles it goes by their order, and the last one becomes the relay if that is chosen. Disabled leaves the NVRAM alone. Changing it resets the machine.";
    static const char model2_info[]    =
       "Write this cabinet's link settings into the game's NVRAM, so no Service Menu visit is needed. Automatic makes the RetroArch host the master and gives every client its own number, or goes by the order in a session of linked consoles. All but Disabled take a cabinet that is not linked now off the link if it would wait for others. The machine is reset when the settings change, also once when a game has just set up a new NVRAM.";
+   static const char namco_info[]     =
+      "Write this cabinet's number into the game's EEPROM, so no visit to its Test menu is needed: cabinets with the same number do not see each other. Automatic goes by the order in the session, with the RetroArch host first. A cabinet that gets another number also gets the car with that number. The machine is reset when the number changes, also once when a game has just set up a new EEPROM.";
    static const char no_board[]       = "This game has no network board.";
    const char *labels[MAX_CABINETS + 1];
    struct retro_core_option_v2_definition *d;
@@ -365,7 +399,7 @@ static void add_link_definitions(void)
    for (i = 0; i < ARRAY_SIZE(option_links); i++)
    {
       const char *name = option_links[i].name;
-      unsigned roles, model2_roles;
+      unsigned roles, numbered;
       game_t game;
 
       d = add_system_definition(name, OPTION_LINK_CABINETS,
@@ -385,18 +419,18 @@ static void add_link_definitions(void)
          if (!strcmp(name, nvram_games[k].name))
             get_game(&game, &nvram_games[k]);
       roles        = nvram_link_roles(&game);
-      model2_roles = nvram_model2_roles(name);
+      numbered     = known_numbers(name);
       d = add_system_definition(name, OPTION_LINK_ROLE,
             add_text("supermodel_automatic_network_%s", name), role_label,
-            roles ? role_info : model2_roles ? model2_info : "No link role settings are known for this game.");
+            roles ? role_info : nvram_model2_roles(name) ? model2_info : numbered ? namco_info : "No link role settings are known for this game.");
       if (!d)
          return;
       set_value(d, 0, "-1", roles ? "Disabled" : "Not Supported");
       d->default_value = roles ? "0" : "-1";
       if (roles)
          add_role_values(d, &game, roles);
-      if (model2_roles)
-         add_model2_role_values(d, name, model2_roles);
+      if (numbered)
+         add_cabinet_values(d, name, numbered);
    }
 }
 
@@ -713,12 +747,12 @@ unsigned options_cabinets(void)
    return cabinets < 2 ? 1 : (unsigned)cabinets;
 }
 
-const char *options_model2_role(void)
+const char *options_cabinet_role(void)
 {
    const struct retro_core_option_v2_definition *d = find_definition(OPTION_LINK_ROLE);
-   const char *family = loaded_game ? model2_comm_family(loaded_game->name, loaded_game->parent) : NULL;
+   const char *family = link_family();
    const char *role   = d ? definition_value(d) : "-1";
-   const unsigned roles    = nvram_model2_roles(family);
+   const unsigned roles    = known_numbers(family);
    const unsigned cabinets = options_cabinets();
    unsigned number;
 

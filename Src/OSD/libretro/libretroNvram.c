@@ -26,6 +26,7 @@
  */
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <compat/msvc.h>
@@ -44,6 +45,7 @@
 #include "libretroNvram.h"
 #include "libretroOptions.h"
 #include "nvram_model2.h"
+#include "nvram_namco22.h"
 #include "nvram_settings.h"
 
 #define NVRAM_FILE_VERSION 0
@@ -54,7 +56,7 @@ static machine_t *machine;       /* NULL before the first frame */
 static bool      saved;          /* it has its NVRAM, and the file is what is in it */
 static uint32_t  selected;       /* a checksum of the settings that were written last */
 
-/* Of a game of the Model 2 */
+/* Of a game of the Model 2 or a Namco board */
 static struct
 {
    const char *role;             /* that was written last */
@@ -249,11 +251,38 @@ static uint32_t selection_checksum(const nvram_selection_t *selection)
 /* How often a new NVRAM has to be right before it is touched: the game still fills the rest */
 #define SETTLED 6
 
+static bool set_up_namco22(bool always)
+{
+   const game_t *game      = machine->game;
+   const char *role        = options_cabinet_role();
+   const unsigned cabinets = g_options.network_cabinets;
+   const char *family      = namco22_link_family(game->name, game->parent);
+   enum nvram_result result;
+
+   /* With any number it can be played alone */
+   if (!role || !strcmp(role, NVRAM_ROLE_ALONE))
+      return false;
+   if (!always && !link_settings.due && link_settings.role && !strcmp(role, link_settings.role))
+      return false;
+   /* It is right when all of it is there, but the game may still write the rest of the EEPROM */
+   if (link_settings.due && !always && ++link_settings.settled < SETTLED)
+      return false;
+   result                  = nvram_namco22_apply(family, (unsigned)atoi(role), machine->namco22->eeprom);
+   link_settings.role      = role;
+   link_settings.cabinets  = cabinets;
+   link_settings.settled   = 0;
+   link_settings.due       = result == NVRAM_INVALID;
+   if (result != NVRAM_CHANGED)
+      return false;
+   InfoLog("[Supermodel] %s is cabinet %s of %u", game->name, role, cabinets);
+   return true;
+}
+
 static bool set_up_model2(bool always)
 {
    const game_t *game      = machine->game;
    model2_t *m             = machine->model2;
-   const char *role        = options_model2_role();
+   const char *role        = options_cabinet_role();
    const unsigned cabinets = g_options.network_cabinets;
    const char *family      = model2_comm_family(game->name, game->parent);
    uint8_t *backup_ram     = (uint8_t *)m->backup_ram;
@@ -297,10 +326,12 @@ static bool nvram_set_up(bool always)
    uint32_t checksum;
    unsigned i;
 
-   if (machine->model1 || machine->namco21 || machine->namco22 || machine->namco23)
+   if (machine->model1 || machine->namco21 || machine->namco23)
       return false;
    if (machine->model2)
       return set_up_model2(always);
+   if (machine->namco22)
+      return set_up_namco22(always);
    memset(&selection, 0, sizeof(selection));
    if (g_options.nvram_settings_enabled)
       for (i = 0; i < NVRAM_SETTINGS; i++)
