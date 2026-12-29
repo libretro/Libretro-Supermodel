@@ -1399,7 +1399,7 @@ static void d3d12_bank_view(ID3D12Resource *resource, unsigned pages, unsigned l
    ID3D12Device_CreateShaderResourceView(dx.device, resource, &desc, d3d12_handle(dx.srv_cpu, dx.srv_step, table * 3 + slot));
 }
 
-/* What only the Namco System 22 has */
+/* What only the Namco Systems have */
 static bool d3d12_namco22_make(void)
 {
    d3d12_state_t s;
@@ -1407,11 +1407,11 @@ static bool d3d12_namco22_make(void)
 
    if (dx.pages)
       return true;
-   if (!d3d12_texture_make(&dx.pages, DXGI_FORMAT_R16_UINT, RHI_PACK(RHI_BANK_WIDTH, RHI_BANK_HEIGHT), 1, RHI_NAMCO22_PAGES,
+   if (!d3d12_texture_make(&dx.pages, DXGI_FORMAT_R16_UINT, RHI_PACK(RHI_BANK_WIDTH, RHI_BANK_HEIGHT), 1, dx.config.namco22,
             D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, 0.0f))
       return false;
-   d3d12_bank_view(dx.pages, RHI_NAMCO22_PAGES, 1, TABLE_BANK, 0);
-   d3d12_bank_view(dx.pages, RHI_NAMCO22_PAGES, 1, TABLE_COMPOSITE, 1);
+   d3d12_bank_view(dx.pages, dx.config.namco22, 1, TABLE_BANK, 0);
+   d3d12_bank_view(dx.pages, dx.config.namco22, 1, TABLE_COMPOSITE, 1);
 
    s.root       = dx.root[0];
    s.src        = D3D12_BLEND_SRC_ALPHA;

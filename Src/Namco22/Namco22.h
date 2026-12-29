@@ -199,6 +199,7 @@ typedef struct namco22
    size_t pitch;
    bool skips;                      /* this one is not to be seen */
    bool uses_gpu;                   /* the picture is not to go there, but is drawn */
+   namco22_scene_t scene;
    void *render;                    /* with this of Namco22Render.h, which can be NULL, */
    super_aa_t *super_aa;            /* and what comes after that */
    frame_timings_t timings;

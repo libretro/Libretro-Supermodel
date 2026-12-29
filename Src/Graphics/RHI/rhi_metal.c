@@ -134,6 +134,7 @@ typedef struct { double x, y, width, height, znear, zfar; } mtl_viewport_t;
 /* The texture memory: the second page below the first. The Real3D has levels
  * down to two texels. */
 #define MTL_BANK_HEIGHT      (RHI_BANK_HEIGHT * 2)
+#define MTL_SHEET_PAGES      8           /* below each other. 8192 rows is what there can be everywhere. */
 #define MTL_BANK_LEVELS      11
 
 #define MTL_FRAMES           3
@@ -652,7 +653,8 @@ static void metal_bank_upload(unsigned page, unsigned level, unsigned x, unsigne
 {
    if (!mt.bank || level >= MTL_BANK_LEVELS || page >= mt.bank_pages || !width || !height)
       return;
-   mtl_texture_upload(mt.bank, level, x, y + page * (RHI_BANK_HEIGHT >> level), width, height, texels,
+   /* see shaders/glsl/namco22_bank.inc */
+   mtl_texture_upload(mt.bank, level, x + page / MTL_SHEET_PAGES * RHI_BANK_WIDTH, y + page % MTL_SHEET_PAGES * (RHI_BANK_HEIGHT >> level), width, height, texels,
          RHI_BANK_WIDTH * sizeof(uint16_t), sizeof(uint16_t));
 }
 
@@ -1606,11 +1608,12 @@ static bool metal_configure(const rhi_config_t *config)
       if (mt.outputs[i].size != config->output_size)
          ok = mtl_target_make(&mt.outputs[i], MTL_FORMAT_RGBA8, config->output_size,
                MTL_USAGE_RENDER_TARGET | MTL_USAGE_SHADER_READ);
-   if (ok && config->namco22 && mt.bank_pages != RHI_NAMCO22_PAGES)
+   if (ok && config->namco22 && mt.bank_pages != config->namco22)
    {
       mtl_release(&mt.bank);
-      mt.bank       = mtl_texture_make(MTL_FORMAT_R16, RHI_BANK_WIDTH, RHI_NAMCO22_PAGES * RHI_BANK_HEIGHT, 1, MTL_USAGE_SHADER_READ);
-      mt.bank_pages = RHI_NAMCO22_PAGES;
+      mt.bank       = mtl_texture_make(MTL_FORMAT_R16, (config->namco22 + MTL_SHEET_PAGES - 1) / MTL_SHEET_PAGES * RHI_BANK_WIDTH,
+            (config->namco22 < MTL_SHEET_PAGES ? config->namco22 : MTL_SHEET_PAGES) * RHI_BANK_HEIGHT, 1, MTL_USAGE_SHADER_READ);
+      mt.bank_pages = config->namco22;
       ok            = mt.bank && mtl_pipelines_make(MTL_PIPE_NAMCO22, MTL_PIPE_COUNT);
    }
    mt.configured = ok;

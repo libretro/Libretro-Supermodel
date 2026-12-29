@@ -2,7 +2,7 @@
 #define BANK_BINDING 2
 #include "scene_bank.inc"
 #include "namco22_bank.inc"
-/* The text over the scene of a Namco System 22, then the gamma. The scene is stored bottom row first, and with
+/* The text over the scene of a Namco System 22 or 23, then the gamma. The scene is stored bottom row first, and with
  * OpenGL the picture is too. What there is of a pixel is in its alpha: see namco22.frag. */
 layout(set = 0, binding = 1) uniform sampler2D tex0;
 layout(location = 0) in vec2 v_uv;
@@ -10,7 +10,7 @@ layout(location = 0) out vec4 fragColour;
 
 float Place(int number)
 {
-   return float(Word(TABLE_PLACE + number, 5, ROW_TABLES));
+   return float(Word(TABLE_PLACE + number, PAGE_FRAME, ROW_TABLES));
 }
 
 void main()
@@ -27,10 +27,10 @@ void main()
       discard;
    if (at.x >= 0.0 && at.x < 640.0 && scene.w > 0.25 && scene.w < 0.75)
    {
-      int text = Word(int(at.y) * 640 + int(at.x), 5, 0);
+      int text = Word(int(at.y) * 640 + int(at.x), PAGE_FRAME, 0);
       if (text != 0xFFFF)
          rgb = Text(rgb, 0, text);
    }
-   fragColour = vec4(float(Word(TABLE_GAMMA + rgb.x, 5, ROW_TABLES)), float(Word(TABLE_GAMMA + 256 + rgb.y, 5, ROW_TABLES)),
-         float(Word(TABLE_GAMMA + 512 + rgb.z, 5, ROW_TABLES)), 255.0) / 255.0;
+   fragColour = vec4(float(Word(TABLE_GAMMA + rgb.x, PAGE_FRAME, ROW_TABLES)), float(Word(TABLE_GAMMA + 256 + rgb.y, PAGE_FRAME, ROW_TABLES)),
+         float(Word(TABLE_GAMMA + 512 + rgb.z, PAGE_FRAME, ROW_TABLES)), 255.0) / 255.0;
 }

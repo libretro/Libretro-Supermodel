@@ -215,13 +215,14 @@ static void get_geometry(struct retro_game_geometry *geometry)
       ? 16.0f / 9.0f : 4.0f / 3.0f;
 }
 
-/* The guns of The Lost World and Time Crisis can't do without one. L.A. Machineguns and The Ocean Hunter
+/* The guns of The Lost World, the Time Crisis games and Crisis Zone can't do without one. L.A. Machineguns and The Ocean Hunter
  * have their own. */
 static unsigned get_crosshairs(void)
 {
    if (g_options.crosshairs != CROSSHAIRS_AUTOMATIC)
       return g_options.crosshairs & 3;
-   return options_game_is("lostwsga") || options_game_is("timecris") ? 1 : 0;
+   return options_game_is("lostwsga") || options_game_is("timecris") || options_game_is("timecrs2") || options_game_is("timecrs2v2b")
+      || options_game_is("crszone") ? 1 : 0;
 }
 
 /******************************************************************************
@@ -964,8 +965,8 @@ static void reset_state(void)
    memset(&averages, 0, sizeof(averages));
 }
 
-/* The pictures of the Namco System 22 are for the renderers that have integers */
-static bool draws_namco22(const rhi_backend_t *backend)
+/* The pictures of the Namco System 22 and 23 are for the renderers that have integers */
+static bool draws_namco(const rhi_backend_t *backend)
 {
    return !backend || (strcmp(backend->name, "arb2") && strcmp(backend->name, "d3d9"));
 }
@@ -974,7 +975,7 @@ static bool draws_namco22(const rhi_backend_t *backend)
 static bool wants_gpu(void)
 {
    return (g_options.resolution_multiplier > 1.0f || g_options.supersampling > 1 || g_options.widescreen)
-      && draws_namco22(rhi_select(g_options.renderer, environ_cb, log_cb));
+      && draws_namco(rhi_select(g_options.renderer, environ_cb, log_cb));
 }
 
 /* The context is one of the options, but for a machine that needs none */
@@ -982,7 +983,7 @@ static bool set_up_picture(void)
 {
    unsigned width, height;
 
-   if (session.machine->namco22 && wants_gpu())
+   if ((session.machine->namco22 || session.machine->namco23) && wants_gpu())
       machine_use_gpu(session.machine);
    if (!machine_picture_size(session.machine, &width, &height))
    {

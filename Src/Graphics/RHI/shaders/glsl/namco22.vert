@@ -1,7 +1,7 @@
 #version 450
-/* A corner of a part of a polygon of the Namco System 22. Its left and right end are on the
+/* A corner of a part of a polygon of the Namco System 22 or 23. Its left and right end are on the
  * same rows, and the pixels between them have what is between those of both ends. The C side is
- * Namco22/Namco22Render.c. */
+ * Namco22/Namco22RenderCore.c. */
 #include "scene.inc"
 layout(location = 0) in vec4 inVertex;       /* row, x of the left and of the right end there, depth in the picture */
 layout(location = 1) in vec3 inNormal;       /* at the left end: 1/z, u/z, v/z */

@@ -38,19 +38,20 @@
 #include "Namco22Polygons.h"
 #include "Namco22Video.h"
 
-/* What there is to draw. It stays with the machine. */
+/* What there is to draw */
 typedef struct namco22_scene
 {
    namco22_polygons_t *polygons;
    namco22_video_t *video;
+   bool super;
 } namco22_scene_t;
 
 /* @rhi: NULL for OpenGL, whose context has to be current. Only the callbacks of @render that have to do with the
  * display and its object are set. False if the GPU can't do it. */
 bool namco22_render_create(render3d_t *render, const rhi_backend_t *rhi, bool wide_screen);
 
-/* From now on it draws these */
-void namco22_render_attach(void *object, const namco22_scene_t *scene, bool super);
+/* From now on it draws these. They have to stay. */
+void namco22_render_attach(void *object, const namco22_scene_t *scene);
 
 /* A frame, after namco22_video_prepare() and namco22_polygons_draw() */
 void namco22_render_draw(void *object);

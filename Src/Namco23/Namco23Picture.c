@@ -58,6 +58,12 @@ struct namco23_picture
    UINT32 sprite_open[NAMCO23_HEIGHT][NAMCO23_WIDTH / 32];               /* or no sprite */
    UINT8 texel[8][256];                  /* where one of a tile is, by how that is turned */
    run_t run;
+
+   /* For a GPU */
+   namco23_layers_t layers;
+   UINT16 text_pens[NAMCO23_PIXELS];
+   UINT16 sprite_pens[NAMCO23_PIXELS];
+   UINT16 sprite_numbers[NAMCO23_PIXELS];
 };
 
 /* A line of a polygon */
@@ -464,7 +470,8 @@ static void draw_polygons(namco23_picture_t *p, const namco23_frame_t *frame)
  through it. The mixer takes the nearer one of the layer and the polygons.
 ******************************************************************************/
 
-static void draw_sprite(namco23_picture_t *p, const namco23_geometry_t *g, const namco23_sprite_t *s, bool drawn)
+/* @number: only which pixels it has is asked for, which get this. Else 0. */
+static void draw_sprite(namco23_picture_t *p, const namco23_geometry_t *g, const namco23_sprite_t *s, bool drawn, unsigned for_number)
 {
    const UINT16 *mixer    = p->memory.mixer;
    const UINT32 fog_rgb   = mixer_rgb(mixer, NAMCO23_FOG_COLOUR);
@@ -500,6 +507,12 @@ static void draw_sprite(namco23_picture_t *p, const namco23_geometry_t *g, const
             if (pen == 0xFF || !(open[x >> 5] & bit))
                continue;
             open[x >> 5] &= ~bit;
+            if (for_number)
+            {
+               p->sprite_pens[y * NAMCO23_WIDTH + x]    = (UINT16)(s->palette + pen);
+               p->sprite_numbers[y * NAMCO23_WIDTH + x] = (UINT16)for_number;
+               continue;
+            }
             if (!drawn || owners[x] > s->behind)
                continue;
             rgb = pens[pen];
@@ -524,7 +537,7 @@ static void draw_sprites(namco23_picture_t *p, const namco23_geometry_t *g, cons
       return;
    memset(p->sprite_open, 0xFF, sizeof(p->sprite_open));
    for (i = 0; i < frame->sprite_count; i++)
-      draw_sprite(p, g, &frame->sprites[i], frame->sprites[i].over_text == over_text);
+      draw_sprite(p, g, &frame->sprites[i], frame->sprites[i].over_text == over_text, 0);
 }
 
 /******************************************************************************
@@ -534,17 +547,15 @@ static void draw_sprites(namco23_picture_t *p, const namco23_geometry_t *g, cons
  colours of 16 pens. The last pen is none.
 ******************************************************************************/
 
-static void draw_text(namco23_picture_t *p)
+/* What its 256 pens have. Returns how much there is of the translucent ones, up to 0x100. */
+static UINT32 text_colours(const namco23_picture_t *p, UINT32 *colours, UINT8 *translucent)
 {
    const UINT16 *mixer   = p->memory.mixer;
-   const UINT32 *text    = p->memory.text;
    const UINT32 fade_rgb = mixer_rgb(mixer, NAMCO23_FADE_COLOUR);
    const UINT32 fade     = mixer[NAMCO23_FADE_FLAGS] & 2 ? 0xFFu - (mixer[NAMCO23_FADE_FACTOR] & 0xFF) : 0xFF;
    const UINT32 alpha    = 0xFFu - (mixer[NAMCO23_TEXT_ALPHA] & 0xFF);
    const unsigned pens   = (unsigned)(mixer[NAMCO23_TEXT_PALETTE] << 8) & 0x7F00;
-   UINT32 colours[256];
-   UINT8 translucent[256];
-   int i, y;
+   int i;
 
    for (i = 0; i < 256; i++)
    {
@@ -554,6 +565,17 @@ static void draw_text(namco23_picture_t *p)
       translucent[i] = alpha != 0xFF && ((i & 0xF) == (mixer[NAMCO23_TEXT_PEN] & 0xFF)
          || (i >= (mixer[NAMCO23_TEXT_FIRST] & 0xFF) && i <= (mixer[NAMCO23_TEXT_LAST] & 0xFF)));
    }
+   return alpha;
+}
+
+static void draw_text(namco23_picture_t *p)
+{
+   const UINT32 *text = p->memory.text;
+   UINT32 colours[256];
+   UINT8 translucent[256];
+   const UINT32 alpha = text_colours(p, colours, translucent);
+   int i, y;
+
    for (y = 0; y < NAMCO23_HEIGHT; y++)
    {
       const unsigned row  = ((unsigned)y + *p->memory.scroll_y) & 0x3FF;
@@ -588,20 +610,63 @@ static void draw_text(namco23_picture_t *p)
    }
 }
 
+/* The pen of each pixel */
+static void read_text(namco23_picture_t *p)
+{
+   const UINT32 *text = p->memory.text;
+   int i, y;
+
+   for (y = 0; y < NAMCO23_HEIGHT; y++)
+   {
+      const unsigned row  = ((unsigned)y + *p->memory.scroll_y) & 0x3FF;
+      const UINT32 *tiles = &text[(0x1E000 + (row >> 4) * 128) / 4];
+      unsigned from       = (unsigned)p->memory.scroll_x[MAX(y - 7, 0)] - 0x35C;
+      UINT16 *pens        = &p->text_pens[y * NAMCO23_WIDTH];
+      int left            = NAMCO23_WIDTH;
+
+      while (left > 0)
+      {
+         const unsigned column = from >> 4 & 0x3F;
+         const unsigned tile   = tiles[column >> 1] >> (column & 1 ? 0 : 16) & 0xFFFF;
+         const unsigned line   = tile & 0x800 ? 15 - (row & 15) : row & 15;
+         const UINT32 *pixels  = &text[(tile & 0x3FF) * 32 + line * 2];
+         const unsigned flip   = tile & 0x400 ? 15 : 0;
+         const int count       = MIN(16 - (int)(from & 15), left);
+
+         for (i = 0; i < count; i++)
+         {
+            const unsigned at  = ((from & 15) + (unsigned)i) ^ flip;
+            const unsigned pen = pixels[at >> 3] >> (28 - 4 * (at & 7)) & 15;
+            pens[i]            = (UINT16)(pen == 15 ? NAMCO23_NO_TEXT : (tile >> 8 & 0xF0) | pen);
+         }
+         pens += count;
+         from += (unsigned)count;
+         left -= count;
+      }
+   }
+}
+
 /******************************************************************************
  Interface
 ******************************************************************************/
+
+static UINT32 background_rgb(const UINT16 *mixer)
+{
+   const UINT32 rgb = mixer_rgb(mixer, NAMCO23_BACKGROUND);
+
+   if (!(mixer[NAMCO23_FADE_FLAGS] & 1) || !(mixer[NAMCO23_FADE_FACTOR] & 0xFF))
+      return rgb;
+   return blend(rgb, mixer_rgb(mixer, NAMCO23_FADE_COLOUR), 0xFFu - (mixer[NAMCO23_FADE_FACTOR] & 0xFF));
+}
 
 void namco23_picture_draw(namco23_picture_t *p, const namco23_geometry_t *g, const namco23_frame_t *frame,
       UINT32 *pixels, size_t pitch)
 {
    const UINT16 *mixer = p->memory.mixer;
    const UINT16 *gamma = &mixer[NAMCO23_GAMMA];
-   UINT32 background   = mixer_rgb(mixer, NAMCO23_BACKGROUND);
+   const UINT32 background = background_rgb(mixer);
    int x, y;
 
-   if ((mixer[NAMCO23_FADE_FLAGS] & 1) && (mixer[NAMCO23_FADE_FACTOR] & 0xFF))
-      background = blend(background, mixer_rgb(mixer, NAMCO23_FADE_COLOUR), 0xFFu - (mixer[NAMCO23_FADE_FACTOR] & 0xFF));
    for (x = 0; x < NAMCO23_PIXELS; x++)
       p->image[x] = background;
    read_palette(p);
@@ -619,6 +684,58 @@ void namco23_picture_draw(namco23_picture_t *p, const namco23_geometry_t *g, con
          to[x] = (UINT32)(gamma[from[x] >> 16] & 0xFF) << 16 | (gamma[0x100 + (from[x] >> 8 & 0xFF)] & 0xFF) << 8
             | (gamma[0x200 + (from[x] & 0xFF)] & 0xFF);
    }
+}
+
+void namco23_picture_prepare(namco23_picture_t *p, const namco23_geometry_t *g, const namco23_frame_t *frame)
+{
+   const UINT16 *mixer = p->memory.mixer;
+   namco23_layers_t *l = &p->layers;
+   UINT32 colours[256];
+   UINT8 translucent[256];
+   UINT32 alpha;
+   unsigned i, k;
+
+   read_palette(p);
+   alpha = text_colours(p, colours, translucent);
+   for (i = 0; i < 256; i++)
+   {
+      const UINT32 factor = translucent[i] ? alpha : 0x100;
+      for (k = 0; k < 3; k++)
+      {
+         l->text_mix[i][k]     = (UINT16)((colours[i] >> (16 - 8 * k) & 0xFF) * factor);
+         l->text_mix[i][k + 3] = (UINT16)(0x100 - factor);
+      }
+   }
+   if (mixer[NAMCO23_LAYERS] & 4)
+      read_text(p);
+   else
+      memset(p->text_pens, 0xFF, sizeof(p->text_pens));
+   if (frame->sprite_count)
+   {
+      memset(p->sprite_open, 0xFF, sizeof(p->sprite_open));
+      memset(p->sprite_numbers, 0, sizeof(p->sprite_numbers));
+      for (i = 0; i < frame->sprite_count; i++)
+         draw_sprite(p, g, &frame->sprites[i], true, i + 1);
+   }
+   l->pens           = p->pens;
+   l->text           = p->text_pens;
+   l->sprites        = p->sprite_pens;
+   l->sprite_numbers = p->sprite_numbers;
+   l->background     = background_rgb(mixer);
+   l->fog_rgb        = mixer_rgb(mixer, NAMCO23_FOG_COLOUR);
+   l->fade_rgb       = mixer_rgb(mixer, NAMCO23_FADE_COLOUR);
+   l->fade           = 0xFFu - (mixer[NAMCO23_FADE_FACTOR] & 0xFF);
+   l->alpha_pen      = mixer[NAMCO23_ALPHA_PEN] & 0xFF;
+}
+
+const namco23_layers_t *namco23_picture_layers(const namco23_picture_t *p)
+{
+   return &p->layers;
+}
+
+const namco23_picture_memory_t *namco23_picture_memory(const namco23_picture_t *p)
+{
+   return &p->memory;
 }
 
 void namco23_picture_free(namco23_picture_t *p)

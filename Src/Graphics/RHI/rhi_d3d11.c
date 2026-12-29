@@ -969,8 +969,8 @@ static bool d3d11_configure(const rhi_config_t *config)
 
    d3d11_targets_free();
    dx.config              = *config;
-   if (config->namco22 && dx.bank_pages != RHI_NAMCO22_PAGES
-         && (!d3d11_bank_make(RHI_NAMCO22_PAGES, 1) || !d3d11_vs_make(VS_NAMCO22, CODE(dxbc_namco22_vert))
+   if (config->namco22 && dx.bank_pages != config->namco22
+         && (!d3d11_bank_make(config->namco22, 1) || !d3d11_vs_make(VS_NAMCO22, CODE(dxbc_namco22_vert))
             || !d3d11_ps_make(PS_NAMCO22, CODE(dxbc_namco22_frag)) || !d3d11_ps_make(PS_NAMCO22_MIX, CODE(dxbc_namco22_mix_frag))))
       return false;
    dsv.Format             = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;

@@ -51,6 +51,7 @@
 #include "OSD/Audio.h"
 #include "OSD/Logger.h"
 #include "OSD/Video.h"
+#include "OSD/Video.h"
 
 #define LINES          525
 /* A line has 814 pixels, of which there are 25.6 million a second */
@@ -1252,15 +1253,20 @@ static void draw_frame(namco23_t *m)
 {
    const UINT64 start     = timing_ticks();
    namco23_state_t *s     = &m->state;
-   namco23_frame_t frame;
+   const bool skip        = !m->pixels && (m->skips || !m->render);
 
    if (m->gorgon)
       namco23_geometry_set_fog_banks(m->geometry, s->cz_banks, s->cz_registers);
    else
       namco23_geometry_set_fog(m->geometry, s->c412_flags & 1 ? &m->c412_ram[C412_FOG + (s->c412_control & 4 ? 0x100 : 0)] : NULL);
-   namco23_geometry_finish(m->geometry, 0, !m->pixels, &frame);
+   namco23_geometry_finish(m->geometry, m->render ? namco23_render_extension(m->render) : 0, skip, &m->scene.frame);
    if (m->pixels)
-      namco23_picture_draw(m->picture, m->geometry, &frame, m->pixels, m->pitch);
+      namco23_picture_draw(m->picture, m->geometry, &m->scene.frame, m->pixels, m->pitch);
+   else if (!skip)
+   {
+      namco23_picture_prepare(m->picture, m->geometry, &m->scene.frame);
+      namco23_render_frame(m);
+   }
    m->timings.render = timing_ticks() - start;
 }
 
@@ -1270,12 +1276,38 @@ void namco23_set_picture(namco23_t *m, void *pixels, size_t pitch)
    m->pitch  = pitch;
 }
 
+void namco23_use_gpu(namco23_t *m)
+{
+   m->uses_gpu = true;
+}
+
+void namco23_attach_renderers(namco23_t *m, void *render, super_aa_t *super_aa)
+{
+   m->render   = render;
+   m->super_aa = super_aa;
+   if (render)
+   {
+      m->scene.picture = m->picture;
+      namco23_render_attach(render, &m->scene);
+   }
+}
+
+void namco23_render_frame(namco23_t *m)
+{
+   if (!m->render)
+      return;
+   namco23_render_draw(m->render);
+   super_aa_draw(m->super_aa);
+   video_end_frame();
+}
+
 /* From one blanking to the next, before which the frame is drawn */
-void namco23_run_frame(namco23_t *m, INT16 *audio, unsigned audio_frames)
+void namco23_run_frame(namco23_t *m, bool skip_render, INT16 *audio, unsigned audio_frames)
 {
    const UINT64 start = timing_ticks();
    unsigned i;
 
+   m->skips = skip_render;
    read_controls(m);
    for (i = 0; i < LINES; i++)
    {

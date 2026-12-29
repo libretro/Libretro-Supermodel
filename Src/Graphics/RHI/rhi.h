@@ -61,6 +61,7 @@ extern "C" {
 #define RHI_BANK_LEVELS 12
 /* or with rhi_config_t.namco22 so many, of one level: see shaders/glsl/namco22_bank.inc */
 #define RHI_NAMCO22_PAGES 6
+#define RHI_NAMCO23_PAGES 10
 
 /* One draw with quad.vert, which has an index buffer of 16 bits */
 #define RHI_QUADS_PER_DRAW 16383    /* 0xFFFF is not an index everywhere */
@@ -184,7 +185,8 @@ typedef struct rhi_config
    bool quads;                  /* geometry comes as quads */
    bool edges;                  /* the scene has the edges of polygons in its alpha */
    bool model2;                 /* the scene is of the Model 2: see Model2/Model2Render.c. No quads. */
-   bool namco22;                /* and here of the Namco System 22, whose text is part of it: see Namco22/Namco22Render.c */
+   unsigned namco22;            /* and here of the Namco System 22 or 23, whose text is part of it: how many pages the
+                                   texture memory has for it, 0 for none. See Namco22/Namco22RenderCore.c. */
 } rhi_config_t;
 
 typedef struct rhi_ui
@@ -224,7 +226,7 @@ typedef struct rhi_backend
    void (*destroy)(void);
 
    /* The sizes of the pictures. The texture memory keeps its contents, but for the first time with
-    * rhi_config_t.namco22. */
+    * rhi_config_t.namco22, whose pages stay as many as they are then. */
    bool (*configure)(const rhi_config_t *config);
 
    /* capabilities of the context */

@@ -1235,7 +1235,7 @@ static bool deko3d_configure(const rhi_config_t *config)
    dk.config = *config;
    if (config->namco22 && !dk.pages.size)
    {
-      if (!deko3d_picture_make(&dk.pages, DkImageFormat_R16_Uint, RHI_PACK(RHI_BANK_WIDTH, RHI_BANK_HEIGHT), 1, RHI_NAMCO22_PAGES, 0))
+      if (!deko3d_picture_make(&dk.pages, DkImageFormat_R16_Uint, RHI_PACK(RHI_BANK_WIDTH, RHI_BANK_HEIGHT), 1, config->namco22, 0))
          return false;
       deko3d_descriptor(IMAGE_BANK, &dk.pages, DkDsSource_Depth);
    }

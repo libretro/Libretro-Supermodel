@@ -22,7 +22,7 @@ static config_t config;
 static unsigned gpu_pictures;
 
 /* Nothing is drawn with a GPU: it is only counted */
-void namco22_render_attach(void *object, const namco22_scene_t *scene, bool super) { (void)object; (void)scene; (void)super; }
+void namco22_render_attach(void *object, const namco22_scene_t *scene) { (void)object; (void)scene; }
 void namco22_render_draw(void *object) { (void)object; gpu_pictures++; }
 void super_aa_draw(super_aa_t *aa) { (void)aa; }
 void video_end_frame(void) { }

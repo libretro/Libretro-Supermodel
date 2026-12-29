@@ -42,6 +42,7 @@
 #include "CPU/MIPS3/R4650.h"
 #include "Game.h"
 #include "GameLoader.h"
+#include "Graphics/Render2D.h"
 #include "Inputs/Inputs.h"
 #include "Model3/RTC72421.h"
 #include "Namco22/Namco22Link.h"
@@ -49,6 +50,7 @@
 #include "Namco23Geometry.h"
 #include "Namco23IO.h"
 #include "Namco23Picture.h"
+#include "Namco23Render.h"
 #include "OSD/Outputs.h"
 #include "Sound/C352.h"
 #include "Types.h"
@@ -164,6 +166,11 @@ typedef struct namco23
 
    UINT32 *pixels;                       /* where frames go to */
    size_t pitch;
+   bool uses_gpu;                        /* they are not to go there, but are drawn */
+   bool skips;                           /* the frame that runs is not drawn at all */
+   namco23_scene_t scene;
+   void *render;                         /* with this of Namco23Render.h, which can be NULL, */
+   super_aa_t *super_aa;                 /* and this */
    frame_timings_t timings;
 } namco23_t;
 
@@ -190,8 +197,16 @@ void namco23_audio_rate(unsigned frame_rate, unsigned *rate, unsigned *part);
  * apart, or NULL for none */
 void namco23_set_picture(namco23_t *m, void *pixels, size_t pitch);
 
-/* Runs a frame. The audio is stereo. */
-void namco23_run_frame(namco23_t *m, INT16 *audio, unsigned audio_frames);
+/* Or a GPU draws them. This is said once, after the ROMs came, */
+void namco23_use_gpu(namco23_t *m);
+/* and with what. @render: of namco23_render_create(), NULL if there is none now. */
+void namco23_attach_renderers(namco23_t *m, void *render, super_aa_t *super_aa);
+
+/* Runs a frame. @skip_render: the GPU does not draw it. The audio is stereo. */
+void namco23_run_frame(namco23_t *m, bool skip_render, INT16 *audio, unsigned audio_frames);
+
+/* Draws the last frame again, with the GPU */
+void namco23_render_frame(namco23_t *m);
 
 void namco23_save_state(namco23_t *m, blockfile_t *file);
 void namco23_load_state(namco23_t *m, blockfile_t *file);

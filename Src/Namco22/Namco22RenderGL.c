@@ -84,7 +84,7 @@ static GLuint compile(GLenum type, const char *source)
 
       log[0] = '\0';
       glGetShaderInfoLog(shader, sizeof(log), NULL, log);
-      ErrorLog("Namco System 22: a shader does not compile: %s", log);
+      ErrorLog("Namco: a shader does not compile: %s", log);
    }
    return shader;
 }
@@ -117,12 +117,12 @@ static GLuint link(const char *vertex_source, const char *fragment_source)
       glUseProgram(0);
       return program;
    }
-   ErrorLog("Namco System 22: the shaders cannot be used here.");
+   ErrorLog("Namco: the shaders cannot be used here.");
    glDeleteProgram(program);
    return 0;
 }
 
-bool namco22_gl_init(namco22_gl_t *gl)
+bool namco22_gl_init(namco22_gl_t *gl, unsigned pages)
 {
    unsigned i;
 
@@ -140,7 +140,7 @@ bool namco22_gl_init(namco22_gl_t *gl)
    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, 0);
-   glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_R16UI, RHI_BANK_WIDTH, RHI_BANK_HEIGHT, RHI_NAMCO22_PAGES, 0, GL_RED_INTEGER,
+   glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_R16UI, RHI_BANK_WIDTH, RHI_BANK_HEIGHT, (GLsizei)pages, 0, GL_RED_INTEGER,
          GL_UNSIGNED_SHORT, NULL);
    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
 
@@ -209,7 +209,7 @@ bool namco22_gl_resize(namco22_gl_t *gl, unsigned width, unsigned height)
    complete = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
    glBindFramebuffer(GL_FRAMEBUFFER, 0);
    if (!complete)
-      ErrorLog("Namco System 22: no framebuffer of %ux%u.", width, height);
+      ErrorLog("Namco: no framebuffer of %ux%u.", width, height);
    return complete;
 }
 

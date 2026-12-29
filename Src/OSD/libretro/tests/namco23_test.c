@@ -18,6 +18,14 @@ static UINT32 seed;
 static UINT32 hash;
 static UINT8 state[40 << 20], after[40 << 20];
 static config_t config;
+static unsigned gpu_pictures;
+
+/* Nothing is drawn with a GPU: it is only counted, and what there is for it is checked */
+void namco23_render_attach(void *object, const namco23_scene_t *scene) { (void)object; (void)scene; }
+int namco23_render_extension(const void *object) { (void)object; return 0; }
+void namco23_render_draw(void *object) { (void)object; gpu_pictures++; }
+void super_aa_draw(super_aa_t *aa) { (void)aa; }
+void video_end_frame(void) { }
 
 static UINT32 next_random(void)
 {
@@ -479,7 +487,7 @@ static void test_machine(void)
    m->state.scroll_x                    = 0x35C;
    m->text_ram[0x1E000 / 4 + 1]         = 0x00010000;  /* the third of the first row */
    for (i = 0; i < 4; i++)
-      namco23_run_frame(m, audio, i & 1 ? 1472 : 1473);
+      namco23_run_frame(m, false, audio, i & 1 ? 1472 : 1473);
    CHECK(PIXEL(31, 0) == 0x010203 && PIXEL(32, 0) == 0xFFFFFF && PIXEL(47, 15) == 0xFFFFFF && PIXEL(48, 0) == 0x010203 && PIXEL(32, 16) == 0x010203);
    CHECK(m->ram[0x1000 / 4] == 4);
    CHECK(PIXEL(0, 0) == 0x010203 && PIXEL(639, 479) == 0x010203);
@@ -491,7 +499,7 @@ static void test_machine(void)
       send_quad(m, 200, 2, 0x40, 150, 50, 250, 150);
       send_quad(m, 50, 3, 0x80, 120, 60, 130, 70);
       send_quad(m, 300, 4, 0x20, 240, 50, 260, 150);
-      namco23_run_frame(m, audio, 1472);
+      namco23_run_frame(m, false, audio, 1472);
    }
    CHECK(PIXEL(150, 100) == 0x204060 && PIXEL(100, 50) == 0x204060 && PIXEL(199, 149) == 0x204060);
    CHECK(PIXEL(99, 100) == 0x010203 && PIXEL(260, 100) == 0x010203 && PIXEL(150, 49) == 0x010203 && PIXEL(150, 150) == 0x010203);
@@ -504,7 +512,7 @@ static void test_machine(void)
    CHECK(blockfile_finish(&file));
    size = (size_t)file.offset;
    for (i = 0; i < 4; i++)
-      namco23_run_frame(m, audio, 1472);
+      namco23_run_frame(m, false, audio, 1472);
    memcpy(before, picture, sizeof(before));
    blockfile_open_write(&file, after, sizeof(after));
    namco23_save_state(m, &file);
@@ -517,12 +525,46 @@ static void test_machine(void)
    for (i = 0; i < 4; i++)
    {
       namco23_set_picture(m, i == 3 ? picture : NULL, NAMCO23_WIDTH * sizeof(*picture));
-      namco23_run_frame(m, audio, 1472);
+      namco23_run_frame(m, false, audio, 1472);
    }
    blockfile_open_write(&file, state, sizeof(state));
    namco23_save_state(m, &file);
    CHECK(blockfile_finish(&file) && file.offset == size && !memcmp(state, after, size));
    CHECK(!memcmp(before, picture, sizeof(before)) && m->ram[0x1000 / 4] == 10);
+
+   /* A GPU gets each picture that is asked for with all that is in it, and the machine goes on as without one */
+   blockfile_open_write(&file, state, sizeof(state));
+   namco23_save_state(m, &file);
+   CHECK(blockfile_finish(&file) && file.offset == size);
+   for (i = 0; i < 4; i++)
+      namco23_run_frame(m, false, audio, 1472);
+   blockfile_open_write(&file, after, sizeof(after));
+   namco23_save_state(m, &file);
+   CHECK(blockfile_finish(&file) && file.offset == size);
+   blockfile_open_read(&file, state, size);
+   namco23_load_state(m, &file);
+   namco23_set_picture(m, NULL, 0);
+   namco23_use_gpu(m);
+   namco23_attach_renderers(m, &gpu_pictures, NULL);
+   for (i = 0; i < 4; i++)
+   {
+      send_quad(m, 100, 1, 0x40, 100, 50, 200, 150);
+      namco23_run_frame(m, i == 2, audio, 1472);
+   }
+   CHECK(gpu_pictures == 3 && m->scene.frame.count == 1);
+   {
+      const namco23_layers_t *layers = namco23_picture_layers(m->scene.picture);
+      CHECK(layers->background == 0x010203 && layers->pens[0x100] == 0x204060);
+      CHECK(layers->text[31] == NAMCO23_NO_TEXT && layers->text[32] == 1 && layers->text[48] == NAMCO23_NO_TEXT);
+      CHECK(layers->text_mix[1][0] == 0xFF00 && layers->text_mix[1][3] == 0);
+   }
+   blockfile_open_read(&file, state, size);
+   namco23_load_state(m, &file);
+   for (i = 0; i < 4; i++)
+      namco23_run_frame(m, i == 2, audio, 1472);
+   blockfile_open_write(&file, state, sizeof(state));
+   namco23_save_state(m, &file);
+   CHECK(blockfile_finish(&file) && file.offset == size && !memcmp(state, after, size));
    namco23_free(m);
 }
 
@@ -548,20 +590,20 @@ static void test_games(void)
       for (i = 0; i < 3; i++)
       {
          send_quad(m, 100, 1, 0x40, 100, 50, 200, 150);
-         namco23_run_frame(m, audio, 1472);
+         namco23_run_frame(m, false, audio, 1472);
       }
       CHECK(PIXEL(10, 10) == 0x010203 && PIXEL(150, 100) == 0x204060);
       blockfile_open_write(&file, state, sizeof(state));
       namco23_save_state(m, &file);
       CHECK(blockfile_finish(&file));
       size = (size_t)file.offset;
-      namco23_run_frame(m, audio, 1472);
+      namco23_run_frame(m, false, audio, 1472);
       blockfile_open_write(&file, after, sizeof(after));
       namco23_save_state(m, &file);
       CHECK(blockfile_finish(&file));
       blockfile_open_read(&file, state, size);
       namco23_load_state(m, &file);
-      namco23_run_frame(m, audio, 1472);
+      namco23_run_frame(m, false, audio, 1472);
       blockfile_open_write(&file, state, sizeof(state));
       namco23_save_state(m, &file);
       CHECK(blockfile_finish(&file) && file.offset == size && !memcmp(state, after, size));

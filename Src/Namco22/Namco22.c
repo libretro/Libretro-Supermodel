@@ -1954,10 +1954,10 @@ void namco22_attach_renderers(namco22_t *m, void *render, super_aa_t *super_aa)
    m->super_aa = super_aa;
    if (render)
    {
-      namco22_scene_t scene;
-      scene.polygons = m->polygons;
-      scene.video    = &m->video;
-      namco22_render_attach(render, &scene, m->super);
+      m->scene.polygons = m->polygons;
+      m->scene.video    = &m->video;
+      m->scene.super    = m->super;
+      namco22_render_attach(render, &m->scene);
    }
 }
 

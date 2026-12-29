@@ -36,7 +36,7 @@
 typedef struct namco22_gl
 {
    GLuint programs[2];                /* the scene's, and what mixes that with the text */
-   GLuint bank;                       /* RHI_NAMCO22_PAGES as those of rhi_backend_t.bank_upload */
+   GLuint bank;                       /* pages as those of rhi_backend_t.bank_upload */
    GLuint vertices, vao, empty_vao;
    GLuint view;
    GLuint framebuffer, colour, depth; /* of the scene */
@@ -44,7 +44,7 @@ typedef struct namco22_gl
 } namco22_gl_t;
 
 /* The context has to be current. False if the driver does not take the shaders. */
-bool namco22_gl_init(namco22_gl_t *gl);
+bool namco22_gl_init(namco22_gl_t *gl, unsigned pages);
 void namco22_gl_free(namco22_gl_t *gl);
 /* The size of the whole picture */
 bool namco22_gl_resize(namco22_gl_t *gl, unsigned width, unsigned height);

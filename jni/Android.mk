@@ -102,6 +102,7 @@ SOURCES_C := \
     $(CORE_DIR)/Src/Namco22/Namco22Link.c \
     $(CORE_DIR)/Src/Namco22/Namco22Polygons.c \
     $(CORE_DIR)/Src/Namco22/Namco22Render.c \
+    $(CORE_DIR)/Src/Namco22/Namco22RenderCore.c \
     $(CORE_DIR)/Src/Namco22/Namco22RenderGL.c \
     $(CORE_DIR)/Src/Namco22/Namco22Video.c \
     $(CORE_DIR)/Src/Namco23/Namco23.c \
@@ -109,6 +110,7 @@ SOURCES_C := \
     $(CORE_DIR)/Src/Namco23/Namco23Geometry.c \
     $(CORE_DIR)/Src/Namco23/Namco23IO.c \
     $(CORE_DIR)/Src/Namco23/Namco23Picture.c \
+    $(CORE_DIR)/Src/Namco23/Namco23Render.c \
     $(CORE_DIR)/Src/Sound/C352.c \
     $(CORE_DIR)/Src/CPU/V60/V60.c \
     $(CORE_DIR)/Src/Model2/Model2Quad.c \

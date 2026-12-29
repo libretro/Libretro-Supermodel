@@ -1913,7 +1913,7 @@ static void vk_targets_free(void)
    vk_image_free(&vk.main);
 }
 
-/* What only the Namco System 22 has */
+/* What only the Namco Systems have */
 static bool vk_namco22_make(void)
 {
    vk_state_t s;
@@ -1921,7 +1921,7 @@ static bool vk_namco22_make(void)
 
    if (vk.pages.image)
       return true;
-   if (!vk_image_make(&vk.pages, VK_FORMAT_R16_UINT, RHI_PACK(RHI_BANK_WIDTH, RHI_BANK_HEIGHT), 1, RHI_NAMCO22_PAGES, 0,
+   if (!vk_image_make(&vk.pages, VK_FORMAT_R16_UINT, RHI_PACK(RHI_BANK_WIDTH, RHI_BANK_HEIGHT), 1, vk.config.namco22, 0,
             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT) || !vk_record())
       return false;
    vk_image_barrier(vk.pages.image, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,

@@ -357,7 +357,7 @@ static bool configure_rhi(int crt_colors, int upscale_mode)
 {
    const unsigned aa = (unsigned)MAX(1, session.aa);
    const bool model2 = session.machine->model1 || session.machine->model2;   /* the same renderer */
-   const bool namco  = session.machine->namco22 != NULL;
+   const unsigned namco = session.machine->namco23 ? RHI_NAMCO23_PAGES : session.machine->namco22 ? RHI_NAMCO22_PAGES : 0;
    const bool quads  = !model2 && !namco && config_get_bool(&config, "QuadRendering", false);
    const bool edges  = !model2 && !namco && config_get_bool(&config, "EdgeAntiAliasing", false);
    /* At the resolution of the Model 3 there is nothing to filter */
@@ -372,7 +372,7 @@ static bool configure_rhi(int crt_colors, int upscale_mode)
    rhi.quads         = quads && (g_rhi->caps() & RHI_CAP_QUADS);
    rhi.edges         = edges && (g_rhi->caps() & RHI_CAP_EDGES);
    rhi.model2        = model2 && (g_rhi->caps() & RHI_CAP_MODEL2);
-   rhi.namco22       = namco && (g_rhi->caps() & RHI_CAP_NAMCO22);
+   rhi.namco22       = (g_rhi->caps() & RHI_CAP_NAMCO22) ? namco : 0;
    if (edges && !rhi.edges)
       InfoLog("%s: no edge anti-aliasing here.", g_rhi->label);
    if (quads && !rhi.quads)
@@ -400,11 +400,12 @@ static bool create_render3d(void)
 {
    new3d_config_t new3d;
 
-   if (session.machine->namco22)
+   if (session.machine->namco22 || session.machine->namco23)
    {
-      const bool there = namco22_render_create(&render3d, g_rhi, config_get_bool(&config, "WideScreen", false));
+      const bool wide  = config_get_bool(&config, "WideScreen", false);
+      const bool there = session.machine->namco23 ? namco23_render_create(&render3d, g_rhi, wide) : namco22_render_create(&render3d, g_rhi, wide);
       if (!there)
-         ErrorLog("%s: no renderer for the Namco System 22.", g_rhi ? g_rhi->label : "OpenGL");
+         ErrorLog("%s: no renderer for the Namco System %d.", g_rhi ? g_rhi->label : "OpenGL", session.machine->namco23 ? 23 : 22);
       return there;
    }
    if (session.machine->model1 || session.machine->model2)

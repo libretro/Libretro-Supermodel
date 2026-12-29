@@ -74,6 +74,29 @@ void namco23_picture_free(namco23_picture_t *p);
 void namco23_picture_draw(namco23_picture_t *p, const namco23_geometry_t *g, const namco23_frame_t *frame,
       UINT32 *pixels, size_t pitch);
 
+/*
+ * The same for a GPU: what there is of the frame but for the polygons. It stays until the next one.
+ *
+ * A pixel with text of a pen, of which the lower 8 bits tell, has (text + image * factor) / 256 of each colour then.
+ */
+typedef struct namco23_layers
+{
+   const UINT32 *pens;                   /* NAMCO23_COLOURS of 0xRRGGBB */
+   const UINT16 *text;                   /* a pen for each pixel, or NAMCO23_NO_TEXT */
+   const UINT16 *sprites;                /* and of the sprites, not drawn if there are none */
+   const UINT16 *sprite_numbers;         /* which one has a pixel, from 1 on, or 0 */
+   UINT16 text_mix[256][6];              /* for each colour what is added, and the factors */
+   UINT32 background;
+   UINT32 fog_rgb, fade_rgb, fade;       /* of the sprites. FF for none. */
+   unsigned alpha_pen;                   /* those from here on have the alpha of a sprite */
+} namco23_layers_t;
+
+#define NAMCO23_NO_TEXT 0xFFFF
+
+void namco23_picture_prepare(namco23_picture_t *p, const namco23_geometry_t *g, const namco23_frame_t *frame);
+const namco23_layers_t *namco23_picture_layers(const namco23_picture_t *p);
+const namco23_picture_memory_t *namco23_picture_memory(const namco23_picture_t *p);
+
 #ifdef __cplusplus
 }
 #endif

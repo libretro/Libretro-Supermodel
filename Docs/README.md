@@ -43,8 +43,8 @@ Raspberry Pi and other ARM64 Linux systems.
   and Direct3D 9, which stay with the picture of the CPU. Cabinets can't be linked yet.
 - **Games of the Namco System 23, Super System 23 and System 22.5:** Time Crisis II, Crisis Zone, Panic Park,
   Downhill Bikers, Final Furlong, Final Furlong 2, Rapid River, Gunmen Wars, Race On!, 500 GP and Angler King. The
-  picture is drawn by the CPU at the 640x480 pixels of the board: the options of the renderers are without effect.
-  Cabinets can't be linked yet.
+  picture is drawn as that of a System 22: by the CPU, or above the 640x480 pixels of the board by the GPU. Cabinets
+  can't be linked yet.
 - **Video options:** internal resolution from half to 8x native, supersampling,
   edge anti-aliasing, CRT colour profiles, a widescreen hack (optionally with a wide background
   layer), 2D upscaling filters and crosshairs.
@@ -232,7 +232,7 @@ off-screen shot without aiming away; `The Lost World: Mouse Edge Reload`
 treats a mouse shot within 5% of the screen edge the same way.
 
 `Show Crosshairs` is Automatic by default: player 1's crosshair in The Lost
-World, whose gun needs an aim marker, and none in L.A. Machineguns and The
+World, Time Crisis, Time Crisis II and Crisis Zone, whose guns need an aim marker, and none in L.A. Machineguns and The
 Ocean Hunter, which draw their own. The other values force a fixed choice.
 
 ### Star Wars Arcade and Wing War
