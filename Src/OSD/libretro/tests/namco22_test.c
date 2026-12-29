@@ -377,6 +377,83 @@ static namco22_t *start(const char *name, const char *stepping)
    return m;
 }
 
+static int wheel_effect;
+static float wheel_force;
+
+void inputs_effect(inputs_t *inputs, const input_t *input, int effect, float force)
+{
+   (void)inputs;
+   (void)input;
+   wheel_effect = effect;
+   wheel_force  = force;
+}
+
+/* Bytes as Rave Racer has them, and Dirt Dash's from its MCU */
+static void test_wheel(void)
+{
+   static inputs_t inputs;
+   static INT16 audio[2 * 1500];
+   namco22_t *m;
+
+   memset(&inputs, 0, sizeof(inputs));
+   m           = start("raverace", "S22");
+   m->inputs   = &inputs;
+   wheel_force = 0.0f;
+   m->state.system[SYSTEM_MCU(m)] = 1;
+   m->shared_ram[0x2A / 2]        = 3;
+   run_wheel(m);
+   CHECK(wheel_force == 0.0f);                         /* 0 is as strong as can be, but the relay is off, */
+   m->shared_ram[0x20 / 2] = 8;
+   run_wheel(m);
+   CHECK(wheel_force == 0.0f);                         /* and takes a frame */
+   run_wheel(m);
+   CHECK(wheel_effect == DRIVE_EFFECT_CONSTANT_FORCE && wheel_force == -1.0f);
+   m->shared_ram[0x40 / 2] = 0x02;
+   run_wheel(m);
+   CHECK(wheel_force == 1.0f);
+   m->shared_ram[0x40 / 2] = 0xFF;
+   run_wheel(m);
+   CHECK(wheel_force == 0.0f);
+   m->shared_ram[0x40 / 2] = 0x7E;                     /* the highest bit of the byte is the lowest of it */
+   run_wheel(m);
+   CHECK(wheel_force == 1.0f / 63.0f);
+   m->shared_ram[0x40 / 2] = 0xF8;                     /* and the lowest its highest */
+   run_wheel(m);
+   CHECK(wheel_force == -32.0f / 63.0f);
+   m->shared_ram[0x20 / 2] = 0;
+   run_wheel(m);
+   CHECK(wheel_force == 0.0f);
+   namco22_reset(m);
+   CHECK(wheel_effect == DRIVE_EFFECT_STOP);
+   namco22_free(m);
+
+   m         = start("dirtdash", "SS22");
+   m->inputs = &inputs;
+   m->mcu.ports->send(m, 0, 0x02);
+   CHECK(wheel_force == 0.0f);
+   mcu_write_port(m, 5, 2);
+   mcu_write_port(m, 4, 0x20);
+   m->mcu.ports->send(m, 0, 0x02);
+   CHECK(wheel_force == 1.0f);
+   mcu_write_port(m, 5, 0);
+   mcu_write_port(m, 4, 0);
+   CHECK(wheel_force == 1.0f);
+   mcu_write_port(m, 4, 0x20);
+   CHECK(wheel_force == 0.0f);
+
+   /* The speaker for the road is at the fourth output, and half as loud */
+   m->sound[0]    = 100;
+   m->sound[1]    = 200;
+   m->sound[2]    = 1000;
+   m->sound[3]    = 300;
+   m->sound_count = 1;
+   config_set_bool(&config, "EmulateSound", true);
+   config_set_int(&config, "SoundVolume", 100);
+   run_sound(m, audio, 1);
+   CHECK(audio[0] == 250 && audio[1] == 350);
+   namco22_free(m);
+}
+
 static void test_machine(void)
 {
    static INT16 audio[2 * 1500];
@@ -557,6 +634,7 @@ int main(void)
    check_hash("C352 with states", run_c352(true), 0x1A001B74);
    test_machine();
    test_super();
+   test_wheel();
    printf("namco22_test: %s\n", failures ? "FAILED" : "ok");
    return failures != 0;
 }

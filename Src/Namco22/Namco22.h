@@ -122,7 +122,7 @@ typedef struct namco22_state
    UINT8 chip_select;
    UINT8 volume_control;
    UINT8 motor, motor_next;         /* of the skis' steps */
-   UINT8 unused[1];
+   UINT8 wheel_relay;               /* of the wheel's motor. It is on. */
 } namco22_state_t;
 
 typedef struct namco22
@@ -191,7 +191,11 @@ typedef struct namco22
    UINT16 gun[2];
    INT32 turning[2];                /* pedal, or both axes of a ball */
 
+   bool wheel_motor;                /* it is told by the I/O board */
+   int force;                       /* of the wheel, 3F at most to the right, or less than 0 to the left */
+
    UINT32 gains[C352_OUTPUTS];      /* 10000 for 1 */
+   INT32 own_speaker[2];            /* of the cabinet, at the outputs for the rear: 2 for one as loud as those in front */
    INT16 sound[NAMCO22_SOUND_FRAMES * C352_OUTPUTS];
    unsigned sound_count;            /* frames that are there */
 

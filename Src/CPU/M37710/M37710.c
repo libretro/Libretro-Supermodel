@@ -398,6 +398,11 @@ static void write_register(m37710_t *c, UINT32 a, UINT8 d)
       case 0x39:
          c->uart_baud[n] = d;
          break;
+      case 0x32:
+      case 0x3A:
+         if (c->ports->send)
+            c->ports->send(c->ports->object, n, d);
+         break;
       case 0x34:
       case 0x3C:
          c->uart_ctrl_reg0[n] = (UINT8)((d & ~8) | (c->uart_ctrl_reg0[n] & 8));

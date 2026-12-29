@@ -63,6 +63,7 @@
 #include <retro_inline.h>
 #include <retro_miscellaneous.h>
 
+#include "Model3/DriveBoard/DriveBoard.h"
 #include "Namco22.h"
 #include "OSD/Audio.h"
 #include "OSD/Logger.h"
@@ -183,6 +184,22 @@ static UINT64 timing_ticks(void)
 {
    return (UINT64)cpu_features_get_perf_counter();
 }
+
+/* Speakers that are elsewhere in the cabinet, at the outputs of the C352 for the rear: in halves of the level of those
+ * in front. What Air Combat 22 has there is the front once more, for a subwoofer. */
+struct own_speakers
+{
+   const char *name;
+   INT32 levels[2];
+};
+
+static const struct own_speakers own_speakers[] =
+{
+   { "tokyowar", { 1, 2 } },        /* one that shakes the seat, and the crew's voices behind the head */
+   { "cybrcycc", { 2, 0 } },        /* in the tank */
+   { "aquajet",  { 2, 0 } },
+   { "dirtdash", { 0, 1 } }         /* the road */
+};
 
 static bool is_game(const namco22_t *m, const char *name)
 {
@@ -1560,6 +1577,37 @@ static void move_motor(namco22_t *m)
    s->motor_frames = 30;
 }
 
+/*
+ * The motor of the wheel gets a byte each frame, in which bit 1 is on for a turn to the right, and bits 2 to 7 are how
+ * weak it is, with the lowest bit at the top. It means nothing as long as the relay is off: it starts with 0, which is
+ * as strong as can be, and Rave Racer leaves the last one there at the end of a race.
+ */
+static void turn_wheel(namco22_t *m, UINT8 command, bool on)
+{
+   int force = 0;
+   int i;
+
+   if (on)
+   {
+      for (i = 0; i < 6; i++)
+         force = force << 1 | (~command >> (2 + i) & 1);
+      if (!(command & 2))
+         force = -force;
+   }
+   if (force == m->force)
+      return;
+   m->force = force;
+   if (m->inputs)
+      inputs_effect(m->inputs, &m->inputs->steering, DRIVE_EFFECT_CONSTANT_FORCE, (float)force / 63.0f);
+}
+
+static void mcu_send(void *object, unsigned uart, UINT8 data)
+{
+   namco22_t *m = (namco22_t *)object;
+   if (!uart && m->controls == CONTROLS_DIRT_DASH)
+      turn_wheel(m, data, m->state.wheel_relay != 0);
+}
+
 static void mcu_write_port(void *object, unsigned port, UINT8 data)
 {
    namco22_t *m       = (namco22_t *)object;
@@ -1576,6 +1624,12 @@ static void mcu_write_port(void *object, unsigned port, UINT8 data)
    s->mcu_control = data;
    if ((risen & 0x20) && (m->controls == CONTROLS_ALPINE || m->controls == CONTROLS_ALPINE_SURFER))
       move_motor(m);
+   if ((risen & 0x20) && m->controls == CONTROLS_DIRT_DASH)
+   {
+      s->wheel_relay = s->mcu_outputs >> 1 & 1;
+      if (!s->wheel_relay)
+         turn_wheel(m, 0, false);
+   }
    if (!m->outputs)
       return;
    if (risen & 0x20)
@@ -1612,14 +1666,14 @@ void namco22_audio_rate(unsigned frame_rate, unsigned *rate, unsigned *part)
    }
 }
 
-/* The front of the C352, to which the speakers in the back are added where a cabinet has them. What
- * else is wired to those outputs is not for the ear. */
+/* The front of the C352, to which the speakers in the back are added where a cabinet has them. Others have speakers of
+ * their own at those outputs, which are in the middle. */
 static void run_sound(namco22_t *m, INT16 *audio, unsigned audio_frames)
 {
    const int volume     = MAX(0, MIN(200, config_get_int(m->config, "SoundVolume", 0)));
    const unsigned left  = config_get_bool(m->config, "FlipStereo", false) ? 1 : 0;
    const bool rear      = m->game.audio == GAME_AUDIO_QUAD_1_FLR_2_RLR;
-   const INT64 factor   = AUDIO_FACTOR(volume, rear ? 200 : 100);
+   const INT64 factor   = AUDIO_FACTOR(volume, rear ? 400 : 200);
    const INT16 *samples = m->sound;
    unsigned i;
 
@@ -1632,10 +1686,11 @@ static void run_sound(namco22_t *m, INT16 *audio, unsigned audio_frames)
    else
       for (i = 0; i < audio_frames; i++, samples += C352_OUTPUTS)
       {
-         INT32 sums[2];
+         const INT32 own = samples[2] * m->own_speaker[0] + samples[3] * m->own_speaker[1];
+         INT32 sums[2];             /* in halves */
          unsigned k;
-         sums[0] = samples[0] + (rear ? samples[2] : 0);
-         sums[1] = samples[1] + (rear ? samples[3] : 0);
+         sums[0] = 2 * (samples[0] + (rear ? samples[2] : 0)) + own;
+         sums[1] = 2 * (samples[1] + (rear ? samples[3] : 0)) + own;
          for (k = 0; k < 2; k++)
          {
             const INT64 sample = AUDIO_PRODUCT(sums[k] * factor);
@@ -1792,6 +1847,21 @@ static void read_controls(namco22_t *m)
    m->buttons = (UINT16)~pressed;
 }
 
+/*
+ * The MCU sends the I/O board as many bytes from 40 on as 2A says, the first of which is for the motor of the wheel. Bit
+ * 3 at 20 is its relay, which takes a moment to close: Rave Racer has it on a frame before its first byte is there. That
+ * only has a motor if its test mode says so, under CHECK.
+ */
+static void run_wheel(namco22_t *m)
+{
+   const UINT16 *ram = m->shared_ram;
+   const bool sent   = m->state.system[SYSTEM_MCU(m)] && (ram[0x2A / 2] & 0xF);
+   const UINT8 relay = (UINT8)(ram[0x20 / 2] >> 3 & 1);
+
+   turn_wheel(m, (UINT8)ram[0x40 / 2], sent && relay && m->state.wheel_relay);
+   m->state.wheel_relay = relay;
+}
+
 /* The I/O board of a System 22 has a C74 too, whose program is not run. It tells about the controls and
  * counts coins. */
 static void run_io_board(namco22_t *m)
@@ -1801,6 +1871,8 @@ static void run_io_board(namco22_t *m)
    const UINT8 coins      = (UINT8)((m->buttons >> 12 & 1) | (m->buttons >> 8 & 2));
    const unsigned dropped = s->coins & ~(unsigned)coins;
 
+   if (m->wheel_motor)
+      run_wheel(m);
    if (!s->system[SYSTEM_MCU(m)])
       return;
    ram[0x30 / 2] = m->buttons;
@@ -2157,6 +2229,7 @@ void namco22_reset(namco22_t *m)
    s->volume_control = 0;
    s->mcu_control    = 0;
    s->mcu_outputs    = 0;
+   s->wheel_relay    = 0;
    s->motor          = 2;
    s->motor_next     = 2;
    s->motor_frames   = 0;
@@ -2169,6 +2242,9 @@ void namco22_reset(namco22_t *m)
       s->volumes[i]  = 0x7F;        /* all of it */
    s->position_line  = -1;
    update_gains(m);
+   m->force          = 0;
+   if (m->inputs)
+      inputs_effect(m->inputs, &m->inputs->steering, DRIVE_EFFECT_STOP, 0.0f);
 
    namco22_link_reset(&m->link);
    namco22_video_reset(&m->video);
@@ -2361,6 +2437,7 @@ static void init_chips(namco22_t *m)
    m->mcu_ports.read           = mcu_read_port;
    m->mcu_ports.write          = mcu_write_port;
    m->mcu_ports.read_analog    = mcu_read_analog;
+   m->mcu_ports.send           = mcu_send;
    m37710_init(&m->mcu, m->super ? M37710_M37710S4 : M37710_M37702M2, &m->mcu_bus, &m->mcu_ports, m->mcu_program);
    c352_init(&m->c352, m->sample_rom, SAMPLE_SIZE);
 }
@@ -2423,6 +2500,7 @@ bool namco22_load(namco22_t *m, const game_t *game, rom_set_t *roms)
    m->key_offset   = board->key_offset;
    m->key_number   = board->key_number;
    m->start_lamp   = board->start_lamp;
+   m->wheel_motor  = is_game(m, "raverace") || is_game(m, "acedrive") || is_game(m, "victlap");
 
    program_size    = !m->super ? 0x200000 : rom_set_region_size(roms, "maincpu") > 0x400000 ? 0x800000 : 0x400000;
    m->program_mask = (UINT32)program_size - 1;
@@ -2443,6 +2521,9 @@ bool namco22_load(namco22_t *m, const game_t *game, rom_set_t *roms)
    }
    for (i = 0; i < NAMCO22_POLYGON_WORDS; i++)
       m->polygon_ram[i] = 0xCCCCCCCC;
+   for (i = 0; i < ARRAY_SIZE(own_speakers); i++)
+      if (is_game(m, own_speakers[i].name))
+         memcpy(m->own_speaker, own_speakers[i].levels, sizeof(m->own_speaker));
    m->state.random  = 0x9D14ABD7;
    m->buttons       = 0xFFFF;
    namco22_clear_nvram(m);

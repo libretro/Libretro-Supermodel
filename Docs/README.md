@@ -58,7 +58,9 @@ Raspberry Pi and other ARM64 Linux systems.
   rumble motors. It needs the ROM of the drive board in the ROM set, which is
   optional: for the Model 2 `epr-16488a` (Daytona USA), `epr-17891` or
   `epr-17182` (Sega Rally) and `epr-18261` (Indy 500, Over Rev, Super GT 24h,
-  Touring Car).
+  Touring Car). Of the Namco games Rave Racer, Ace Driver, Victory Lap and Dirt Dash have
+  it, without a ROM of its own; Rave Racer only with FEEDBACK STEERING on, under CHECK
+  in its test mode.
 - **Linked cabinets:** experimental network play of Model 2 and 3 games through RetroArch
   Netplay (see [Linked-cabinet networking](#linked-cabinet-networking)).
 

@@ -68,6 +68,7 @@ typedef struct m37710_ports
    UINT8 (*read)(void *object, unsigned port);                 /* 0 to 8 */
    void (*write)(void *object, unsigned port, UINT8 data);
    UINT16 (*read_analog)(void *object, unsigned channel);      /* 0 to 7 */
+   void (*send)(void *object, unsigned uart, UINT8 data);      /* 0 or 1, at once */
 } m37710_ports_t;
 
 struct m37710;
