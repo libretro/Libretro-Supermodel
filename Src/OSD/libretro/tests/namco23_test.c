@@ -336,6 +336,61 @@ static UINT32 run_h8(bool wide, bool saves)
    return hash;
 }
 
+static bool h8_steady(void *object, UINT32 addr) { (void)object; return addr >= 0x80000 && addr < 0x90000; }
+
+/* A loop that waits for a byte from outside, with a timer that goes on: whether it is skipped makes no difference */
+static void test_h8_wait(void)
+{
+   static const UINT8 loop[] =
+   {
+      0x6A, 0x28, 0x00, 0x08, 0x00, 0x00,              /* mov.b @80000,r0l */
+      0x47, 0xF8,                                      /* beq to it */
+      0x0A, 0x09, 0x40, 0xF4                           /* inc.b r1l, bra to it */
+   };
+   static h83002_t chips[2];
+   static UINT8 states[2][0x1000];
+   h8_pins_t pins;
+   bus_t bus;
+   int i, k, used[2];
+
+   memset(&bus, 0, sizeof(bus));
+   memset(&pins, 0, sizeof(pins));
+   bus.read8       = h8_read8;
+   bus.read16      = h8_read16;
+   bus.write8      = h8_write8;
+   bus.write16     = h8_write16;
+   pins.write_port = h8_write_port;
+   memset(h8_ram, 0, sizeof(h8_ram));
+   memset(h8_rom, 0, sizeof(h8_rom));
+   h8_rom[2] = 1;
+   memcpy(&h8_rom[0x100], loop, sizeof(loop));
+   for (k = 0; k < 2; k++)
+   {
+      h83002_init(&chips[k], &bus, &pins, h8_rom, sizeof(h8_rom), SERIAL_BIT, 0);
+      if (k)
+         h83002_skip_idle(&chips[k], h8_steady);
+      h83002_reset(&chips[k]);
+      chips[k].tstr |= 1;
+   }
+   for (i = 0; i < 400; i++)
+   {
+      h8_ram[0] = i % 7 == 3;                          /* 80000 */
+      for (k = 0; k < 2; k++)
+      {
+         blockfile_t file;
+
+         hash    = 2166136261u;
+         used[k] = h83002_run(&chips[k], 1 + i * 37 % 900);
+         CHECK(!k || used[k] < 64 || chips[k].cpu.idle.known);
+         blockfile_open_write(&file, states[k], sizeof(states[k]));
+         h83002_save_state(&chips[k], &file, "CPU");
+         CHECK(blockfile_finish(&file));
+      }
+      CHECK(used[0] == used[1] && !memcmp(states[0], states[1], sizeof(states[0])));
+   }
+   CHECK((chips[1].cpu.er[1] & 0xFF) != 0);
+}
+
 /******************************************************************************
  The Machine
 ******************************************************************************/
@@ -1049,6 +1104,7 @@ int main(void)
    check_hash("R4650 with states", run_mips(true), 0x049E4BE0);
    check_hash("H8/3002", run_h8(true, false), 0x422EDDFD);
    check_hash("H8/3002 with states", run_h8(true, true), 0x422EDDFD);
+   test_h8_wait();
    check_hash("H8/3334", run_h8(false, false), 0x44047246);
    check_hash("H8/3334 with states", run_h8(false, true), 0x44047246);
    check_hash("polygons", run_polygons(), 0x875F39D4);

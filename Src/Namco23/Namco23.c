@@ -806,6 +806,13 @@ static UINT16 sub_read16(void *object, UINT32 addr)
    return 0xFFFF;
 }
 
+/* While it runs, no other processor does */
+static bool sub_steady(void *object, UINT32 addr)
+{
+   (void)object;
+   return addr - 0x80000 < 0x10000;
+}
+
 static UINT8 sub_read8(void *object, UINT32 addr)
 {
    const UINT16 word = sub_read16(object, addr & ~1u);
@@ -1755,6 +1762,7 @@ static void init_chips(namco23_t *m)
    m->sub_pins.serial_out     = sub_serial_out;
    m->sub_pins.serial_clocked = sub_serial_clocked;
    h83002_init(&m->sub, &m->sub_bus, &m->sub_pins, m->sub_program, SUB_ROM_SIZE, SERIAL_BIT, 0);
+   h83002_skip_idle(&m->sub, sub_steady);
    namco23_io_init(&m->io, m->io.board, m->io_program, m, io_serial_out);
    if (has_amc(m))
    {

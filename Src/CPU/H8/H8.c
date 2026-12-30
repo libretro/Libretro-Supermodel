@@ -171,6 +171,7 @@ static UINT32 load_vector(h8_t *c, int vector)
 
 static void interrupt(h8_t *c, int vector)
 {
+   c->idle.spoiled = true;
    c->states += 4;
    c->er[7]  -= 2;
    write16(c, c->er[7], (UINT16)c->pc);
@@ -203,6 +204,35 @@ static bool condition(const h8_t *c, int code)
       case 7: met = !z && n == v;      break;
    }
    return met == !(code & 1);
+}
+
+/* After a branch back */
+static void check_idle(h8_t *c)
+{
+   h8_idle_t *idle  = &c->idle;
+   const UINT32 now = c->time + (UINT32)c->states;
+
+   if (     idle->known && !idle->spoiled && idle->pc == c->pc && idle->ccr == c->ccr
+         && !memcmp(idle->er, c->er, sizeof(c->er)))
+   {
+      const int length = (int)(now - idle->time);
+
+      idle->time = now;
+      if (!c->check_irq && c->states < c->wanted)
+      {
+         /* The last pass can't be the one that the run ends in */
+         const int skipped = (c->wanted - 1 - c->states) / length * length;
+         c->states        += skipped;
+         idle->time       += (UINT32)skipped;
+      }
+      return;
+   }
+   memcpy(idle->er, c->er, sizeof(c->er));
+   idle->pc      = c->pc;
+   idle->ccr     = c->ccr;
+   idle->time    = now;
+   idle->known   = true;
+   idle->spoiled = false;
 }
 
 /* @type of @bits, whose highest is @msb */
@@ -726,9 +756,13 @@ static void execute(h8_t *c, UINT16 op)
       return;
    case 0x40: case 0x41: case 0x42: case 0x43: case 0x44: case 0x45: case 0x46: case 0x47:
    case 0x48: case 0x49: case 0x4A: case 0x4B: case 0x4C: case 0x4D: case 0x4E: case 0x4F:
-      if (condition(c, hi & 15))
-         c->pc = MASK(c->pc + (UINT32)(INT32)(INT8)lo);
       c->states += 2;
+      if (condition(c, hi & 15))
+      {
+         c->pc = MASK(c->pc + (UINT32)(INT32)(INT8)lo);
+         if (c->skips && (lo & 0x80))
+            check_idle(c);
+      }
       return;
    case 0x50: set16(c, rd, (UINT16)((UINT8)get16(c, rd) * get8(c, rs))); c->states += 22; return;   /* mulxu.b */
    case 0x51:   /* divxu.b */
@@ -934,6 +968,7 @@ static void execute(h8_t *c, UINT16 op)
 int h8_run(h8_t *c, int states)
 {
    c->states = 0;
+   c->wanted = states;
    while (c->states < states)
    {
       if (c->check_irq)
@@ -954,6 +989,7 @@ int h8_run(h8_t *c, int states)
       }
       execute(c, fetch(c));
    }
+   c->time += (UINT32)c->states;
    return c->states;
 }
 

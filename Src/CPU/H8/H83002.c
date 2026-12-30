@@ -285,14 +285,23 @@ static UINT16 *find_timer_word(h83002_t *c, UINT32 reg)
  Memory
 ******************************************************************************/
 
+/* What a wait can't be in */
+#define READ_OUTSIDE(c, addr) \
+   if ((c)->cpu.skips && !(c)->steady((c)->bus->object, addr)) \
+      (c)->cpu.idle.spoiled = true
+
 static UINT8 read8(void *object, UINT32 addr)
 {
    h83002_t *c = (h83002_t *)object;
 
    if (addr < RAM)
+   {
+      READ_OUTSIDE(c, addr);
       return bus_read8(c->bus, addr);
+   }
    if (addr < REGISTERS)
       return c->ram[addr - RAM];
+   c->cpu.idle.spoiled = true;
    return read_register(c, addr & 0xFF);
 }
 
@@ -303,13 +312,17 @@ static UINT16 read16(void *object, UINT32 addr)
    UINT8 high;
 
    if (addr < RAM)
+   {
+      READ_OUTSIDE(c, addr);
       return bus_read16(c->bus, addr);
+   }
    if (addr < REGISTERS)
    {
       const UINT8 *ram = &c->ram[addr - RAM];
       return (UINT16)((ram[0] << 8) | ram[1]);
    }
-   word = find_timer_word(c, addr & 0xFF);
+   c->cpu.idle.spoiled = true;
+   word                = find_timer_word(c, addr & 0xFF);
    if (word)
       return *word;
    high = read_register(c, addr & 0xFF);
@@ -320,6 +333,7 @@ static void write8(void *object, UINT32 addr, UINT8 data)
 {
    h83002_t *c = (h83002_t *)object;
 
+   c->cpu.idle.spoiled = true;
    if (addr < RAM)
       bus_write8(c->bus, addr, data);
    else if (addr < REGISTERS)
@@ -333,6 +347,7 @@ static void write16(void *object, UINT32 addr, UINT16 data)
    h83002_t *c = (h83002_t *)object;
    UINT16 *word;
 
+   c->cpu.idle.spoiled = true;
    if (addr < RAM)
    {
       bus_write16(c->bus, addr, data);
@@ -369,6 +384,7 @@ int h83002_run(h83002_t *c, int states)
    int done = 0;
    int i;
 
+   h8_forget_idle(&c->cpu);
    while (done < states)
    {
       const int used = h8_run(&c->cpu, states - done < 64 ? states - done : 64);
@@ -416,6 +432,12 @@ void h83002_init(h83002_t *c, const bus_t *bus, const h8_pins_t *pins, const UIN
    inside.write16   = write16;
    inside.take_irq  = take_irq;
    h8_init(&c->cpu, &inside, rom, rom_size, true);
+}
+
+void h83002_skip_idle(h83002_t *c, bool (*steady)(void *object, UINT32 addr))
+{
+   c->steady    = steady;
+   c->cpu.skips = steady != NULL;
 }
 
 /* The RAM is not cleared, and the pins stay as they are */

@@ -62,6 +62,7 @@ typedef struct h83002
 
    const bus_t *bus;
    const h8_pins_t *pins;
+   bool (*steady)(void *object, UINT32 addr);
    int serial_bit[2];
    int elapsed;
 } h83002_t;
@@ -71,6 +72,9 @@ typedef struct h83002
  * outside, 0 without one. */
 void h83002_init(h83002_t *chip, const bus_t *bus, const h8_pins_t *pins, const UINT8 *rom, UINT32 rom_size,
       int serial_bit0, int serial_bit1);
+/* @steady: whether nothing but the chip itself changes what is read from the bus at an address while it runs, and
+ * reading does nothing. Then loops that wait for something there or in its own RAM are skipped, with the same result. */
+void h83002_skip_idle(h83002_t *chip, bool (*steady)(void *object, UINT32 addr));
 void h83002_reset(h83002_t *chip);
 
 /* Returns the states used: some more than asked for */

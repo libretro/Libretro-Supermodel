@@ -63,6 +63,19 @@ typedef struct h8_bus
    int (*take_irq)(void *object, UINT8 ccr);
 } h8_bus_t;
 
+/* The state at the last branch back. A loop that waits for something that only comes from outside is found by
+ * what a pass does: if the registers are as they were a pass before, and nothing was done that can make the next one
+ * another, all of them are the same until there is an interrupt or the end of the run, and only counted. */
+typedef struct h8_idle
+{
+   UINT32 er[8];
+   UINT32 pc;
+   UINT32 time;
+   UINT8 ccr;
+   bool known;                  /* there is one, */
+   bool spoiled;                /* but something was done since that can make the next pass another */
+} h8_idle_t;
+
 typedef struct h8
 {
    /* What a state has comes first */
@@ -78,8 +91,13 @@ typedef struct h8
    UINT32 rom_size;
    UINT32 mask;                 /* of addresses */
    int states;                  /* of this run */
+   int wanted;
+   UINT32 time;                 /* states up to this run */
    bool wide;                   /* 24-bit addresses */
    bool check_irq;
+   bool skips;                  /* loops that wait. Then the handlers have to set idle.spoiled where a read could
+                                 * give something else the next time, and for what a write changes. */
+   h8_idle_t idle;
 } h8_t;
 
 /* @rom stays where it is. It can be NULL. */
@@ -88,6 +106,9 @@ void h8_reset(h8_t *cpu);
 
 /* Returns the states used: some more than asked for */
 int h8_run(h8_t *cpu, int states);
+
+/* To be called when something else could have changed what is read */
+#define h8_forget_idle(cpu) ((cpu)->idle.known = false)
 
 /* The bus is to be asked for an interrupt */
 #define h8_check_irq(cpu) ((cpu)->check_irq = true)
