@@ -2294,7 +2294,7 @@ void namco21_free(namco21_t *m)
 {
    if (!m)
       return;
-   namco22_link_disconnect();
+   net_ring_disconnect();
    if (running_board == m)
       running_board = NULL;
    free(m->video);

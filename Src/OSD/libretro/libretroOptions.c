@@ -37,6 +37,7 @@
 #include <retro_miscellaneous.h>
 
 #include "Graphics/RHI/rhi.h"
+#include "Model1/Model1Comm.h"
 #include "Model2/Model2Comm.h"
 #include "Namco22/Namco22Link.h"
 #include "Network/net_board.h"
@@ -112,6 +113,10 @@ static const option_link_t option_links[] =
    { "stcc",       8 },
    { "von",        2 },
    { "waverunr",   4 },
+   /* Of the Model 1 */
+   { "vformula",   8 },
+   { "vr",         8 },
+   { "wingwar",    2 },
    /* Of the Namco boards */
    { "acedrive",   8 },
    { "cybrcomm",   8 },
@@ -147,12 +152,14 @@ static void *legacy_options;
 static const game_t *loaded_game;
 static bool visibility_changed;
 
-/* What games of the Model 2 and of the Namco boards are called that can be linked with the one that is loaded, or
+/* What games of the Model 1, the Model 2 and the Namco boards are called that can be linked with the one that is loaded, or
  * NULL */
 static const char *link_family(void)
 {
    const char *family = loaded_game ? model2_comm_family(loaded_game->name, loaded_game->parent) : NULL;
 
+   if (!family && loaded_game)
+      family          = model1_comm_family(loaded_game->name, loaded_game->parent);
    if (!family && loaded_game)
       family          = namco22_link_family(loaded_game->name, loaded_game->parent);
    return family;

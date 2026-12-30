@@ -773,7 +773,7 @@ static bool has_failed(const void *comm)
 
 static const net_port_t port =
 {
-   receive, link_begin, link_take, link_end, is_ready, has_failed
+   receive, NULL, link_begin, link_take, link_end, is_ready, has_failed
 };
 
 /******************************************************************************

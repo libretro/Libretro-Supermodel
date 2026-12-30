@@ -72,6 +72,8 @@ static void RETRO_CALLCONV netpacket_disconnected(uint16_t client_id)
    if (i < session.client_count)
       session.clients[i] = session.clients[--session.client_count];
    InfoLog("Network client %u disconnected", client_id);
+   if (session.board && session.calls->leave)
+      session.calls->leave(session.board, client_id);
 }
 
 static const struct retro_netpacket_callback callbacks = {

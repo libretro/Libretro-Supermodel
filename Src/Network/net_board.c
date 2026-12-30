@@ -213,7 +213,7 @@ static bool port_has_failed(const void *board)
 
 static const net_port_t port =
 {
-   port_receive, port_begin, port_take, port_end, port_is_ready, port_has_failed
+   port_receive, NULL, port_begin, port_take, port_end, port_is_ready, port_has_failed
 };
 
 /******************************************************************************

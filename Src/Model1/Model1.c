@@ -111,7 +111,7 @@
 #define IO_IS_READY     0x40
 #define IO_HEADSET      0x80          /* where the head of the player is, of NetMerc */
 #define IO_EEPROM       0x100
-#define IO_EEPROM_SIZE  0x80
+#define IO_EEPROM_SIZE  (2 * MODEL1_EEPROM_WORDS)
 
 enum irq_level
 {
@@ -650,7 +650,7 @@ static UINT16 read16(void *object, UINT32 addr)
          if (!m->game.netboard_present)
             break;
          if (addr < 0xB00000 + MODEL1_COMM_RAM)
-            return (UINT16)(m->comm.ram[addr & 0xFFF] | (m->comm.ram[(addr & 0xFFF) + 1] << 8));
+            return (UINT16)(m->comm.state.ram[addr & 0xFFF] | (m->comm.state.ram[(addr & 0xFFF) + 1] << 8));
          if ((addr & 0xFFFFC) == 0x01000)
             return 0xFF00 | model1_comm_read(&m->comm, (addr >> 1) & 1);
          break;
@@ -739,9 +739,9 @@ static void write_bus(model1_t *m, UINT32 addr, UINT32 data, UINT32 mask)
          if (addr < 0xB00000 + MODEL1_COMM_RAM)
          {
             if (mask & 0xFF)
-               m->comm.ram[addr & 0xFFF]       = (UINT8)data;
+               m->comm.state.ram[addr & 0xFFF]       = (UINT8)data;
             if (mask & 0xFF00)
-               m->comm.ram[(addr & 0xFFF) + 1] = (UINT8)(data >> 8);
+               m->comm.state.ram[(addr & 0xFFF) + 1] = (UINT8)(data >> 8);
          }
          else if ((addr & 0xFFFFC) == 0x01000 && (mask & 0xFF))
             model1_comm_write(&m->comm, (addr >> 1) & 1, (UINT8)data);
@@ -1208,6 +1208,25 @@ void model1_load_nvram(model1_t *m, blockfile_t *file)
    blockfile_read(file, &m->io_ram[IO_EEPROM], IO_EEPROM_SIZE);
 }
 
+void model1_get_eeprom(const model1_t *m, UINT16 *words)
+{
+   unsigned i;
+
+   for (i = 0; i < MODEL1_EEPROM_WORDS; i++)
+      words[i] = (UINT16)(m->io_ram[IO_EEPROM + 2 * i] | (m->io_ram[IO_EEPROM + 2 * i + 1] << 8));
+}
+
+void model1_set_eeprom(model1_t *m, const UINT16 *words)
+{
+   unsigned i;
+
+   for (i = 0; i < MODEL1_EEPROM_WORDS; i++)
+   {
+      m->io_ram[IO_EEPROM + 2 * i]     = (UINT8)words[i];
+      m->io_ram[IO_EEPROM + 2 * i + 1] = (UINT8)(words[i] >> 8);
+   }
+}
+
 /* Virtua Fighter takes other contents than this for its records */
 void model1_clear_nvram(model1_t *m)
 {
@@ -1252,6 +1271,8 @@ void model1_reset(model1_t *m)
    mb86233_reset(&m->copro);
    model1_geometry_reset(m->geometry);
    uart_reset(&m->uart);
+   model1_comm_connect(&m->comm, m->game.netboard_present ? model1_comm_family(m->game.name, m->game.parent) : NULL,
+         config_get_bool(m->config, "Network", false) ? config_get_unsigned(m->config, "NetworkCabinets", 1) : 1);
    model1_comm_reset(&m->comm);
    if (m->sound)
       model1_sound_reset(m->sound);
@@ -1466,6 +1487,7 @@ void model1_free(model1_t *m)
 {
    if (!m)
       return;
+   net_ring_disconnect();
    free(m->sound);
    free(m->sound_mixer);
    free(m->dsb);

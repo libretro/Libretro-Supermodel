@@ -513,31 +513,33 @@ static void test_comm(void)
    static model1_comm_t comm;
    unsigned frame;
 
+   model1_comm_connect(&comm, "vr", 1);
    model1_comm_reset(&comm);
    model1_comm_run(&comm);
-   CHECK(model1_comm_read(&comm, 0) == 0xFE && !comm.ram[0]);
-   comm.ram[1] = 1;                   /* the master */
+   CHECK(model1_comm_read(&comm, 0) == 0xFE && !comm.state.ram[0]);
+   comm.state.ram[1] = 1;                   /* the master */
    model1_comm_write(&comm, 0, 1);
    for (frame = 0; frame < 200; frame++)
       model1_comm_run(&comm);
-   CHECK(comm.ram[0] == 5);
+   CHECK(comm.state.ram[0] == 5);
    for (; frame < 240; frame++)
       model1_comm_run(&comm);
-   CHECK(comm.ram[0] == 1 && comm.ram[2] == 1 && comm.ram[3] == 1);
+   CHECK(comm.state.ram[0] == 1 && comm.state.ram[2] == 1 && comm.state.ram[3] == 1);
    CHECK(model1_comm_read(&comm, 0) == 0xFF && model1_comm_read(&comm, 1) == 0x7E);
-   comm.ram[4] = 1;
-   memset(&comm.ram[0x10], 0x5A, MODEL1_COMM_PART);
+   comm.state.ram[4] = 1;
+   memset(&comm.state.ram[0x10], 0x5A, MODEL1_COMM_PART);
    model1_comm_run(&comm);
-   CHECK(comm.ram[0x10 + MODEL1_COMM_PART] == 0x5A && comm.ram[0x10 + 2 * MODEL1_COMM_PART - 1] == 0x5A
-         && !comm.ram[0x10 + 2 * MODEL1_COMM_PART] && comm.count <= 3);
+   CHECK(comm.state.ram[0x10 + MODEL1_COMM_PART] == 0x5A && comm.state.ram[0x10 + 2 * MODEL1_COMM_PART - 1] == 0x5A
+         && !comm.state.ram[0x10 + 2 * MODEL1_COMM_PART] && comm.state.count <= 3);
 
    /* A slave is not found by anybody */
    memset(&comm, 0, sizeof(comm));
-   comm.ram[1] = 2;
+   model1_comm_connect(&comm, "vr", 1);
+   comm.state.ram[1] = 2;
    model1_comm_write(&comm, 0, 1);
    for (frame = 0; frame < 300; frame++)
       model1_comm_run(&comm);
-   CHECK(comm.ram[0] == 5 && !comm.linked);
+   CHECK(comm.state.ram[0] == 5 && !comm.state.linked);
 }
 
 int main(void)

@@ -443,14 +443,16 @@ static void open_link(void)
    const unsigned most = options_max_cabinets();
    const bool model2   = model2_is_for(game);
    const bool namco    = namco23_is_for(game) || namco22_is_for(game) || namco21_is_for(game);
+   const bool model1   = model1_is_for(game);
    const char *family  = namco  ? namco22_link_family(game->name, game->parent)
                        : model2 ? model2_comm_family(game->name, game->parent)
+                       : model1 ? model1_comm_family(game->name, game->parent)
                        :          net_board_family_name(game->name, game->parent);
    char name[48];
 
-   if (model1_is_for(game) || !family || !most || (!model2 && !namco && (!game->netboard_present || !strcmp(game->stepping, "1.0"))))
+   if (!family || !most || (!model1 && !model2 && !namco && (!game->netboard_present || !strcmp(game->stepping, "1.0"))))
       return;
-   snprintf(name, sizeof(name), namco ? "namco-net-%s" : model2 ? "model2-net-%s" : "model3-net-%s", family);
+   snprintf(name, sizeof(name), namco ? "namco-net-%s" : model2 ? "model2-net-%s" : model1 ? "model1-net-%s" : "model3-net-%s", family);
    net_link_open(environ_cb, name, session.frame_rate, most);
 }
 
@@ -903,9 +905,9 @@ static void run_frame(void)
       nvram_apply_options(true);
       reset_machine();
    }
-   /* The role of a cabinet of the Model 2 or a Namco board may only be known, or the NVRAM only be
+   /* The role of a cabinet of the Model 1 or 2 or a Namco board may only be known, or the NVRAM only be
     * there, after some time */
-   else if ((session.machine->model2 || session.machine->namco22) && linked_cabinets_wanted() && nvram_apply_options(false))
+   else if ((session.machine->model1 || session.machine->model2 || session.machine->namco22) && linked_cabinets_wanted() && nvram_apply_options(false))
       reset_machine();
    else if (machine_has_moved(session.machine))
       reset_machine();

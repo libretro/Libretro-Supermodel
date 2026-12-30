@@ -51,6 +51,7 @@ SOURCES_C := \
     $(CORE_DIR)/Src/OSD/libretro/libretroInput.c \
     $(CORE_DIR)/Src/CPU/Bus.c \
     $(CORE_DIR)/Src/Network/net_board.c \
+    $(CORE_DIR)/Src/Network/net_ring.c \
     $(CORE_DIR)/Src/Sound/MultiPCM.c \
     $(CORE_DIR)/Src/Sound/Resampler.c \
     $(CORE_DIR)/Src/Sound/SCSP.c \

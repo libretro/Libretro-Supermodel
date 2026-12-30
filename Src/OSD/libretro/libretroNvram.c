@@ -278,14 +278,16 @@ static bool set_up_namco22(bool always)
    return true;
 }
 
+/* The Model 1 too */
 static bool set_up_model2(bool always)
 {
    const game_t *game      = machine->game;
+   model1_t *model1        = machine->model1;
    model2_t *m             = machine->model2;
    const char *role        = options_cabinet_role();
    const unsigned cabinets = g_options.network_cabinets;
-   const char *family      = model2_comm_family(game->name, game->parent);
-   uint8_t *backup_ram     = (uint8_t *)m->backup_ram;
+   const char *family      = model1 ? model1_comm_family(game->name, game->parent) : model2_comm_family(game->name, game->parent);
+   uint8_t *backup_ram     = model1 ? (uint8_t *)model1->backup_ram : (uint8_t *)m->backup_ram;
    uint16_t eeprom[NVRAM_EEPROM_WORDS];
    enum nvram_result result;
 
@@ -293,7 +295,10 @@ static bool set_up_model2(bool always)
       return false;
    if (!always && !link_settings.due && link_settings.role && !strcmp(role, link_settings.role) && cabinets == link_settings.cabinets)
       return false;
-   model2_get_eeprom(m, eeprom);
+   if (model1)
+      model1_get_eeprom(model1, eeprom);
+   else
+      model2_get_eeprom(m, eeprom);
    if (link_settings.due && !always)
    {
       if (!nvram_model2_is_set_up(family, eeprom, backup_ram))
@@ -311,8 +316,13 @@ static bool set_up_model2(bool always)
    link_settings.due       = result == NVRAM_INVALID && strcmp(role, NVRAM_ROLE_ALONE);
    if (result != NVRAM_CHANGED)
       return false;
-   model2_set_eeprom(m, eeprom);
-   model2_clear_ram(m);
+   if (model1)
+      model1_set_eeprom(model1, eeprom);
+   else
+   {
+      model2_set_eeprom(m, eeprom);
+      model2_clear_ram(m);
+   }
    InfoLog("[Supermodel] Link settings of %s: cabinet %s of %u", game->name, role, cabinets);
    return true;
 }
@@ -326,9 +336,9 @@ static bool nvram_set_up(bool always)
    uint32_t checksum;
    unsigned i;
 
-   if (machine->model1 || machine->namco21 || machine->namco23)
+   if (machine->namco21 || machine->namco23)
       return false;
-   if (machine->model2)
+   if (machine->model1 || machine->model2)
       return set_up_model2(always);
    if (machine->namco22)
       return set_up_namco22(always);

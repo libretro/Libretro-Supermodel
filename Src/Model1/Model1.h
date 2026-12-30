@@ -208,6 +208,11 @@ void model1_save_nvram(model1_t *m, blockfile_t *file);
 void model1_load_nvram(model1_t *m, blockfile_t *file);
 void model1_clear_nvram(model1_t *m);
 
+/* The EEPROM of the I/O board, which some games have their settings in as well */
+#define MODEL1_EEPROM_WORDS 64
+void model1_get_eeprom(const model1_t *m, UINT16 *words);
+void model1_set_eeprom(model1_t *m, const UINT16 *words);
+
 #ifdef __cplusplus
 }
 #endif

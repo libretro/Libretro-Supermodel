@@ -22,7 +22,7 @@
 /*
  * nvram_model2.h
  *
- * The link settings of games of the Sega Model 2, where they keep them in their EEPROM or
+ * The link settings of games of the Sega Model 1 and 2, where they keep them in their EEPROM or
  * backup RAM. It is only written to if it has what is known of the game, with the right
  * checksum: once the game has set it up, that is.
  */
@@ -43,7 +43,7 @@ RETRO_BEGIN_DECLS
 /* Alone: no cabinet that waits for others. A role that a game can have alone stays. */
 #define NVRAM_ROLE_ALONE "0"
 
-/* @family: see model2_comm_family(). The cabinets that a game can tell apart, 0 if its settings
+/* @family: see model1_comm_family() and model2_comm_family(). The cabinets that a game can tell apart, 0 if its settings
  * are not known, and what it calls one that only watches, or NULL. */
 unsigned nvram_model2_roles(const char *family);
 const char *nvram_model2_relay(const char *family);
@@ -53,7 +53,7 @@ bool nvram_model2_is_set_up(const char *family, const uint16_t *eeprom, const ui
 
 /* @role: one of the two above, "1" for the master or "2" and up for the others, of
  * @cabinets. NVRAM_INVALID: it is not set up yet, or not by a game that is known.
- * @eeprom: NVRAM_EEPROM_WORDS. @backup_ram: 16 KB. */
+ * @eeprom: NVRAM_EEPROM_WORDS. @backup_ram: 16 KB, or 64 of the Model 1. */
 enum nvram_result nvram_model2_apply(const char *family, const char *role, unsigned cabinets, uint16_t *eeprom,
       uint8_t *backup_ram);
 

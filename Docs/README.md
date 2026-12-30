@@ -33,8 +33,8 @@ Raspberry Pi and other ARM64 Linux systems.
 - **Games of the Model 2, 2A, 2B and 2C:** with the same renderers, resolutions and widescreen
   hack.
 - **Games of the Model 1:** Virtua Fighter, Virtua Racing, Virtua Formula, Star Wars Arcade,
-  Wing War and NetMerc, with the same renderers too. Cabinets of it can't be linked yet: a game sees one that is
-  alone.
+  Wing War and NetMerc, with the same renderers too. Cabinets of Virtua Racing, Virtua Formula and Wing War
+  [can be linked](#linked-cabinet-networking).
 - **Games of the Namco System 21:** Starblade, Solvalou, Air Combat, Cyber Sled and Driver's Eyes, with its screens to
   the left and right as [linked cabinets](#linked-cabinet-networking); and Winning Run, Winning Run: Suzuka GP and Winning Run '91, which have an older board. Those three
   are only tested with programs made for that, not with the games. The picture is drawn as that of a System 22: by the CPU, or above the 496x480 pixels of the board by
@@ -313,10 +313,12 @@ The link role and number can also be set in the game's Service Menu or, with
 `NVRAM Settings` enabled, through the game's `Link Mode` and `Car Number`
 options, which are applied at every start.
 
-Games of the Model 2 can be linked as well:
+Games of the Model 1 and 2 can be linked as well:
 
 | Game | Cabinets |
 | --- | --- |
+| Virtua Racing, Virtua Formula | 2 to 8 |
+| Wing War | 2 |
 | Daytona USA, Indy 500, Manx TT Super Bike, Sega Touring Car Championship | 2 to 8 |
 | Motor Raid, Sega Rally Championship | 2 to 5 |
 | Over Rev, Super GT 24h, Sega Ski Super G, Wave Runner | 2 to 4 |
@@ -325,10 +327,11 @@ Games of the Model 2 can be linked as well:
 Only `Linked Cabinets` has to be set for these: `Auto Network Role Settings` is Automatic. The
 RetroArch host is the master and every client gets its own number, or it goes by the order
 in a session of linked consoles. The settings are written once the game has set up its NVRAM,
-which resets the machine. Motor Raid, Sega Rally and Manx TT also have a cabinet that only
-watches, for the last one. A cabinet that is not linked any more is taken off the link, as it
+which resets the machine. Virtua Racing, Motor Raid, Sega Rally and Manx TT also have a cabinet
+that only watches, for the last one. A cabinet that is not linked any more is taken off the link, as it
 would wait for the others. If one leaves during play, the others stop and have to be
-restarted. Power Sled is not tested, and has to be set up in its Service Menu.
+restarted. Power Sled and Virtua Formula are not tested, and have to be set up in their
+Service Menu. Virtua Racing has been tested with up to four cabinets and Wing War with two.
 
 Games of the Namco boards can be linked too:
 
@@ -338,8 +341,10 @@ Games of the Namco boards can be linked too:
 | Time Crisis II | 2 |
 | Ridge Racer (Three Monitor Version), Driver's Eyes | 3 |
 
-Set `Linked Cabinets` to the same number everywhere. Each cabinet waits for what the others have sent in a frame. One
-that does not answer for a moment is as a cable that was pulled: the others go on, and link again when it is back.
+Set `Linked Cabinets` to the same number everywhere. On these and the Model 1 each cabinet waits for what the others
+have sent in a frame. If one is late, as with an open menu, the others go on after a moment without anything new from it.
+One that has left, or is late for about ten seconds, is as a cable that was pulled. The Namco boards link again when it
+is back, and on the Model 1 all have to be restarted then.
 
 - **Rave Racer, Ridge Racer 2:** `Auto Network Role Settings` gives every cabinet its own number and car. Another car
   can be chosen in the Test menu, and stays.

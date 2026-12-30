@@ -28,6 +28,8 @@
 
 #include <string.h>
 
+#include <retro_miscellaneous.h>
+
 #include "Model1Comm.h"
 #include "OSD/Logger.h"
 
@@ -50,202 +52,351 @@
 #define NOT_LINKED    5
 #define LINK_FRAMES   0xE8            /* the master waits so long for all to be there */
 
+#define LOOKING_MOST  24              /* bytes of frames that look for others: there is to be room for the data */
+
 #define ROLE_RELAY    0
 #define ROLE_MASTER   1
 #define ROLE_SLAVE    2
 
+/* How much of a frame there is, without the first byte */
+static unsigned frame_size(UINT8 kind)
+{
+   switch (kind)
+   {
+      case FRAME_FIND:
+      case FRAME_FOUND:
+      case FRAME_VBLANK: return 1;
+      case FRAME_STATUS: return STATUS_SIZE;
+      default:           return MODEL1_COMM_PART;
+   }
+}
+
+/* To the others, or back to this one if it is alone */
 static void send_frame(model1_comm_t *comm)
 {
-   if (comm->count < MODEL1_COMM_QUEUE)
-      memcpy(comm->queue[(comm->first + comm->count++) & (MODEL1_COMM_QUEUE - 1)], comm->frame, sizeof(comm->frame));
+   model1_comm_state_t *s = &comm->state;
+   const unsigned size    = 1 + frame_size(s->frame[0]);
+
+   if (comm->ring.cabinets < 2)
+   {
+      if (s->count < MODEL1_COMM_QUEUE)
+         memcpy(s->queue[(s->first + s->count++) & (MODEL1_COMM_QUEUE - 1)], s->frame, sizeof(s->frame));
+   }
+   else if (s->sent_size + size <= sizeof(s->sent))
+   {
+      memcpy(&s->sent[s->sent_size], s->frame, size);
+      s->sent_size       += size;
+   }
 }
 
-static void receive_frame(model1_comm_t *comm)
+static void receive_frame(model1_comm_state_t *s)
 {
-   memcpy(comm->frame, comm->queue[comm->first], sizeof(comm->frame));
-   comm->first = (comm->first + 1) & (MODEL1_COMM_QUEUE - 1);
-   comm->count--;
+   memcpy(s->frame, s->queue[s->first], sizeof(s->frame));
+   s->first = (s->first + 1) & (MODEL1_COMM_QUEUE - 1);
+   s->count--;
 }
 
-static void send_data(model1_comm_t *comm, UINT8 kind, unsigned from, unsigned size)
+static void send_data(model1_comm_t *comm, UINT8 kind, unsigned from)
 {
-   comm->frame[0] = kind;
-   memcpy(&comm->frame[1], &comm->ram[from], size);
+   comm->state.frame[0] = kind;
+   memcpy(&comm->state.frame[1], &comm->state.ram[from], frame_size(kind));
    send_frame(comm);
 }
 
-static void establish(model1_comm_t *comm)
+static void establish(model1_comm_state_t *s)
 {
-   comm->linked            = 1;
-   comm->board_side        = 1;
-   comm->ram[REG_LINKED]   = 1;
-   comm->ram[REG_ID]       = comm->id;
-   comm->ram[REG_MACHINES] = comm->machines;
+   s->linked            = MODEL1_COMM_LINKED;
+   s->board_side        = 1;
+   s->ram[REG_LINKED]   = 1;
+   s->ram[REG_ID]       = s->id;
+   s->ram[REG_MACHINES] = s->machines;
+   InfoLog("Model 1 communication board: linked, number %u of %u.", s->id, s->machines);
 }
 
 /* Where the part of a cabinet is */
-static void keep_part(model1_comm_t *comm, unsigned id)
+static void keep_part(model1_comm_state_t *s, unsigned id, const UINT8 *part)
 {
    unsigned i;
 
    for (i = 0; i < MODEL1_COMM_PART; i++)
-      comm->ram[(PARTS + id * MODEL1_COMM_PART + i) & (MODEL1_COMM_RAM - 1)] = comm->frame[1 + i];
+      s->ram[(PARTS + id * MODEL1_COMM_PART + i) & (MODEL1_COMM_RAM - 1)] = part[i];
 }
 
 /* A frame while the ring is not complete */
 static void find_link(model1_comm_t *comm)
 {
-   const UINT8 role = comm->ram[REG_ROLE];
+   model1_comm_state_t *s = &comm->state;
+   const UINT8 role       = s->ram[REG_ROLE];
 
-   if (comm->frame[0] == FRAME_FIND)
+   if (s->frame[0] == FRAME_FIND)
    {
       if (role == ROLE_MASTER)        /* it has been all the way around */
       {
-         comm->id       = 1;
-         comm->machines = comm->frame[1];
-         comm->timer    = 0;
+         s->id       = 1;
+         s->machines = s->frame[1];
+         s->timer    = 0;
          return;
       }
       if (role == ROLE_SLAVE)
-         comm->id       = ++comm->frame[1];
+         s->id       = ++s->frame[1];
       send_frame(comm);
    }
-   else if (comm->frame[0] == FRAME_FOUND)
+   else if (s->frame[0] == FRAME_FOUND)
    {
       if (role == ROLE_SLAVE || role == ROLE_RELAY)
       {
-         comm->machines = comm->frame[1];
+         s->machines = s->frame[1];
          send_frame(comm);
       }
-      establish(comm);
+      establish(s);
    }
 }
 
-/* A frame once it is */
-static void exchange(model1_comm_t *comm)
+/* A frame of another cabinet once it is. False if it is for none but this one, or from it. */
+static bool exchange(model1_comm_state_t *s, const UINT8 *frame)
 {
-   const UINT8 kind = comm->frame[0];
+   const UINT8 kind = frame[0];
 
-   if (kind && kind <= comm->machines)
+   if (kind && kind <= s->machines)
    {
-      if (kind == comm->id)
-         return;
-      keep_part(comm, kind);
+      if (kind == s->id)
+         return false;
+      keep_part(s, kind, &frame[1]);
    }
-   else if (comm->ram[REG_ROLE] == ROLE_MASTER || (kind != FRAME_VBLANK && kind != FRAME_STATUS))
-      return;
+   else if (s->ram[REG_ROLE] == ROLE_MASTER || (kind != FRAME_VBLANK && kind != FRAME_STATUS))
+      return false;
    else if (kind == FRAME_STATUS)
-      memcpy(&comm->ram[REG_STATUS], &comm->frame[1], STATUS_SIZE);
-   send_frame(comm);
+      memcpy(&s->ram[REG_STATUS], &frame[1], STATUS_SIZE);
+   return true;
+}
+
+/* Without a link, or with one that is no more */
+static void look_for_others(model1_comm_t *comm)
+{
+   model1_comm_state_t *s = &comm->state;
+   unsigned left;
+
+   s->ram[REG_LINKED]     = NOT_LINKED;
+   /* One that is sent on comes back in the next frame */
+   for (left = s->count; left && !s->linked; left--)
+   {
+      receive_frame(s);
+      find_link(comm);
+   }
+   if (s->ram[REG_ROLE] != ROLE_MASTER || s->linked)
+      return;
+   if (s->timer > 1)
+      s->timer--;
+   else if (comm->ring.cabinets < 2 || comm->ring.state.is_linked)
+   {
+      s->frame[0]         = s->timer ? FRAME_FIND : FRAME_FOUND;
+      s->frame[1]         = s->timer ? 1 : s->machines;
+      send_frame(comm);
+      if (!s->timer)
+         establish(s);
+   }
+}
+
+/* The same with what is to be sent to others in mind */
+static void look(model1_comm_t *comm)
+{
+   model1_comm_state_t *s = &comm->state;
+
+   if (s->looking_size > LOOKING_MOST)
+      s->looking_size     = 0;        /* the master sends it again and again */
+   s->sent_size           = s->looking_size;
+   look_for_others(comm);
+   s->looking_size        = s->sent_size;
+}
+
+static void run_linked(model1_comm_t *comm)
+{
+   model1_comm_state_t *s = &comm->state;
+   unsigned left;
+
+   /* If another one is late what has not gone out is old */
+   s->sent_size           = s->looking_size;
+   for (left = s->count; left; left--)
+   {
+      receive_frame(s);
+      if (comm->ring.cabinets < 2 && exchange(s, s->frame))
+         send_frame(comm);
+   }
+   if (s->id)
+   {
+      if (s->ram[REG_READY])
+      {
+         send_data(comm, s->id, PARTS);
+         keep_part(s, s->id, &s->frame[1]);
+      }
+      if (s->ram[REG_ROLE] == ROLE_MASTER)
+      {
+         send_data(comm, FRAME_STATUS, REG_STATUS);
+         s->frame[0]      = FRAME_VBLANK;
+         s->frame[1]      = 1;
+         send_frame(comm);
+      }
+   }
+   s->ram[REG_SENT]       = 0;
 }
 
 void model1_comm_run(model1_comm_t *comm)
 {
-   const bool is_master = comm->ram[REG_ROLE] == ROLE_MASTER;
-   unsigned left;
+   model1_comm_state_t *s = &comm->state;
 
-   if (!comm->enabled)
-      return;
-   if (!comm->linked)
+   if (s->enabled)
    {
-      comm->ram[REG_LINKED] = NOT_LINKED;
-      /* One that is sent on comes back in the next frame */
-      for (left = comm->count; left && !comm->linked; left--)
+      if (s->linked == MODEL1_COMM_LINKED && comm->ring.cabinets > 1 && !comm->ring.state.is_linked)
       {
-         receive_frame(comm);
-         find_link(comm);
+         ErrorLog("Model 1 communication board: the link is lost.");
+         s->linked        = MODEL1_COMM_FAILED;
       }
-      if (is_master && !comm->linked)
+      if (s->linked == MODEL1_COMM_FAILED)
+         s->ram[REG_LINKED] = 0xFF;
+      else
       {
-         if (comm->timer > 1)
-            comm->timer--;
-         else
-         {
-            comm->frame[0] = comm->timer ? FRAME_FIND : FRAME_FOUND;
-            comm->frame[1] = comm->timer ? 1 : comm->machines;
-            send_frame(comm);
-            if (!comm->timer)
-               establish(comm);
-         }
+         if (s->linked == MODEL1_COMM_LOOKING)
+            look(comm);
+         if (s->linked == MODEL1_COMM_LINKED)
+            run_linked(comm);
       }
    }
-   if (!comm->linked)
-      return;
+   net_ring_exchange(&comm->ring);
+}
 
-   for (left = comm->count; left; left--)
+static const UINT8 *give(void *object, UINT32 *size)
+{
+   model1_comm_state_t *s = &((model1_comm_t *)object)->state;
+
+   *size                  = s->sent_size;
+   s->sent_size           = 0;
+   s->looking_size        = 0;
+   return s->sent;
+}
+
+/* What looks for others goes from one to the next, and the rest is for everybody */
+static void take(void *object, const UINT8 *data, UINT32 size, bool is_previous)
+{
+   model1_comm_state_t *s = &((model1_comm_t *)object)->state;
+   UINT32 at, length;
+
+   if (!s->enabled)
+      return;
+   for (at = 0; at < size; at += length)
    {
-      receive_frame(comm);
-      exchange(comm);
+      const UINT8 *frame  = &data[at];
+
+      length              = 1 + frame_size(frame[0]);
+      if (length > size - at)
+         return;
+      if (s->linked == MODEL1_COMM_LINKED)
+         exchange(s, frame);
+      else if (s->linked == MODEL1_COMM_LOOKING && is_previous && (frame[0] == FRAME_FIND || frame[0] == FRAME_FOUND)
+            && s->count < MODEL1_COMM_QUEUE)
+         memcpy(s->queue[(s->first + s->count++) & (MODEL1_COMM_QUEUE - 1)], frame, length);
    }
-   if (comm->id)
-   {
-      if (comm->ram[REG_READY])
-      {
-         send_data(comm, comm->id, PARTS, MODEL1_COMM_PART);
-         keep_part(comm, comm->id);
-      }
-      if (is_master)
-      {
-         send_data(comm, FRAME_STATUS, REG_STATUS, STATUS_SIZE);
-         comm->frame[0] = FRAME_VBLANK;
-         comm->frame[1] = 1;
-         send_frame(comm);
-      }
-   }
-   comm->ram[REG_SENT] = 0;
 }
 
 UINT8 model1_comm_read(const model1_comm_t *comm, unsigned reg)
 {
-   return reg ? (UINT8)(comm->game_side | (comm->board_side ? 0 : 0x80) | 0x7E) : (UINT8)(comm->enabled | 0xFE);
+   const model1_comm_state_t *s = &comm->state;
+
+   return reg ? (UINT8)(s->game_side | (s->board_side ? 0 : 0x80) | 0x7E) : (UINT8)(s->enabled | 0xFE);
 }
 
 void model1_comm_write(model1_comm_t *comm, unsigned reg, UINT8 data)
 {
+   model1_comm_state_t *s = &comm->state;
+
    if (reg)
    {
-      if (comm->enabled)
-         comm->game_side = data & 1;
+      if (s->enabled)
+         s->game_side     = data & 1;
       return;
    }
-   comm->enabled         = data & 1;
-   if (!comm->enabled)
+   s->enabled             = data & 1;
+   if (!s->enabled)
    {
-      comm->board_side   = 0;
+      s->board_side       = 0;
       return;
    }
-   comm->linked          = 0;
-   comm->id              = 0;
-   comm->machines        = 0;
-   comm->timer           = LINK_FRAMES;
+   s->linked              = MODEL1_COMM_LOOKING;
+   s->id                  = 0;
+   s->machines            = 0;
+   s->timer               = LINK_FRAMES;
+   /* Others go on sending until it is there */
+   if (comm->ring.cabinets > 1)
+      s->count            = 0;
+}
+
+const char *model1_comm_family(const char *name, const char *parent)
+{
+   static const char *const families[] = { "vformula", "vr", "wingwar" };
+   unsigned i;
+
+   for (i = 0; i < ARRAY_SIZE(families); i++)
+      if (!strcmp(name, families[i]))
+         return families[i];
+   for (i = 0; i < ARRAY_SIZE(families); i++)
+      if (!strcmp(parent, families[i]))
+         return families[i];
+   return NULL;
+}
+
+void model1_comm_connect(model1_comm_t *comm, const char *family, unsigned cabinets)
+{
+   static const net_ring_calls_t calls = { give, take };
+
+   comm->ring.calls       = &calls;
+   comm->ring.board       = comm;
+   comm->ring.name        = "Model 1 communication board";
+   comm->ring.wiring      = NET_RING_ALL;
+   comm->ring.part_most   = MODEL1_COMM_BLOCK;
+   comm->ring.parts       = comm->state.parts[0];
+   comm->ring.part_sizes  = comm->state.part_sizes;
+   net_ring_connect(&comm->ring, family, cabinets);
 }
 
 /* The RAM stays */
 void model1_comm_reset(model1_comm_t *comm)
 {
-   comm->enabled    = 0;
-   comm->linked     = 0;
-   comm->game_side  = 0;
-   comm->board_side = 0;
-   comm->timer      = 0;
-   comm->count      = 0;
+   model1_comm_state_t *s = &comm->state;
+
+   s->enabled             = 0;
+   s->linked              = MODEL1_COMM_LOOKING;
+   s->game_side           = 0;
+   s->board_side          = 0;
+   s->timer               = 0;
+   s->count               = 0;
+   s->sent_size           = 0;
+   s->looking_size        = 0;
+   comm->ring.state.is_linked = 0;
+   net_ring_unplug(&comm->ring, "");
 }
 
 void model1_comm_save_state(const model1_comm_t *comm, blockfile_t *file)
 {
-   blockfile_new_block(file, "Model 1 Comm", "");
-   blockfile_write(file, comm, sizeof(*comm));
+   blockfile_new_block(file, "Model 1 Comm 2", "");
+   blockfile_write(file, &comm->state, sizeof(comm->state));
+   blockfile_write(file, &comm->ring.state, sizeof(comm->ring.state));
 }
 
 void model1_comm_load_state(model1_comm_t *comm, blockfile_t *file)
 {
-   if (!blockfile_find_block(file, "Model 1 Comm"))
+   model1_comm_state_t *s = &comm->state;
+   const UINT32 number    = comm->ring.state.ring;
+
+   if (!blockfile_find_block(file, "Model 1 Comm 2"))
    {
       ErrorLog("Unable to load the Model 1 communication board. Save state file is corrupt.");
       return;
    }
-   blockfile_read(file, comm, sizeof(*comm));
-   comm->first &= MODEL1_COMM_QUEUE - 1;
-   if (comm->count > MODEL1_COMM_QUEUE)
-      comm->count = 0;
+   blockfile_read(file, s, sizeof(*s));
+   blockfile_read(file, &comm->ring.state, sizeof(comm->ring.state));
+   s->first              &= MODEL1_COMM_QUEUE - 1;
+   if (s->count > MODEL1_COMM_QUEUE)
+      s->count            = 0;
+   s->sent_size           = MIN(s->sent_size, sizeof(s->sent));
+   s->looking_size        = MIN(s->looking_size, s->sent_size);
+   net_ring_check_state(&comm->ring, number);
 }

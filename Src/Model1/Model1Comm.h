@@ -36,7 +36,11 @@
  *    FC  the master has a vertical blank.
  *    n   the part of cabinet n, which each puts where it is for that one.
  *
- * What is here is a cabinet alone: its output is plugged into its own input.
+ * A cabinet alone has its output plugged into its own input, and that is what runs here then.
+ *
+ * With others the first two kinds go from one to the next, once a frame. The rest would be
+ * passed on by each in the frame that it comes, so everybody gives it to all the others at once:
+ * see net_ring.h.
  */
 
 #ifndef INCLUDED_MODEL1COMM_H
@@ -45,6 +49,7 @@
 #include <boolean.h>
 
 #include "BlockFile.h"
+#include "Network/net_ring.h"
 #include "Types.h"
 
 #ifdef __cplusplus
@@ -54,9 +59,17 @@ extern "C" {
 #define MODEL1_COMM_RAM   0x1000
 #define MODEL1_COMM_PART  0x1C4       /* the bytes that are a cabinet's own */
 #define MODEL1_COMM_QUEUE 8           /* frames, a power of 2 */
+#define MODEL1_COMM_BLOCK 0x200       /* the most bytes that go to others in a frame: a few short ones and a part */
+
+enum model1_comm_link
+{
+   MODEL1_COMM_LOOKING = 0,
+   MODEL1_COMM_LINKED,
+   MODEL1_COMM_FAILED                 /* until the game turns the board on again */
+};
 
 /* All of it is the state */
-typedef struct model1_comm
+typedef struct model1_comm_state
 {
    UINT8 ram[MODEL1_COMM_RAM];        /* that the game has as well */
    UINT8 frame[MODEL1_COMM_PART + 4];
@@ -64,12 +77,30 @@ typedef struct model1_comm
    UINT32 first, count;               /* of the queue */
    UINT32 timer;                      /* the master sends its frames as this gets to 1 and 0 */
    UINT8 enabled;
-   UINT8 linked;
+   UINT8 linked;                      /* enum model1_comm_link */
    UINT8 id, machines;
    UINT8 game_side, board_side;       /* of the RAM: which half each is at */
    UINT8 unused[2];
+
+   /* With other cabinets: frames without what is not used of them, one after another */
+   UINT32 sent_size;
+   UINT32 looking_size;               /* of these, at the start: that look for others. The rest is new in each frame. */
+   UINT32 part_sizes[2 * (NET_RING_CABINETS - 1)];
+   UINT8 sent[MODEL1_COMM_BLOCK];
+   UINT8 parts[2 * (NET_RING_CABINETS - 1)][MODEL1_COMM_BLOCK];
+} model1_comm_state_t;
+
+typedef struct model1_comm
+{
+   model1_comm_state_t state;
+   net_ring_t ring;
 } model1_comm_t;
 
+/* What games that can be linked have in common, or NULL if the game is none */
+const char *model1_comm_family(const char *name, const char *parent);
+
+/* Before a reset. @cabinets: that are to be linked, 1 for none. */
+void model1_comm_connect(model1_comm_t *comm, const char *family, unsigned cabinets);
 void model1_comm_reset(model1_comm_t *comm);
 
 /* The registers: 0 turns the board on, 1 tells about the sides */

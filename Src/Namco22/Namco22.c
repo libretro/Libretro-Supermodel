@@ -2555,7 +2555,7 @@ void namco22_free(namco22_t *m)
 {
    if (!m)
       return;
-   namco22_link_disconnect();
+   net_ring_disconnect();
    namco22_polygons_free(m->polygons);
    namco22_video_free(&m->video);
    free(m->memory);

@@ -7,11 +7,6 @@
 #include <string.h>
 
 #include "Namco22/Namco22Link.h"
-#include "Network/net_port.h"
-#include "OSD/Logger.h"
-#include "board_thread.h"
-#include "net_link.h"
-#include "net_packet.h"
 
 static int failures;
 
@@ -19,17 +14,13 @@ static int failures;
    do { if (!(condition)) { printf("namco22_link_test.c:%d: %s\n", __LINE__, #condition); failures++; } } while (0)
 
 #define CABINETS 4
-#define PACKETS  64
 #define LINES    525
 #define RING     0x1000
 #define WORDS    20
 #define SEEN     4000
+#define PART_MOST NAMCO22_LINK_BLOCK
 
-typedef struct packet
-{
-   size_t size;
-   UINT8 data[NET_PORT_HEADER_SIZE + NAMCO22_LINK_BLOCK];
-} packet_t;
+#include "fake_network.h"
 
 /* A cabinet's game: every frame it sends a block with who it is and a number, and passes on those of others */
 typedef struct game
@@ -38,134 +29,21 @@ typedef struct game
    unsigned blocks[CABINETS];
    unsigned number;                   /* and of its own */
    unsigned tx, rx;
-   bool is_gone;
 } game_t;
 
 static namco22_link_t links[CABINETS];
 static game_t games[CABINETS];
-static const net_port_t *ports[CABINETS];
-static void *boards[CABINETS];
-/* From one to another, in the order they were sent */
-static packet_t packets[CABINETS][CABINETS][PACKETS];
-static unsigned first[CABINETS][CABINETS], count[CABINETS][CABINETS];
-static unsigned cabinets, self;
-static bool on_link, has_run[CABINETS], is_busy[CABINETS], is_active, may_miss;
+static bool may_miss;
 static UINT8 states[CABINETS][1 << 18];
 
-void InfoLog(const char *format, ...) { (void)format; }
-enum Result ErrorLog(const char *format, ...) { (void)format; return FAIL; }
-unsigned net_link_cabinets(void) { return on_link ? cabinets : 0; }
-unsigned net_link_index(void) { return self; }
-bool net_packet_supported(void) { return !on_link; }
-bool net_packet_active(void) { return !on_link && is_active; }
-uint16_t net_packet_local_id(void) { return (uint16_t)self; }
-
-void net_link_connect(const net_port_t *calls, void *board)
+static void exchange_board(unsigned cabinet)
 {
-   if (on_link)
-   {
-      ports[self]  = calls;
-      boards[self] = board;
-   }
-}
-
-void net_packet_connect(const net_port_t *calls, void *board, unsigned number)
-{
-   (void)number;
-   if (!on_link)
-   {
-      ports[self]  = calls;
-      boards[self] = board;
-   }
-}
-
-void net_packet_send(const void *data, size_t size)
-{
-   unsigned to;
-
-   for (to = 0; to < cabinets; to++)
-   {
-      packet_t *packet;
-
-      if (to == self || games[to].is_gone)
-         continue;
-      CHECK(count[self][to] < PACKETS && size <= sizeof(packet->data));
-      packet       = &packets[self][to][(first[self][to] + count[self][to]++) % PACKETS];
-      packet->size = size;
-      memcpy(packet->data, data, size);
-   }
-}
-
-static void exchange(unsigned cabinet)
-{
-   const unsigned before = self;
-
-   has_run[cabinet]      = true;
-   is_busy[cabinet]      = true;
-   self                  = cabinet;
    namco22_link_exchange(&links[cabinet]);
-   is_busy[cabinet]      = false;
-   self                  = before;
 }
 
-/* While one waits the next one runs, or goes on to look for others */
-void board_thread_pause(int64_t timeout_us)
+static bool is_linked(unsigned cabinet)
 {
-   unsigned i;
-
-   (void)timeout_us;
-   for (i = 0; i < cabinets; i++)
-      if ((!has_run[i] || !links[i].state.is_linked) && !is_busy[i] && !games[i].is_gone)
-      {
-         exchange(i);
-         break;
-      }
-}
-
-void net_packet_poll(void)
-{
-   unsigned i;
-
-   for (i = cabinets; i--; )
-      while (i != self && count[i][self])
-      {
-         const packet_t *packet = &packets[i][self][first[i][self]];
-
-         first[i][self]         = (first[i][self] + 1) % PACKETS;
-         count[i][self]--;
-         if (boards[self])
-            ports[self]->receive(boards[self], packet->data, packet->size, (UINT16)i);
-      }
-}
-
-/* What all send before the machines run, over the link bus */
-static void link_frame(void)
-{
-   static UINT8 headers[CABINETS][NET_PORT_HEADER_SIZE], parts[CABINETS][NAMCO22_LINK_BLOCK];
-   size_t header_size[CABINETS], part_size[CABINETS];
-   unsigned from, to;
-
-   for (from = 0; from < cabinets; from++)
-   {
-      const UINT8 *part = NULL;
-
-      header_size[from] = ports[from]->begin(boards[from], cabinets, from, headers[from], &part, &part_size[from]);
-      if (part_size[from])
-         memcpy(parts[from], part, part_size[from]);
-   }
-   for (to = 0; to < cabinets; to++)
-      for (from = 0; from < cabinets; from++)
-         if (from != to && header_size[from])
-         {
-            size_t at, size;
-
-            CHECK(!ports[to]->take(boards[to], headers[from], header_size[from], (UINT16)from));
-            for (at = 0; at < part_size[from]; at += size)
-            {
-               size  = part_size[from] - at < 50 ? part_size[from] - at : 50;
-               CHECK(!ports[to]->take(boards[to], parts[from] + at, size, (UINT16)from));
-            }
-         }
+   return links[cabinet].ring.state.is_linked != 0;
 }
 
 static void start_one(const char *name, const char *parent)
@@ -181,11 +59,7 @@ static void start_one(const char *name, const char *parent)
 
 static void start(bool link, unsigned number, const char *name, const char *parent)
 {
-   cabinets  = number;
-   on_link   = link;
-   is_active = true;
-   memset(first, 0, sizeof(first));
-   memset(count, 0, sizeof(count));
+   start_network(link, number);
    memset(games, 0, sizeof(games));
    for (self = 0; self < cabinets; self++)
       start_one(name, parent);
@@ -273,12 +147,9 @@ static void run(unsigned frames, bool passes_on)
       if (on_link)
          link_frame();
       for (i = 0; i < cabinets; i++)
-         if (!games[i].is_gone)
+         if (!is_gone[i] && !is_late[i])
             run_game(i, passes_on);
-      memset(has_run, 0, sizeof(has_run));
-      for (i = 0; i < cabinets; i++)
-         if (!has_run[i] && !games[i].is_gone)
-            exchange(i);
+      exchange_all();
    }
 }
 
@@ -294,7 +165,7 @@ static void test_ring(bool link)
       run(SEEN, true);
       for (i = 0; i < number; i++)
       {
-         CHECK(links[i].state.is_linked && !namco22_link_place(&links[i]) && !namco22_link_has_moved(&links[i]));
+         CHECK(links[i].ring.state.is_linked && !namco22_link_place(&links[i]) && !namco22_link_has_moved(&links[i]));
          for (k = 0; k < number; k++)
             CHECK(i == k ? !games[i].blocks[k] : games[i].blocks[k] >= SEEN - 20);
       }
@@ -335,7 +206,7 @@ static void test_screens(bool link)
    run(100, false);
    for (i = 0; i < 3; i++)
    {
-      CHECK(links[i].state.is_linked && namco22_link_place(&links[i]) == i);
+      CHECK(links[i].ring.state.is_linked && namco22_link_place(&links[i]) == i);
       CHECK(i ? games[i].blocks[0] > 80 : !games[i].blocks[0]);
       CHECK(!games[i].blocks[1] && !games[i].blocks[2]);
    }
@@ -361,24 +232,43 @@ static void test_leaving(void)
    memset(links, 0, sizeof(links));
    start(false, 3, "tokyowarj", "tokyowar");
    run(50, true);
-   CHECK(links[0].state.is_linked && links[1].state.is_linked && links[2].state.is_linked);
+   CHECK(links[0].ring.state.is_linked && links[1].ring.state.is_linked && links[2].ring.state.is_linked);
+
+   /* One that is late has missed nothing, and neither have the others */
+   is_late[1]       = true;
+   run(20, true);
+   is_late[1]       = false;
+   run(20, true);
+   CHECK(links[0].ring.state.is_linked && links[1].ring.state.is_linked && links[2].ring.state.is_linked);
+
    may_miss         = true;
-   games[1].is_gone = true;
+   is_gone[1]       = true;
    run(3, true);
-   CHECK(!links[0].state.is_linked && !links[2].state.is_linked);
+   CHECK(links[0].ring.state.is_linked && links[2].ring.state.is_linked);
+   run(700, true);
+   CHECK(!links[0].ring.state.is_linked && !links[2].ring.state.is_linked);
    run(100, true);
-   CHECK(links[0].state.num_nodes == 1 && links[2].state.num_nodes == 1);
+   CHECK(links[0].ring.state.num_nodes == 1 && links[2].ring.state.num_nodes == 1);
    memset(count, 0, sizeof(count));
-   games[1].is_gone = false;
+   is_gone[1]       = false;
    self             = 1;
    start_one("tokyowarj", "tokyowar");
    run(60, true);
    may_miss         = false;
    for (i = 0; i < 3; i++)
-      CHECK(links[i].state.is_linked);
+      CHECK(links[i].ring.state.is_linked);
    blocks           = games[0].blocks[1];
    run(50, true);
    CHECK(games[0].blocks[1] == blocks + 50);
+
+   /* The host is told of one that leaves */
+   self             = 0;
+   ports[0]->leave(boards[0], 2);
+   CHECK(!links[0].ring.state.is_linked);
+   may_miss         = true;
+   run(60, true);
+   may_miss         = false;
+   CHECK(links[0].ring.state.is_linked && links[1].ring.state.is_linked && links[2].ring.state.is_linked);
 
    /* As with a state: the others have not gone back */
    {
@@ -390,7 +280,7 @@ static void test_leaving(void)
       run(3, true);
       blockfile_open_read(&file, states[0], sizeof(states[0]));
       namco22_link_load_state(&links[0], &file);
-      CHECK(!links[0].state.is_linked);
+      CHECK(!links[0].ring.state.is_linked);
       games[0].rx = links[0].state.reg[6] & (RING - 1);
       games[0].tx = 0;
       may_miss    = true;
@@ -398,7 +288,7 @@ static void test_leaving(void)
       may_miss    = false;
       run(10, true);
       for (i = 0; i < 3; i++)
-         CHECK(links[i].state.is_linked);
+         CHECK(links[i].ring.state.is_linked);
    }
 }
 
@@ -410,7 +300,7 @@ static void test_alone(void)
    memset(links, 0, sizeof(links));
    start(false, 1, "raverace", "");
    run(20, true);
-   CHECK(!links[0].state.is_linked && !links[0].state.sent_size && !boards[0]);
+   CHECK(!links[0].ring.state.is_linked && !links[0].state.sent_size && !boards[0]);
    for (i = 0; i < CABINETS; i++)
       CHECK(!games[0].blocks[i]);
    CHECK(!namco22_link_family("ridgerac", "") && !strcmp(namco22_link_family("timecrs2v1b", "timecrs2v2b"), "timecrs2"));

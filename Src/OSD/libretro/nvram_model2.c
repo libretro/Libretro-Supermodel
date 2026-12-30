@@ -22,7 +22,7 @@
 /*
  * nvram_model2.c
  *
- * The link settings of games of the Sega Model 2: see nvram_model2.h.
+ * The link settings of games of the Sega Model 1 and 2: see nvram_model2.h.
  *
  * A record has a checksum of 16 bits, the lower half first, and most have a second copy
  * behind it. All was found by changing the settings in the Service Menus.
@@ -51,7 +51,9 @@ enum style
    STYLE_CAR_BITS,         /* the same from bit 5 of a word on */
    STYLE_CAR_AND_MOST,     /* the number from 0 on, and the number of cabinets less 1 */
    STYLE_FLAGS,            /* the number of cabinets, whether it is alone, whether the master, the number from 0 on */
-   STYLE_VIRTUAL_ON        /* slave, master, none */
+   STYLE_VIRTUAL_ON,       /* slave, master, none */
+   STYLE_ROLE,             /* none, master, slave, relay: all others are the same */
+   STYLE_LINK_AND_ROLE     /* whether it is linked, and that */
 };
 
 typedef struct record
@@ -68,25 +70,31 @@ typedef struct record
    uint16_t with;          /* the checksum has this over the bits that a CRC from 0 on has */
    uint16_t copy;          /* from one to the other, 0 for none */
    bool in_backup_ram;
+   uint16_t place;         /* in it */
 } record_t;
 
 static const record_t records[] =
 {
-   { "daytona",  NULL,    "SEGA",     8, STYLE_TYPE,         0x0B, 0x0C, CHECKSUM_CRC,        8, 0x0A, 0x80, 0x0000, 0x80, true },
+   { "daytona",  NULL,    "SEGA",     8, STYLE_TYPE,         0x0B, 0x0C, CHECKSUM_CRC,        8, 0x0A, 0x80, 0x0000, 0x80, true, 0 },
    /* Both the EEPROM and the backup RAM have them */
-   { "daytona",  NULL,    "SEGA",     8, STYLE_TYPE,         0x0B, 0x0C, CHECKSUM_CRC,        8, 0x0A, 0x80, 0x0000, 0x00, false },
-   { "indy500",  NULL,    "S32A",     8, STYLE_TYPE,         0x1E, 0x1F, CHECKSUM_ADDED,      8, 0x0A, 0x2C, 0x0000, 0x24, false },
-   { "manxtt",   "Relay", NULL,       8, STYLE_TYPE,         0x0B, 0x0C, CHECKSUM_CRC,        0, 0x02, 0x38, 0x0000, 0x00, false },
-   { "motoraid", "Live",  "S32A",     4, STYLE_TYPE,         0x1E, 0x1F, CHECKSUM_ADDED,      8, 0x0A, 0x2C, 0x0000, 0x24, false },
-   { "overrev",  NULL,    "S32A",     4, STYLE_CAR_AND_MOST, 0x35, 0x36, CHECKSUM_ADDED_LONG, 8, 0x0A, 0x3B, 0x0000, 0x34, false },
-   { "sgt24h",   NULL,    "S32A",     4, STYLE_FLAGS,        0x19, 0x1C, CHECKSUM_SUM,        8, 0x0A, 0x28, 0x0000, 0x20, false },
-   { "skisuprg", NULL,    "S32A",     4, STYLE_TYPE,         0x20, 0x21, CHECKSUM_ADDED_LONG, 8, 0x0A, 0x30, 0x0000, 0x28, false },
-   { "srallyc",  "Relay", NULL,       4, STYLE_CAR,          0x0B, 0x00, CHECKSUM_CRC,        0, 0x02, 0x24, 0x0000, 0x00, false },
-   { "stcc",     "Relay", "SEGASTCb", 8, STYLE_CAR_BITS,     0x10, 0x00, CHECKSUM_CRC,        8, 0x10, 0x80, 0x8781, 0x00, false },
-   { "von",      NULL,    "SEGA",     2, STYLE_VIRTUAL_ON,   0x22, 0x00, CHECKSUM_CRC,        8, 0x0C, 0x30, 0xB689, 0x3C, false },
+   { "daytona",  NULL,    "SEGA",     8, STYLE_TYPE,         0x0B, 0x0C, CHECKSUM_CRC,        8, 0x0A, 0x80, 0x0000, 0x00, false, 0 },
+   { "indy500",  NULL,    "S32A",     8, STYLE_TYPE,         0x1E, 0x1F, CHECKSUM_ADDED,      8, 0x0A, 0x2C, 0x0000, 0x24, false, 0 },
+   { "manxtt",   "Relay", NULL,       8, STYLE_TYPE,         0x0B, 0x0C, CHECKSUM_CRC,        0, 0x02, 0x38, 0x0000, 0x00, false, 0 },
+   { "motoraid", "Live",  "S32A",     4, STYLE_TYPE,         0x1E, 0x1F, CHECKSUM_ADDED,      8, 0x0A, 0x2C, 0x0000, 0x24, false, 0 },
+   { "overrev",  NULL,    "S32A",     4, STYLE_CAR_AND_MOST, 0x35, 0x36, CHECKSUM_ADDED_LONG, 8, 0x0A, 0x3B, 0x0000, 0x34, false, 0 },
+   { "sgt24h",   NULL,    "S32A",     4, STYLE_FLAGS,        0x19, 0x1C, CHECKSUM_SUM,        8, 0x0A, 0x28, 0x0000, 0x20, false, 0 },
+   { "skisuprg", NULL,    "S32A",     4, STYLE_TYPE,         0x20, 0x21, CHECKSUM_ADDED_LONG, 8, 0x0A, 0x30, 0x0000, 0x28, false, 0 },
+   { "srallyc",  "Relay", NULL,       4, STYLE_CAR,          0x0B, 0x00, CHECKSUM_CRC,        0, 0x02, 0x24, 0x0000, 0x00, false, 0 },
+   { "stcc",     "Relay", "SEGASTCb", 8, STYLE_CAR_BITS,     0x10, 0x00, CHECKSUM_CRC,        8, 0x10, 0x80, 0x8781, 0x00, false, 0 },
+   { "von",      NULL,    "SEGA",     2, STYLE_VIRTUAL_ON,   0x22, 0x00, CHECKSUM_CRC,        8, 0x0C, 0x30, 0xB689, 0x3C, false, 0 },
    /* Here too */
-   { "von",      NULL,    "SEGA",     2, STYLE_VIRTUAL_ON,   0x28, 0x00, CHECKSUM_CRC,     0x14, 0x16, 0x36, 0x1D39, 0x20C, true },
-   { "waverunr", NULL,    "S32A",     4, STYLE_TYPE,         0x1E, 0x1F, CHECKSUM_ADDED,      8, 0x0A, 0x2C, 0x0000, 0x24, false }
+   { "von",      NULL,    "SEGA",     2, STYLE_VIRTUAL_ON,   0x28, 0x00, CHECKSUM_CRC,     0x14, 0x16, 0x36, 0x1D39, 0x20C, true, 0 },
+   { "waverunr", NULL,    "S32A",     4, STYLE_TYPE,         0x1E, 0x1F, CHECKSUM_ADDED,      8, 0x0A, 0x2C, 0x0000, 0x24, false, 0 },
+   /* Of the Model 1, the EEPROM of which is that of the I/O board */
+   { "vr",       "Live",  "SEGA",     8, STYLE_ROLE,         0x0C, 0x00, CHECKSUM_CRC,        8, 0x0A, 0x80, 0x0000, 0x00, true, 0xDC80 },
+   { "vr",       "Live",  "SEGA",     8, STYLE_ROLE,         0x0C, 0x00, CHECKSUM_CRC,        8, 0x0A, 0x80, 0x0000, 0x00, false, 0 },
+   { "wingwar",  NULL,    "S32A",     2, STYLE_LINK_AND_ROLE, 0x24, 0x25, CHECKSUM_CRC,       8, 0x0A, 0x42, 0x2746, 0x3C, true, 0xF800 },
+   { "wingwar",  NULL,    "S32A",     2, STYLE_LINK_AND_ROLE, 0x24, 0x25, CHECKSUM_CRC,       8, 0x0A, 0x42, 0x2746, 0x3C, false, 0 }
 };
 
 static const record_t *find_record(const char *family)
@@ -213,6 +221,14 @@ static void write_role(const record_t *record, uint8_t *data, unsigned role, uns
          link[2]              = role < 2;
          link[3]              = (uint8_t)number;
          break;
+      case STYLE_ROLE:
+         *link                = (uint8_t)type;
+         break;
+      case STYLE_LINK_AND_ROLE:
+         *link                = type != 0;
+         if (role)
+            data[record->number] = (uint8_t)type;
+         break;
       default:
          *link                = (uint8_t)(!role ? 2 : role == 1);
          break;
@@ -260,7 +276,7 @@ static void get_bytes(const uint16_t *eeprom, uint8_t *bytes)
 static bool are_right(const record_t *record, const uint8_t *bytes, const uint8_t *backup_ram)
 {
    for (; record; record = next_record(record))
-      if (!is_right(record, record->in_backup_ram ? backup_ram : bytes))
+      if (!is_right(record, record->in_backup_ram ? &backup_ram[record->place] : bytes))
          return false;
    return true;
 }
@@ -290,7 +306,7 @@ enum nvram_result nvram_model2_apply(const char *family, const char *role, unsig
    if (!are_right(record, bytes, backup_ram))
       return NVRAM_INVALID;
    for (; record; record = next_record(record))
-      if (apply(record, number, cabinets, record->in_backup_ram ? backup_ram : bytes) == NVRAM_CHANGED)
+      if (apply(record, number, cabinets, record->in_backup_ram ? &backup_ram[record->place] : bytes) == NVRAM_CHANGED)
          result             = NVRAM_CHANGED;
    for (i = 0; i < NVRAM_EEPROM_WORDS; i++)
       eeprom[i]             = (uint16_t)(bytes[2 * i] | bytes[2 * i + 1] << 8);

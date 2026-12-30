@@ -1741,7 +1741,7 @@ void namco23_free(namco23_t *m)
 {
    if (!m)
       return;
-   namco22_link_disconnect();
+   net_ring_disconnect();
    namco23_geometry_free(m->geometry);
    namco23_picture_free(m->picture);
    free(m->memory);

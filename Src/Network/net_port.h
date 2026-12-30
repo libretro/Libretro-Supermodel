@@ -45,6 +45,8 @@ typedef struct net_port
 {
    /* Netplay: a packet from the cabinet @sender */
    void (*receive)(void *board, const UINT8 *data, size_t size, UINT16 sender);
+   /* One has left the session, which only the host is told. NULL: it is not needed */
+   void (*leave)(void *board, UINT16 cabinet);
 
    /* The link bus, before the machine runs a frame. This cabinet is number @index
     * of @cabinets now.
