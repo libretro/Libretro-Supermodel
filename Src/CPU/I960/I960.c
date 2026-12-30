@@ -1837,22 +1837,31 @@ static bool find_loop(i960_t *cpu, i960_loop_t *loop, UINT32 head, UINT32 last)
    return true;
 }
 
+/* That it goes on for @iterations more. An interrupted one may be among them. */
+static int cycles_left(UINT32 iterations, int cost)
+{
+   const INT64 cycles = ((INT64)iterations - 1) * cost;
+
+   return cycles <= 0 ? 0 : cycles > 0x7FFFFFFF ? 0x7FFFFFFF : (int)cycles;
+}
+
 /* How many iterations there are before a timer is where it is waited for. The last one that there is time for is not
  * among them, so that it is read then. */
-static int skip_timed(i960_t *cpu, const i960_loop_t *loop, UINT32 before, int cost)
+static int skip_timed(i960_t *cpu, const i960_loop_t *loop, UINT32 before, int cost, bool alone)
 {
    const UINT32 now   = cpu->r[loop->value];
    const UINT32 limit = cpu->r[loop->limit];
-   UINT32 count;
+   UINT32 iterations, count;
 
    /* It may stand still, or have been set to something else. It has 20 bits: a limit that is higher than all it can be
     * is none that is waited for, whether it is below 0 or not. */
    if (before - now != (UINT32)cost || now <= limit)
       return 0;
-   count            = (now - limit - 1) / (UINT32)cost;
-   if (count > (UINT32)(cpu->icount - 1) / (UINT32)cost)
-      count         = (UINT32)(cpu->icount - 1) / (UINT32)cost;
+   iterations       = (now - limit - 1) / (UINT32)cost;
+   count            = MIN(iterations, (UINT32)(cpu->icount - 1) / (UINT32)cost);
    cpu->r[loop->value] -= count * (UINT32)cost;
+   if (alone)
+      cpu->waits    = cycles_left(iterations - count, cost);
    return (int)count;
 }
 
@@ -1875,10 +1884,18 @@ typedef struct count
 {
    linear_t r[32];
    linear_t cell;                   /* the variable, */
-   UINT32 address;                  /* and where it is. 1 if there is none. */
+   UINT32 address;
+   const UINT8 *cell_at;            /* and where it is, 1 and NULL if there is none. It may be seen at other addresses. */
    UINT32 iterations;               /* for which all comparisons have the same results */
    UINT32 condition;                /* that of the last one, 0 if there is none */
+   linear_t locals[16];             /* what a call in it puts aside, */
+   UINT8 *frame;                    /* in memory there if the CPU has no room for it */
+   bool calls;                      /* if there is one */
+   bool sees_frame;                 /* it reads or writes there by itself */
 } count_t;
+
+/* Instructions of an iteration, those of a function that is called included */
+#define COUNT_LENGTH 48
 
 /* The word of simple memory there, or NULL */
 static UINT8 *find_cell(i960_t *cpu, UINT32 addr, bool writes)
@@ -1919,69 +1936,140 @@ static void compare_linear(count_t *c, const linear_t *a, const linear_t *b, boo
    c->iterations     = MIN(c->iterations, count);
 }
 
-/* The address of a load or a store, which has to be the same each time */
-static bool constant_address(const count_t *c, UINT32 op, UINT32 word, UINT32 *addr, bool *is_long)
+/* The address of a load, a store or lda. @word: the one after the instruction */
+static bool linear_address(const count_t *c, UINT32 op, UINT32 word, linear_t *addr, bool *is_long)
 {
    const linear_t *base = &c->r[SRC2(op)];
-   UINT32 mode;
+   UINT32 mode          = 4;
 
-   *is_long = false;
+   *is_long   = false;
+   addr->at   = op & 0x1FFF;
+   addr->step = 0;
    if (!(op & 0x1000))
    {
-      *addr = (op & 0x1FFF) + ((op & 0x2000) ? base->at : 0);
-      return !(op & 0x2000) || !base->step;
+      if (!(op & 0x2000))
+         return true;
    }
-   mode     = (op >> 10) & 15;
-   *is_long = mode == 0xC || mode == 0xD;
-   *addr    = (*is_long ? word : 0) + (mode == 0xC ? 0 : base->at);
-   return mode == 0xC || ((mode == 0xD || mode == 4) && !base->step);
+   else
+   {
+      mode     = (op >> 10) & 15;
+      *is_long = mode == 0xC || mode == 0xD;
+      addr->at = *is_long ? word : 0;
+      if (mode == 0xC)
+         return true;
+   }
+   addr->at  += base->at;
+   addr->step = base->step;
+   return mode == 4 || mode == 0xD;
 }
 
-/* Goes through the next iteration. False if there is something in it that does not fit. */
-static bool count_iteration(i960_t *cpu, const i960_loop_t *loop, count_t *c)
+/* An instruction of the loop, or of a function that it calls. That has to be in ROM. */
+static bool get_instruction(i960_t *cpu, const i960_loop_t *loop, UINT32 addr, UINT32 *op)
 {
-   const UINT32 size = loop->branch + 4 - loop->head;
-   UINT32 at;
+   const i960_page_t *page = PAGE_OF(cpu, addr);
 
-   for (at = 0; at < size; at += 4)
+   *op = 0;
+   if (addr - loop->head <= loop->branch - loop->head)
+      *op = loop->code[(addr - loop->head) / 4];
+   else if ((addr & 3) || OFFSET_OF(addr) >= page->size || page->write)
+      return false;
+   else
+      memcpy(op, CODE_AT(page, addr), sizeof(*op));
+   return true;
+}
+
+/* A load or a store of the loop */
+static void note_access(i960_t *cpu, count_t *c, UINT32 addr)
+{
+   const UINT8 *at = find_cell(cpu, addr & ~3u, false);
+
+   if (c->frame && at && at >= c->frame && at < c->frame + 64)
+      c->sees_frame = true;
+}
+
+/* What a load gives, without taking time. False if it could be something else the next time. */
+static bool load_constant(i960_t *cpu, UINT32 opcode, UINT32 addr, UINT32 *value)
+{
+   const int icount      = cpu->icount;
+   const int requested   = cpu->requested;
+
+   if ((OFFSET_OF(addr) | 3) >= PAGE_OF(cpu, addr)->size && !(cpu->steady && cpu->steady(cpu->bus->object, addr)))
+      return false;
+   switch (opcode)
    {
-      const UINT32 op     = loop->code[at / 4];
-      const UINT32 opcode = OPCODE(op);
-      linear_t *to        = &c->r[DST(op)];
+      case 0x80: *value = read8(cpu, addr);                         break;
+      case 0x88: *value = read16(cpu, addr);                        break;
+      case 0x90: *value = read32(cpu, addr);                        break;
+      case 0xC0: *value = (UINT32)(INT32)(INT8)read8(cpu, addr);    break;
+      default:   *value = (UINT32)(INT32)(INT16)read16(cpu, addr);  break;
+   }
+   cpu->icount    = icount;
+   cpu->requested = requested;
+   return true;
+}
+
+/* Goes through the next iteration. False if there is something in it that does not fit, or if it goes another way than
+ * the one before, @path: it would not take the same time. */
+static bool count_iteration(i960_t *cpu, const i960_loop_t *loop, const UINT32 *path, count_t *c)
+{
+   UINT32 pc = loop->head;
+   bool called = false;
+   int n;
+
+   for (n = 0; n < COUNT_LENGTH; n++)
+   {
+      const UINT32 here = pc;
+      UINT32 op, opcode, word;
+      linear_t *to;
       linear_t a, b;
-      UINT32 addr, bits;
       bool is_long;
 
-      a.at   = SRC1(op);
-      a.step = 0;
-      b.at   = SRC2(op);
-      b.step = 0;
-      bits   = 0;                    /* of the condition, that a branch looks at */
+      if (here != path[n] || (!called && here - loop->head > loop->branch - loop->head) || !get_instruction(cpu, loop, here, &op))
+         return false;
+      get_instruction(cpu, loop, here + 4, &word);
+      pc     += 4;
+      opcode  = OPCODE(op);
+      to      = &c->r[DST(op)];
+      a.at    = SRC1(op);
+      a.step  = 0;
+      b.at    = SRC2(op);
+      b.step  = 0;
       switch (opcode)
       {
-         case 0x90:                 /* ld */
-         case 0x92:                 /* st */
-         {
-            UINT8 *cell;
-
-            if (!constant_address(c, op, at + 4 < size ? loop->code[at / 4 + 1] : 0, &addr, &is_long))
+         case 0x80:                 /* ldob, ldos, ld, ldib, ldis */
+         case 0x88:
+         case 0x90:
+         case 0xC0:
+         case 0xC8:
+            if (!linear_address(c, op, word, &a, &is_long) || a.step)
                return false;
-            if (is_long)
-               at += 4;
-            cell = find_cell(cpu, addr, opcode == 0x92);
-            if (!cell || (opcode == 0x92 && addr != c->address))
-               return false;
-            if (opcode == 0x92)
-               c->cell  = *to;
-            else if (addr == c->address)
-               *to      = c->cell;
-            else
+            pc      += is_long ? 4 : 0;
+            note_access(cpu, c, a.at);
+            if (c->cell_at && find_cell(cpu, a.at & ~3u, false) == c->cell_at)
             {
-               memcpy(&to->at, cell, sizeof(to->at));
-               to->step = 0;
+               if (opcode != 0x90 || (a.at & 3))
+                  return false;
+               *to   = c->cell;
+               break;
             }
-            continue;
-         }
+            if ((opcode == 0x90 && (a.at & 3)) || ((opcode & 8) && (a.at & 1)) || !load_constant(cpu, opcode, a.at, &to->at))
+               return false;
+            to->step = 0;
+            break;
+         case 0x92:                 /* st */
+            if (!linear_address(c, op, word, &a, &is_long) || a.step || a.at != c->address)
+               return false;
+            pc      += is_long ? 4 : 0;
+            note_access(cpu, c, a.at);
+            c->cell  = *to;
+            break;
+         case 0x8C:                 /* lda */
+            if (!linear_address(c, op, word, &a, &is_long))
+               return false;
+            pc      += is_long ? 4 : 0;
+            *to      = a;
+            break;
+
          case 0x58:
          case 0x59:
          case 0x5A:
@@ -1998,19 +2086,19 @@ static bool count_iteration(i960_t *cpu, const i960_loop_t *loop, count_t *c)
                case 0x591:
                   to->at   = b.at + a.at;
                   to->step = b.step + a.step;
-                  continue;
+                  break;
                case 0x592:
                case 0x593:
                   to->at   = b.at - a.at;
                   to->step = b.step - a.step;
-                  continue;
+                  break;
                case 0x5CC:
                   *to      = a;
-                  continue;
+                  break;
                case 0x5A0:
                case 0x5A1:
                   compare_linear(c, &a, &b, FUNCTION(op) & 1);
-                  continue;
+                  break;
                case 0x5A4:
                case 0x5A5:
                case 0x5A6:
@@ -2018,19 +2106,33 @@ static bool count_iteration(i960_t *cpu, const i960_loop_t *loop, count_t *c)
                   compare_linear(c, &a, &b, FUNCTION(op) & 1);
                   to->at   = b.at + ((FUNCTION(op) & 2) ? ~(UINT32)0 : 1);
                   to->step = b.step;
-                  continue;
+                  break;
+               /* These only with what stays the same */
+               case 0x581:
+               case 0x586:
+               case 0x587:
+               case 0x598:
+               case 0x59C:
+               case 0x59E:
+                  if (a.step || b.step)
+                     return false;
+                  to->step = 0;
+                  to->at   = FUNCTION(op) == 1 ? b.at & a.at : FUNCTION(op) == 6 ? b.at ^ a.at : FUNCTION(op) == 7 ? b.at | a.at
+                     : a.at > 31 ? 0 : FUNCTION(op) == 8 ? b.at >> a.at : b.at << a.at;
+                  break;
                default:
                   return false;
             }
+            break;
+
          case 0x08:
-            if (at + 4 != size)
-               return false;
-            continue;
+            pc += DISPLACEMENT24(op);
+            break;
          case 0x11: case 0x12: case 0x13: case 0x14: case 0x15: case 0x16: case 0x17:
             if (!c->condition)
                return false;
-            bits = opcode & AC_CONDITION;
-            addr = at + 4 + DISPLACEMENT24(op);
+            if (c->condition & opcode & AC_CONDITION)
+               pc  = (pc + DISPLACEMENT24(op)) & ~3u;
             break;
          case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: case 0x36:
          case 0x39: case 0x3A: case 0x3B: case 0x3C: case 0x3D: case 0x3E:
@@ -2038,18 +2140,42 @@ static bool count_iteration(i960_t *cpu, const i960_loop_t *loop, count_t *c)
             if (!(op & LITERAL_DST))
                a = *to;
             b    = c->r[SRC2(op)];
-            compare_linear(c, &a, &b, opcode & 8);
-            bits = opcode & AC_CONDITION;
-            addr = at + 4 + DISPLACEMENT13(op);
+            compare_linear(c, &a, &b, (opcode & 8) != 0);
+            if (c->condition & opcode & AC_CONDITION)
+               pc  = (pc + DISPLACEMENT13(op)) & ~3u;
+            break;
+
+         case 0x09:                 /* call() */
+            if (     c->calls || c->r[I960_FP].step || c->r[I960_SP].step
+                  || (cpu->depth >= I960_CACHED_FRAMES && (!c->frame || (c->r[I960_FP].at ^ cpu->r[I960_FP]) & ~63u)))
+               return false;
+            c->r[I960_RIP].at   = pc;
+            c->r[I960_RIP].step = 0;
+            memcpy(c->locals, c->r, sizeof(c->locals));
+            c->r[I960_PFP].at   = c->r[I960_FP].at & ~7u;
+            c->r[I960_PFP].step = 0;
+            c->r[I960_FP].at    = (c->r[I960_SP].at + 63) & ~63u;
+            c->r[I960_SP].at    = c->r[I960_FP].at + 64;
+            c->calls            = true;
+            called              = true;
+            pc                 += DISPLACEMENT24(op);
+            break;
+         case 0x0A:                 /* leave_frame() */
+            if (!called || c->r[I960_PFP].step || (c->r[I960_PFP].at & 7))
+               return false;
+            c->r[I960_FP].at    = c->r[I960_PFP].at & ~63u;
+            c->r[I960_FP].step  = 0;
+            memcpy(c->r, c->locals, sizeof(c->locals));
+            called              = false;
+            pc                  = c->r[I960_RIP].at;
             break;
          default:
             return false;
       }
-      /* The last one goes back, all others would leave the loop */
-      if (((c->condition & bits) != 0) != (at + 4 == size) || (at + 4 != size && (addr & ~3u) < size))
-         return false;
+      if (pc == loop->head)
+         return here == loop->branch && !called && !(c->calls && c->sees_frame);
    }
-   return true;
+   return false;
 }
 
 /* The one place that the loop writes to, 1 if there is none. Its address must not come from what the loop changes: that
@@ -2057,9 +2183,10 @@ static bool count_iteration(i960_t *cpu, const i960_loop_t *loop, count_t *c)
 static UINT32 find_counter_cell(const i960_t *cpu, const i960_loop_t *loop)
 {
    const UINT32 size = loop->branch + 4 - loop->head;
-   UINT32 at, addr;
+   linear_t addr;
    bool is_long;
    count_t c;
+   UINT32 at;
    int i;
 
    for (i = 0; i < 32; i++)
@@ -2071,12 +2198,12 @@ static UINT32 find_counter_cell(const i960_t *cpu, const i960_loop_t *loop)
    {
       const UINT32 op = loop->code[at / 4];
 
-      if (OPCODE(op) != 0x90 && OPCODE(op) != 0x92)
+      if (OPCODE(op) < 0x80)
          continue;
-      if (!constant_address(&c, op, at + 4 < size ? loop->code[at / 4 + 1] : 0, &addr, &is_long))
+      if (!linear_address(&c, op, at + 4 < size ? loop->code[at / 4 + 1] : 0, &addr, &is_long))
          return 1;
       if (OPCODE(op) == 0x92)
-         return addr;
+         return addr.at;
       if (is_long)
          at      += 4;
    }
@@ -2085,7 +2212,8 @@ static UINT32 find_counter_cell(const i960_t *cpu, const i960_loop_t *loop)
 
 /* After an iteration of @cost cycles, before which the registers were @before and the cell @cell_before. False if it
  * does more than to count. */
-static bool count_loop(i960_t *cpu, const i960_loop_t *loop, const UINT32 *before, UINT32 cell_before, UINT32 address, int cost)
+static bool count_loop(i960_t *cpu, const i960_loop_t *loop, const UINT32 *before, UINT32 cell_before, UINT32 address,
+      const UINT32 *path, int cost, bool alone)
 {
    UINT8 *cell = address == 1 ? NULL : find_cell(cpu, address, true);
    linear_t first[33];
@@ -2099,6 +2227,7 @@ static bool count_loop(i960_t *cpu, const i960_loop_t *loop, const UINT32 *befor
       c.r[i].step = cpu->r[i] - before[i];
    }
    c.address      = address;
+   c.cell_at      = cell;
    c.cell.at      = 0;
    c.cell.step    = 0;
    if (cell)
@@ -2108,9 +2237,18 @@ static bool count_loop(i960_t *cpu, const i960_loop_t *loop, const UINT32 *befor
    }
    c.iterations   = 0xFFFFFFFF;
    c.condition    = 0;
+   c.calls        = false;
+   c.sees_frame   = false;
+   c.frame        = cpu->depth < I960_CACHED_FRAMES ? NULL : find_cell(cpu, cpu->r[I960_FP] & ~63u, true);
+   if (c.frame && find_cell(cpu, (cpu->r[I960_FP] & ~63u) + 60, true) != c.frame + 60)
+      c.frame = NULL;
+   /* The loop itself may be in RAM */
+   if (c.frame && CODE_AT(PAGE_OF(cpu, loop->head), loop->branch) >= c.frame
+         && CODE_AT(PAGE_OF(cpu, loop->head), loop->head) < c.frame + 64)
+      c.sees_frame = true;
    memcpy(first, c.r, sizeof(c.r));
    first[32]      = c.cell;
-   if (!count_iteration(cpu, loop, &c))
+   if (!count_iteration(cpu, loop, path, &c))
       return false;
    /* What it was taken to be is what an iteration makes of it, and so on */
    for (i = 0; i < 33; i++)
@@ -2121,6 +2259,8 @@ static bool count_loop(i960_t *cpu, const i960_loop_t *loop, const UINT32 *befor
    }
 
    count          = MIN(c.iterations, (UINT32)(cpu->icount - 1) / (UINT32)cost);
+   if (alone && !(c.calls && c.frame && PAGE_OF(cpu, cpu->r[I960_FP])->is_shared))
+      cpu->waits  = cycles_left(c.iterations - count, cost);
    if (!count)
       return true;
    for (i = 0; i < 32; i++)
@@ -2129,6 +2269,14 @@ static bool count_loop(i960_t *cpu, const i960_loop_t *loop, const UINT32 *befor
    {
       const UINT32 value = first[32].at + first[32].step * count;
       memcpy(cell, &value, sizeof(value));
+   }
+   if (c.calls)
+   {
+      UINT32 locals[16];
+
+      for (i = 0; i < 16; i++)
+         locals[i] = c.locals[i].at + c.locals[i].step * (count - 1);
+      memcpy(cpu->depth < I960_CACHED_FRAMES ? (UINT8 *)cpu->frames[cpu->depth] : c.frame, locals, sizeof(locals));
    }
    if (c.condition)
       SET_CONDITION(c.condition);
@@ -2151,11 +2299,11 @@ static bool find_counting_loop(i960_t *cpu, i960_loop_t *loop, UINT32 head, UINT
 
       switch (OPCODE(op))
       {
-         case 0x90: case 0x92:
+         case 0x80: case 0x88: case 0x8C: case 0x90: case 0x92: case 0xC0: case 0xC8:
             if ((op & 0x3000) == 0x3000)
                at += 4;
             break;
-         case 0x08: case 0x58: case 0x59: case 0x5A: case 0x5C:
+         case 0x08: case 0x09: case 0x58: case 0x59: case 0x5A: case 0x5C:
          case 0x11: case 0x12: case 0x13: case 0x14: case 0x15: case 0x16: case 0x17:
          case 0x31: case 0x32: case 0x33: case 0x34: case 0x35: case 0x36:
          case 0x39: case 0x3A: case 0x3B: case 0x3C: case 0x3D: case 0x3E:
@@ -2182,8 +2330,10 @@ static void follow_loop(i960_t *cpu)
    bool alone         = true;
    UINT32 address     = 1;
    UINT32 cell        = 0;
+   UINT32 path[COUNT_LENGTH];
    UINT32 r[32];
-   int i, cost, count;
+   int i, cost, count, left;
+   INT32 depth;
 
    if ((loop->branch != last || loop->head != head || memcmp(loop->code, CODE_AT(PAGE_OF(cpu, head), head), last + 4 - head))
          && !find_loop(cpu, loop, head, last) && !find_counting_loop(cpu, loop, head, last))
@@ -2211,10 +2361,13 @@ static void follow_loop(i960_t *cpu)
          memcpy(&cell, memory, sizeof(cell));
    }
    cpu->in_loop       = true;
+   left               = COUNT_LENGTH;
+   depth              = cpu->depth;
    do
    {
       UINT32 op;
 
+      path[COUNT_LENGTH - left] = cpu->ip;
       cpu->pip        = cpu->ip;
       op              = fetch(cpu);
       if (OPCODE(op) >= 0x80 && OPCODE(op) != 0x8C)
@@ -2232,7 +2385,8 @@ static void follow_loop(i960_t *cpu)
          }
       }
       EXECUTE(cpu, op);
-   } while (cpu->icount > 0 && cpu->pip != last && cpu->ip > head && cpu->ip <= last);
+   } while (   cpu->icount > 0 && --left && (cpu->pip != last || cpu->ip != head)
+            && ((cpu->ip >= head && cpu->ip <= last) || cpu->depth == depth + 1));
    cpu->in_loop       = false;
    if (cpu->pip != last || cpu->ip != head || cpu->icount <= 0)
       return;
@@ -2240,20 +2394,20 @@ static void follow_loop(i960_t *cpu)
    cost               = start - cpu->icount;
    if (loop->is_timed)
    {
-      cpu->icount    -= skip_timed(cpu, loop, r[loop->value], cost) * cost;
+      cpu->icount    -= skip_timed(cpu, loop, r[loop->value], cost, alone) * cost;
       return;
    }
    if (loop->counts)
    {
       /* It may have been entered in the middle */
-      if (!count_loop(cpu, loop, r, cell, address, cost) && ++loop->failures >= 3)
+      if (!count_loop(cpu, loop, r, cell, address, path, cost, alone) && ++loop->failures >= 3)
       {
          loop->branch = 0;
          cpu->other_branches[(last >> 2) % I960_BRANCHES] = last;
       }
       return;
    }
-   cpu->waits         = alone;
+   cpu->waits         = alone ? 0x7FFFFFFF : 0;
    count              = (cpu->icount - 1) / cost;
    cpu->icount       -= count * cost;
    if (loop->counters)
@@ -2284,7 +2438,7 @@ int i960_run(i960_t *cpu, int cycles)
    cpu->requested = cycles;
    cpu->running   = true;
    cpu->stalled   = false;                 /* a run ends where it stalls */
-   cpu->waits     = false;
+   cpu->waits     = 0;
    if (!cpu->in_burst)
       check_lines(cpu);
 
@@ -2493,4 +2647,5 @@ void i960_load_state(i960_t *cpu, blockfile_t *file, const char *name)
       cpu->in_burst = false;
    cpu->delayed = NULL;
    cpu->stalled = false;
+   cpu->waits   = 0;
 }

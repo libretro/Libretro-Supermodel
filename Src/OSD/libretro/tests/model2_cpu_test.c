@@ -298,41 +298,61 @@ static void test_i960_frames(void)
  * instruction, makes no difference */
 static void test_i960_counting(void)
 {
-   static const UINT32 code[] =
+   static const UINT32 code[][9] =
    {
-      0x5CA01E05,                     /* mov 5,g4 */
-      0x59A50901, 0x3DA55FFC,         /* subo 1,g4,g4; cmpibne g4,g5 to it */
-      0x90A7E040, 0x59A50901, 0x92A7E040, 0x90A7E040, 0x3D053FF0,   /* the same with 40(fp), to 0 */
-      0x08FFFFE0                      /* and again */
-   };
-   static UINT32 seen[2][300][35];
-   static UINT8 memory[2][RAM_SIZE];
-   int pass, i, k;
-
-   for (pass = 0; pass < 2; pass++)
-   {
-      start_i960(code, sizeof(code));
-      cpu.r[21]        = ~(UINT32)0;
-      cpu.r[I960_FP]   = RAM;
-      for (i = 0; i < 300; i++)
       {
-         const int cycles = 1 + i * 37 % 900;
-         int used         = 0;
-
-         while (used < cycles)
-            used         += i960_run(&cpu, pass ? cycles - used : 1);
-         memcpy(seen[pass][i], cpu.r, 32 * sizeof(UINT32));
-         seen[pass][i][32] = cpu.ac;
-         seen[pass][i][33] = cpu.ip;
-         seen[pass][i][34] = (UINT32)used;
-         if (i % 50 == 49)
-            for (k = 0; k < 4; k++)
-               ((UINT8 *)ram)[0x40 + k] = (UINT8)(k < 2 ? i : 0);
+         0x5CA01E05,                  /* mov 5,g4 */
+         0x59A50901, 0x3DA55FFC,      /* subo 1,g4,g4; cmpibne g4,g5 to it */
+         0x90A7E040, 0x59A50901, 0x92A7E040, 0x90A7E040, 0x3D053FF0,   /* the same with 40(fp), to 0 */
+         0x08FFFFE0                   /* and again */
+      },
+      /* One that takes less time from the tenth iteration on */
+      {
+         0x59A50801, 0x34552010,      /* addo 1,g4,g4; cmpobl 10,g4 over */
+         0x5CB01E05, 0x5CB01E05, 0x5CB01E05,   /* mov 5,g6 */
+         0x35FD3FEC,                  /* cmpobne 31,g4 to it */
+         0x5CA01E00, 0x08FFFFE4       /* mov 0,g4; and again */
+      },
+      /* One that calls a function */
+      {
+         0x09000010, 0x35053FFC,      /* call; cmpobne 0,g4 to it */
+         0x5CA01E1F, 0x08FFFFF4,      /* mov 31,g4; and again */
+         0x59A50901, 0x5C281614, 0x0A000000    /* subo 1,g4,g4; mov g4,r5; ret */
       }
-      memcpy(memory[pass], ram, RAM_SIZE);
+   };
+   static UINT32 seen[2][300][51];
+   static UINT8 memory[2][RAM_SIZE];
+   int test, pass, i, k;
+
+   for (test = 0; test < 3; test++)
+   {
+      for (pass = 0; pass < 2; pass++)
+      {
+         start_i960(code[test], sizeof(code[test]));
+         cpu.r[21]        = ~(UINT32)0;
+         cpu.r[I960_FP]   = RAM;
+         cpu.r[I960_SP]   = RAM + 64;
+         for (i = 0; i < 300; i++)
+         {
+            const int cycles = 1 + i * 37 % 900;
+            int used         = 0;
+
+            while (used < cycles)
+               used         += i960_run(&cpu, pass ? cycles - used : 1);
+            memcpy(seen[pass][i], cpu.r, 32 * sizeof(UINT32));
+            seen[pass][i][32] = cpu.ac;
+            seen[pass][i][33] = cpu.ip;
+            seen[pass][i][34] = (UINT32)used;
+            memcpy(&seen[pass][i][35], cpu.frames, 16 * sizeof(UINT32));
+            if (i % 50 == 49)
+               for (k = 0; k < 4; k++)
+                  ((UINT8 *)ram)[0x40 + k] = (UINT8)(k < 2 ? i : 0);
+         }
+         memcpy(memory[pass], ram, RAM_SIZE);
+      }
+      CHECK(!memcmp(seen[0], seen[1], sizeof(seen[0])));
+      CHECK(!memcmp(memory[0], memory[1], RAM_SIZE));
    }
-   CHECK(!memcmp(seen[0], seen[1], sizeof(seen[0])));
-   CHECK(!memcmp(memory[0], memory[1], RAM_SIZE));
 }
 
 static void test_i960_fifo(void)
@@ -603,7 +623,7 @@ static bool waits_on(UINT32 addr, bool is_shared)
       i960_share(&cpu, RAM);
    }
    i960_run(&cpu, 200);
-   return cpu.waits;
+   return cpu.waits != 0;
 }
 
 static void test_i960_waits(void)
@@ -619,6 +639,30 @@ static void test_i960_waits(void)
    while (cpu.ip != CODE + 12)
       i960_run(&cpu, 1);
    CHECK(!cpu.waits);
+}
+
+/* One that counts is one that waits too, for as long as it goes on */
+static void test_i960_counts_on(void)
+{
+   static const UINT32 code[] = { 0x59A50901, 0x3D053FFC, 0x90B83000, 0x700000 };   /* subo 1,g4,g4; cmpibne 0,g4; ld */
+   int longest = 0;
+   int waits, i;
+
+   for (i = 0; i < 400; i++)
+   {
+      start_i960(code, sizeof(code));
+      cpu.r[20] = 300;
+      i960_run(&cpu, 1 + i * 5);
+      waits     = cpu.waits;
+      if (waits > longest)
+         longest = waits;
+      if (waits)
+      {
+         i960_run(&cpu, waits);
+         CHECK(cpu.ip < CODE + 8);
+      }
+   }
+   CHECK(longest > 600 && longest < 0x10000);
 }
 
 static UINT32 random_word(UINT32 *number)
@@ -1681,6 +1725,7 @@ int main(void)
    test_i960_frames();
    test_i960_fifo();
    test_i960_counting();
+   test_i960_counts_on();
    test_i960_interrupts();
    test_i960_memory();
    test_i960_loops();

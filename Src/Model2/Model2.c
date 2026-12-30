@@ -1888,14 +1888,14 @@ static void read_controls(model2_t *m)
 ******************************************************************************/
 
 /* Runs both CPUs up to the end of a line. The one that is behind goes first. */
-/* While the main CPU does nothing but wait it may be run to the end of the line at once: the coprocessor
+/* While the main CPU does nothing but wait or count it may be run to the end of the line at once: the coprocessor
  * has nothing to do with it. Timers expire at the end of a run, so that there must be none until then. */
 static bool waits_for_line(const model2_t *m)
 {
    const model2_state_t *s = &m->state;
    int i;
 
-   if (!m->main_cpu.waits)
+   if (m->main_cpu.waits < (s->line_end - s->time[MODEL2_MAIN] + MAIN_CYCLE - 1) / MAIN_CYCLE)
       return false;
    for (i = 0; i < 4; i++)
       if (s->timer_runs[i] && s->timer_start[i] + (INT64)s->timer_count[i] * MAIN_CYCLE <= s->line_end)

@@ -148,8 +148,9 @@ typedef struct i960
    bool delay_armed;                /* by the instruction being executed: counts from the next on */
    bool fatal;
    bool in_loop;                    /* an iteration is being measured */
-   bool waits;                      /* the last run has ended in a loop that does nothing until what is outside
-                                     * of the CPU changes, and that is not in shared memory */
+   int waits;                       /* the last run has ended in a loop that does nothing but to wait or to count, for
+                                     * at least as many cycles unless what is outside of the CPU changes, and that has
+                                     * nothing to do with shared memory. 0 if it has not. */
 
    i960_loop_t loops[I960_LOOPS];
    UINT32 other_branches[I960_BRANCHES];    /* the addresses of short ones back whose loop does something */
