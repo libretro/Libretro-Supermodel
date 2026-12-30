@@ -37,6 +37,7 @@
  * Then the text comes over the scene, and the gamma (namco22_mix.frag).
  */
 
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -406,6 +407,7 @@ void namco22_render_put_background(namco22_render_t *r, unsigned bits)
    memset(&c, 0, sizeof(c));
    c.bits = (UINT8)(IS_BACKGROUND | bits);
    c.fog  = 0xFF;
+   r->background = (unsigned)(r->next - r->vertices);
    namco22_render_put_rectangle(r, &c, -r->extension, 0, r->system->width + r->extension, SCREEN_HEIGHT);
 }
 
@@ -413,10 +415,12 @@ void namco22_render_put_background(namco22_render_t *r, unsigned bits)
  A Frame
 ******************************************************************************/
 
-static void put_all(namco22_render_t *r, const rhi_vertex_t *start)
+static void put_all(namco22_render_t *r)
 {
+   const rhi_vertex_t *start = r->vertices;
    unsigned over, part;
 
+   r->background             = UINT_MAX;
    for (over = 0; over < 2; over++)
       for (part = 0; part < PARTS; part++)
       {
@@ -433,10 +437,19 @@ static void set_view(namco22_render_t *r, bool blends)
 
    /* A column and a line of the board's screen, and the first of them */
    memset(&view, 0, sizeof(view));
-   view.projection[0] = 2.0f / width;
-   view.projection[1] = -2.0f / SCREEN_HEIGHT;
-   view.projection[2] = -1.0f + 2.0f * (float)r->extension / width;
-   view.projection[3] = 1.0f;
+   view.projection[RHI_NAMCO_COLUMN]       = 2.0f / width;
+   view.projection[RHI_NAMCO_LINE]         = -2.0f / SCREEN_HEIGHT;
+   view.projection[RHI_NAMCO_FIRST_COLUMN] = -1.0f + 2.0f * (float)r->extension / width;
+   view.projection[RHI_NAMCO_FIRST_LINE]   = 1.0f;
+   view.projection[RHI_NAMCO_WIDTH]     = (float)r->width;
+   view.projection[RHI_NAMCO_HEIGHT]    = (float)r->height;
+   view.projection[RHI_NAMCO_LEFT]      = (float)r->left;
+   view.projection[RHI_NAMCO_TOP]       = (float)r->top;
+   view.projection[RHI_NAMCO_EXTENSION] = (float)r->extension;
+   view.projection[RHI_NAMCO_COLUMNS]   = (float)r->system->width;
+   view.projection[RHI_NAMCO_TILE_ROWS] = (float)(r->tables.place[7] + 1);
+   view.projection[RHI_NAMCO_LOOK]      = (float)r->system->look_words;
+   view.projection[RHI_NAMCO_MIX]       = (float)(r->tables.place[6] & 0xFF);
    view.misc[0]       = blends ? 1.0f : 0.0f;
    view.misc[2]       = 1.0f;
    if (r->rhi)
@@ -478,19 +491,27 @@ static void draw_scene(namco22_render_t *r)
       for (part = 0; part < PARTS; part++)
       {
          const unsigned first = r->first[over][part];
-         const unsigned count = r->count[over][part];
+         const unsigned end   = first + r->count[over][part];
+         const uint32_t bits  = part >= PART_SPRITES ? RHI_BIT_SPRITES : 0;
 
-         if (!count)
+         if (first == end)
             continue;
+         if (part == PART_POLYGONS && r->background < end)
+         {
+            if (r->background > first)
+               draw(r, 0, first, r->background - first);
+            draw(r, RHI_BIT_BACKGROUND, r->background, end - r->background);
+            continue;
+         }
          if (part == PART_POLYGONS || part == PART_SPRITES)
          {
-            draw(r, 0, first, count);
+            draw(r, bits, first, end - first);
             continue;
          }
          set_view(r, true);
-         draw(r, RHI_BIT_BLENDED, first, count);
+         draw(r, bits | RHI_BIT_BLENDED, first, end - first);
          set_view(r, false);
-         draw(r, RHI_BIT_ONLY_ALPHA, first, count);
+         draw(r, bits | RHI_BIT_ONLY_ALPHA, first, end - first);
       }
    }
 }
@@ -516,9 +537,10 @@ void namco22_render_draw_scene(namco22_render_t *r)
    vertices = r->rhi ? (rhi_vertex_t *)r->rhi->ram_map() : namco22_gl_map(&r->gl, room);
    if (!vertices)
       return;
-   r->next  = vertices;
-   r->end   = vertices + room;
-   put_all(r, vertices);
+   r->vertices = vertices;
+   r->next     = vertices;
+   r->end      = vertices + room;
+   put_all(r);
    if (r->rhi)
       r->rhi->ram_unmap((unsigned)(r->next - vertices));
    else

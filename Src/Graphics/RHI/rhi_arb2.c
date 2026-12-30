@@ -50,6 +50,9 @@
  *  - rows count from the bottom everywhere: the frontend is told so.
  *  - the memory of a Model 2 is taken apart when it changes: see MODEL2_SHEETS. GPUs
  *    without room for its program have a short one, which filters.
+ *  - the pages of a Namco System 21, 22 or 23 are three textures, and its programs are made
+ *    of Direct3D 9's: see shaders/hlsl/float_namco22.hlsl. They need a GPU that runs
+ *    them itself, or the picture stays the CPU's.
  */
 
 #include <stdio.h>
@@ -58,6 +61,7 @@
 
 #include "OSD/libretro/gl_api.h"
 #include "rhi_float.h"
+#include "shaders/arb_namco22.h"
 
 #ifndef APIENTRY
 #define APIENTRY
@@ -172,7 +176,8 @@ enum
    FP_RESOLVE,
    FP_UI,
    FP_MODEL2,
-   FP_COUNT
+   FP_NAMCO,                    /* see rhi_float.h */
+   FP_COUNT = FP_NAMCO + RHI_FLOAT_NAMCO_SHADERS
 };
 
 enum
@@ -181,7 +186,8 @@ enum
    VP_POST,
    VP_UI,
    VP_MODEL2,
-   VP_COUNT
+   VP_NAMCO,                    /* of a System 21, and of the others */
+   VP_COUNT = VP_NAMCO + 2
 };
 
 enum
@@ -198,6 +204,15 @@ enum
    MODEL2_LUMAS,                /* 128 x 256: by the brightness of a texel, for each material */
    MODEL2_COLOUR,               /* 64 x 1024: by the brightness of a pixel, for each colour */
    MODEL2_TEXTURES
+};
+
+/* The pages of a Namco System 21, 22 or 23 */
+enum
+{
+   NAMCO_FRAME = 0,             /* 1024 x 1024, two values to a texel */
+   NAMCO_TILES,                 /* 2048 x 1024, */
+   NAMCO_TEXELS,                /* 2048 or 4096 x 4096, one */
+   NAMCO_TEXTURES
 };
 
 static const char *const tier_names[TIER_COUNT] = { "ARB assembly", "NV_gpu_program4", "NV_gpu_program5" };
@@ -249,6 +264,7 @@ static struct
    GLuint los[4];
    GLuint model2[MODEL2_TEXTURES];              /* once rhi_config_t.model2 was set */
    GLuint model2_buffer;
+   GLuint namco[NAMCO_TEXTURES];                /* once rhi_config_t.namco22 was set */
 
    rhi_config_t config;
    rhi_view_t view;
@@ -288,6 +304,7 @@ static struct
    bool warned;
    bool has_model2;
    bool model2_lite;                            /* with the short program */
+   bool has_namco;
    bool made;
 } gl;
 
@@ -2007,6 +2024,28 @@ static bool arb2_model2_make(void)
    return ok;
 }
 
+/* The programs of the Namco systems, all with the instructions that every tier has */
+static bool arb2_namco_make(void)
+{
+   const bool warned = gl.warned;
+   GLint most        = 0;
+   bool ok;
+   unsigned i;
+
+   glGetIntegerv(GL_MAX_TEXTURE_SIZE, &most);
+   ok        = most >= 4096;
+   gl.warned = true;
+   for (i = 0; i < 2 && ok; i++)
+      ok = arb2_program_make(&gl.vp[TIER_ARB][VP_NAMCO + i], GL_VERTEX_PROGRAM_ARB, arb_namco_vs[i], strlen(arb_namco_vs[i]), true)
+         && arb2_is_native(GL_VERTEX_PROGRAM_ARB);
+   for (i = 0; i < RHI_FLOAT_NAMCO_SHADERS && ok; i++)
+      if (arb_namco[i])
+         ok = arb2_program_make(&gl.fp[TIER_ARB][FP_NAMCO + i], GL_FRAGMENT_PROGRAM_ARB, arb_namco[i], strlen(arb_namco[i]), true)
+            && arb2_is_native(GL_FRAGMENT_PROGRAM_ARB);
+   gl.warned = warned;
+   return ok;
+}
+
 static bool arb2_resolve_make(unsigned samples)
 {
    char line[96];
@@ -2084,12 +2123,12 @@ static void arb2_attribute(unsigned index, GLint size, GLenum type, GLboolean no
 /* Sets the attributes up for a vertex program and a buffer */
 static void arb2_vertices(unsigned vp, GLuint buffer)
 {
-   static const unsigned counts[VP_COUNT] = { 7, 1, 3, 7 };
+   static const unsigned counts[VP_COUNT] = { 7, 1, 3, 7, 7, 7 };
    unsigned have = gl.layout ? counts[gl.layout - 1] : 0;
    unsigned want = counts[vp];
 
-   if (vp == VP_MODEL2)
-      vp = VP_SCENE;             /* has the same */
+   if (vp >= VP_MODEL2)
+      vp = VP_SCENE;             /* have the same */
    if (gl.bound_vertices == buffer && gl.layout == vp + 1)
       return;
    for (; have < want; have++)
@@ -2150,7 +2189,7 @@ static void arb2_depth_state(bool enabled, bool layered, bool no_los)
    if (key == gl.bound_ds)
       return;
    gl.bound_ds = key;
-   arb2_scene_state(enabled && !gl.config.model2);
+   arb2_scene_state(enabled && !gl.config.model2 && !gl.config.namco22);
    if (gl.scene_state && gl.raster_depth)
    {
       float layer[1][4];
@@ -2458,9 +2497,26 @@ static void arb2_model2_upload(unsigned page, unsigned y, unsigned height, const
       arb2_upload(gl.model2[MODEL2_COLOUR], 0, (GLint)(y - 520) * 16, 64, height * 16, GL_RGBA, 64, texels);
 }
 
+/* Whole rows, as they are */
+static void arb2_namco_upload(unsigned page, unsigned y, unsigned height, const uint16_t *texels)
+{
+   if (!page)
+      arb2_upload(gl.namco[NAMCO_FRAME], 0, (GLint)y, RHI_BANK_WIDTH / 2, height, GL_BGRA, RHI_BANK_WIDTH / 2, texels);
+   else if (page == 1)
+      arb2_upload(gl.namco[NAMCO_TILES], 0, (GLint)y, RHI_BANK_WIDTH, height, GL_LUMINANCE_ALPHA, RHI_BANK_WIDTH, texels);
+   else
+      arb2_upload(gl.namco[NAMCO_TEXELS], (GLint)((page - 2) >> 2) * RHI_BANK_WIDTH, (GLint)(((page - 2) & 3) * RHI_BANK_HEIGHT + y),
+            RHI_BANK_WIDTH, height, GL_LUMINANCE_ALPHA, RHI_BANK_WIDTH, texels);
+}
+
 static void arb2_bank_upload(unsigned page, unsigned level, unsigned x, unsigned y,
       unsigned width, unsigned height, const uint16_t *texels)
 {
+   if (gl.config.namco22)
+   {
+      arb2_namco_upload(page, y, height, texels);
+      return;
+   }
    if (gl.config.model2)
    {
       arb2_model2_upload(page, y, height, texels);
@@ -2553,6 +2609,24 @@ static bool arb2_model2_textures(void)
    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
    arb2_texture(0, 0);
    gl.GenBuffers(1, &gl.model2_buffer);
+   return glGetError() == GL_NO_ERROR;
+}
+
+/* and the Namco systems. Their number of pages stays. */
+static bool arb2_namco_textures(unsigned pages)
+{
+   if (gl.namco[NAMCO_FRAME])
+      return true;
+   while (glGetError() != GL_NO_ERROR)
+      ;
+   arb2_texture_make(&gl.namco[NAMCO_FRAME], GL_RGBA8, GL_RGBA, RHI_BANK_WIDTH / 2, RHI_BANK_HEIGHT, GL_NEAREST, NULL);
+   if (pages > 2)
+   {
+      arb2_texture_make(&gl.namco[NAMCO_TILES], GL_LUMINANCE8_ALPHA8, GL_LUMINANCE_ALPHA, RHI_BANK_WIDTH, RHI_BANK_HEIGHT,
+            GL_NEAREST, NULL);
+      arb2_texture_make(&gl.namco[NAMCO_TEXELS], GL_LUMINANCE8_ALPHA8, GL_LUMINANCE_ALPHA, (pages + 1) / 4 * RHI_BANK_WIDTH,
+            4 * RHI_BANK_HEIGHT, GL_NEAREST, NULL);
+   }
    return glGetError() == GL_NO_ERROR;
 }
 
@@ -2703,6 +2777,18 @@ static void arb2_scene_view(const rhi_view_t *view, const rhi_rect_t *viewport)
 
    arb2_flush();
    gl.view = *view;
+   if (viewport->width > 0 && viewport->height > 0)
+      glViewport(viewport->x, viewport->y, viewport->width, viewport->height);
+   if (gl.config.namco22)
+   {
+      static const float same[1][4] = { { 1.0f, 1.0f, 0.0f, 0.0f } };
+
+      rhi_float_namco(rows, &rows[RHI_FLOAT_NAMCO_VS], view, gl.config.main_size, true);
+      arb2_env(GL_VERTEX_PROGRAM_ARB, 0, (const float (*)[4])rows, RHI_FLOAT_NAMCO_VS);
+      arb2_env(GL_VERTEX_PROGRAM_ARB, 8, same, 1);
+      arb2_env(GL_FRAGMENT_PROGRAM_ARB, 0, (const float (*)[4])rows + RHI_FLOAT_NAMCO_VS, RHI_FLOAT_NAMCO_PS);
+      return;
+   }
    for (i = 0; i < 4; i++)
    {
       rows[i][0] = p[i];
@@ -2713,8 +2799,6 @@ static void arb2_scene_view(const rhi_view_t *view, const rhi_rect_t *viewport)
    arb2_env(GL_VERTEX_PROGRAM_ARB, VP_VIEW, (const float (*)[4])rows, 4);
    rhi_float_view(rows, view);
    arb2_env(GL_FRAGMENT_PROGRAM_ARB, FP_VIEW, (const float (*)[4])rows, RHI_FLOAT_VIEW);
-   if (viewport->width > 0 && viewport->height > 0)
-      glViewport(viewport->x, viewport->y, viewport->width, viewport->height);
 }
 
 /* The rows from the first to the last one that has changed */
@@ -2750,6 +2834,32 @@ static void arb2_model2_draw(unsigned first, unsigned count)
    glDrawArrays(GL_TRIANGLES, (GLint)(first - RHI_ROM_VERTS + (gl.ram ? gl.frame * RHI_RAM_VERTS : 0)), (GLsizei)count);
 }
 
+/* All of a Namco system */
+static void arb2_namco_draw(uint32_t bits, unsigned first, unsigned count)
+{
+   const unsigned system = RHI_FLOAT_NAMCO_SYSTEM(gl.config.namco22);
+   unsigned i;
+
+   arb2_programs(TIER_ARB, VP_NAMCO + (system ? 1 : 0), FP_NAMCO + system * 4 + rhi_float_namco_shader(bits));
+   for (i = 0; i < NAMCO_TEXTURES; i++)
+      arb2_texture(i, gl.namco[i]);
+   arb2_depth_state(true, false, true);
+   if (bits & RHI_BIT_BLENDED)
+   {
+      arb2_blend(true, GL_SRC_ALPHA);
+      glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+   }
+   else if (bits & RHI_BIT_ONLY_ALPHA)
+      glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_TRUE);
+   arb2_vertices(VP_NAMCO, gl.vertices[1]);
+   glDrawArrays(GL_TRIANGLES, (GLint)(first - RHI_ROM_VERTS + (gl.ram ? gl.frame * RHI_RAM_VERTS : 0)), (GLsizei)count);
+   if (bits & (RHI_BIT_BLENDED | RHI_BIT_ONLY_ALPHA))
+   {
+      arb2_blend(false, GL_ONE);
+      glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+   }
+}
+
 static void arb2_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned count)
 {
    unsigned ram    = first >= RHI_ROM_VERTS;
@@ -2765,6 +2875,11 @@ static void arb2_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned cou
    if (gl.config.model2)
    {
       arb2_model2_draw(first, count);
+      return;
+   }
+   if (gl.config.namco22)
+   {
+      arb2_namco_draw(bits, first, count);
       return;
    }
    if (ram)
@@ -2847,11 +2962,39 @@ static bool arb2_los_result(unsigned slot, float *depth, unsigned *stencil)
    return true;
 }
 
+/* The text, and the scene of a Namco system */
+static void arb2_namco_mix(void)
+{
+   float rows[RHI_FLOAT_NAMCO_VS + RHI_FLOAT_NAMCO_PS][4];
+   rhi_post_t post;
+
+   arb2_main_open();
+   arb2_texture(0, gl.namco[NAMCO_FRAME]);
+   arb2_texture(1, gl.colour);
+   arb2_programs(TIER_ARB, VP_POST, FP_NAMCO + RHI_FLOAT_NAMCO_SYSTEM(gl.config.namco22) * 4 + RHI_FLOAT_NAMCO_MIX);
+   arb2_depth_state(false, false, false);
+   arb2_blend(false, GL_ONE);
+   glViewport(0, 0, (GLsizei)RHI_X(gl.config.main_size), (GLsizei)RHI_Y(gl.config.main_size));
+   rhi_float_namco(rows, &rows[RHI_FLOAT_NAMCO_VS], &gl.view, gl.config.main_size, true);
+   arb2_env(GL_FRAGMENT_PROGRAM_ARB, 0, (const float (*)[4])rows + RHI_FLOAT_NAMCO_VS, RHI_FLOAT_NAMCO_PS);
+   arb2_post_init(&post);
+   memcpy(rows[0], post.rect, sizeof(rows[0]));
+   memcpy(rows[1], post.uv, sizeof(rows[1]));
+   arb2_env(GL_VERTEX_PROGRAM_ARB, 0, (const float (*)[4])rows, 2);
+   arb2_vertices(VP_POST, gl.corners);
+   glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+}
+
 static void arb2_scene_end(void)
 {
    rhi_post_t post;
    rhi_rect_t rect;
 
+   if (gl.config.namco22)
+   {
+      arb2_namco_mix();
+      return;
+   }
    arb2_flush();
    arb2_main_open();
    arb2_whole(&rect, gl.config.main_size);
@@ -3016,7 +3159,7 @@ static bool arb2_configure(const rhi_config_t *config)
       glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
    }
    arb2_texture(0, 0);
-   ok = ok && (!config->model2 || arb2_model2_textures());
+   ok = ok && (!config->model2 || arb2_model2_textures()) && (!config->namco22 || arb2_namco_textures(config->namco22));
    for (i = 0; i < 4; i++)
       gl.los_pending[i] = false;
    gl.BindProgramARB(GL_FRAGMENT_PROGRAM_ARB, 0);
@@ -3025,7 +3168,7 @@ static bool arb2_configure(const rhi_config_t *config)
 
 static unsigned arb2_caps(void)
 {
-   return (gl.has_model2 ? RHI_CAP_MODEL2 : 0) | (gl.tier != TIER_ARB ? RHI_CAP_EDGES : 0);
+   return (gl.has_model2 ? RHI_CAP_MODEL2 : 0) | (gl.has_namco ? RHI_CAP_NAMCO22 : 0) | (gl.tier != TIER_ARB ? RHI_CAP_EDGES : 0);
 }
 
 static void arb2_destroy(void)
@@ -3055,6 +3198,7 @@ static void arb2_destroy(void)
    gl.DeleteBuffers(1, &gl.parameter_buffer);
    gl.DeleteBuffers(1, &gl.model2_buffer);
    glDeleteTextures(MODEL2_TEXTURES, gl.model2);
+   glDeleteTextures(NAMCO_TEXTURES, gl.namco);
    glDeleteTextures(2, gl.bank);
    glDeleteTextures(1, &gl.bank_array);
    glDeleteTextures(2, gl.tiles);
@@ -3324,6 +3468,7 @@ static bool arb2_reset(const struct retro_hw_render_callback *cb, retro_environm
    }
    arb2_tier_select(env);
    gl.has_model2 = arb2_model2_make();
+   gl.has_namco  = arb2_namco_make();
    gl.BindProgramARB(GL_VERTEX_PROGRAM_ARB, 0);
    gl.BindProgramARB(GL_FRAGMENT_PROGRAM_ARB, 0);
    return true;

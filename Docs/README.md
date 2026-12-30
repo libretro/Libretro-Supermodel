@@ -43,8 +43,8 @@ Raspberry Pi and other ARM64 Linux systems.
   Victory Lap, Cyber Commando, Time Crisis, Air Combat 22, Alpine Racer, Alpine Racer 2, Alpine Surfer, Aqua Jet,
   Armadillo Racing, Cyber Cycles, Dirt Dash, Prop Cycle and Tokyo Wars. At the 640x480 pixels that the board has
   the picture is drawn by the CPU, as the board does it, and no GPU is asked for. A higher internal resolution,
-  supersampling or widescreen, set before the game is started, has it drawn by the GPU: with every renderer but ARB2
-  and Direct3D 9, which stay with the picture of the CPU. Cabinets
+  supersampling or widescreen, set before the game is started, has it drawn by the GPU, with every renderer. A GPU
+  below shader model 3, or one that ARB2's programs are too long for, shows the picture of the CPU then too. Cabinets
   [can be linked](#linked-cabinet-networking).
 - **Games of the Namco System 23, Super System 23 and System 22.5:** Time Crisis II, Crisis Zone, Panic Park,
   Downhill Bikers, Final Furlong, Final Furlong 2, Rapid River, Gunmen Wars, Race On!, Motocross Go!, 500 GP and

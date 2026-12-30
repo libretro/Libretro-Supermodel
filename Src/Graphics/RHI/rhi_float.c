@@ -156,3 +156,40 @@ void rhi_float_draw(float (*c)[4], const rhi_draw_t *draw, const rhi_view_t *vie
    if (contour)
       c[12][2] = 32.0f / 255.0f;
 }
+
+void rhi_float_namco(float (*vs)[4], float (*ps)[4], const rhi_view_t *view, uint32_t main_size, bool rows_up)
+{
+   const float *p     = view->projection;
+   const unsigned mix = (unsigned)p[RHI_NAMCO_MIX];
+
+   memset(vs, 0, RHI_FLOAT_NAMCO_VS * sizeof(*vs));
+   memset(ps, 0, RHI_FLOAT_NAMCO_PS * sizeof(*ps));
+   memcpy(vs[0], p, sizeof(vs[0]));
+   vs[1][0] = p[RHI_NAMCO_LOOK] / 2.0f;
+   vs[1][1] = p[RHI_NAMCO_LOOK] / (float)RHI_BANK_WIDTH;
+   ps[0][0] = view->misc[0];
+   ps[0][1] = p[RHI_NAMCO_WIDTH] / 640.0f;
+   ps[0][2] = p[RHI_NAMCO_HEIGHT] / 480.0f;
+   ps[0][3] = p[RHI_NAMCO_TILE_ROWS];
+   ps[1][0] = p[RHI_NAMCO_LEFT];
+   ps[1][1] = p[RHI_NAMCO_TOP];
+   ps[1][2] = 1.0f / p[RHI_NAMCO_WIDTH];
+   ps[1][3] = 1.0f / p[RHI_NAMCO_HEIGHT];
+   ps[2][0] = p[RHI_NAMCO_EXTENSION];
+   ps[2][1] = (float)RHI_Y(main_size) - 1.0f;
+   ps[2][2] = p[RHI_NAMCO_COLUMNS];
+   ps[2][3] = rows_up ? 1.0f : 0.0f;
+   ps[3][0] = 1.0f / (float)RHI_X(main_size);
+   ps[3][1] = 1.0f / (float)RHI_Y(main_size);
+   /* is on, by depth, a driver's screen, a bitmap: from bit 2 on */
+   ps[4][0] = (float)(mix >> 2 & 1);
+   ps[4][1] = (float)(mix >> 3 & 1);
+   ps[4][2] = (float)(mix >> 4 & 1);
+   ps[4][3] = (float)(mix >> 5 & 1);
+}
+
+unsigned rhi_float_namco_shader(uint32_t bits)
+{
+   return bits & RHI_BIT_SPRITES ? RHI_FLOAT_NAMCO_SPRITES : bits & RHI_BIT_BACKGROUND ? RHI_FLOAT_NAMCO_BACKGROUND
+      : RHI_FLOAT_NAMCO_POLYGONS;
+}

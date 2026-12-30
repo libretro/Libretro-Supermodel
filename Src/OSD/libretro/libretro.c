@@ -972,17 +972,10 @@ static void reset_state(void)
    memset(&averages, 0, sizeof(averages));
 }
 
-/* The pictures of the Namco System 21, 22 and 23 are for the renderers that have integers */
-static bool draws_namco(const rhi_backend_t *backend)
-{
-   return !backend || (strcmp(backend->name, "arb2") && strcmp(backend->name, "d3d9"));
-}
-
 /* What draws it without a GPU does so as the board would, and only at its own resolution */
 static bool wants_gpu(void)
 {
-   return (g_options.resolution_multiplier > 1.0f || g_options.supersampling > 1 || g_options.widescreen)
-      && draws_namco(rhi_select(g_options.renderer, environ_cb, log_cb));
+   return g_options.resolution_multiplier > 1.0f || g_options.supersampling > 1 || g_options.widescreen;
 }
 
 /* The context is one of the options, but for a machine that needs none */

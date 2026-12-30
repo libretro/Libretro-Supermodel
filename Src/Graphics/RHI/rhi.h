@@ -79,7 +79,8 @@ extern "C" {
 #define RHI_UI_FONT       1
 #define RHI_UI_CROSSHAIR1 2
 #define RHI_UI_CROSSHAIR2 3
-#define RHI_UI_TEXTURES   4
+#define RHI_UI_PICTURE    4     /* what the CPU has drawn, where the GPU can't: see libretroSession.c */
+#define RHI_UI_TEXTURES   5
 
 /* rhi_draw_t.bits[0], as in shaders/glsl/scene.inc */
 #define RHI_BIT_TEXTURED       (1u << 0)
@@ -107,6 +108,8 @@ extern "C" {
 /* With rhi_config_t.namco22 only these. Without any all is drawn. */
 #define RHI_BIT_BLENDED        (1u << 12)       /* the colours by the source's alpha, with none written */
 #define RHI_BIT_ONLY_ALPHA     (1u << 13)       /* nothing but that */
+#define RHI_BIT_SPRITES        (1u << 14)       /* what it is, where it is no polygons */
+#define RHI_BIT_BACKGROUND     (1u << 15)
 
 /* A target pixel of our own: x (or width) low, y (or height) high */
 #define RHI_PACK(x, y) (((uint32_t)(x) & 0xFFFFu) | ((uint32_t)(y) << 16))
@@ -137,6 +140,25 @@ typedef struct rhi_ui_vertex
    float u, v;
    uint8_t colour[4];
 } rhi_ui_vertex_t;
+
+/* What rhi_view_t.projection has with rhi_config_t.namco22: a column and a line of the board in clip
+ * space and the first of each, and then what the shaders without integers have no other way to know */
+enum rhi_namco_view
+{
+   RHI_NAMCO_COLUMN = 0,
+   RHI_NAMCO_LINE,
+   RHI_NAMCO_FIRST_COLUMN,
+   RHI_NAMCO_FIRST_LINE,
+   RHI_NAMCO_WIDTH,             /* of the board's screen in the picture, */
+   RHI_NAMCO_HEIGHT,
+   RHI_NAMCO_LEFT,              /* and where it is, rows counted from the top */
+   RHI_NAMCO_TOP,
+   RHI_NAMCO_EXTENSION,         /* columns of the board seen at each side */
+   RHI_NAMCO_COLUMNS,           /* that the board has */
+   RHI_NAMCO_TILE_ROWS,         /* of a System 23 */
+   RHI_NAMCO_LOOK,              /* values that a look has */
+   RHI_NAMCO_MIX                /* bits of a System 21: MIX_... of Namco22/Namco22RenderCore.h */
+};
 
 /* Constant blocks, laid out as the shaders read them */
 typedef struct rhi_view

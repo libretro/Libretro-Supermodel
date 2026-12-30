@@ -63,6 +63,8 @@
 
 #define COBJMACROS
 #define CINTERFACE
+#include <retro_miscellaneous.h>
+
 #include "rhi_float.h"
 #include <libretro_d3d9.h>
 
@@ -91,6 +93,7 @@
 #define LITE_VS       8
 #define LITE_PS       19
 #define LITE_PS_ROW   16
+#define NAMCO_ROWS    256              /* are uploaded at once, at most */
 
 #define RELEASE(type, object) \
    do { if (object) { type##_Release(object); (object) = NULL; } } while (0)
@@ -117,7 +120,8 @@ enum
    PS_LITE     = PS_RESOLVE + 24,       /* by kind, microtexture, light */
    PS_MORE     = PS_LITE + 56,
    PS_MODEL2   = PS_MORE + 7,
-   PS_COUNT
+   PS_NAMCO,                    /* shader model 3: see rhi_float.h */
+   PS_COUNT    = PS_NAMCO + RHI_FLOAT_NAMCO_SHADERS
 };
 
 enum
@@ -127,7 +131,8 @@ enum
    VS_UI,
    VS_RESOLVE,                  /* shader model 2 */
    VS_MODEL2,
-   VS_COUNT
+   VS_NAMCO,                    /* shader model 3: of a System 21, and of the others */
+   VS_COUNT = VS_NAMCO + 2
 };
 
 enum d3d9_class
@@ -153,6 +158,15 @@ enum
    MODEL2_LUMAS,                /* L8 */
    MODEL2_COLOUR,               /* X8R8G8B8 */
    MODEL2_TEXTURES
+};
+
+/* The pages of a Namco System 21, 22 or 23: see float_namco22.hlsl */
+enum
+{
+   NAMCO_FRAME = 0,             /* A8R8G8B8 */
+   NAMCO_TILES,                 /* A8L8, */
+   NAMCO_TEXELS,                /* and this */
+   NAMCO_TEXTURES
 };
 
 /* d3d9_lite.hlsl's KIND */
@@ -217,6 +231,8 @@ static struct
    IDirect3DTexture9 *bank_staging[2][BANK_COUNT];
    IDirect3DTexture9 *model2[MODEL2_TEXTURES];  /* once rhi_config_t.model2 was set */
    IDirect3DTexture9 *model2_staging[MODEL2_TEXTURES];
+   IDirect3DTexture9 *namco[NAMCO_TEXTURES];    /* once rhi_config_t.namco22 was set */
+   IDirect3DTexture9 *namco_staging[2];         /* of the first, and NAMCO_ROWS rows for the others */
    IDirect3DTexture9 *tiles[2];
    IDirect3DTexture9 *ui[RHI_UI_TEXTURES];
    IDirect3DTexture9 *checker;                  /* shader model 2 */
@@ -268,6 +284,7 @@ static struct
    bool output_begun;
    bool view_set;                               /* the view's constants are in their registers */
    bool draw_set;                               /* and so are the draw's */
+   bool has_namco;
    bool los_target;                             /* the device draws to two targets */
    bool separate_alpha;                         /* it blends alpha its own way */
    bool los_drawn;                              /* the scene has written its depth */
@@ -398,7 +415,9 @@ static bool d3d9_shaders_make(void)
       return d3d9_vs_make(VS_SCENE, d3dbc3_vs[0]) && d3d9_vs_make(VS_POST, d3dbc3_vs[1])
          && d3d9_vs_make(VS_UI, d3dbc3_vs[2]) && PS_TABLE(PS_SCENE, d3dbc3_scene) && PS_TABLE(PS_FOG, d3dbc3_post)
          && PS_TABLE(PS_TILE, d3dbc3_tile) && PS_TABLE(PS_RESOLVE, d3dbc3_resolve)
-         && d3d9_vs_make(VS_MODEL2, d3dbc3_model2[0]) && d3d9_ps_make(PS_MODEL2, &d3dbc3_model2[1], 1);
+         && d3d9_vs_make(VS_MODEL2, d3dbc3_model2[0]) && d3d9_ps_make(PS_MODEL2, &d3dbc3_model2[1], 1)
+         && d3d9_vs_make(VS_NAMCO, d3dbc3_namco_vs[0]) && d3d9_vs_make(VS_NAMCO + 1, d3dbc3_namco_vs[1])
+         && PS_TABLE(PS_NAMCO, d3dbc3_namco);
    return d3d9_vs_make(VS_SCENE, d3dbc2_vs[dx.level == DEVICE_2X ? 0 : 4]) && d3d9_vs_make(VS_POST, d3dbc2_vs[1])
       && d3d9_vs_make(VS_UI, d3dbc2_vs[2]) && d3d9_vs_make(VS_RESOLVE, d3dbc2_vs[3]) && PS_TABLE(PS_FOG, d3dbc2_post)
       && PS_TABLE(PS_TILE, d3dbc2_tile) && PS_TABLE(PS_RESOLVE, d3dbc2_resolve)
@@ -440,6 +459,7 @@ static bool d3d9_layouts_make(void)
 {
    static const D3DVERTEXELEMENT9 end = D3DDECL_END();
    D3DVERTEXELEMENT9 e[8];
+   unsigned i;
 
    /* a colour is read blue first, the shaders turn it round */
    d3d9_element(&e[0], offsetof(rhi_vertex_t, position), D3DDECLTYPE_FLOAT4, D3DDECLUSAGE_POSITION, 0);
@@ -452,8 +472,11 @@ static bool d3d9_layouts_make(void)
    e[7] = end;
    if (FAILED(IDirect3DDevice9_CreateVertexDeclaration(dx.device, e, &dx.layout[VS_SCENE])))
       return false;
-   dx.layout[VS_MODEL2] = dx.layout[VS_SCENE];
-   IDirect3DVertexDeclaration9_AddRef(dx.layout[VS_MODEL2]);
+   for (i = VS_MODEL2; i < VS_COUNT; i++)
+   {
+      dx.layout[i] = dx.layout[VS_SCENE];
+      IDirect3DVertexDeclaration9_AddRef(dx.layout[i]);
+   }
    d3d9_element(&e[0], 0, D3DDECLTYPE_FLOAT2, D3DDECLUSAGE_POSITION, 0);
    e[1] = end;
    if (FAILED(IDirect3DDevice9_CreateVertexDeclaration(dx.device, e, &dx.layout[VS_POST])))
@@ -813,6 +836,39 @@ static void d3d9_model2_upload(unsigned page, unsigned y, unsigned height, const
       d3d9_model2_table(MODEL2_COLOUR, 64, 4, (y - 520) * 16, height * 16, texels);
 }
 
+/* Whole rows, as they are */
+static void d3d9_namco_upload(unsigned page, unsigned y, unsigned height, const uint16_t *texels)
+{
+   const size_t size            = RHI_BANK_WIDTH * sizeof(*texels);
+   IDirect3DTexture9 *staging   = dx.namco_staging[page ? 1 : 0];
+   IDirect3DTexture9 *texture   = dx.namco[MIN(page, NAMCO_TEXELS)];
+   IDirect3DSurface9 *from      = NULL;
+   IDirect3DSurface9 *to        = NULL;
+   D3DLOCKED_RECT map;
+   POINT point;
+   RECT rect;
+   unsigned i;
+
+   if (!staging || !texture || (page && height > NAMCO_ROWS))
+      return;
+   rect.left   = 0;
+   rect.right  = page ? RHI_BANK_WIDTH : RHI_BANK_WIDTH / 2;
+   rect.top    = page ? 0 : (LONG)y;
+   rect.bottom = rect.top + (LONG)height;
+   point.x     = page >= 2 ? (LONG)((page - 2) >> 2) * RHI_BANK_WIDTH : 0;
+   point.y     = (LONG)(y + (page >= 2 ? ((page - 2) & 3) * RHI_BANK_HEIGHT : 0));
+   if (FAILED(IDirect3DTexture9_LockRect(staging, 0, &map, &rect, 0)))
+      return;
+   for (i = 0; i < height; i++)
+      memcpy((uint8_t *)map.pBits + (size_t)i * map.Pitch, (const uint8_t *)texels + i * size, size);
+   IDirect3DTexture9_UnlockRect(staging, 0);
+   if (SUCCEEDED(IDirect3DTexture9_GetSurfaceLevel(staging, 0, &from))
+         && SUCCEEDED(IDirect3DTexture9_GetSurfaceLevel(texture, 0, &to)))
+      IDirect3DDevice9_UpdateSurface(dx.device, from, &rect, to, &point);
+   RELEASE(IDirect3DSurface9, from);
+   RELEASE(IDirect3DSurface9, to);
+}
+
 static void d3d9_bank_upload(unsigned page, unsigned level, unsigned x, unsigned y,
       unsigned width, unsigned height, const uint16_t *texels)
 {
@@ -821,6 +877,13 @@ static void d3d9_bank_upload(unsigned page, unsigned level, unsigned x, unsigned
    RECT rect;
    unsigned row, format;
 
+   if (dx.config.namco22)
+   {
+      d3d9_enter();
+      d3d9_namco_upload(page, y, height, texels);
+      d3d9_done();
+      return;
+   }
    if (dx.config.model2)
    {
       d3d9_enter();
@@ -1406,6 +1469,43 @@ static void d3d9_model2_draw(unsigned ram, unsigned first, unsigned count)
    IDirect3DDevice9_DrawPrimitive(dx.device, D3DPT_TRIANGLELIST, first, count / 3);
 }
 
+/* All of a Namco system */
+static void d3d9_namco_draw(uint32_t bits, unsigned ram, unsigned first, unsigned count)
+{
+   const unsigned system = RHI_FLOAT_NAMCO_SYSTEM(dx.config.namco22);
+   unsigned i;
+
+   d3d9_shaders(VS_NAMCO + (system ? 1 : 0), PS_NAMCO + system * 4 + rhi_float_namco_shader(bits));
+   d3d9_depth_state(true, false, true);
+   if (!dx.view_set)
+   {
+      float vs[RHI_FLOAT_NAMCO_VS][4], ps[RHI_FLOAT_NAMCO_PS][4];
+
+      rhi_float_namco(vs, ps, &dx.view, dx.config.main_size, false);
+      IDirect3DDevice9_SetVertexShaderConstantF(dx.device, 0, vs[0], RHI_FLOAT_NAMCO_VS);
+      IDirect3DDevice9_SetVertexShaderConstantF(dx.device, 8, dx.vs_view[8], 1);
+      IDirect3DDevice9_SetPixelShaderConstantF(dx.device, 0, ps[0], RHI_FLOAT_NAMCO_PS);
+      d3d9_scissor(dx.view_rect.x, dx.view_rect.y, dx.view_rect.width, dx.view_rect.height);
+      dx.view_set = true;
+   }
+   for (i = 0; i < NAMCO_TEXTURES; i++)
+      d3d9_texture(i, dx.namco[i], false, false);
+   if (bits & RHI_BIT_BLENDED)
+   {
+      d3d9_blend(BLEND_ALPHA);
+      d3d9_state(D3DRS_COLORWRITEENABLE, D3DCOLORWRITEENABLE_RED | D3DCOLORWRITEENABLE_GREEN | D3DCOLORWRITEENABLE_BLUE);
+   }
+   else if (bits & RHI_BIT_ONLY_ALPHA)
+      d3d9_state(D3DRS_COLORWRITEENABLE, D3DCOLORWRITEENABLE_ALPHA);
+   first = d3d9_scene_vertices(ram, first, count);
+   IDirect3DDevice9_DrawPrimitive(dx.device, D3DPT_TRIANGLELIST, first, count / 3);
+   if (bits & (RHI_BIT_BLENDED | RHI_BIT_ONLY_ALPHA))
+   {
+      d3d9_blend(BLEND_NONE);
+      d3d9_state(D3DRS_COLORWRITEENABLE, 15);
+   }
+}
+
 static void d3d9_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned count)
 {
    unsigned ram    = first >= RHI_ROM_VERTS;
@@ -1421,6 +1521,11 @@ static void d3d9_scene_draw(const rhi_draw_t *draw, unsigned first, unsigned cou
    if (dx.config.model2)
    {
       d3d9_model2_draw(ram, first, count);
+      return;
+   }
+   if (dx.config.namco22)
+   {
+      d3d9_namco_draw(bits, ram, first, count);
       return;
    }
    if (dx.level != DEVICE_2)
@@ -1633,6 +1738,25 @@ static bool d3d9_los_result(unsigned slot, float *depth, unsigned *stencil)
    return true;
 }
 
+/* The text, and the scene of a Namco system */
+static void d3d9_namco_mix(void)
+{
+   float vs[RHI_FLOAT_NAMCO_VS][4], ps[RHI_FLOAT_NAMCO_PS][4];
+   rhi_post_t post;
+   rhi_rect_t rect;
+
+   d3d9_main_open();
+   d3d9_whole(&rect, dx.config.main_size);
+   d3d9_post_init(&post);
+   d3d9_texture(0, dx.namco[NAMCO_FRAME], false, false);
+   d3d9_texture(1, dx.colour.texture, false, false);
+   d3d9_depth_state(false, false, false);
+   d3d9_blend(BLEND_NONE);
+   rhi_float_namco(vs, ps, &dx.view, dx.config.main_size, false);
+   IDirect3DDevice9_SetPixelShaderConstantF(dx.device, 0, ps[0], RHI_FLOAT_NAMCO_PS);
+   d3d9_quad(PS_NAMCO + RHI_FLOAT_NAMCO_SYSTEM(dx.config.namco22) * 4 + RHI_FLOAT_NAMCO_MIX, post.rect, post.uv, NULL, &rect);
+}
+
 static void d3d9_scene_end(void)
 {
    /* the scene's first row is the last one */
@@ -1640,6 +1764,11 @@ static void d3d9_scene_end(void)
    rhi_post_t post;
    rhi_rect_t rect;
 
+   if (dx.config.namco22)
+   {
+      d3d9_namco_mix();
+      return;
+   }
    d3d9_main_open();
    d3d9_whole(&rect, dx.config.main_size);
    d3d9_post_init(&post);
@@ -1847,6 +1976,54 @@ static bool d3d9_model2_make(void)
    return true;
 }
 
+static void d3d9_namco_free(void)
+{
+   unsigned i;
+
+   for (i = 0; i < NAMCO_TEXTURES; i++)
+      RELEASE(IDirect3DTexture9, dx.namco[i]);
+   for (i = 0; i < 2; i++)
+      RELEASE(IDirect3DTexture9, dx.namco_staging[i]);
+}
+
+/* The number of pages stays */
+static bool d3d9_namco_make(unsigned pages)
+{
+   static const struct
+   {
+      IDirect3DTexture9 **texture;
+      unsigned width, height;            /* of a System 23 the texels are twice as wide */
+      D3DFORMAT format;
+      D3DPOOL pool;
+   } textures[] =
+   {
+      { &dx.namco[NAMCO_FRAME],  RHI_BANK_WIDTH / 2, RHI_BANK_HEIGHT, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT },
+      { &dx.namco_staging[0],    RHI_BANK_WIDTH / 2, RHI_BANK_HEIGHT, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM },
+      /* a System 21 has none of these */
+      { &dx.namco[NAMCO_TILES],  RHI_BANK_WIDTH, RHI_BANK_HEIGHT, D3DFMT_A8L8, D3DPOOL_DEFAULT },
+      { &dx.namco[NAMCO_TEXELS], RHI_BANK_WIDTH, 4 * RHI_BANK_HEIGHT, D3DFMT_A8L8, D3DPOOL_DEFAULT },
+      { &dx.namco_staging[1],    RHI_BANK_WIDTH, NAMCO_ROWS, D3DFMT_A8L8, D3DPOOL_SYSTEMMEM }
+   };
+   const unsigned count = pages > 2 ? 5 : 2;
+   unsigned i;
+
+   if (dx.namco[NAMCO_FRAME])
+      return true;
+   for (i = 0; i < count; i++)
+   {
+      const bool is_wide = pages == RHI_NAMCO23_PAGES && textures[i].texture == &dx.namco[NAMCO_TEXELS];
+
+      if (FAILED(IDirect3DDevice9_CreateTexture(dx.device, textures[i].width << is_wide, textures[i].height, 1, 0,
+                  textures[i].format, textures[i].pool, textures[i].texture, NULL)))
+      {
+         d3d9_namco_free();
+         dx.log(RETRO_LOG_ERROR, "[Supermodel] Direct3D 9: no room for the textures of a Namco System.\n");
+         return false;
+      }
+   }
+   return true;
+}
+
 static bool d3d9_configure(const rhi_config_t *config)
 {
    unsigned i;
@@ -1864,14 +2041,14 @@ static bool d3d9_configure(const rhi_config_t *config)
    if (!ok)
       dx.log(RETRO_LOG_ERROR, "[Supermodel] Direct3D 9: the device does not make targets of %ux%u.\n",
             RHI_X(config->main_size), RHI_Y(config->main_size));
-   ok = ok && (!config->model2 || d3d9_model2_make());
+   ok = ok && (!config->model2 || d3d9_model2_make()) && (!config->namco22 || d3d9_namco_make(config->namco22));
    d3d9_done();
    return ok;
 }
 
 static unsigned d3d9_caps(void)
 {
-   return RHI_CAP_CLIP_Y_UP | RHI_CAP_MODEL2 | (dx.level == DEVICE_3 ? RHI_CAP_EDGES : 0);
+   return RHI_CAP_CLIP_Y_UP | RHI_CAP_MODEL2 | (dx.has_namco ? RHI_CAP_NAMCO22 : 0) | (dx.level == DEVICE_3 ? RHI_CAP_EDGES : 0);
 }
 
 static void d3d9_destroy(void)
@@ -1898,6 +2075,7 @@ static void d3d9_destroy(void)
       RELEASE(IDirect3DTexture9, dx.ui[i]);
    RELEASE(IDirect3DTexture9, dx.checker);
    d3d9_model2_free();
+   d3d9_namco_free();
    for (i = 0; i < 2; i++)
    {
       unsigned format;
@@ -2025,6 +2203,7 @@ static bool d3d9_choose(const D3DCAPS9 *caps)
          && caps->MaxTextureWidth >= RHI_BANK_WIDTH)
    {
       dx.level      = DEVICE_3;
+      dx.has_namco  = caps->MaxTextureWidth >= 4096 && caps->MaxTextureHeight >= 4096;
       dx.los_target = dx.max_targets >= 2;
       if (!dx.los_target)
          dx.log(RETRO_LOG_WARN, "[Supermodel] Direct3D 9: a single target, the line of sight is not read back.\n");

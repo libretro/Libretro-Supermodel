@@ -75,6 +75,7 @@ static render2d_t  render2d;
 static render3d_t  render3d;
 static super_aa_t  super_aa;
 static bool        have_renderers;
+static uint32_t   *board_picture;     /* drawn without the GPU for a renderer that can't */
 static GLuint      render_target;   /* the frontend's framebuffer */
 static bool        textures_lost;   /* new ones have to be given the game's textures */
 
@@ -343,6 +344,8 @@ void session_free_renderers(void)
       return;
    machine_wait(session.machine);
    render2d_free(&render2d);
+   free(board_picture);
+   board_picture = NULL;
    if (session.machine)
       machine_detach_renderers(session.machine);
    if (render3d.free)
@@ -406,8 +409,15 @@ static bool create_render3d(void)
       const bool wide  = config_get_bool(&config, "WideScreen", false);
       const bool there = session.machine->namco23 ? namco23_render_create(&render3d, g_rhi, wide)
             : session.machine->namco22 ? namco22_render_create(&render3d, g_rhi, wide) : namco21_render_create(&render3d, g_rhi, wide);
+      const int system = session.machine->namco23 ? 23 : session.machine->namco22 ? 22 : 21;
+
+      if (!there && g_rhi && (board_picture = (uint32_t *)calloc(NAMCO22_WIDTH * NAMCO22_HEIGHT, sizeof(*board_picture))) != NULL)
+      {
+         InfoLog("The picture of the Namco System %d is drawn without the GPU here, at its own resolution.", system);
+         return true;
+      }
       if (!there)
-         ErrorLog("%s: no renderer for the Namco System %d.", g_rhi ? g_rhi->label : "OpenGL", session.machine->namco23 ? 23 : session.machine->namco22 ? 22 : 21);
+         ErrorLog("%s: no renderer for the Namco System %d.", g_rhi ? g_rhi->label : "OpenGL", system);
       return there;
    }
    if (session.machine->model1 || session.machine->model2)
@@ -692,6 +702,49 @@ void session_run_picture(void *pixels, size_t pitch)
       draw_cross((uint32_t *)pixels, pitch, 1);
 }
 
+/* The CPU's picture, over all of the game's area. While the game is paused it stays what it was. */
+static void show_board_picture(void)
+{
+   static const uint16_t indices[6] = { 0, 1, 2, 2, 1, 3 };
+   static const float black[4]      = { 0.0f, 0.0f, 0.0f, 1.0f };
+   rhi_ui_vertex_t corners[4];
+   rhi_ui_t ui;
+   unsigned width, height, i;
+
+   machine_picture_size(session.machine, &width, &height);
+   if (!paused)
+   {
+      for (i = 0; i < width * height; i++)   /* red is the first byte of a texel */
+      {
+         const uint32_t c = board_picture[i];
+         board_picture[i] = 0xFF000000u | (c & 0xFF00) | (c >> 16 & 0xFF) | (c & 0xFF) << 16;
+      }
+      g_rhi->ui_texture(RHI_UI_PICTURE, width, height, board_picture);
+   }
+   for (i = 0; i < 4; i++)
+   {
+      corners[i].x = corners[i].u = (float)(i & 1);
+      corners[i].y = corners[i].v = (float)(i >> 1);
+      memset(corners[i].colour, 0xFF, sizeof(corners[i].colour));
+   }
+   memset(&ui, 0, sizeof(ui));
+   ui.vertices        = corners;
+   ui.indices         = indices;
+   ui.scale[0]        = 1.0f;
+   ui.scale[1]        = 1.0f;
+   ui.viewport.x      = (int)(session.width - session.view_width) / 2;
+   ui.viewport.y      = (int)(session.height - session.view_height) / 2;
+   ui.viewport.width  = (int)session.view_width;
+   ui.viewport.height = (int)session.view_height;
+   ui.scissor         = ui.viewport;
+   ui.vertex_count    = 4;
+   ui.index_count     = 6;
+   ui.texture         = RHI_UI_PICTURE;
+   g_rhi->main_clear(black);
+   g_rhi->ui_draw(&ui);
+   video_end_frame();
+}
+
 static uint64_t timing_now(void)
 {
    return g_options.timing_overlay ? (uint64_t)cpu_features_get_perf_counter() : 0;
@@ -703,6 +756,12 @@ void session_run(bool skip_render)
    const unsigned frames = next_audio_frames();
    uint64_t audio;
 
+   if (board_picture && !skip_render && !paused)
+   {
+      unsigned width, height;
+      machine_picture_size(session.machine, &width, &height);
+      machine_set_picture(session.machine, board_picture, width * sizeof(*board_picture));
+   }
    /* The sound board writes the audio to where the frontend takes it from */
    if (paused)
    {
@@ -712,6 +771,11 @@ void session_run(bool skip_render)
    }
    else
       machine_run_frame(session.machine, skip_render, audio_frames, frames);
+   if (board_picture && !skip_render)
+   {
+      machine_set_picture(session.machine, NULL, 0);
+      show_board_picture();
+   }
    audio                = timing_now();
    session.engine_ticks = audio - start;
    PlayAudio(frames);

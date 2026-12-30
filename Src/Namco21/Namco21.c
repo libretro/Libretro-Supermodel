@@ -1748,14 +1748,14 @@ void namco21_run_frame(namco21_t *m, bool skip_render, INT16 *audio, unsigned au
    enabled            = IS_RACE(m) || (s->video_enable & 0x40);          /* Winning Run has that for each line */
    drawn              = timing_ticks();
    m->timings.ppc     = drawn - start;
-   if (m->uses_gpu)
+   if (m->picture)
+      namco21_video_draw(m->video, m->picture, m->pitch, enabled);
+   else if (m->uses_gpu)
    {
       m->scene.enabled = enabled;
       if (!skip_render)
          namco21_render_frame(m);
    }
-   else if (m->picture)
-      namco21_video_draw(m->video, m->picture, m->pitch, enabled);
    m->timings.render  = timing_ticks() - drawn;
    run_sound(m, audio, audio_frames);
    m->timings.frame   = timing_ticks() - start;

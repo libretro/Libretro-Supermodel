@@ -16,7 +16,7 @@
 #
 # The Direct3D 9 renderer's shaders are HLSL (shaders/hlsl), as neither of its
 # shader models has integers. d3d9.py makes the bytecode of both, d3dbc3.h and
-# d3dbc2.h, where FXC names fxc of the Windows SDK or a script that starts it
+# d3dbc2.h, and of that of the Namco systems the ARB2 renderer's programs, arb_namco22.h, where FXC names fxc of the Windows SDK or a script that starts it
 # under Wine. Otherwise check holds them to the text they are made of.
 #
 # With check nothing is written: it fails when a header is not what the GLSL
@@ -84,7 +84,7 @@ dksh() { # dksh <name> <compiler> <header>
 }
 if [ -n "${FXC:-}" ]; then
    python3 Tools/shaders/d3d9.py $OUT "$TMP"
-   FORMATS="$FORMATS d3dbc3 d3dbc2"
+   FORMATS="$FORMATS d3dbc3 d3dbc2 arb_namco22"
 elif [ "${1:-}" = check ]; then
    python3 Tools/shaders/d3d9.py --check $OUT
 fi

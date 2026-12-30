@@ -137,7 +137,8 @@ typedef struct namco22_render
    unsigned last_row;
    unsigned first[2][PARTS];         /* vertices, by whether they are over the text */
    unsigned count[2][PARTS];
-   rhi_vertex_t *next, *end;
+   unsigned background;              /* the first of its vertices, the last ones of the first polygons */
+   rhi_vertex_t *vertices, *next, *end;
    bool full;
    UINT16 *sent_text;                /* what the GPU has */
    UINT16 *looks;
