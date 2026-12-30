@@ -115,7 +115,9 @@ typedef struct tms32025
    const tms32025_bus_t *bus;
    const UINT16 *program[TMS32025_PAGES];
    int cycles;                      /* clocks of this instruction */
-   int icount;
+   int icount;                      /* clocks that are left */
+   int timed;                       /* what icount was when the timer was as it is, */
+   int limit;                       /* and where the instructions end: of the run or the timer */
    int left;                        /* clocks that tms32025_stop() took from this run */
    /* A loop that may only wait: whether anything but the registers has changed in it, what those were at its
     * start, and when that was */

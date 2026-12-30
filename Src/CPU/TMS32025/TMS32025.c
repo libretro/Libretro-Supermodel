@@ -94,6 +94,32 @@ struct opcode
 };
 
 /******************************************************************************
+ The Timer's Time
+******************************************************************************/
+
+/* The timer counts every cycle, but only has to be right where something looks at it. It is at the time when icount
+ * was timed, and the instructions go on by themselves until icount is down to limit. */
+
+/* Clocks until it ends, from the time it is at */
+#define TIMER_LEFT(c) (CLK - (c)->timer_clocks + CLK * (c)->tim)
+
+/* Brings it to icount. It must not have ended before. */
+static INLINE void sync_timer(tms32025_t *c)
+{
+   const int clocks = c->timer_clocks + (c->timed - c->icount);
+
+   c->tim          = (UINT16)(c->tim - clocks / CLK);
+   c->timer_clocks = (UINT8)(clocks % CLK);
+   c->timed        = c->icount;
+}
+
+/* To be done when it was changed */
+static INLINE void set_limit(tms32025_t *c)
+{
+   c->limit = MAX(0, c->timed - TIMER_LEFT(c));
+}
+
+/******************************************************************************
  Memory
 ******************************************************************************/
 
@@ -121,8 +147,6 @@ static void write_program(tms32025_t *c, UINT32 addr, UINT32 value)
 
 static UINT32 read_chip(tms32025_t *c, UINT32 addr)
 {
-   if (addr >= 0x300)
-      return c->b1[addr & 0xFF];
    if (addr >= 0x200)
       return CNF ? 0 : c->b0[addr & 0xFF];
    if (addr >= 0x60 && addr < 0x80)
@@ -131,7 +155,7 @@ static UINT32 read_chip(tms32025_t *c, UINT32 addr)
    {
       case 0: return c->drr;
       case 1: return c->dxr;
-      case 2: c->changed = 1; return c->tim;
+      case 2: c->changed = 1; sync_timer(c); return c->tim;
       case 3: return c->prd;
       case 4: return c->imr;
       case 5: return c->greg;
@@ -145,7 +169,7 @@ static INLINE UINT32 read_data(tms32025_t *c, UINT32 addr)
 
    addr &= 0xFFFF;
    if (addr < 0x400)
-      return read_chip(c, addr);
+      return addr >= 0x300 ? c->b1[addr & 0xFF] : read_chip(c, addr);
    page = c->bus->data[addr >> TMS32025_PAGE_SHIFT];
    if (page)
       return page[addr & TMS32025_PAGE_MASK];
@@ -160,11 +184,6 @@ static INLINE void write_word(tms32025_t *c, UINT16 *word, UINT32 value)
 
 static void write_chip(tms32025_t *c, UINT32 addr, UINT32 value)
 {
-   if (addr >= 0x300)
-   {
-      write_word(c, &c->b1[addr & 0xFF], value);
-      return;
-   }
    if (addr >= 0x200)
    {
       if (!CNF)
@@ -193,7 +212,9 @@ static void write_chip(tms32025_t *c, UINT32 addr, UINT32 value)
          }
          return;
       case 2:
+         sync_timer(c);
          c->tim = (UINT16)value;
+         set_limit(c);
          return;
       case 3:
          c->prd = (UINT16)value;
@@ -215,7 +236,10 @@ static INLINE void write_data(tms32025_t *c, UINT32 addr, UINT32 value)
    addr &= 0xFFFF;
    if (addr < 0x400)
    {
-      write_chip(c, addr, value);
+      if (addr >= 0x300)
+         write_word(c, &c->b1[addr & 0xFF], value);
+      else
+         write_chip(c, addr, value);
       return;
    }
    page = c->bus->data[addr >> TMS32025_PAGE_SHIFT];
@@ -292,18 +316,12 @@ static INLINE void modify_ar(tms32025_t *c, bool set_arp)
 
 static INLINE void add_carry(tms32025_t *c)
 {
-   if (c->old_acc > c->acc)
-      set1(c, C_FLAG);
-   else
-      clear1(c, C_FLAG);
+   c->st1 = (UINT16)((c->st1 & ~C_FLAG) | (c->old_acc > c->acc ? C_FLAG : 0) | ST1_ONES);
 }
 
 static INLINE void sub_carry(tms32025_t *c)
 {
-   if (c->old_acc < c->acc)
-      clear1(c, C_FLAG);
-   else
-      set1(c, C_FLAG);
+   c->st1 = (UINT16)((c->st1 & ~C_FLAG) | (c->old_acc < c->acc ? 0 : C_FLAG) | ST1_ONES);
 }
 
 static INLINE void overflow(tms32025_t *c)
@@ -410,6 +428,7 @@ static void write_status(tms32025_t *c, UINT32 value)
 static void op_wrong(tms32025_t *c)
 {
    ErrorLog("TMS32025: %04X is no instruction (PC = %04X).", c->opcode, c->ppc);
+   sync_timer(c);
    c->dead   = 1;
    c->icount = 0;
 }
@@ -768,7 +787,8 @@ static void op_fort(tms32025_t *c)
 static void op_idle(tms32025_t *c)
 {
    clear0(c, INTM_FLAG);
-   c->idle = true;
+   c->idle  = true;
+   c->limit = 0x7FFFFFFF;           /* the end of run_until_limit() */
 }
 
 static void op_in(tms32025_t *c)
@@ -1689,7 +1709,7 @@ static void check_loop(tms32025_t *c)
    if (same && c->loop_ifr == c->ifr && !memcmp(c->loop, c, sizeof(c->loop)))
    {
       const int length = c->loop_icount - c->icount;
-      const int timer  = CLK - c->timer_clocks + CLK * c->tim;
+      const int timer  = TIMER_LEFT(c);
       const int most   = MIN(c->icount, timer) - 1;
 
       if (length > 0 && most >= length)
@@ -1708,6 +1728,119 @@ static void check_loop(tms32025_t *c)
 
 #define LONGEST_LOOP 8                  /* words */
 
+/* Went back that far */
+#define SHORT_LOOP(c) ((UINT16)((c)->ppc - (c)->pc) < LONGEST_LOOP)
+
+#define CASES4(x)  case (x): case (x) + 1: case (x) + 2: case (x) + 3
+#define CASES8(x)  CASES4(x): CASES4((x) + 4)
+#define CASES16(x) CASES8(x): CASES8((x) + 8)
+
+#define DO(op)     op(c); break
+#define DO2(op)    op(c); cycles += CLK; break
+#define BRANCH(op) op(c); cycles += CLK; goto branched
+
+/* At least one instruction, until icount is down to limit, a short loop may have come to its end or there is something
+ * special about the last one. What nearly all programs are made of is done here; for the rest there are the tables. */
+static void run_until_limit(tms32025_t *c)
+{
+   const bool loops = c->bus->steady != NULL;
+   UINT32 pc        = c->pc;
+
+   do
+   {
+      int cycles = CLK;
+      UINT32 op;
+
+      if ((c->ifr & c->imr) && !INTM)
+      {
+         cycles += take_interrupt(c);
+         pc      = c->pc;
+      }
+      op        = (UINT16)read_program(c, pc);
+      c->ppc    = (UINT16)pc;
+      pc        = (pc + 1) & 0xFFFF;
+      c->pc     = (UINT16)pc;
+      c->opcode = (UINT16)op;
+      switch (op >> 8)
+      {
+         CASES16(0x00): DO(op_add);
+         CASES16(0x10): DO(op_sub);
+         CASES16(0x20): DO(op_lac);
+         CASES8(0x30):  DO(op_lar);
+         case 0x38:     DO(op_mpy);
+         case 0x39:     DO(op_sqra);
+         case 0x3A:     DO(op_mpya);
+         case 0x3B:     DO(op_mpys);
+         case 0x3C:     DO(op_lt);
+         case 0x3D:     DO(op_lta);
+         case 0x3E:     DO(op_ltp);
+         case 0x3F:     DO(op_ltd);
+         case 0x40:     DO(op_zalh);
+         case 0x41:     DO(op_zals);
+         case 0x42:     DO(op_lact);
+         case 0x44:     DO(op_subh);
+         case 0x45:     DO(op_subs);
+         case 0x48:     DO(op_addh);
+         case 0x49:     DO(op_adds);
+         case 0x4C:     DO(op_xor);
+         case 0x4D:     DO(op_or);
+         case 0x4E:     DO(op_and);
+         case 0x52:     DO(op_ldp);
+         case 0x55:     DO(op_mar);
+         case 0x56:     DO(op_dmov);
+         case 0x5B:     DO(op_lts);
+         CASES8(0x60):  DO(op_sacl);
+         CASES8(0x68):  DO(op_sach);
+         CASES8(0x70):  DO(op_sar);
+         case 0x7B:     DO(op_zalr);
+         case 0x7C:     DO(op_spl);
+         case 0x7D:     DO(op_sph);
+         case 0x7E:     DO(op_adrk);
+         case 0x7F:     DO(op_sbrk_ar);
+         CASES16(0x80): DO2(op_in);
+         CASES16(0x90): DO(op_bit);
+         CASES16(0xA0): CASES16(0xB0): DO(op_mpyk);
+         CASES8(0xC0):  DO(op_lark);
+         case 0xC8: case 0xC9: DO(op_ldpk);
+         case 0xCA:     DO(op_lack);
+         case 0xCC:     DO(op_addk);
+         case 0xCD:     DO(op_subk);
+         case 0xCF:     DO(op_mpyu);
+         CASES16(0xE0): DO2(op_out);
+         case 0x5E:     BRANCH(op_bc);
+         case 0x5F:     BRANCH(op_bnc);
+         case 0xF1:     BRANCH(op_bgz);
+         case 0xF2:     BRANCH(op_blez);
+         case 0xF3:     BRANCH(op_blz);
+         case 0xF4:     BRANCH(op_bgez);
+         case 0xF5:     BRANCH(op_bnz);
+         case 0xF6:     BRANCH(op_bz);
+         case 0xF8:     BRANCH(op_bbz);
+         case 0xF9:     BRANCH(op_bbnz);
+         case 0xFB:     BRANCH(op_banz);
+         case 0xFE:     BRANCH(op_call);
+         case 0xFF:     BRANCH(op_br);
+         default:
+            c->cycles = cycles - CLK;
+            execute(c);
+            if (c->repeat == 2)
+               repeat_next(c);
+            if (c->dead)
+               return;
+            cycles    = c->cycles;
+            goto branched;
+      }
+      c->icount -= cycles;
+      continue;
+
+branched:
+      pc         = c->pc;
+      c->icount -= cycles;
+      if (loops && SHORT_LOOP(c))
+         return;
+   } while (c->icount > c->limit);
+}
+
 int tms32025_run(tms32025_t *c, int clocks)
 {
    if (c->dead)
@@ -1723,22 +1856,29 @@ int tms32025_run(tms32025_t *c, int clocks)
    while (c->idle && c->icount > 0)
       run_timer(c, c->icount);
 
+   c->timed = c->icount;
    while (c->icount > 0)
    {
-      c->cycles = 0;
-      if (c->ifr)
-         c->cycles += take_interrupt(c);
-      fetch(c);
-      execute(c);
-      if (c->repeat == 2)
-         repeat_next(c);
+      int end;
+
+      set_limit(c);
+      run_until_limit(c);
       if (c->dead)
          return clocks;
-      run_timer(c, c->cycles);
+      end = c->timed - TIMER_LEFT(c);
+      if (c->icount > end)
+         sync_timer(c);
+      else
+      {
+         /* It ended within the last instruction. The rest of that is lost. */
+         c->icount = c->timed;
+         run_timer(c, c->timed - end);
+      }
       while (c->idle && c->icount > 0)
          run_timer(c, c->icount);
-      if ((UINT16)(c->ppc - c->pc) < LONGEST_LOOP && c->bus->steady && c->icount > 0)
+      if (SHORT_LOOP(c) && c->bus->steady && c->icount > 0)
          check_loop(c);
+      c->timed = c->icount;
    }
    return clocks - c->left - c->icount;
 }
@@ -1746,7 +1886,9 @@ int tms32025_run(tms32025_t *c, int clocks)
 void tms32025_stop(tms32025_t *c)
 {
    c->left  += c->icount;
+   c->timed -= c->icount;
    c->icount = 0;
+   c->limit  = 0;
 }
 
 void tms32025_interrupt(tms32025_t *c, enum tms32025_irq irq)
