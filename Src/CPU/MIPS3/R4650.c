@@ -1209,6 +1209,222 @@ static INLINE void execute(r4650_t *c, UINT32 op)
 }
 
 /******************************************************************************
+ The Loop
+******************************************************************************/
+
+/* Whatever run() does not do itself */
+static void step(r4650_t *c)
+{
+   const UINT32 pc = c->pc;
+
+   c->this_pc    = pc;
+   c->this_delay = c->in_delay;
+   c->in_delay   = false;
+   c->pc         = c->next_pc;
+   c->next_pc   += 4;
+   if (pc & 3)
+      address_error(c, pc, EXC_ADEL);
+   else
+      execute(c, fetch(c, pc));
+}
+
+#define SPECIAL(function) (0x40 | (function))
+
+/* The memory at an address, if it is there without the bus. If not, or if the address isn't aligned, step() has to do it. */
+#define FIND(pages, align) \
+   addr = ((UINT32)c->r[RS] + SIMM) & c->mask; \
+   page = c->pages[addr >> 16]; \
+   if (!page || (addr & (align))) \
+      goto other
+
+#define PUT(mask, v) \
+   word             = (WORD(page, addr) & ~(mask)) | (v); \
+   c->idle.spoiled |= word != WORD(page, addr); \
+   WORD(page, addr) = word; \
+   break
+
+#define BRANCH(condition) \
+   target = pc + 4 + (SIMM << 2); \
+   if (condition) \
+      goto taken; \
+   delay = true; \
+   goto next
+#define BRANCH_LIKELY(condition) \
+   target = pc + 4 + (SIMM << 2); \
+   if (condition) \
+      goto taken; \
+   after += 4; \
+   break
+
+/* What no program counter is with only the bits that are compared, 0xFFFF0003 */
+#define NO_CODE 4
+
+/*
+ * Until c->cycles is down to c->stop. Nearly all that programs do are the few simple instructions that are here, where
+ * the program counters and the cycles don't have to go through memory. None of them can raise an exception, so
+ * that only the others, for which all is written back, see where they are.
+ */
+static void run(r4650_t *c)
+{
+   const UINT32 *code = NULL;
+   UINT32 code_at     = NO_CODE;        /* the address of its 64 KB */
+   UINT32 pc          = c->pc;
+   UINT32 after       = c->next_pc;
+   bool delay         = c->in_delay;
+   int cycles         = c->cycles;
+   int stop           = c->stop;
+
+   do
+   {
+      UINT32 op, addr, word, target;
+      UINT32 *page;
+
+      if ((pc & 0xFFFF0003) != code_at)
+      {
+         code = pc & 3 ? NULL : PAGE(read_page, pc & c->mask);
+         if (!code)
+         {
+            code_at = NO_CODE;
+            goto other;
+         }
+         code_at = pc & 0xFFFF0000;
+      }
+      op = WORD(code, pc);
+      switch (op >> 26 ? op >> 26 : SPECIAL(op & 0x3F))
+      {
+         case SPECIAL(0x00): SET32(RD, (UINT32)c->r[RT] << SHIFT);                    /* SLL */
+         case SPECIAL(0x02): SET32(RD, (UINT32)c->r[RT] >> SHIFT);                    /* SRL */
+         case SPECIAL(0x03): SET32(RD, (INT32)c->r[RT] >> SHIFT);                     /* SRA */
+         case SPECIAL(0x04): SET32(RD, (UINT32)c->r[RT] << (c->r[RS] & 31));          /* SLLV */
+         case SPECIAL(0x06): SET32(RD, (UINT32)c->r[RT] >> (c->r[RS] & 31));          /* SRLV */
+         case SPECIAL(0x07): SET32(RD, (INT32)c->r[RT] >> (c->r[RS] & 31));           /* SRAV */
+         case SPECIAL(0x08):                                                          /* JR */
+            target = (UINT32)c->r[RS];
+            goto jumped;
+         case SPECIAL(0x09):                                                          /* JALR */
+            target   = (UINT32)c->r[RS];
+            c->r[RD] = SX(pc + 8);
+            goto jumped;
+         case SPECIAL(0x10): SET(RD, c->hi);                                          /* MFHI */
+         case SPECIAL(0x12): SET(RD, c->lo);                                          /* MFLO */
+         case SPECIAL(0x21): SET32(RD, (UINT32)c->r[RS] + (UINT32)c->r[RT]);          /* ADDU */
+         case SPECIAL(0x23): SET32(RD, (UINT32)c->r[RS] - (UINT32)c->r[RT]);          /* SUBU */
+         case SPECIAL(0x24): SET(RD, c->r[RS] & c->r[RT]);                            /* AND */
+         case SPECIAL(0x25): SET(RD, c->r[RS] | c->r[RT]);                            /* OR */
+         case SPECIAL(0x26): SET(RD, c->r[RS] ^ c->r[RT]);                            /* XOR */
+         case SPECIAL(0x27): SET(RD, ~(c->r[RS] | c->r[RT]));                         /* NOR */
+         case SPECIAL(0x2A): SET(RD, (INT64)c->r[RS] < (INT64)c->r[RT]);              /* SLT */
+         case SPECIAL(0x2B): SET(RD, c->r[RS] < c->r[RT]);                            /* SLTU */
+         case SPECIAL(0x2D): SET(RD, c->r[RS] + c->r[RT]);                            /* DADDU */
+         case 0x01:
+            if (RT > 3)
+               goto other;
+            if (RT & 2)                                                               /* BLTZL, BGEZL */
+            {
+               BRANCH_LIKELY(((INT64)c->r[RS] < 0) == !(RT & 1));
+            }
+            BRANCH(((INT64)c->r[RS] < 0) == !(RT & 1));                               /* BLTZ, BGEZ */
+         case 0x02:                                                                   /* J */
+            target = (pc & 0xF0000000) | ((op & 0x03FFFFFF) << 2);
+            goto taken;
+         case 0x03:                                                                   /* JAL */
+            target   = (pc & 0xF0000000) | ((op & 0x03FFFFFF) << 2);
+            c->r[31] = SX(pc + 8);
+            goto jumped;
+         case 0x04: BRANCH(c->r[RS] == c->r[RT]);                                     /* BEQ, BNE, BLEZ, BGTZ */
+         case 0x05: BRANCH(c->r[RS] != c->r[RT]);
+         case 0x06: BRANCH((INT64)c->r[RS] <= 0);
+         case 0x07: BRANCH((INT64)c->r[RS] > 0);
+         case 0x09: SET32(RT, (UINT32)c->r[RS] + SIMM);                               /* ADDIU */
+         case 0x0A: SET(RT, (INT64)c->r[RS] < (INT16)op);                             /* SLTI */
+         case 0x0B: SET(RT, c->r[RS] < (UINT64)(INT64)(INT16)op);                     /* SLTIU */
+         case 0x0C: SET(RT, c->r[RS] & UIMM);                                         /* ANDI */
+         case 0x0D: SET(RT, c->r[RS] | UIMM);                                         /* ORI */
+         case 0x0E: SET(RT, c->r[RS] ^ UIMM);                                         /* XORI */
+         case 0x0F: SET32(RT, UIMM << 16);                                            /* LUI */
+         case 0x14: BRANCH_LIKELY(c->r[RS] == c->r[RT]);                              /* BEQL, BNEL, BLEZL, BGTZL */
+         case 0x15: BRANCH_LIKELY(c->r[RS] != c->r[RT]);
+         case 0x16: BRANCH_LIKELY((INT64)c->r[RS] <= 0);
+         case 0x17: BRANCH_LIKELY((INT64)c->r[RS] > 0);
+         case 0x20:                                                                   /* LB */
+            FIND(read_page, 0);
+            SET(RT, (UINT64)(INT64)(INT8)(WORD(page, addr) >> ((~addr & 3) * 8)));
+         case 0x21:                                                                   /* LH */
+            FIND(read_page, 1);
+            SET(RT, (UINT64)(INT64)(INT16)(WORD(page, addr) >> ((~addr & 2) * 8)));
+         case 0x23:                                                                   /* LW */
+            FIND(read_page, 3);
+            SET32(RT, WORD(page, addr));
+         case 0x24:                                                                   /* LBU */
+            FIND(read_page, 0);
+            SET(RT, (UINT8)(WORD(page, addr) >> ((~addr & 3) * 8)));
+         case 0x25:                                                                   /* LHU */
+            FIND(read_page, 1);
+            SET(RT, (UINT16)(WORD(page, addr) >> ((~addr & 2) * 8)));
+         case 0x27:                                                                   /* LWU */
+            FIND(read_page, 3);
+            SET(RT, WORD(page, addr));
+         case 0x28:                                                                   /* SB */
+            FIND(write_page, 0);
+            PUT((UINT32)0xFF << ((~addr & 3) * 8), (UINT32)(UINT8)c->r[RT] << ((~addr & 3) * 8));
+         case 0x29:                                                                   /* SH */
+            FIND(write_page, 1);
+            PUT((UINT32)0xFFFF << ((~addr & 2) * 8), (UINT32)(UINT16)c->r[RT] << ((~addr & 2) * 8));
+         case 0x2B:                                                                   /* SW */
+            FIND(write_page, 3);
+            PUT(~(UINT32)0, (UINT32)c->r[RT]);
+         default:
+            goto other;
+      }
+      delay = false;
+next:
+      c->r[0] = 0;
+      pc      = after;
+      after  += 4;
+      cycles--;
+      continue;
+
+taken:
+      if (target <= pc)
+      {
+         if (c->idle.pc == pc && c->idle.wait)
+            c->idle.wait--;
+         else
+         {
+            c->this_pc = pc;
+            c->cycles  = cycles;
+            check_idle(c);
+            cycles     = c->cycles;
+         }
+      }
+jumped:
+      c->r[0] = 0;
+      delay   = true;
+      pc      = after;
+      after   = target;
+      cycles--;
+      continue;
+
+other:
+      c->pc       = pc;
+      c->next_pc  = after;
+      c->in_delay = delay;
+      c->cycles   = cycles;
+      step(c);
+      c->r[0]     = 0;
+      pc          = c->pc;
+      after       = c->next_pc;
+      delay       = c->in_delay != 0;
+      cycles      = c->cycles - 1;
+      stop        = c->stop;
+   } while (cycles > stop);
+   c->pc       = pc;
+   c->next_pc  = after;
+   c->in_delay = delay;
+   c->cycles   = cycles;
+}
+
+/******************************************************************************
  Interface
 ******************************************************************************/
 
@@ -1237,22 +1453,7 @@ int r4650_run(r4650_t *c, int cycles)
          c->stop = c->cycles - 1;
       else
          c->stop = c->compare_time - now < (UINT64)c->cycles ? c->cycles - (int)(c->compare_time - now) : 0;
-      do
-      {
-         const UINT32 pc = c->pc;
-
-         c->this_pc    = pc;
-         c->this_delay = c->in_delay;
-         c->in_delay   = false;
-         c->pc         = c->next_pc;
-         c->next_pc   += 4;
-         if (pc & 3)
-            address_error(c, pc, EXC_ADEL);
-         else
-            execute(c, fetch(c, pc));
-         c->r[0] = 0;
-         c->cycles--;
-      } while (c->cycles > c->stop);
+      run(c);
    }
    cycles      -= c->cycles;
    c->time     += (UINT64)(INT64)cycles;
