@@ -49,6 +49,7 @@
 #include <string.h>
 
 #include <retro_inline.h>
+#include <retro_miscellaneous.h>
 
 #include "OSD/Logger.h"
 #include "YM3438.h"
@@ -210,70 +211,255 @@ static void clock_ssg(ym3438_operator_t *op, const ym3438_setting_t *o, unsigned
       op->attenuation    = YM_ATTENUATION;
 }
 
-/* 14 bits. @input is what modulates the phase. */
-static INLINE INT32 output_of(const ym3438_operator_t *op, const ym3438_setting_t *o, INT32 input, UINT32 tremolo)
-{
-   const UINT32 phase = (op->phase >> 10) + (UINT32)input;
-   UINT32 level       = op->attenuation;
-
-   if (level > YM_SILENT)
-      return 0;
-   if (op->inverted)
-      level           = (0x200 - level) & YM_ATTENUATION;
-   level             += tremolo + o->total_level;
-   if (level > YM_ATTENUATION)
-      level           = YM_ATTENUATION;
-   return ym_volume(phase, level);
-}
-
 /******************************************************************************
  Channels
 ******************************************************************************/
 
-/* 9 bits */
-static INT32 output_of_channel(ym3438_t *chip, unsigned channel)
+/* The channels have nothing to do with each other, nor most of an operator with the others. So each does some samples at
+ * a time, for as long as no register is written. */
+#define BLOCK 64
+
+typedef struct block
 {
-   /* What goes into operators 1, 2 and 3, by the algorithm, and which of the first three are
-    * heard. The inputs: 0 nothing, 1 to 3 an operator, 5 the first two, 6 the first and the
-    * third, 7 the second and the third. */
+   UINT32 count;                       /* samples */
+   UINT32 envelope_clock;              /* at the first */
+   INT32 lfo[BLOCK];                   /* what modulates the phase, -7 to 7 */
+   UINT8 lfo_level[BLOCK];             /* what modulates the attenuation */
+   UINT32 phases[YM3438_OPERATORS][BLOCK];
+   UINT16 levels[YM3438_OPERATORS][BLOCK];
+} block_t;
+
+/* 3 is left out: three samples to a clock of the envelopes */
+static INLINE UINT32 next_envelope_clock(UINT32 clock)
+{
+   clock++;
+   return clock + ((clock & 3) == 3);
+}
+
+/* The attenuation without what modulates it. From YM_SILENT on nothing is heard, as with the highest. */
+static INLINE UINT32 level_of(const ym3438_operator_t *op, const ym3438_setting_t *o)
+{
+   UINT32 level = op->attenuation;
+
+   if (level > YM_SILENT)
+      return YM_ATTENUATION;
+   if (op->inverted)
+      level     = (0x200 - level) & YM_ATTENUATION;
+   level       += o->total_level;
+   return level > YM_ATTENUATION ? YM_ATTENUATION : level;
+}
+
+/* The phase and the envelope of an operator, for each sample as they are after it. @depth: of the vibrato */
+static void clock_operator(ym3438_operator_t *op, const ym3438_setting_t *o, unsigned ssg, unsigned depth,
+      const block_t *b, UINT32 *phases, UINT16 *levels)
+{
+   UINT32 clock  = b->envelope_clock;
+   UINT32 level;
+   UINT32 i;
+
+   if (ssg & 8)
+   {
+      for (i = 0; i < b->count; i++)
+      {
+         clock_ssg(op, o, ssg);
+         if (!(clock & 3))
+            ym_clock_envelope(op, o->rates, o->sustain, clock >> 2, true);
+         clock      = next_envelope_clock(clock);
+         op->phase += o->modulated ? phase_step(o, depth, b->lfo[i]) : o->step;
+         phases[i]  = op->phase >> 10;
+         levels[i]  = (UINT16)level_of(op, o);
+      }
+      return;
+   }
+
+   op->inverted  = 0;
+   if (o->modulated)
+   {
+      UINT32 step = 0;
+      INT32 lfo   = 8;
+
+      for (i = 0; i < b->count; i++)
+      {
+         if (lfo != b->lfo[i])
+         {
+            lfo     = b->lfo[i];
+            step    = phase_step(o, depth, lfo);
+         }
+         op->phase += step;
+         phases[i]  = op->phase >> 10;
+      }
+   }
+   else
+   {
+      const UINT32 phase = op->phase;
+      const UINT32 step  = o->step;
+
+      for (i = 0; i < b->count; i++)
+         phases[i] = (phase + (i + 1) * step) >> 10;
+      op->phase    = phase + b->count * step;
+   }
+
+   level = level_of(op, o);
+   if (op->envelope == YM_RELEASE && op->attenuation == YM_ATTENUATION)
+   {
+      for (i = 0; i < b->count; i++)
+         levels[i] = (UINT16)level;
+      return;
+   }
+   for (i = 0; i < b->count; i++)
+   {
+      if (!(clock & 3))
+      {
+         ym_clock_envelope(op, o->rates, o->sustain, clock >> 2, false);
+         level    = level_of(op, o);
+      }
+      clock       = next_envelope_clock(clock);
+      levels[i]   = (UINT16)level;
+   }
+}
+
+/* The same if nobody wants to know */
+static void pass_operator(ym3438_operator_t *op, const ym3438_setting_t *o, unsigned ssg, unsigned depth, const block_t *b)
+{
+   UINT32 clock  = b->envelope_clock;
+   UINT32 i;
+
+   if ((ssg & 8) || o->modulated)
+   {
+      UINT32 phases[BLOCK];
+      UINT16 levels[BLOCK];
+
+      clock_operator(op, o, ssg, depth, b, phases, levels);
+      return;
+   }
+   op->inverted  = 0;
+   op->phase    += b->count * o->step;
+   if (op->envelope == YM_RELEASE && op->attenuation == YM_ATTENUATION)
+      return;
+   for (i = 0; i < b->count; i++)
+   {
+      if (!(clock & 3))
+         ym_clock_envelope(op, o->rates, o->sustain, clock >> 2, false);
+      clock      = next_envelope_clock(clock);
+   }
+}
+
+/* What the LFO adds to an attenuation */
+static void add_tremolo(const block_t *b, unsigned shift, UINT16 *levels)
+{
+   UINT32 i;
+
+   for (i = 0; i < b->count; i++)
+   {
+      const UINT32 level = levels[i] + (((UINT32)b->lfo_level[i] << 1) >> shift);
+      levels[i]          = (UINT16)(level > YM_ATTENUATION ? YM_ATTENUATION : level);
+   }
+}
+
+/* 14 bits each. @inputs: of other operators, whose halves modulate the phase */
+static void make_outputs(const UINT32 *phases, const UINT16 *levels, const INT32 *inputs, INT32 *outputs, UINT32 count)
+{
+   UINT32 i;
+
+   if (inputs)
+      for (i = 0; i < count; i++)
+         outputs[i] = ym_volume(phases[i] + (UINT32)(inputs[i] >> 1), levels[i]);
+   else
+      for (i = 0; i < count; i++)
+         outputs[i] = ym_volume(phases[i], levels[i]);
+}
+
+/* Adds 9 bits for each sample. @heard: false if there is no output of it, whatever it does */
+static void run_channel(ym3438_t *chip, unsigned channel, bool heard, block_t *b, INT32 *left, INT32 *right)
+{
+   /* What goes into operators 1, 2 and 3, by the algorithm, and which of the first three are heard. The inputs: 0
+    * nothing, 1 to 3 an operator, 5 the first two, 6 the first and the third, 7 the second and the third. */
    static const UINT8 algorithms[8][4] =
    {
       { 1, 2, 3, 0 }, { 0, 5, 3, 0 }, { 0, 2, 6, 0 }, { 1, 0, 7, 0 },
       { 1, 0, 3, 2 }, { 1, 1, 1, 6 }, { 1, 0, 0, 6 }, { 0, 0, 0, 7 }
    };
-   const UINT8 *r              = &chip->state.regs[channel_offset(channel)];
-   const ym3438_operator_t *op = chip->state.operators[channel];
-   const ym3438_setting_t *o   = chip->settings[channel];
-   INT16 *feedback             = chip->state.feedback[channel];
-   const UINT8 *algorithm      = algorithms[r[0xB0] & 7];
-   const unsigned amount       = (r[0xB0] >> 3) & 7;
-   const UINT32 lfo            = ((UINT32)chip->state.lfo_level << 1) >> ((1 << (((r[0xB4] >> 4) & 3) ^ 3)) - 1);
-   INT32 inputs[8];
-   INT32 value;
-   unsigned i;
+   const UINT8 *r            = &chip->state.regs[channel_offset(channel)];
+   ym3438_operator_t *op     = chip->state.operators[channel];
+   const ym3438_setting_t *o = chip->settings[channel];
+   INT16 *feedback           = chip->state.feedback[channel];
+   const UINT8 *algorithm    = algorithms[r[0xB0] & 7];
+   const unsigned amount     = (r[0xB0] >> 3) & 7;
+   const unsigned depth      = r[0xB4] & 7;
+   const unsigned shift      = (1 << (((r[0xB4] >> 4) & 3) ^ 3)) - 1;
+   const UINT32 count        = b->count;
+   INT32 outputs[3][BLOCK];
+   INT32 sums[BLOCK];
+   INT32 values[BLOCK];
+   UINT32 i, k;
 
-#define TREMOLO(i) ((r[0x60 + operator_offsets[i]] & 0x80) ? lfo : 0)
-   inputs[0]   = 0;
-   inputs[1]   = output_of(&op[0], &o[0], amount ? (feedback[0] + feedback[1]) >> (10 - amount) : 0, TREMOLO(0));
-   feedback[2] = (INT16)inputs[1];
-   if (!(r[0xB4] & 0xC0))
-      return 0;
-   inputs[2]   = output_of(&op[1], &o[1], inputs[algorithm[0]] >> 1, TREMOLO(1));
-   inputs[5]   = inputs[1] + inputs[2];
-   inputs[3]   = output_of(&op[2], &o[2], inputs[algorithm[1]] >> 1, TREMOLO(2));
-   inputs[6]   = inputs[1] + inputs[3];
-   inputs[7]   = inputs[2] + inputs[3];
-   value       = output_of(&op[3], &o[3], inputs[algorithm[2]] >> 1, TREMOLO(3)) >> 5;
-#undef TREMOLO
-   for (i = 0; i < 3; i++)
+   if (!heard)
    {
-      if (algorithm[3] & (1 << i))
+      for (k = 0; k < YM3438_OPERATORS; k++)
+         pass_operator(&op[k], &o[k], r[operator_offsets[k] + 0x90], depth, b);
+      feedback[0]    = feedback[count > 1 ? 2 : 1];
+      feedback[1]    = feedback[2];
+      return;
+   }
+   for (k = 0; k < YM3438_OPERATORS; k++)
+   {
+      clock_operator(&op[k], &o[k], r[operator_offsets[k] + 0x90], depth, b, b->phases[k], b->levels[k]);
+      if (r[operator_offsets[k] + 0x60] & 0x80)
+         add_tremolo(b, shift, b->levels[k]);
+   }
+
+   /* The first one goes into itself */
+   {
+      INT32 older = feedback[0], old = feedback[1], last = feedback[2];
+
+      for (i = 0; i < count; i++)
       {
-         value += inputs[i + 1] >> 5;
-         value  = value > 256 ? 256 : (value < -257 ? -257 : value);
+         older         = old;
+         old           = last;
+         last          = ym_volume(b->phases[0][i] + (UINT32)(amount ? (older + old) >> (10 - amount) : 0), b->levels[0][i]);
+         outputs[0][i] = last;
+      }
+      feedback[0]      = (INT16)older;
+      feedback[1]      = (INT16)old;
+      feedback[2]      = (INT16)last;
+   }
+   if (!(r[0xB4] & 0xC0))
+      return;
+
+   for (k = 1; k < YM3438_OPERATORS; k++)
+   {
+      const unsigned from = algorithm[k - 1];
+      const INT32 *inputs = !from ? NULL : from < 4 ? outputs[from - 1] : sums;
+
+      if (from > 4)
+      {
+         const INT32 *one = outputs[from == 7 ? 1 : 0];
+         const INT32 *two = outputs[from == 5 ? 1 : 2];
+
+         for (i = 0; i < count; i++)
+            sums[i]       = one[i] + two[i];
+      }
+      make_outputs(b->phases[k], b->levels[k], inputs, k == 3 ? values : outputs[k], count);
+   }
+   for (i = 0; i < count; i++)
+      values[i]      >>= 5;
+   for (k = 0; k < 3; k++)
+   {
+      if (algorithm[3] & (1 << k))
+      {
+         for (i = 0; i < count; i++)
+         {
+            const INT32 value = values[i] + (outputs[k][i] >> 5);
+            values[i]         = value > 256 ? 256 : (value < -257 ? -257 : value);
+         }
       }
    }
-   return value;
+   if (r[0xB4] & 0x80)
+      for (i = 0; i < count; i++)
+         left[i]       += values[i];
+   if (r[0xB4] & 0x40)
+      for (i = 0; i < count; i++)
+         right[i]      += values[i];
 }
 
 /* Keys are only seen here, and whether a channel can be heard */
@@ -326,78 +512,68 @@ static INT32 clock_lfo(ym3438_state_t *s)
    return (s->lfo_clock & 0x4000) ? -value : value;
 }
 
-static void clock_operators(ym3438_t *chip, INT32 lfo)
+/* Up to BLOCK samples, without a write between them. Returns how many. */
+static UINT32 generate_block(ym3438_t *chip, INT32 *left, INT32 *right, unsigned most)
 {
    ym3438_state_t *s = &chip->state;
-   unsigned channel, i;
+   INT32 l = 0, r = 0;
+   unsigned channels, channel;
+   block_t b;
+   UINT32 i;
 
-   for (channel = 0; channel < YM3438_CHANNELS; channel++)
+   if (s->modified || s->since_prepared >= PREPARE_AFTER)
    {
-      const UINT8 *r = &s->regs[channel_offset(channel)];
-
-      s->feedback[channel][0] = s->feedback[channel][1];
-      s->feedback[channel][1] = s->feedback[channel][2];
-      for (i = 0; i < YM3438_OPERATORS; i++)
-      {
-         ym3438_operator_t *op     = &s->operators[channel][i];
-         const ym3438_setting_t *o = &chip->settings[channel][i];
-         const unsigned ssg        = r[operator_offsets[i] + 0x90];
-
-         if (ssg & 8)
-            clock_ssg(op, o, ssg);
-         else
-            op->inverted  = 0;
-         if (!(s->envelope_clock & 3))
-            ym_clock_envelope(op, o->rates, o->sustain, s->envelope_clock >> 2, (ssg & 8) != 0);
-         op->phase       += o->modulated ? phase_step(o, r[0xB4] & 7, lfo) : o->step;
-      }
+      /* It counts from the sample after this one */
+      prepare(chip);
+      b.count            = MIN(most, BLOCK);
+      s->since_prepared  = b.count - 1;
    }
+   else
+   {
+      b.count            = MIN(MIN(most, BLOCK), PREPARE_AFTER - s->since_prepared);
+      s->since_prepared += b.count;
+   }
+   s->clocks             = (UINT8)(s->clocks + b.count);
+
+   b.envelope_clock      = next_envelope_clock(s->envelope_clock);
+   for (i = 0; i < b.count; i++)
+      s->envelope_clock  = next_envelope_clock(s->envelope_clock);
+   for (i = 0; i < b.count; i++)
+   {
+      b.lfo[i]           = clock_lfo(s);
+      b.lfo_level[i]     = s->lfo_level;
+   }
+
+   channels = s->active;
+   if (s->dac_enabled)
+   {
+      const INT32 dac = (s->dac & 0x1FF) - ((s->dac & 0x100) << 1);
+
+      channels &= 0x1F;
+      if (s->regs[0x1B6] & 0x80)
+         l      = dac;
+      if (s->regs[0x1B6] & 0x40)
+         r      = dac;
+   }
+   for (i = 0; i < b.count; i++)
+   {
+      left[i]   = l;
+      right[i]  = r;
+   }
+   for (channel = 0; channel < YM3438_CHANNELS; channel++)
+      run_channel(chip, channel, (channels & (1 << channel)) != 0, &b, left, right);
+   return b.count;
 }
 
 void ym3438_generate(ym3438_t *chip, INT32 *left, INT32 *right, unsigned count)
 {
-   ym3438_state_t *s = &chip->state;
-   unsigned n, channel;
-
-   for (n = 0; n < count; n++)
+   while (count)
    {
-      INT32 l = 0, r = 0;
-      unsigned channels;
+      const UINT32 made = generate_block(chip, left, right, count);
 
-      s->clocks++;
-      if (s->modified || s->since_prepared++ >= PREPARE_AFTER)
-         prepare(chip);
-      /* Three samples to a clock of the envelopes */
-      if ((++s->envelope_clock & 3) == 3)
-         s->envelope_clock++;
-      clock_operators(chip, clock_lfo(s));
-
-      channels = s->active;
-      if (s->dac_enabled)
-      {
-         const INT32 dac = (s->dac & 0x1FF) - ((s->dac & 0x100) << 1);
-
-         channels &= 0x1F;
-         if (s->regs[0x1B6] & 0x80)
-            l      = dac;
-         if (s->regs[0x1B6] & 0x40)
-            r      = dac;
-      }
-      for (channel = 0; channel < YM3438_CHANNELS; channel++)
-      {
-         if (channels & (1 << channel))
-         {
-            const INT32 value    = output_of_channel(chip, channel);
-            const unsigned sides = s->regs[channel_offset(channel) + 0xB4];
-
-            if (sides & 0x80)
-               l  += value;
-            if (sides & 0x40)
-               r  += value;
-         }
-      }
-      left[n]  = l;
-      right[n] = r;
+      left  += made;
+      right += made;
+      count -= made;
    }
 }
 
