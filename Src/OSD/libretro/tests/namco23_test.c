@@ -27,6 +27,14 @@ void namco23_render_draw(void *object) { (void)object; gpu_pictures++; }
 void super_aa_draw(super_aa_t *aa) { (void)aa; }
 void video_end_frame(void) { }
 
+static float wheel_force;
+void inputs_effect(inputs_t *inputs, const input_t *input, int effect, float force)
+{
+   (void)inputs;
+   CHECK(input && effect == DRIVE_EFFECT_CONSTANT_FORCE);
+   wheel_force = force;
+}
+
 static UINT32 next_random(void)
 {
    seed ^= seed << 13;
@@ -763,6 +771,124 @@ static UINT32 run_polygons(void)
    return hash;
 }
 
+/******************************************************************************
+ The motor of Race On!'s wheel
+******************************************************************************/
+
+/* The registers and the lines of the machine, without its CPUs */
+static namco23_t wheel_machine;
+static char said[256];
+static unsigned num_said;
+
+static void put_word(UINT8 *rom, int at, int value)
+{
+   rom[at]     = (UINT8)value;
+   rom[at + 1] = (UINT8)(value >> 8);
+}
+
+/* The game reads and writes when it is interrupted */
+static void run_wheel_frame(const UINT8 *message, unsigned size)
+{
+   namco23_t *m = &wheel_machine;
+   int line;
+
+   if (size)
+      write16(m, 0x0E800000, 0xB5);       /* with interrupts for both */
+   for (line = 0; line < LINES; line++)
+   {
+      run_wheel(m);
+      if (!(m->state.causes & CAUSE_SERIAL))
+         continue;
+      if (read16(m, 0x0E800000) & 1)
+         said[num_said++ & 0xFF] = (char)read16(m, 0x0E800002);
+      if (size)
+      {
+         write16(m, 0x0E800002, *message++);
+         if (!--size)
+            write16(m, 0x0E800000, 0x95);
+      }
+   }
+   push_wheel(m);
+}
+
+static void test_wheel(void)
+{
+   static UINT8 rom[NAMCO23_WHEEL_ROM], saved[4096];
+   static inputs_t inputs;
+   /* A spring to 1FF, with the wheel at 3FF, and a push */
+   static const UINT8 spring[10] = { 0xFF, 0xFF, 0xFF, 0x01, 0x40, 0, 0, 0, 0, 0 };
+   static const UINT8 push[10]   = { 0xFF, 0xFF, 0xFF, 0x01, 0, 0, 0, 0, 0x7F, 0 };
+   namco23_t *m = &wheel_machine;
+   blockfile_t file;
+   float before;
+   int i;
+
+   for (i = -0x100; i < 0x100; i++)
+   {
+      put_word(rom, 0x1816 + 2 * i, -i * 16);
+      put_word(rom, 0x1C16 + 2 * i, -i * 16);
+   }
+   for (i = 0; i < 0x80; i++)
+   {
+      put_word(rom, 0x1E16 + 2 * i, i * 64);
+      put_word(rom, 0x2016 + 2 * i, i * 64);
+      put_word(rom, 0x2216 + 2 * i, i * 64);
+      put_word(rom, 0x2316 + 2 * i, (i - 0x80) * 64);
+   }
+   m->inputs    = &inputs;
+   m->main.mask = 0x1FFFFFFF;
+   m->wheel.rom = rom;
+   namco23_wheel_reset(&m->wheel);
+   write16(m, 0x0E800000, 0x03);
+   write16(m, 0x0E800000, 0x95);
+   CHECK(read16(m, 0x0E800000) == 2);
+
+   run_wheel_frame(NULL, 0);
+   CHECK(!num_said);
+   m->io.outputs = 0x80;
+   for (i = 0; i < 70; i++)
+      run_wheel_frame(NULL, 0);
+   CHECK(num_said == 6 && !memcmp(said, "E00E00", 6));
+   /* It has no force until the power was off once */
+   m->io.outputs = 0;
+   for (i = 0; i < 5; i++)
+      run_wheel_frame(NULL, 0);
+   m->io.outputs = 0x80;
+   for (i = 0; i < 5; i++)
+      run_wheel_frame(NULL, 0);
+   CHECK(num_said == 18 && !memcmp(&said[6], "C06C06C01C01", 12) && wheel_force == 0.0f);
+
+   namco23_wheel_turn(&m->wheel, 0x3FF);
+   run_wheel_frame(spring, 10);
+   run_wheel_frame(NULL, 0);
+   CHECK(num_said == 21 && said[18] == 'H' && said[19] == 3);
+   /* 64 * 64 * 255 * 16, over 4096 and 64, down */
+   CHECK(m->force == -64 && wheel_force < 0.0f);
+   before = wheel_force;
+
+   blockfile_open_write(&file, saved, sizeof(saved));
+   namco23_wheel_save_state(&m->wheel, &file);
+   CHECK(blockfile_finish(&file));
+
+   /* A push ends by itself */
+   run_wheel_frame(push, 10);
+   run_wheel_frame(NULL, 0);
+   CHECK(wheel_force > 0.0f && m->force == 0x7F * 64 * 0x980 / 4096 / 64);
+   for (i = 0; i < 10; i++)
+      run_wheel_frame(NULL, 0);
+   CHECK(wheel_force == 0.0f);
+
+   blockfile_open_read(&file, saved, sizeof(saved));
+   namco23_wheel_load_state(&m->wheel, &file);
+   run_wheel_frame(NULL, 0);
+   run_wheel_frame(NULL, 0);
+   CHECK(wheel_force == before);
+   m->io.outputs = 0;
+   run_wheel_frame(NULL, 0);
+   run_wheel_frame(NULL, 0);
+   CHECK(wheel_force == 0.0f);
+}
+
 int main(void)
 {
    check_hash("R4650", run_mips(false), 0x049E4BE0);
@@ -774,6 +900,7 @@ int main(void)
    check_hash("polygons", run_polygons(), 0x875F39D4);
    test_machine();
    test_games();
+   test_wheel();
    printf("namco23_test: %s\n", failures ? "FAILED" : "ok");
    return failures != 0;
 }

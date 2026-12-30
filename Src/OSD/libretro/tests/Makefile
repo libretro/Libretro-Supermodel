@@ -156,7 +156,7 @@ namco22_test$(EXE): $(NAMCO22_SOURCES) $(ROOT)/Src/Namco22/Namco22.c $(ROOT)/Src
 	$(CC) $(CFLAGS) -std=gnu99 -w -I$(MUSASHI) -I$(MUSASHI)/generated $(NAMCO22_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
 
 # The test includes Namco23.c
-NAMCO23_SOURCES := namco23_test.c no_network.c $(ROOT)/Src/Network/net_ring.c $(ROOT)/Src/Namco23/Namco23Camera.c $(ROOT)/Src/Namco23/Namco23Geometry.c $(ROOT)/Src/Namco23/Namco23IO.c \
+NAMCO23_SOURCES := namco23_test.c no_network.c $(ROOT)/Src/Network/net_ring.c $(ROOT)/Src/Namco23/Namco23Camera.c $(ROOT)/Src/Namco23/Namco23Geometry.c $(ROOT)/Src/Namco23/Namco23IO.c $(ROOT)/Src/Namco23/Namco23Wheel.c \
                    $(ROOT)/Src/Namco23/Namco23Picture.c $(ROOT)/Src/Namco22/Namco22Link.c $(ROOT)/Src/Model3/RTC72421.c \
                    $(ROOT)/Src/CPU/MIPS3/R4650.c $(ROOT)/Src/CPU/H8/H8.c $(ROOT)/Src/CPU/H8/H8Periph.c $(ROOT)/Src/CPU/H8/H83002.c \
                    $(ROOT)/Src/CPU/H8/H83334.c $(ROOT)/Src/Sound/C352.c $(ROOT)/Src/Util/Config.c \

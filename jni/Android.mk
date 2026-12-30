@@ -120,6 +120,7 @@ SOURCES_C := \
     $(CORE_DIR)/Src/Namco23/Namco23Camera.c \
     $(CORE_DIR)/Src/Namco23/Namco23Geometry.c \
     $(CORE_DIR)/Src/Namco23/Namco23IO.c \
+    $(CORE_DIR)/Src/Namco23/Namco23Wheel.c \
     $(CORE_DIR)/Src/Namco23/Namco23Picture.c \
     $(CORE_DIR)/Src/Namco23/Namco23Render.c \
     $(CORE_DIR)/Src/Sound/C352.c \

@@ -62,7 +62,7 @@ Raspberry Pi and other ARM64 Linux systems.
   `epr-17182` (Sega Rally) and `epr-18261` (Indy 500, Over Rev, Super GT 24h,
   Touring Car). Of the Namco games Rave Racer, Ace Driver, Victory Lap and Dirt Dash have
   it, without a ROM of its own; Rave Racer only with FEEDBACK STEERING on, under CHECK
-  in its test mode.
+  in its test mode. Race On! needs that of its motor board, `ro1_str-0a.ic16`.
 - **Linked cabinets:** experimental network play of Model 2 and 3 games through RetroArch
   Netplay (see [Linked-cabinet networking](#linked-cabinet-networking)).
 

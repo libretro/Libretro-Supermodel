@@ -51,6 +51,7 @@
 #include "Namco23IO.h"
 #include "Namco23Picture.h"
 #include "Namco23Render.h"
+#include "Namco23Wheel.h"
 #include "OSD/Outputs.h"
 #include "Sound/C352.h"
 #include "Types.h"
@@ -136,6 +137,7 @@ typedef struct namco23
    UINT8 *sub_program;                   /* 512 KB */
    UINT8 *io_program;
    UINT8 *sprite_texels;                 /* 16 MB, of a System 22.5 */
+   UINT8 *wheel_program;                 /* of the STR board of Race On! */
 
    r4650_t main;
    bus_t bus;
@@ -147,6 +149,7 @@ typedef struct namco23
    namco22_link_t link;
    rtc_t clock;
    namco23_camera_t camera;
+   namco23_wheel_t wheel;
    namco23_geometry_t *geometry;
    namco23_picture_t *picture;
    namco23_state_t state;
@@ -160,6 +163,7 @@ typedef struct namco23
    UINT16 dips;
    UINT32 main_clock;                    /* in thousands */
    UINT32 tile_mask;
+   int force;                            /* of the wheel, NAMCO23_WHEEL_FORCE at most to the right, less than 0 to the left */
 
    INT16 sound[NAMCO23_SOUND_FRAMES * C352_OUTPUTS];
    unsigned sound_count;                 /* frames that are there */

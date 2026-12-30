@@ -47,6 +47,7 @@
 #include <features/features_cpu.h>
 #include <retro_miscellaneous.h>
 
+#include "Model3/DriveBoard/DriveBoard.h"
 #include "Namco23.h"
 #include "OSD/Audio.h"
 #include "OSD/Logger.h"
@@ -104,7 +105,7 @@ enum
 };
 
 /* Bit 6 of the DIP switches off is for the camera board, and without it the games that have one can do. Race On! can't,
- * and has bit 4 for a test of the motor of its wheel. Those with controls that turn a cabinet take their
+ * and has bit 4 for a test of the motor of its wheel, which is off if the ROM of the board for that is there. Those with controls that turn a cabinet take their
  * middle from where they are when they first look, 11 seconds after a reset. */
 static const struct board
 {
@@ -553,6 +554,14 @@ static UINT16 read16(void *object, UINT32 addr)
             return 1;
          break;
       case 0x0E8:
+         if (m->wheel.rom)
+         {
+            if (addr != 0x0E800000 && addr != 0x0E800002)
+               break;
+            data = namco23_wheel_read(&m->wheel, addr >> 1 & 1);
+            set_cause(m, CAUSE_SERIAL, namco23_wheel_irq(&m->wheel));
+            return data;
+         }
          if (addr == 0x0E800000)          /* nothing comes in, all that goes out is gone */
          {
             set_cause(m, CAUSE_SERIAL, false);
@@ -640,7 +649,14 @@ static void write_masked(namco23_t *m, UINT32 addr, UINT16 data, UINT16 mask)
             namco23_geometry_write_control(m->geometry, data);
          return;
       case 0x0E8:
-         if (addr == 0x0E800002)
+         if (m->wheel.rom)
+         {
+            if (addr != 0x0E800000 && addr != 0x0E800002)
+               return;
+            namco23_wheel_write(&m->wheel, addr >> 1 & 1, (UINT8)data);
+            set_cause(m, CAUSE_SERIAL, namco23_wheel_irq(&m->wheel));
+         }
+         else if (addr == 0x0E800002)
             set_cause(m, CAUSE_SERIAL, true);
          return;
    }
@@ -1101,6 +1117,7 @@ static void read_controls(namco23_t *m)
          SWITCH(in->start[0], ENTER);
          SWITCH(in->view_change, START1);
          c.analog[0] = scale_axis(in->steering.value);
+         namco23_wheel_turn(&m->wheel, c.analog[0]);
          c.analog[1] = (UINT16)(1020 - in->accelerator.value * (1020 - 636) / 0xFF);
          c.analog[2] = (UINT16)(1020 - in->brake.value * (1020 - 636) / 0xFF);
          break;
@@ -1160,6 +1177,28 @@ static int count_cycles(INT32 *credit, UINT32 clock, UINT32 pixels)
 
    *credit = (INT32)(sum - all * (PIXEL_CLOCK * 10));
    return (int)all;
+}
+
+/* The board for the motor of Race On!'s wheel, and what the player feels of it */
+static void run_wheel(namco23_t *m)
+{
+   namco23_wheel_state_t *s = &m->wheel.state;
+   const int bits           = count_cycles(&s->bit_credit, NAMCO23_WHEEL_BITS / 100, LINE_PIXELS);
+   const int cycles         = count_cycles(&s->cycle_credit, NAMCO23_WHEEL_CLOCK / 100, LINE_PIXELS);
+
+   namco23_wheel_run(&m->wheel, bits, cycles, (m->io.outputs & 0x80) != 0);
+   set_cause(m, CAUSE_SERIAL, namco23_wheel_irq(&m->wheel));
+}
+
+static void push_wheel(namco23_t *m)
+{
+   const int force = namco23_wheel_take_force(&m->wheel);
+
+   if (force == m->force)
+      return;
+   m->force        = force;
+   if (m->inputs)
+      inputs_effect(m->inputs, &m->inputs->steering, DRIVE_EFFECT_CONSTANT_FORCE, (float)force / NAMCO23_WHEEL_FORCE);
 }
 
 static void run_sub(namco23_t *m, UINT32 pixels)
@@ -1242,6 +1281,8 @@ static void run_line(namco23_t *m)
    }
    if (m->controls == CONTROLS_RAFT)
       move_raft(m);
+   if (m->wheel.rom)
+      run_wheel(m);
    if (m->io.board != NAMCO23_BOARD_NONE)
    {
       const UINT32 clock = m->io.board == NAMCO23_BOARD_FCA1 ? NAMCO23_JVS_BITS / 100 : NAMCO23_IO_CLOCK / 100;
@@ -1316,6 +1357,8 @@ void namco23_run_frame(namco23_t *m, bool skip_render, INT16 *audio, unsigned au
       run_line(m);
    }
    namco22_link_exchange(&m->link);
+   if (m->wheel.rom)
+      push_wheel(m);
    m->timings.ppc = timing_ticks() - start;
    draw_frame(m);
    rtc_run_frame(&m->clock);
@@ -1349,6 +1392,8 @@ void namco23_save_state(namco23_t *m, blockfile_t *file)
    namco22_link_save_state(&m->link, file);
    if (m->controls == CONTROLS_RACE_ON)
       namco23_camera_save_state(&m->camera, file);
+   if (m->wheel.rom)
+      namco23_wheel_save_state(&m->wheel, file);
    namco23_geometry_save_state(m->geometry, file);
    rtc_save_state(&m->clock, file);
 }
@@ -1376,6 +1421,8 @@ void namco23_load_state(namco23_t *m, blockfile_t *file)
    namco22_link_load_state(&m->link, file);
    if (m->controls == CONTROLS_RACE_ON)
       namco23_camera_load_state(&m->camera, file);
+   if (m->wheel.rom)
+      namco23_wheel_load_state(&m->wheel, file);
    namco23_geometry_load_state(m->geometry, file);
    rtc_load_state(&m->clock, file);
 }
@@ -1441,6 +1488,8 @@ void namco23_reset(namco23_t *m)
          config_get_bool(m->config, "Network", false) ? config_get_unsigned(m->config, "NetworkCabinets", 1) : 1);
    namco22_link_reset(&m->link);
    namco23_camera_reset(&m->camera);
+   namco23_wheel_reset(&m->wheel);
+   m->force            = 0;
    r4650_reset(&m->main);
    h83002_reset(&m->sub);
    namco23_io_reset(&m->io);
@@ -1493,6 +1542,8 @@ static size_t divide_memory(namco23_t *m, UINT8 *memory)
    m->io_program       = (UINT8 *)take(&at, NAMCO23_IO_ROM);
    if (m->gorgon)
       m->sprite_texels = (UINT8 *)take(&at, SPRITE_SIZE);
+   if (m->controls == CONTROLS_RACE_ON)
+      m->wheel_program = (UINT8 *)take(&at, NAMCO23_WHEEL_ROM);
    return (size_t)(at - start);
 }
 
@@ -1585,6 +1636,12 @@ static bool load_roms(namco23_t *m, rom_set_t *roms, const struct board *board)
          ErrorLog("There are no controls without %s, the program of the board that has them.", board->io_file);
          m->io.board = NAMCO23_BOARD_NONE;
       }
+   }
+   if (m->controls == CONTROLS_RACE_ON && m->io.board != NAMCO23_BOARD_NONE && rom_set_region_size(roms, "str") == NAMCO23_WHEEL_ROM
+         && rom_set_load_region(roms, "str", m->wheel_program, NAMCO23_WHEEL_ROM, 1, false))
+   {
+      m->wheel.rom = m->wheel_program;
+      m->dips     |= 0x10;
    }
    return true;
 }
