@@ -115,6 +115,8 @@ typedef struct run
    UINT32 rgb[NAMCO22_WIDTH];
 } run_t;
 
+typedef struct span span_t;
+
 struct namco22_polygons
 {
    namco22_polygons_memory_t memory;
@@ -145,6 +147,7 @@ struct namco22_polygons
 
    UINT32 open[NAMCO22_HEIGHT][NAMCO22_WIDTH / 32];    /* a bit for each pixel that has no polygon yet, */
    UINT16 open_count[NAMCO22_HEIGHT];                  /* and how many a row has */
+   void (*project_run)(const polygon_t *q, const span_t *span, int from, int count, run_t *run);
    run_t runs[BOARD_BANDS_THREADS];
    mix_t mix;                       /* of the frame */
    UINT8 texel[16][256];            /* where one of a tile is, by how that is turned */

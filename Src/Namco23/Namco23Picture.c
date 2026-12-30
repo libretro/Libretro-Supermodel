@@ -36,16 +36,21 @@
 #include <string.h>
 
 #include <compat/intrinsics.h>
+#include <features/features_cpu.h>
 #include <retro_inline.h>
 #include <retro_miscellaneous.h>
 
+#include "CPU/VectorTargets.h"
+#include "Graphics/ColourRuns.h"
 #include "Namco23Picture.h"
 
 /* What a run of pixels has. This is done in steps, most of them loops that can be done for several at a time. */
 typedef struct run
 {
    INT32 u[NAMCO23_WIDTH], v[NAMCO23_WIDTH];
-   INT32 light[NAMCO23_WIDTH];           /* 40 for a colour as it is */
+   INT32 light[NAMCO23_WIDTH];           /* 100 for a colour as it is */
+   UINT32 tile[NAMCO23_WIDTH];           /* the number of it, */
+   UINT32 inside[NAMCO23_WIDTH];         /* and which of its texels */
    UINT32 rgb[NAMCO23_WIDTH];
    UINT8 texel[NAMCO23_WIDTH];
 } run_t;
@@ -66,6 +71,13 @@ typedef struct job
    UINT32 gamma[3][256];
 } job_t;
 
+/* A line of a polygon */
+typedef struct span
+{
+   int first, end;
+   double values[4], steps[4];           /* at the first pixel, and from one to the next */
+} span_t;
+
 struct namco23_picture
 {
    namco23_picture_memory_t memory;
@@ -75,6 +87,7 @@ struct namco23_picture
    UINT32 open[NAMCO23_HEIGHT][NAMCO23_WIDTH / 32];      /* a bit for each pixel that has none yet, */
    UINT32 sprite_open[NAMCO23_HEIGHT][NAMCO23_WIDTH / 32];               /* or no sprite */
    UINT8 texel[8][256];                  /* where one of a tile is, by how that is turned */
+   void (*project_fitting)(const namco23_polygon_t *q, const span_t *span, int first, int count, run_t *run);
    run_t runs[BOARD_BANDS_THREADS];
    INT16 lines[NAMCO23_MAX_POLYGONS][2];         /* of the polygons in their order, the first and that after the last */
    job_t job;
@@ -88,13 +101,6 @@ struct namco23_picture
    UINT16 sprite_pens[NAMCO23_PIXELS];
    UINT16 sprite_numbers[NAMCO23_PIXELS];
 };
-
-/* A line of a polygon */
-typedef struct span
-{
-   int first, end;
-   double values[4], steps[4];           /* at the first pixel, and from one to the next */
-} span_t;
 
 /* How a texel gets its colour */
 typedef struct look
@@ -119,15 +125,6 @@ static INLINE UINT32 blend(UINT32 rgb, UINT32 other, UINT32 factor)
 static INLINE UINT32 mixer_rgb(const UINT16 *mixer, unsigned at)
 {
    return ((UINT32)(mixer[at] & 0xFF) << 16) | ((mixer[at + 1] & 0xFF) << 8) | (mixer[at + 2] & 0xFF);
-}
-
-/* @light: 0x40 for a colour as it is */
-static INLINE UINT32 shade(UINT32 rgb, UINT32 light)
-{
-   const UINT32 r = (rgb >> 16) * light >> 6;
-   const UINT32 g = (rgb >> 8 & 0xFF) * light >> 6;
-   const UINT32 b = (rgb & 0xFF) * light >> 6;
-   return MIN(r, 0xFF) << 16 | MIN(g, 0xFF) << 8 | MIN(b, 0xFF);
 }
 
 static void read_palette(namco23_picture_t *p)
@@ -251,8 +248,42 @@ static void close_run(UINT32 *open, int from, int end)
    open[last] &= ~others;
 }
 
+/* Where all of a run fits into integers. 4 doubles at a time make a difference here. */
+#define ANY_TARGET
+#define PROJECT_FITTING(name, target) \
+target static void name(const namco23_polygon_t *q, const span_t *span, int first, int count, run_t *run) \
+{ \
+   const double u_base = q->base[0], v_base = q->base[1], l_base = q->base[2]; \
+   const double inverse = span->values[0], inverse_step = span->steps[0]; \
+   const double u = span->values[1], u_step = span->steps[1]; \
+   const double v = span->values[2], v_step = span->steps[2]; \
+   const double l = span->values[3], l_step = span->steps[3]; \
+   int i; \
+ \
+   for (i = 0; i < count; i++) \
+   { \
+      const double at = (double)(first + i); \
+      const double z  = 1.0 / (inverse + at * inverse_step); \
+      run->u[i]       = (INT32)(float)(u_base + (u + at * u_step) * z); \
+      run->v[i]       = (INT32)(float)(v_base + (v + at * v_step) * z); \
+      run->light[i]   = (INT32)(l_base + (l + at * l_step) * z); \
+   } \
+   for (i = 0; i < count; i++) \
+   { \
+      INT32 light   = run->light[i]; \
+      light         = light < 0 ? 0 : light; \
+      run->light[i] = (light > 0xFF ? 0xFF : light) << 2; \
+   } \
+}
+
+PROJECT_FITTING(project_fitting, ANY_TARGET)
+#if defined(HAVE_KERNELS_AVX2)
+PROJECT_FITTING(project_fitting_avx2, FOR_TARGET("avx2"))
+#endif
+
 /* @first: of the span. What is at both ends of a run fits into an integer if all between them does. */
-static void project_run(const namco23_polygon_t *q, const span_t *span, int first, int count, run_t *run)
+static void project_run(const namco23_picture_t *p, const namco23_polygon_t *q, const span_t *span, int first, int count,
+      run_t *run)
 {
    const double u_base = q->base[0], v_base = q->base[1], l_base = q->base[2];
    const double *start = span->values;
@@ -275,20 +306,7 @@ static void project_run(const namco23_polygon_t *q, const span_t *span, int firs
    }
    if (fits)
    {
-      for (i = 0; i < count; i++)
-      {
-         const double at = (double)(first + i);
-         const double z  = 1.0 / (inverse + at * inverse_step);
-         run->u[i]       = (INT32)(float)(u_base + (u + at * u_step) * z);
-         run->v[i]       = (INT32)(float)(v_base + (v + at * v_step) * z);
-         run->light[i]   = (INT32)(l_base + (l + at * l_step) * z);
-      }
-      for (i = 0; i < count; i++)
-      {
-         INT32 light   = run->light[i];
-         light         = light < 0 ? 0 : light;
-         run->light[i] = light > 0xFF ? 0xFF : light;
-      }
+      p->project_fitting(q, span, first, count, run);
       return;
    }
    for (i = 0; i < count; i++)
@@ -298,69 +316,49 @@ static void project_run(const namco23_polygon_t *q, const span_t *span, int firs
       const double light = l_base + (l + at * l_step) * z;
       run->u[i]          = (INT32)to_texel(u_base + (u + at * u_step) * z);
       run->v[i]          = (INT32)to_texel(v_base + (v + at * v_step) * z);
-      run->light[i]      = light > 0 ? (light < 0xFF ? (INT32)light : 0xFF) : 0;
+      run->light[i]      = (light > 0 ? (light < 0xFF ? (INT32)light : 0xFF) : 0) << 2;
    }
 }
 
-/* Several of them in a row are mostly in one tile */
-static void read_texels(const namco23_picture_t *p, const namco23_polygon_t *q, int count, run_t *run)
+/* The colours of them, and the texels themselves */
+static void read_texels(const namco23_picture_t *p, const namco23_polygon_t *q, const look_t *look, int count, run_t *run)
 {
    const UINT8 *texels    = p->memory.texels;
    const UINT32 *tiles    = p->memory.tiles;
+   const UINT32 *pens     = look->pens;
+   const UINT32 pen_shift = look->pen_shift;
+   const UINT32 pen_mask  = look->pen_mask;
    const UINT32 tile_mask = p->memory.tile_mask;
    const UINT32 bank      = q->bank;
-   const UINT8 *turned    = p->texel[0];
-   UINT32 last            = 0xFFFFFFFF;
-   UINT32 tile            = 0;
    int i;
 
+   /* The tile of each, and where it is in that */
    for (i = 0; i < count; i++)
    {
-      const UINT32 u      = (UINT32)run->u[i];
-      const UINT32 v      = (UINT32)run->v[i];
-      const UINT32 number = (((v + bank) << 4) & tile_mask) | (u >> 4 & 0xFF);
-
-      if (number != last)
-      {
-         last   = number;
-         tile   = tiles[number] & 0x1FFFFFFF;
-         turned = p->texel[tiles[number] >> 29];
-      }
-      run->texel[i] = texels[tile | turned[(v & 15) << 4 | (u & 15)]];
+      const UINT32 u = (UINT32)run->u[i];
+      const UINT32 v = (UINT32)run->v[i];
+      run->tile[i]   = (((v + bank) << 4) & tile_mask) | (u >> 4 & 0xFF);
+      run->inside[i] = (v & 15) << 4 | (u & 15);
+   }
+   for (i = 0; i < count; i++)
+   {
+      const UINT32 tile = tiles[run->tile[i]];
+      const UINT8 texel = texels[(tile & 0x1FFFFFFF) | p->texel[tile >> 29][run->inside[i]]];
+      run->texel[i]     = texel;
+      run->rgb[i]       = pens[(UINT32)texel >> pen_shift & pen_mask];
    }
 }
 
-static void blend_run(UINT32 *rgb, UINT32 other, UINT32 factor, int count)
-{
-   int i;
-   for (i = 0; i < count; i++)
-      rgb[i] = blend(rgb[i], other, factor);
-}
-
+/* All that is done to them */
 static void colour_run(const namco23_polygon_t *q, const look_t *look, int count, run_t *run)
 {
-   const UINT32 *pens   = look->pens;
-   const UINT32 shift   = look->pen_shift;
-   const UINT32 mask    = look->pen_mask;
-   UINT32 *rgb          = run->rgb;
-   int i;
-
-   for (i = 0; i < count; i++)
-      rgb[i] = pens[(UINT32)run->texel[i] >> shift & mask];
-   for (i = 0; i < count; i++)
-      rgb[i] = shade(rgb[i], (UINT32)run->light[i]);
+   colour_scale_run(run->rgb, run->light, count);
    if (q->polygon_fade != 0xFFFFFF)
-   {
-      const UINT32 r = q->polygon_fade >> 16;
-      const UINT32 g = q->polygon_fade >> 8 & 0xFF;
-      const UINT32 b = q->polygon_fade & 0xFF;
-      for (i = 0; i < count; i++)
-         rgb[i] = ((rgb[i] >> 16) * r << 8 & 0xFF0000) | ((rgb[i] >> 8 & 0xFF) * g & 0xFF00) | (rgb[i] & 0xFF) * b >> 8;
-   }
+      colour_multiply_run(run->rgb, q->polygon_fade, count);
    if (q->fog)
-      blend_run(rgb, look->fog_rgb, look->fog, count);
+      colour_blend_run(run->rgb, look->fog_rgb, look->fog, count);
    if (q->fade != 0xFF)
-      blend_run(rgb, q->fade_rgb, q->fade, count);
+      colour_blend_run(run->rgb, q->fade_rgb, q->fade, count);
 }
 
 /* The pixels from @from to before @end. @solid: those that nothing is seen through, else the others. */
@@ -374,8 +372,8 @@ static void draw_run(namco23_picture_t *p, run_t *run, const namco23_polygon_t *
    UINT32 *open          = p->open[y];
    int i;
 
-   project_run(q, span, from - span->first, count, run);
-   read_texels(p, q, count, run);
+   project_run(p, q, span, from - span->first, count, run);
+   read_texels(p, q, look, count, run);
    colour_run(q, look, count, run);
    if (solid && !q->stencil && !q->half && q->alpha == 0xFF)
    {
@@ -838,7 +836,12 @@ namco23_picture_t *namco23_picture_create(const namco23_picture_memory_t *memory
 
    if (!p)
       return NULL;
-   p->memory = *memory;
+   p->memory          = *memory;
+   p->project_fitting = project_fitting;
+#if defined(HAVE_KERNELS_AVX2)
+   if (cpu_features_get() & RETRO_SIMD_AVX2)
+      p->project_fitting = project_fitting_avx2;
+#endif
    for (turned = 0; turned < 8; turned++)
       for (i = 0; i < 256; i++)
       {

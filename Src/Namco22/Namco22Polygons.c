@@ -33,10 +33,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <retro_inline.h>
 #include <compat/intrinsics.h>
+#include <features/features_cpu.h>
+#include <retro_inline.h>
 #include <retro_miscellaneous.h>
 
+#include "CPU/VectorTargets.h"
+#include "Graphics/ColourRuns.h"
 #include "Namco22PolygonsCore.h"
 #include "OSD/Logger.h"
 
@@ -755,13 +758,13 @@ void namco22_polygons_run_list(namco22_polygons_t *p)
 ******************************************************************************/
 
 /* What is drawn, a row at a time */
-typedef struct span
+struct span
 {
    int y;
    int start, end;
    double values[4];                /* at the middle of the first pixel, */
    double steps[4];                 /* and what is added for the next */
-} span_t;
+};
 
 /* The rows that the middle of is in the polygon, */
 static bool find_rows(const corner_t *corners, int count, int top, int bottom, int *first, int *end)
@@ -981,88 +984,93 @@ static void close_run(UINT32 *open, int from, int end)
    open[last] &= ~others;
 }
 
-static void project_run(const polygon_t *q, const span_t *span, int from, int count, run_t *run)
-{
-   const int first     = from - span->start;
-   const float u_base  = q->base[0];
-   const float v_base  = q->base[1];
-   const float l_base  = q->base[2];
-   const double *start = span->values;
-   const double *steps = span->steps;
-   const double inverse = start[0], inverse_step = steps[0];
-   const double u = start[1], u_step = steps[1];
-   const double v = start[2], v_step = steps[2];
-   const double l = start[3], l_step = steps[3];
-   int i;
-
-   for (i = 0; i < count; i++)
-   {
-      const double at = (double)(first + i);
-      const float z   = 1.0f / (float)(inverse + at * inverse_step);
-      run->u[i]       = (INT32)(u_base + (u + at * u_step) * z);
-      run->v[i]       = (INT32)(v_base + (v + at * v_step) * z);
-      run->light[i]   = (INT32)(l_base + (l + at * l_step) * z);
-   }
-   for (i = 0; i < count; i++)
-      run->light[i]   = MAX(run->light[i], 0) << 2;
+/* What a run of pixels has, for which 4 doubles at a time make a difference */
+#define ANY_TARGET
+#define PROJECT_RUN(name, target) \
+target static void name(const polygon_t *q, const span_t *span, int from, int count, run_t *run) \
+{ \
+   const int first     = from - span->start; \
+   const float u_base  = q->base[0]; \
+   const float v_base  = q->base[1]; \
+   const float l_base  = q->base[2]; \
+   const double *start = span->values; \
+   const double *steps = span->steps; \
+   const double inverse = start[0], inverse_step = steps[0]; \
+   const double u = start[1], u_step = steps[1]; \
+   const double v = start[2], v_step = steps[2]; \
+   const double l = start[3], l_step = steps[3]; \
+   int i; \
+ \
+   for (i = 0; i < count; i++) \
+   { \
+      const double at = (double)(first + i); \
+      const float z   = 1.0f / (float)(inverse + at * inverse_step); \
+      run->u[i]       = (INT32)(u_base + (u + at * u_step) * z); \
+      run->v[i]       = (INT32)(v_base + (v + at * v_step) * z); \
+      run->light[i]   = (INT32)(l_base + (l + at * l_step) * z); \
+   } \
+   for (i = 0; i < count; i++) \
+      run->light[i]   = MIN(MAX(run->light[i], 0), MOST_LIGHT >> 2) << 2; \
 }
 
-/* Several of them in a row are mostly in one tile */
-static void read_texels(const namco22_polygons_t *p, UINT32 bank, int count, run_t *run)
+PROJECT_RUN(project_run, ANY_TARGET)
+#if defined(HAVE_KERNELS_AVX2)
+PROJECT_RUN(project_run_avx2, FOR_TARGET("avx2"))
+#endif
+
+/* The colours of them. The texels themselves are left in u. */
+static void read_texels(const namco22_polygons_t *p, const look_t *look, int count, run_t *run)
 {
-   const UINT8 *texels = p->memory.texels;
-   const UINT8 *turned = p->texel[0];
-   UINT32 tile         = 0xFFFFFFFF;
-   UINT32 start        = 0;
+   const UINT32 *pens      = p->video->pens;
+   const UINT8 *texels     = p->memory.texels;
+   const UINT8 *turned     = p->texel[0];
+   const UINT32 bank       = look->bank;
+   const UINT32 pen        = look->pen;
+   const UINT32 pen_shift  = look->pen_shift;
+   const UINT32 pen_mask   = look->pen_mask;
+   UINT32 tile             = 0xFFFFFFFF;
+   UINT32 start            = 0;
    int i;
 
+   /* The tile of each, and where it is in that */
    for (i = 0; i < count; i++)
    {
-      const UINT32 x  = (UINT32)run->u[i] & 0xFFF;
-      const UINT32 y  = ((UINT32)run->v[i] & 0xFFF) | bank;
-      const UINT32 at = (y << 4 & 0xFFF00) | x >> 4;
+      const UINT32 x = (UINT32)run->u[i] & 0xFFF;
+      const UINT32 y = ((UINT32)run->v[i] & 0xFFF) | bank;
+      run->u[i]      = (INT32)((y << 4 & 0xFFF00) | x >> 4);
+      run->v[i]      = (INT32)((y & 15) << 4 | (x & 15));
+   }
+   /* Several of them in a row are mostly in one tile */
+   for (i = 0; i < count; i++)
+   {
+      const UINT32 at = (UINT32)run->u[i];
+      UINT32 texel;
+
       if (at != tile)
       {
          tile   = at;
          turned = p->texel[p->memory.tile_attributes[at >> 1] >> (at & 1 ? 0 : 4) & 15];
          start  = (UINT32)p->memory.tiles[at] << 8;
       }
-      run->u[i] = texels[start | turned[(y & 15) << 4 | (x & 15)]];
+      texel       = texels[start | turned[run->v[i]]];
+      run->u[i]   = (INT32)texel;
+      run->rgb[i] = pens[(pen + (texel >> pen_shift & pen_mask)) & (NAMCO22_PENS - 1)];
    }
-}
-
-static void blend_run(UINT32 *rgb, UINT32 other, UINT32 factor, int count)
-{
-   int i;
-   for (i = 0; i < count; i++)
-      rgb[i] = NAMCO22_BLEND(rgb[i], other, factor);
-}
-
-static void shade_run(run_t *run, int count)
-{
-   int i;
-   for (i = 0; i < count; i++)
-      run->rgb[i] = namco22_scale(run->rgb[i], (UINT32)run->light[i]);
 }
 
 /* The colours, up to the fog */
 static void colour_run(const namco22_polygons_t *p, const polygon_t *q, const look_t *look, const span_t *span,
       int from, int count, run_t *run)
 {
-   const UINT32 *pens = p->video->pens;
    int i;
 
    if (look->texture || look->shade)
-      project_run(q, span, from, count, run);
+      p->project_run(q, span, from, count, run);
    if (look->texture)
-   {
-      read_texels(p, look->bank, count, run);
-      for (i = 0; i < count; i++)
-         run->rgb[i] = pens[(look->pen + ((UINT32)run->u[i] >> look->pen_shift & look->pen_mask)) & (NAMCO22_PENS - 1)];
-   }
+      read_texels(p, look, count, run);
    else
    {
-      const UINT32 rgb = pens[look->pen & (NAMCO22_PENS - 1)];
+      const UINT32 rgb = p->video->pens[look->pen & (NAMCO22_PENS - 1)];
       for (i = 0; i < count; i++)
       {
          run->rgb[i] = rgb;
@@ -1070,11 +1078,11 @@ static void colour_run(const namco22_polygons_t *p, const polygon_t *q, const lo
       }
    }
    if (look->shade && look->shade_first)
-      shade_run(run, count);
+      colour_scale_run(run->rgb, run->light, count);
    if (look->fog != 0xFF)
-      blend_run(run->rgb, look->fog_rgb, look->fog, count);
+      colour_blend_run(run->rgb, look->fog_rgb, look->fog, count);
    if (look->shade && !look->shade_first)
-      shade_run(run, count);
+      colour_scale_run(run->rgb, run->light, count);
 }
 
 /* A Super System 22 has more after it */
@@ -1089,15 +1097,9 @@ static void mix_run(const namco22_polygons_t *p, const look_t *look, int row, in
          rgb[i] = namco22_scale(rgb[i], 0x100u - spots[i]);
    }
    if (look->polygon_fade != 0xFFFFFF)
-   {
-      const UINT32 r = look->polygon_fade >> 16;
-      const UINT32 g = look->polygon_fade >> 8 & 0xFF;
-      const UINT32 b = look->polygon_fade & 0xFF;
-      for (i = 0; i < count; i++)
-         rgb[i] = ((rgb[i] >> 16) * r << 8 & 0xFF0000) | ((rgb[i] >> 8 & 0xFF) * g & 0xFF00) | (rgb[i] & 0xFF) * b >> 8;
-   }
+      colour_multiply_run(rgb, look->polygon_fade, count);
    if (look->fade != 0xFF)
-      blend_run(rgb, look->fade_rgb, look->fade, count);
+      colour_blend_run(rgb, look->fade_rgb, look->fade, count);
 }
 
 static void draw_run(namco22_polygons_t *p, run_t *run, const polygon_t *q, const look_t *look, const span_t *span,
@@ -1625,6 +1627,11 @@ namco22_polygons_t *namco22_polygons_create(const namco22_polygons_memory_t *mem
       return NULL;
    p->memory = *memory;
    p->video  = video;
+   p->project_run = project_run;
+#if defined(HAVE_KERNELS_AVX2)
+   if (cpu_features_get() & RETRO_SIMD_AVX2)
+      p->project_run = project_run_avx2;
+#endif
    p->quads  = (polygon_t *)malloc(MAX_QUADS * sizeof(*p->quads));
    p->order  = (UINT32 *)malloc(2 * MAX_QUADS * sizeof(*p->order));
    p->rows   = (INT16 (*)[2])malloc(MAX_QUADS * sizeof(*p->rows));

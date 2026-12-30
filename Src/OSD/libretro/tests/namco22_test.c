@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "Graphics/ColourRuns.h"
 #include "Namco22/Namco22.c"
 
 #define CHECK(x) do { if (!(x)) { printf("%s:%d: %s\n", __FILE__, __LINE__, #x); failures++; } } while (0)
@@ -622,6 +623,56 @@ static void test_super(void)
    namco22_free(m);
 }
 
+static UINT32 mix_colour(UINT32 rgb, UINT32 factor, UINT32 other, UINT32 rest, int shift)
+{
+   return ((rgb >> shift & 0xFF) * (factor >> shift & 0xFF) + (other >> shift & 0xFF) * rest) >> 8 << shift;
+}
+
+/* All colours with all factors that make a difference, in runs of all lengths up to 9 */
+static void test_colour_runs(void)
+{
+   UINT32 rgb[16], was[16], factors, other;
+   INT32 lights[16];
+   unsigned wrong = 0;
+   int light, colour, count, i;
+
+   for (light = 0; light <= MOST_LIGHT; light += light < 0x500 ? 1 : 0x55)
+      for (colour = 0; colour < 256; colour += 5)
+      {
+         count = 1 + (light + colour) % 9;
+         for (i = 0; i < 16; i++)
+         {
+            was[i]    = (UINT32)colour << 16 | (UINT32)((colour * 7 + i) & 0xFF) << 8 | (UINT32)(255 - colour);
+            rgb[i]    = was[i];
+            lights[i] = (light + i * 0x41) % (MOST_LIGHT + 1);
+         }
+         colour_scale_run(rgb, lights, count);
+         for (i = 0; i < 16; i++)
+            wrong += rgb[i] != (i < count ? namco22_scale(was[i], (UINT32)lights[i]) : was[i]);
+      }
+   seed = 0x2468ACE1;
+   for (light = 0; light < 100000; light++)
+   {
+      const UINT32 factor = light < 256 ? (UINT32)light : next_random() & 0xFF;
+      const UINT32 mask   = light < 512 ? 0xFFFFFF : next_random();
+
+      count   = 1 + light % 9;
+      factors = next_random() & 0xFFFFFF;
+      other   = next_random() & 0xFFFFFF & mask;
+      for (i = 0; i < 16; i++)
+         was[i] = light < 512 ? 0xFFFFFF : next_random() & 0xFFFFFF;
+      memcpy(rgb, was, sizeof(rgb));
+      colour_blend_run(rgb, other, factor, count);
+      for (i = 0; i < 16; i++)
+         wrong += rgb[i] != (i < count ? NAMCO22_BLEND(was[i], other, factor) : was[i]);
+      memcpy(rgb, was, sizeof(rgb));
+      colour_multiply_run(rgb, factors, count);
+      for (i = 0; i < count; i++)
+         wrong += rgb[i] != (mix_colour(was[i], factors, 0, 0, 16) | mix_colour(was[i], factors, 0, 0, 8) | mix_colour(was[i], factors, 0, 0, 0));
+   }
+   CHECK(!wrong);
+}
+
 /* Whatever there is to draw, several threads draw the same as one */
 static void test_bands(const char *name, const char *stepping)
 {
@@ -705,6 +756,7 @@ int main(void)
    test_super();
    test_bands("ridgerac", "S22");
    test_bands("timecris", "SS22");
+   test_colour_runs();
    test_wheel();
    printf("namco22_test: %s\n", failures ? "FAILED" : "ok");
    return failures != 0;
