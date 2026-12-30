@@ -79,7 +79,7 @@ typedef struct i960_page
 
 #define I960_KINDS     0x8000
 
-/* A loop that only waits, as far as is known */
+/* A loop that only waits or counts, as far as is known */
 #define I960_LOOPS     32
 #define I960_BRANCHES  256
 #define I960_LOOP_SIZE 64            /* bytes, up to the branch */
@@ -88,7 +88,11 @@ typedef struct i960_loop
    UINT32 branch;                   /* the address of the one that ends it. 0 if there is nothing here. */
    UINT32 head;
    UINT32 counters;                 /* the registers that count the iterations, by bit */
-   UINT32 code[I960_LOOP_SIZE / 4 + 1];   /* of one that waits: it may be in RAM */
+   bool counts;                     /* not known to wait: it may only count, see count_loop() */
+   bool is_timed;                   /* it waits for a timer, which is in the register @value, to not be above @limit */
+   int value, limit;
+   int failures;
+   UINT32 code[I960_LOOP_SIZE / 4 + 1];   /* it may be in RAM */
 } i960_loop_t;
 
 typedef struct i960
@@ -100,6 +104,9 @@ typedef struct i960
    /* Whether what is read there stays what it is for as long as the CPU runs or does nothing but
     * wait, and reading does nothing else. NULL if nothing does but for the memory of the pages. */
    bool (*steady)(void *object, UINT32 addr);
+   /* Whether two words there are timers that are one less with each cycle, up to where they give all ones or stand
+    * still, and reading them does nothing else. NULL if there is none. */
+   bool (*timers)(void *object, UINT32 addr);
    void (*delayed)(void *object);   /* called after some cycles, NULL if there is nothing to */
 
    double fp[4];

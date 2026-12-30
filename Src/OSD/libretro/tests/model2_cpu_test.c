@@ -294,6 +294,47 @@ static void test_i960_frames(void)
    CHECK(cpu.depth == 100 && !rom[0x8000 / 4 + 5]);
 }
 
+/* Loops that count down, in a register and in memory: whether they are skipped, which takes a longer run than of an
+ * instruction, makes no difference */
+static void test_i960_counting(void)
+{
+   static const UINT32 code[] =
+   {
+      0x5CA01E05,                     /* mov 5,g4 */
+      0x59A50901, 0x3DA55FFC,         /* subo 1,g4,g4; cmpibne g4,g5 to it */
+      0x90A7E040, 0x59A50901, 0x92A7E040, 0x90A7E040, 0x3D053FF0,   /* the same with 40(fp), to 0 */
+      0x08FFFFE0                      /* and again */
+   };
+   static UINT32 seen[2][300][35];
+   static UINT8 memory[2][RAM_SIZE];
+   int pass, i, k;
+
+   for (pass = 0; pass < 2; pass++)
+   {
+      start_i960(code, sizeof(code));
+      cpu.r[21]        = ~(UINT32)0;
+      cpu.r[I960_FP]   = RAM;
+      for (i = 0; i < 300; i++)
+      {
+         const int cycles = 1 + i * 37 % 900;
+         int used         = 0;
+
+         while (used < cycles)
+            used         += i960_run(&cpu, pass ? cycles - used : 1);
+         memcpy(seen[pass][i], cpu.r, 32 * sizeof(UINT32));
+         seen[pass][i][32] = cpu.ac;
+         seen[pass][i][33] = cpu.ip;
+         seen[pass][i][34] = (UINT32)used;
+         if (i % 50 == 49)
+            for (k = 0; k < 4; k++)
+               ((UINT8 *)ram)[0x40 + k] = (UINT8)(k < 2 ? i : 0);
+      }
+      memcpy(memory[pass], ram, RAM_SIZE);
+   }
+   CHECK(!memcmp(seen[0], seen[1], sizeof(seen[0])));
+   CHECK(!memcmp(memory[0], memory[1], RAM_SIZE));
+}
+
 static void test_i960_fifo(void)
 {
    static const UINT32 code[] =
@@ -1639,6 +1680,7 @@ int main(void)
    test_i960_calls();
    test_i960_frames();
    test_i960_fifo();
+   test_i960_counting();
    test_i960_interrupts();
    test_i960_memory();
    test_i960_loops();
