@@ -31,7 +31,7 @@
  *    2   bit 0: words of the RAM get bit 1 as their ninth
  *    5   words to be sent, which starts it. When it is done this is 0.
  *    6   where in the ring what comes in goes, and
- *    7   what is sent is. Both stay in their half of the RAM.
+ *    7   what is sent is. Both move on, and stay in their half of the RAM.
  */
 
 #include <string.h>
@@ -132,6 +132,8 @@ static void transmit(namco22_link_state_t *s)
    put16(to, count);
    for (i = 0; i < count; i++)
       put16(&to[2 + 2 * i], s->ram[half | ((s->reg[7] + i) & (HALF - 1))]);
+   /* Time Crisis II sets it for the first piece of a long message only */
+   s->reg[7]     = (UINT16)((s->reg[7] & ~(HALF - 1)) | ((s->reg[7] + count) & (HALF - 1)));
 }
 
 /* The next one of those that wait goes to the ring in the RAM */

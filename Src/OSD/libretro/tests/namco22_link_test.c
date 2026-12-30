@@ -200,7 +200,10 @@ static void send(unsigned cabinet, const UINT16 *words)
    CHECK(namco22_link_read(link, 0) & 4);
    for (i = 0; i < WORDS; i++)
       namco22_link_write_ram(link, (games[cabinet].tx + i) & (RING - 1), words[i], 0xFFFF);
-   namco22_link_write(link, 7, games[cabinet].tx, 0xFFFF);
+   /* It moves on by itself */
+   if (!games[cabinet].tx)
+      namco22_link_write(link, 7, 0, 0xFFFF);
+   CHECK(namco22_link_read(link, 7) == games[cabinet].tx);
    namco22_link_write(link, 5, WORDS, 0xFFFF);
    CHECK(!(namco22_link_read(link, 0) & 4) && namco22_link_read(link, 5) == WORDS);
    games[cabinet].tx = (games[cabinet].tx + WORDS) & (RING - 1);
