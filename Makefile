@@ -207,6 +207,7 @@ SOURCES_C := $(CORE_DIR)/Src/CPU/68K/Musashi/m68kcpu.c \
              $(LIBRETRO_COMM_DIR)/features/features_cpu.c \
              $(LIBRETRO_COMM_DIR)/rthreads/rthreads.c \
              $(LIBRETRO_COMM_DIR)/rthreads/retro_eventcount.c \
+             $(CORE_DIR)/Src/OSD/libretro/board_bands.c \
              $(CORE_DIR)/Src/OSD/libretro/board_thread.c
 
 # Add libretro-common glsym

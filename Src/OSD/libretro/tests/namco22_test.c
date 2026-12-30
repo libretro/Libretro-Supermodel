@@ -622,6 +622,75 @@ static void test_super(void)
    namco22_free(m);
 }
 
+/* Whatever there is to draw, several threads draw the same as one */
+static void test_bands(const char *name, const char *stepping)
+{
+   static UINT16 words[1500][NAMCO22_DIRECT_WORDS];
+   static UINT32 alone[NAMCO22_PIXELS];
+   namco22_t *m = start(name, stepping);
+   int pass, frame, i, k;
+
+   seed = 0x13579BDF;
+   board_bands_start(&m->bands, BOARD_BANDS_HELPERS);
+   for (i = 0; i < NAMCO22_PENS * 3; i++)
+      m->palette_ram[i] = (UINT8)next_random();
+   for (i = 0; i < 0x300 && !m->super; i++)
+      m->gamma[i] = (UINT8)i;
+   for (i = 0; i < 0x20000; i++)                        /* most of the text is transparent */
+      m->character_ram[i] = (UINT8)(next_random() & 0x300 ? 0xFF : next_random());
+   for (frame = 0; frame < 12; frame++)
+   {
+      for (i = 0; i < 0x400; i++)
+         m->mixer_ram[i] = (UINT8)next_random();
+      if (!m->super)
+         m->mixer_ram[0x11] = m->mixer_ram[0x13] = m->mixer_ram[0x15] = (UINT8)(frame & 1);
+      if (m->super)
+      {
+         m->mixer_ram[0x1F] = (UINT8)(frame & 1 ? 7 : 3);
+         if (frame & 2)
+            m->mixer_ram[0x11] = 0;
+         for (i = 0; i < 0x8000; i++)
+            m->sprite_ram[i] = (UINT8)(i & 1 ? next_random() : next_random() & 1);
+         memset(m->sprite_ram, 0, 16);
+         m->sprite_ram[5]  = 40;                        /* the last of them */
+         for (i = 0; i < 0xA00; i++)
+            m->sprite_attributes[i] = (UINT8)next_random();
+      }
+      for (i = 0; i < 1500; i++)
+      {
+         const int left = (int)(next_random() % 800) - 80;
+         const int top  = (int)(next_random() % 640) - 80;
+
+         make_quad(words[i], next_random() & 0xFFFFFF, next_random() & 0x7F, next_random() & 0xFF, left, top,
+               left + (int)(next_random() % 200), top + (int)(next_random() % 200));
+         words[i][3] = (UINT16)next_random();
+         for (k = 0; k < 4; k++)
+         {
+            words[i][4 + k * 6]     = (UINT16)next_random();
+            words[i][4 + k * 6 + 1] = (UINT16)next_random();
+            words[i][4 + k * 6 + 2] = (UINT16)(words[i][4 + k * 6 + 2] + next_random() % 60);
+            words[i][4 + k * 6 + 3] = (UINT16)(words[i][4 + k * 6 + 3] + next_random() % 60);
+         }
+      }
+      for (pass = 0; pass < 2; pass++)
+      {
+         namco22_video_begin(&m->video, 1, m->super, frame & 4);
+         if (m->super)
+            namco22_polygons_add_sprites(m->polygons);
+         for (i = 0; i < 1500; i++)
+            namco22_polygons_add(m->polygons, words[i]);
+         namco22_polygons_draw(m->polygons, false);
+         m->picture = pass ? picture : alone;
+         board_bands_run(pass ? &m->bands : NULL, draw_band, m, NAMCO22_HEIGHT / BAND_LINES);
+      }
+      CHECK(!memcmp(alone, picture, sizeof(alone)));
+      for (i = 1, k = 0; i < NAMCO22_PIXELS; i++)
+         k += picture[i] != picture[i - 1];
+      CHECK(k > 1000);
+   }
+   namco22_free(m);
+}
+
 int main(void)
 {
    check_hash("TMS320C25", run_dsp(false), 0xB9FB0D9F);
@@ -634,6 +703,8 @@ int main(void)
    check_hash("C352 with states", run_c352(true), 0x1A001B74);
    test_machine();
    test_super();
+   test_bands("ridgerac", "S22");
+   test_bands("timecris", "SS22");
    test_wheel();
    printf("namco22_test: %s\n", failures ? "FAILED" : "ok");
    return failures != 0;

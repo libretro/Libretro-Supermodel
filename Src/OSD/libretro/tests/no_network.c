@@ -14,7 +14,9 @@ bool net_packet_active(void) { return false; }
 uint16_t net_packet_local_id(void) { return 0; }
 void net_packet_send(const void *data, size_t size) { (void)data; (void)size; }
 void net_packet_poll(void) { }
+#ifndef HAVE_BOARD_THREAD
 void board_thread_pause(int64_t timeout_us) { (void)timeout_us; }
+#endif
 void net_link_connect(const net_port_t *calls, void *board) { (void)calls; (void)board; }
 
 void net_packet_connect(const net_port_t *calls, void *board, unsigned cabinets)

@@ -79,7 +79,9 @@ typedef struct namco22_video
    UINT16 *text;                    /* pens */
    UINT8 *priority;
    UINT8 *spot_light;               /* what it takes off the polygons */
-   bool spots_on;                   /* for this frame */
+   UINT32 gamma[3][256];            /* where each colour is in a pixel, with the fade */
+   bool super;                      /* for this frame */
+   bool spots_on;
    bool text_drawn;
 
    /* What a state has */
@@ -96,18 +98,17 @@ void namco22_video_reset(namco22_video_t *video);
 void namco22_video_scroll(namco22_video_t *video, unsigned line, UINT32 frame);
 
 /*
- * A frame: the background to image, and on a Super System 22 the text that is behind it
- * all. Then come the polygons, which say in priority where they are over the text, and
- * then the rest: the text, the mixer and the gamma.
+ * A frame. After namco22_video_begin() its lines can be drawn in any order, also by several threads, and those
+ * from @top to before @bottom are: first the background to image, and on a Super System 22 the text that is
+ * behind it all. Then come the polygons, which say in priority where they are over the text, and then the
+ * rest: the text, the mixer and the gamma.
  *
+ * @spots_on: only of a Super System 22, the RAM for them is in use
  * @out: rows of 0xXXRRGGBB, @pitch bytes apart
  */
-void namco22_video_begin(namco22_video_t *video, UINT32 frame);
-void namco22_video_end(namco22_video_t *video, UINT32 *out, size_t pitch);
-
-/* @spots_on: the RAM for them is in use */
-void namco22_video_begin_super(namco22_video_t *video, UINT32 frame, bool spots_on);
-void namco22_video_end_super(namco22_video_t *video, UINT32 *out, size_t pitch);
+void namco22_video_begin(namco22_video_t *video, UINT32 frame, bool super, bool spots_on);
+void namco22_video_begin_lines(namco22_video_t *video, int top, int bottom);
+void namco22_video_end_lines(namco22_video_t *video, UINT32 *out, size_t pitch, int top, int bottom);
 
 /*
  * The same for a GPU, which gets the pens, the text and what becomes of both. A pixel with text of a pen, of which

@@ -93,12 +93,15 @@ void namco22_polygons_add_sprites(namco22_polygons_t *polygons);
 /* Table @bank of the fog is another */
 void namco22_polygons_change_fog(namco22_polygons_t *polygons, unsigned bank);
 
-/* For a GPU, namco22_polygons_draw() only sorts what there is, which stays until the next frame begins.
+/* For a GPU, what there is stays until the next frame begins.
  * @extension: pixels that are seen at each side of the screen, where windows that reach its sides go on */
 void namco22_polygons_keep(namco22_polygons_t *polygons, bool keeps, int extension);
 
-/* Between the beginning and the end of a frame. @skip: forgets what there was to be drawn. */
+/* Sorts what there is. @skip: forgets what there was to be drawn. */
 void namco22_polygons_draw(namco22_polygons_t *polygons, bool skip);
+/* Not for a GPU: draws the lines from @top to before @bottom, between the beginning and the end of the video's.
+ * They can be drawn in any order, also by several threads, of which each has another @thread. */
+void namco22_polygons_draw_lines(namco22_polygons_t *polygons, int thread, int top, int bottom);
 
 void namco22_polygons_save_state(const namco22_polygons_t *polygons, blockfile_t *file);
 void namco22_polygons_load_state(namco22_polygons_t *polygons, blockfile_t *file);

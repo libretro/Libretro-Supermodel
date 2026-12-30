@@ -27,7 +27,8 @@ Raspberry Pi and other ARM64 Linux systems.
 - **JIT recompiler:** a dynamic recompiler for the PowerPC, for x86 and ARM of 32 and 64
   bits. It does exactly what the interpreter does, which it can be turned off for.
 - **Emulation threading:** sound and drive boards on worker threads, optionally
-  overlapping PowerPC emulation with graphics processing.
+  overlapping PowerPC emulation with graphics processing. The CPU draws the picture of a
+  Namco System 22 or 23 with up to four threads.
 - **One 3D engine for all APIs:** old and integrated GPUs without OpenGL 4.1
   get the same picture from the ARB2 and Direct3D 9 renderers.
 - **Games of the Model 2, 2A, 2B and 2C:** with the same renderers, resolutions and widescreen

@@ -27,6 +27,8 @@
  * The polygons that nothing is seen through are drawn from the nearest on, so that a pixel gets only one of them.
  * Then come the others, the farthest first. A polygon is drawn a line at a time: what it has at its edges changes
  * evenly along them, and what a pixel has does between those.
+ *
+ * No line has to do with another, so that several threads can draw bands of them: see draw_band().
  */
 
 #include <math.h>
@@ -48,6 +50,22 @@ typedef struct run
    UINT8 texel[NAMCO23_WIDTH];
 } run_t;
 
+#define BAND_LINES 32
+#define BANDS      (NAMCO23_HEIGHT / BAND_LINES)
+
+/* What the bands of a frame have in common */
+typedef struct job
+{
+   const namco23_geometry_t *geometry;
+   const namco23_frame_t *frame;
+   UINT32 *pixels;
+   size_t pitch;
+   UINT32 background;
+   bool hides;                           /* there is something over the text */
+   unsigned translucent;                 /* polygons */
+   UINT32 gamma[3][256];
+} job_t;
+
 struct namco23_picture
 {
    namco23_picture_memory_t memory;
@@ -57,7 +75,9 @@ struct namco23_picture
    UINT32 open[NAMCO23_HEIGHT][NAMCO23_WIDTH / 32];      /* a bit for each pixel that has none yet, */
    UINT32 sprite_open[NAMCO23_HEIGHT][NAMCO23_WIDTH / 32];               /* or no sprite */
    UINT8 texel[8][256];                  /* where one of a tile is, by how that is turned */
-   run_t run;
+   run_t runs[BOARD_BANDS_THREADS];
+   INT16 lines[NAMCO23_MAX_POLYGONS][2];         /* of the polygons in their order, the first and that after the last */
+   job_t job;
 
    UINT8 is_over[NAMCO23_MAX_POLYGONS + 1];      /* the text, by the number that a pixel has of its owner */
    UINT8 hides_text[NAMCO23_PIXELS];             /* only made if there is one that is */
@@ -344,7 +364,7 @@ static void colour_run(const namco23_polygon_t *q, const look_t *look, int count
 }
 
 /* The pixels from @from to before @end. @solid: those that nothing is seen through, else the others. */
-static void draw_run(namco23_picture_t *p, const namco23_polygon_t *q, const look_t *look, const span_t *span,
+static void draw_run(namco23_picture_t *p, run_t *run, const namco23_polygon_t *q, const look_t *look, const span_t *span,
       int y, int from, int end, unsigned place, bool solid)
 {
    const UINT16 *stencil = p->memory.stencil;
@@ -352,7 +372,6 @@ static void draw_run(namco23_picture_t *p, const namco23_polygon_t *q, const loo
    UINT32 *image         = &p->image[y * NAMCO23_WIDTH + from];
    UINT16 *owners        = &p->owners[y * NAMCO23_WIDTH + from];
    UINT32 *open          = p->open[y];
-   run_t *run            = &p->run;
    int i;
 
    project_run(q, span, from - span->first, count, run);
@@ -388,24 +407,31 @@ static void draw_run(namco23_picture_t *p, const namco23_polygon_t *q, const loo
    }
 }
 
-static void draw_polygon(namco23_picture_t *p, const namco23_polygon_t *q, const namco23_corner_t *corners,
-      unsigned place, bool solid)
+static void find_lines(const namco23_corner_t *corners, int count, INT16 *lines)
 {
-   const int count = q->corners;
-   float top       = corners[0].y;
-   float bottom    = corners[0].y;
-   look_t look;
-   int y, end, i;
+   float top    = corners[0].y;
+   float bottom = corners[0].y;
+   int i;
 
    for (i = 1; i < count; i++)
    {
       top    = MIN(top, corners[i].y);
       bottom = MAX(bottom, corners[i].y);
    }
+   lines[0] = 0;
+   lines[1] = 0;
    if (!(bottom > 0.5f) || !(top < NAMCO23_HEIGHT))
       return;
-   y   = top > 0.5f ? (int)ceil(top - 0.5) : 0;
-   end = bottom < NAMCO23_HEIGHT + 0.5f ? (int)ceil(bottom - 0.5) : NAMCO23_HEIGHT;
+   lines[0] = (INT16)(top > 0.5f ? (int)ceil(top - 0.5) : 0);
+   lines[1] = (INT16)(bottom < NAMCO23_HEIGHT + 0.5f ? (int)ceil(bottom - 0.5) : NAMCO23_HEIGHT);
+}
+
+/* The lines from @y to before @end */
+static void draw_polygon(namco23_picture_t *p, run_t *run, const namco23_polygon_t *q, const namco23_corner_t *corners,
+      int y, int end, unsigned place, bool solid)
+{
+   const int count = q->corners;
+   look_t look;
 
    look.pens      = &p->pens[q->palette];
    look.pen_mask  = 0xFF;
@@ -434,54 +460,64 @@ static void draw_polygon(namco23_picture_t *p, const namco23_polygon_t *q, const
          continue;
       if (solid)
          for (x = span.first; (last = find_run(p->open[y], &x, span.end)) != 0; x = last)
-            draw_run(p, q, &look, &span, y, x, last, place, true);
+            draw_run(p, run, q, &look, &span, y, x, last, place, true);
       else
-         draw_run(p, q, &look, &span, y, span.first, span.end, place, false);
+         draw_run(p, run, q, &look, &span, y, span.first, span.end, place, false);
    }
 }
 
-static void draw_polygons(namco23_picture_t *p, const namco23_frame_t *frame)
+/* What all bands have to know of them */
+static void prepare_polygons(namco23_picture_t *p, job_t *job)
 {
-   unsigned translucent = 0;
+   const namco23_frame_t *frame = job->frame;
    unsigned i;
 
-   memset(p->open, 0xFF, sizeof(p->open));
-   memset(p->owners, 0, sizeof(p->owners));
-   for (i = frame->count; i-- > 0; )
+   job->hides       = false;
+   job->translucent = 0;
+   p->is_over[0]    = 0;
+   for (i = 0; i < frame->count; i++)
    {
       const namco23_polygon_t *q = &frame->polygons[frame->order[i]];
 
-      translucent += q->alpha != 0xFF;
+      find_lines(&frame->corners[q->first], q->corners, p->lines[i]);
+      p->is_over[i + 1] = q->over_text;
+      job->hides       |= q->over_text != 0;
+      job->translucent += q->alpha != 0xFF;
+   }
+}
+
+static void draw_polygons(namco23_picture_t *p, run_t *run, const job_t *job, int top, int bottom)
+{
+   const namco23_frame_t *frame = job->frame;
+   unsigned translucent         = job->translucent;
+   unsigned i;
+
+   memset(p->open[top], 0xFF, (size_t)(bottom - top) * sizeof(p->open[0]));
+   memset(&p->owners[top * NAMCO23_WIDTH], 0, (size_t)(bottom - top) * NAMCO23_WIDTH * sizeof(p->owners[0]));
+   for (i = frame->count; i-- > 0; )
+   {
+      const int first = MAX(p->lines[i][0], top);
+      const int end   = MIN(p->lines[i][1], bottom);
+      const namco23_polygon_t *q;
+
+      if (first >= end)
+         continue;
+      q = &frame->polygons[frame->order[i]];
       if (q->alpha == 0xFF || !q->all_alpha)
-         draw_polygon(p, q, &frame->corners[q->first], i + 1, true);
+         draw_polygon(p, run, q, &frame->corners[q->first], first, end, i + 1, true);
    }
    for (i = 0; i < frame->count && translucent; i++)
    {
+      const int first            = MAX(p->lines[i][0], top);
+      const int end              = MIN(p->lines[i][1], bottom);
       const namco23_polygon_t *q = &frame->polygons[frame->order[i]];
 
       if (q->alpha == 0xFF)
          continue;
       translucent--;
-      draw_polygon(p, q, &frame->corners[q->first], i + 1, false);
+      if (first < end)
+         draw_polygon(p, run, q, &frame->corners[q->first], first, end, i + 1, false);
    }
-}
-
-/* Finds where a polygon that goes over the text is seen. False if that is nowhere. */
-static bool find_hidden_text(namco23_picture_t *p, const namco23_frame_t *frame)
-{
-   bool there = false;
-   unsigned i;
-
-   p->is_over[0] = 0;
-   for (i = 0; i < frame->count; i++)
-   {
-      p->is_over[i + 1] = frame->polygons[frame->order[i]].over_text;
-      there            |= p->is_over[i + 1] != 0;
-   }
-   if (there)
-      for (i = 0; i < NAMCO23_PIXELS; i++)
-         p->hides_text[i] = p->is_over[p->owners[i]];
-   return there;
 }
 
 /******************************************************************************
@@ -492,7 +528,8 @@ static bool find_hidden_text(namco23_picture_t *p, const namco23_frame_t *frame)
 ******************************************************************************/
 
 /* @number: only which pixels it has is asked for, which get this. Else 0. */
-static void draw_sprite(namco23_picture_t *p, const namco23_geometry_t *g, const namco23_sprite_t *s, bool drawn, unsigned for_number)
+static void draw_sprite(namco23_picture_t *p, const namco23_geometry_t *g, const namco23_sprite_t *s, bool drawn, unsigned for_number,
+      int first_line, int last_line)
 {
    const UINT16 *mixer    = p->memory.mixer;
    const UINT32 fog_rgb   = mixer_rgb(mixer, NAMCO23_FOG_COLOUR);
@@ -504,13 +541,17 @@ static void draw_sprite(namco23_picture_t *p, const namco23_geometry_t *g, const
 
    for (number = 0; number < s->rows * s->columns; number++)
    {
-      const UINT8 *texels = &p->memory.sprite_texels[namco23_geometry_sprite_tile(g, s, (unsigned)number) * 32 * 32];
       const int left      = s->x + number % s->columns * s->width;
       const int top       = s->y + number / s->columns * s->height;
       const int x_end     = MIN(MAX(left, left + s->width), s->right);
-      const int y_end     = MIN(MAX(top, top + s->height), s->bottom);
+      const int y_end     = MIN(MIN(MAX(top, top + s->height), s->bottom), last_line);
+      const UINT8 *texels;
 
-      for (y = MAX(MIN(top, top + s->height), s->top); y < y_end; y++)
+      y = MAX(MAX(MIN(top, top + s->height), s->top), first_line);
+      if (y >= y_end)
+         continue;
+      texels = &p->memory.sprite_texels[namco23_geometry_sprite_tile(g, s, (unsigned)number) * 32 * 32];
+      for (; y < y_end; y++)
       {
          const int v          = (y - top + (y < top)) * 32 / s->height;
          const UINT8 *row     = &texels[MIN(v, 31) * 32];
@@ -549,17 +590,18 @@ static void draw_sprite(namco23_picture_t *p, const namco23_geometry_t *g, const
 }
 
 /* Those over the text, or the others */
-static void draw_sprites(namco23_picture_t *p, const namco23_geometry_t *g, const namco23_frame_t *frame, bool over_text)
+static void draw_sprites(namco23_picture_t *p, const job_t *job, bool over_text, int top, int bottom)
 {
+   const namco23_frame_t *frame = job->frame;
    unsigned i;
 
    for (i = 0; i < frame->sprite_count && frame->sprites[i].over_text != over_text; i++)
       ;
    if (i == frame->sprite_count)
       return;
-   memset(p->sprite_open, 0xFF, sizeof(p->sprite_open));
+   memset(p->sprite_open[top], 0xFF, (size_t)(bottom - top) * sizeof(p->sprite_open[0]));
    for (i = 0; i < frame->sprite_count; i++)
-      draw_sprite(p, g, &frame->sprites[i], frame->sprites[i].over_text == over_text, 0);
+      draw_sprite(p, job->geometry, &frame->sprites[i], frame->sprites[i].over_text == over_text, 0, top, bottom);
 }
 
 /******************************************************************************
@@ -591,7 +633,7 @@ static UINT32 text_colours(const namco23_picture_t *p, UINT32 *colours, UINT8 *t
 }
 
 /* @hides: there are polygons over it */
-static void draw_text(namco23_picture_t *p, bool hides)
+static void draw_text(namco23_picture_t *p, bool hides, int top, int bottom)
 {
    const UINT32 *text = p->memory.text;
    UINT32 colours[256];
@@ -599,7 +641,7 @@ static void draw_text(namco23_picture_t *p, bool hides)
    const UINT32 alpha = text_colours(p, colours, translucent);
    int i, y;
 
-   for (y = 0; y < NAMCO23_HEIGHT; y++)
+   for (y = top; y < bottom; y++)
    {
       const unsigned row  = ((unsigned)y + *p->memory.scroll_y) & 0x3FF;
       const UINT32 *tiles = &text[(0x1E000 + (row >> 4) * 128) / 4];
@@ -683,33 +725,53 @@ static UINT32 background_rgb(const UINT16 *mixer)
    return blend(rgb, mixer_rgb(mixer, NAMCO23_FADE_COLOUR), 0xFFu - (mixer[NAMCO23_FADE_FACTOR] & 0xFF));
 }
 
-void namco23_picture_draw(namco23_picture_t *p, const namco23_geometry_t *g, const namco23_frame_t *frame,
-      UINT32 *pixels, size_t pitch)
+static void draw_band(void *data, int band, int thread)
 {
-   const UINT16 *mixer = p->memory.mixer;
-   const UINT16 *gamma = &mixer[NAMCO23_GAMMA];
-   const UINT32 background = background_rgb(mixer);
-   bool hides;
-   int x, y;
+   namco23_picture_t *p = (namco23_picture_t *)data;
+   const job_t *job     = &p->job;
+   const int top        = band * BAND_LINES;
+   const int bottom     = top + BAND_LINES;
+   const int end        = bottom * NAMCO23_WIDTH;
+   int i, x, y;
 
-   for (x = 0; x < NAMCO23_PIXELS; x++)
-      p->image[x] = background;
-   read_palette(p);
-   draw_polygons(p, frame);
-   hides = find_hidden_text(p, frame);
-   draw_sprites(p, g, frame, false);
-   if (mixer[NAMCO23_LAYERS] & 4)
-      draw_text(p, hides);
-   draw_sprites(p, g, frame, true);
-   for (y = 0; y < NAMCO23_HEIGHT; y++)
+   for (i = top * NAMCO23_WIDTH; i < end; i++)
+      p->image[i] = job->background;
+   draw_polygons(p, &p->runs[thread], job, top, bottom);
+   if (job->hides)
+      for (i = top * NAMCO23_WIDTH; i < end; i++)
+         p->hides_text[i] = p->is_over[p->owners[i]];
+   draw_sprites(p, job, false, top, bottom);
+   if (p->memory.mixer[NAMCO23_LAYERS] & 4)
+      draw_text(p, job->hides, top, bottom);
+   draw_sprites(p, job, true, top, bottom);
+   for (y = top; y < bottom; y++)
    {
       const UINT32 *from = &p->image[y * NAMCO23_WIDTH];
-      UINT32 *to         = (UINT32 *)((UINT8 *)pixels + (size_t)y * pitch);
+      UINT32 *to         = (UINT32 *)((UINT8 *)job->pixels + (size_t)y * job->pitch);
 
       for (x = 0; x < NAMCO23_WIDTH; x++)
-         to[x] = (UINT32)(gamma[from[x] >> 16] & 0xFF) << 16 | (gamma[0x100 + (from[x] >> 8 & 0xFF)] & 0xFF) << 8
-            | (gamma[0x200 + (from[x] & 0xFF)] & 0xFF);
+         to[x] = job->gamma[0][from[x] >> 16] | job->gamma[1][from[x] >> 8 & 0xFF] | job->gamma[2][from[x] & 0xFF];
    }
+}
+
+void namco23_picture_draw(namco23_picture_t *p, board_bands_t *bands, const namco23_geometry_t *g,
+      const namco23_frame_t *frame, UINT32 *pixels, size_t pitch)
+{
+   const UINT16 *gamma = &p->memory.mixer[NAMCO23_GAMMA];
+   job_t *job          = &p->job;
+   int i, k;
+
+   job->geometry   = g;
+   job->frame      = frame;
+   job->pixels     = pixels;
+   job->pitch      = pitch;
+   job->background = background_rgb(p->memory.mixer);
+   for (k = 0; k < 3; k++)
+      for (i = 0; i < 0x100; i++)
+         job->gamma[k][i] = (UINT32)(gamma[k * 0x100 + i] & 0xFF) << (16 - 8 * k);
+   read_palette(p);
+   prepare_polygons(p, job);
+   board_bands_run(bands, draw_band, p, BANDS);
 }
 
 void namco23_picture_prepare(namco23_picture_t *p, const namco23_geometry_t *g, const namco23_frame_t *frame)
@@ -741,7 +803,7 @@ void namco23_picture_prepare(namco23_picture_t *p, const namco23_geometry_t *g, 
       memset(p->sprite_open, 0xFF, sizeof(p->sprite_open));
       memset(p->sprite_numbers, 0, sizeof(p->sprite_numbers));
       for (i = 0; i < frame->sprite_count; i++)
-         draw_sprite(p, g, &frame->sprites[i], true, i + 1);
+         draw_sprite(p, g, &frame->sprites[i], true, i + 1, 0, NAMCO23_HEIGHT);
    }
    l->pens           = p->pens;
    l->text           = p->text_pens;

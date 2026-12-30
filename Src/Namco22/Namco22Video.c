@@ -93,14 +93,6 @@ static void read_palette(namco22_video_t *video)
       pens[i] = (UINT32)red[i] << 16 | (UINT32)green[i] << 8 | blue[i];
 }
 
-static void fill_image(namco22_video_t *video, UINT32 rgb)
-{
-   UINT32 *image = video->image;
-   int i;
-   for (i = 0; i < NAMCO22_PIXELS; i++)
-      image[i] = rgb;
-}
-
 /******************************************************************************
  Text
 ******************************************************************************/
@@ -121,17 +113,16 @@ void namco22_video_scroll(namco22_video_t *video, unsigned line, UINT32 frame)
 
 /* The scroll of a line is four lines late. All that the rows of tiles have to do with
  * the line is which of the 16 of a tile it is. */
-static void draw_text(namco22_video_t *video, UINT32 frame, UINT32 palette)
+static void draw_text(namco22_video_t *video, UINT32 palette, int top, int bottom)
 {
    const UINT8 *characters = video->memory.characters;
    const unsigned scroll_y = video->memory.attributes[1] & 0x3FF;
-   UINT16 *out             = video->text;
-   unsigned y;
+   UINT16 *out             = &video->text[top * NAMCO22_WIDTH];
+   int y;
 
-   namco22_video_scroll(video, NAMCO22_HEIGHT, frame);
-   for (y = 0; y < NAMCO22_HEIGHT; y++, out += NAMCO22_WIDTH)
+   for (y = top; y < bottom; y++, out += NAMCO22_WIDTH)
    {
-      const unsigned tile_y = (y + scroll_y) & 0x3FF;
+      const unsigned tile_y = ((unsigned)y + scroll_y) & 0x3FF;
       const unsigned scroll = video->row_scroll[y >= 4 ? y - 4 : 0];
       const UINT8 *map      = &characters[0x1E000 + (tile_y >> 4) * 128];
       int x                 = -(int)(scroll & 15);
@@ -163,16 +154,6 @@ static void draw_text(namco22_video_t *video, UINT32 frame, UINT32 palette)
  System 22
 ******************************************************************************/
 
-void namco22_video_begin(namco22_video_t *video, UINT32 frame)
-{
-   const UINT8 *mixer = video->memory.mixer;
-
-   read_palette(video);
-   fill_image(video, video->pens[(mixer[0x04] << 8 & 0x7F00) | 0xFF]);
-   memset(video->priority, 0, NAMCO22_PIXELS);
-   draw_text(video, frame, mixer[0x07] << 8 & 0x7F00);
-}
-
 /* The gamma, and before it the factors that all fades by. To get brighter black has to be something first. */
 static void get_gamma(const namco22_video_t *video, UINT16 tables[3][256])
 {
@@ -190,45 +171,34 @@ static void get_gamma(const namco22_video_t *video, UINT16 tables[3][256])
    }
 }
 
-void namco22_video_end(namco22_video_t *video, UINT32 *out, size_t pitch)
+/* The text over a line */
+static void mix_line(namco22_video_t *video, int y)
 {
    const UINT8 *mixer    = video->memory.mixer;
-   const UINT32 *image   = video->image;
-   const UINT16 *text    = video->text;
-   const UINT8 *priority = video->priority;
+   UINT32 *image         = &video->image[y * NAMCO22_WIDTH];
+   const UINT16 *text    = &video->text[y * NAMCO22_WIDTH];
+   const UINT8 *priority = &video->priority[y * NAMCO22_WIDTH];
    const bool shadows    = (mixer[0x00] & 1) != 0;
-   UINT16 tables[3][256];
-   unsigned y;
+   int x;
 
-   get_gamma(video, tables);
-   for (y = 0; y < NAMCO22_HEIGHT; y++)
+   for (x = 0; x < NAMCO22_WIDTH; x++)
    {
-      unsigned x;
-      for (x = 0; x < NAMCO22_WIDTH; x++)
-      {
-         UINT32 rgb         = image[x];
-         const unsigned pen = text[x];
+      const unsigned pen = text[x];
 
-         if (pen != NAMCO22_NO_TEXT && !(priority[x] & NAMCO22_OVER_TEXT))
+      if (pen != NAMCO22_NO_TEXT && !(priority[x] & NAMCO22_OVER_TEXT))
+      {
+         const unsigned low = pen & 0xFF;
+         if (shadows && low >= 0xFC && low <= 0xFE)
          {
-            const unsigned low = pen & 0xFF;
-            if (shadows && low >= 0xFC && low <= 0xFE)
-            {
-               UINT32 factors[3];
-               factors[0] = mixer[0x08 + (low - 0xFC) * 3];
-               factors[1] = mixer[0x09 + (low - 0xFC) * 3];
-               factors[2] = mixer[0x0A + (low - 0xFC) * 3];
-               rgb        = scale_colours(rgb, factors);
-            }
-            else
-               rgb = video->pens[pen & (NAMCO22_PENS - 1)];
+            UINT32 factors[3];
+            factors[0] = mixer[0x08 + (low - 0xFC) * 3];
+            factors[1] = mixer[0x09 + (low - 0xFC) * 3];
+            factors[2] = mixer[0x0A + (low - 0xFC) * 3];
+            image[x]   = scale_colours(image[x], factors);
          }
-         out[x] = (UINT32)tables[0][rgb >> 16 & 0xFF] << 16 | (UINT32)tables[1][rgb >> 8 & 0xFF] << 8 | tables[2][rgb & 0xFF];
+         else
+            image[x] = video->pens[pen & (NAMCO22_PENS - 1)];
       }
-      image    += NAMCO22_WIDTH;
-      text     += NAMCO22_WIDTH;
-      priority += NAMCO22_WIDTH;
-      out       = (UINT32 *)((UINT8 *)out + pitch);
    }
 }
 
@@ -247,7 +217,7 @@ int namco22_video_spot_light(const namco22_video_t *video)
  * looked up in their RAM, and from 80 on are how much to take off what is behind. Without,
  * but with their factor, the text of palette F is the same for polygons, and not drawn.
  */
-static void mix_text(namco22_video_t *video, unsigned where)
+static void mix_text(namco22_video_t *video, unsigned where, int top, int bottom)
 {
    const UINT8 *mixer     = video->memory.mixer;
    const UINT16 *spots    = video->spots_on ? video->memory.spots : NULL;
@@ -261,7 +231,7 @@ static void mix_text(namco22_video_t *video, unsigned where)
    UINT32 *image          = video->image;
    int i;
 
-   for (i = 0; i < NAMCO22_PIXELS; i++)
+   for (i = top * NAMCO22_WIDTH; i < bottom * NAMCO22_WIDTH; i++)
    {
       unsigned pen = video->text[i];
       UINT32 rgb;
@@ -302,13 +272,13 @@ static void get_levels(unsigned factor, UINT16 *levels)
       levels[i] = (UINT16)(factor * (i << 3 | i >> 1) >> 7);
 }
 
-static void light_spots(namco22_video_t *video, unsigned factor)
+static void light_spots(namco22_video_t *video, unsigned factor, int top, int bottom)
 {
    UINT16 levels[16];
-   unsigned i;
+   int i;
 
    get_levels(factor, levels);
-   for (i = 0; i < NAMCO22_PIXELS; i++)
+   for (i = top * NAMCO22_WIDTH; i < bottom * NAMCO22_WIDTH; i++)
    {
       const unsigned pen = video->text_drawn ? video->text[i] : NAMCO22_NO_TEXT;
       video->spot_light[i] = (UINT8)levels[pen != NAMCO22_NO_TEXT && (pen & 0xF0) == 0xF0 ? pen & 15 : 15];
@@ -322,47 +292,71 @@ static UINT32 get_background(const UINT8 *mixer)
    return (mixer[0x1A] & 1) && mixer[0x19] ? NAMCO22_BLEND(background, get_rgb(&mixer[0x16]), 0xFFu - mixer[0x19]) : background;
 }
 
-void namco22_video_begin_super(namco22_video_t *video, UINT32 frame, bool spots_on)
+/******************************************************************************
+ A Frame
+******************************************************************************/
+
+void namco22_video_begin(namco22_video_t *video, UINT32 frame, bool super, bool spots_on)
 {
    const UINT8 *mixer = video->memory.mixer;
-   int light;
-   int i;
+   UINT16 tables[3][256];
+   unsigned i, k;
 
+   video->super      = super;
    video->spots_on   = spots_on;
-   video->text_drawn = (mixer[0x1F] & NAMCO22_LAYER_TEXT) != 0;
+   video->text_drawn = !super || (mixer[0x1F] & NAMCO22_LAYER_TEXT);
    read_palette(video);
-   fill_image(video, get_background(mixer));
    if (video->text_drawn)
-   {
-      draw_text(video, frame, mixer[0x1B] << 8 & 0x7F00);
-      for (i = 0; i < NAMCO22_PIXELS; i++)
-         video->priority[i] = video->text[i] != NAMCO22_NO_TEXT ? NAMCO22_TEXT : 0;
-      mix_text(video, NAMCO22_TEXT);
-   }
-   else
-      memset(video->priority, 0, NAMCO22_PIXELS);
-   light = namco22_video_spot_light(video);
-   if (light >= 0)
-      light_spots(video, (unsigned)light);
+      namco22_video_scroll(video, NAMCO22_HEIGHT, frame);
+   if (!super)
+      get_gamma(video, tables);
+   for (k = 0; k < 3; k++)
+      for (i = 0; i < 256; i++)
+         video->gamma[k][i] = (UINT32)(super ? mixer[0x100 + k * 0x100 + i] : tables[k][i]) << (16 - 8 * k);
 }
 
-void namco22_video_end_super(namco22_video_t *video, UINT32 *out, size_t pitch)
+void namco22_video_begin_lines(namco22_video_t *video, int top, int bottom)
 {
-   const UINT8 *gamma  = &video->memory.mixer[0x100];
-   const UINT32 *image = video->image;
-   unsigned x, y;
+   const UINT8 *mixer = video->memory.mixer;
+   const UINT32 rgb   = video->super ? get_background(mixer) : video->pens[(mixer[0x04] << 8 & 0x7F00) | 0xFF];
+   const int end      = bottom * NAMCO22_WIDTH;
+   int light, i;
 
+   for (i = top * NAMCO22_WIDTH; i < end; i++)
+      video->image[i] = rgb;
    if (video->text_drawn)
-      mix_text(video, NAMCO22_TEXT | NAMCO22_SCENE);
-   for (y = 0; y < NAMCO22_HEIGHT; y++, image += NAMCO22_WIDTH)
+      draw_text(video, mixer[video->super ? 0x1B : 0x07] << 8 & 0x7F00, top, bottom);
+   if (!video->super || !video->text_drawn)
+      memset(&video->priority[top * NAMCO22_WIDTH], 0, (size_t)(bottom - top) * NAMCO22_WIDTH);
+   else
    {
+      for (i = top * NAMCO22_WIDTH; i < end; i++)
+         video->priority[i] = video->text[i] != NAMCO22_NO_TEXT ? NAMCO22_TEXT : 0;
+      mix_text(video, NAMCO22_TEXT, top, bottom);
+   }
+   light = video->super ? namco22_video_spot_light(video) : -1;
+   if (light >= 0)
+      light_spots(video, (unsigned)light, top, bottom);
+}
+
+void namco22_video_end_lines(namco22_video_t *video, UINT32 *out, size_t pitch, int top, int bottom)
+{
+   int x, y;
+
+   if (video->super && video->text_drawn)
+      mix_text(video, NAMCO22_TEXT | NAMCO22_SCENE, top, bottom);
+   for (y = top; y < bottom; y++)
+   {
+      const UINT32 *image = &video->image[y * NAMCO22_WIDTH];
+      UINT32 *line        = (UINT32 *)((UINT8 *)out + (size_t)y * pitch);
+
+      if (!video->super)
+         mix_line(video, y);
       for (x = 0; x < NAMCO22_WIDTH; x++)
       {
          const UINT32 rgb = image[x];
-         out[x] = (UINT32)gamma[rgb >> 16 & 0xFF] << 16 | (UINT32)gamma[0x100 + (rgb >> 8 & 0xFF)] << 8
-               | gamma[0x200 + (rgb & 0xFF)];
+         line[x] = video->gamma[0][rgb >> 16 & 0xFF] | video->gamma[1][rgb >> 8 & 0xFF] | video->gamma[2][rgb & 0xFF];
       }
-      out = (UINT32 *)((UINT8 *)out + pitch);
    }
 }
 
@@ -378,7 +372,10 @@ void namco22_video_prepare(namco22_video_t *video, UINT32 frame, bool super, boo
    video->text_drawn  = !super || (mixer[0x1F] & NAMCO22_LAYER_TEXT);
    read_palette(video);
    if (video->text_drawn)
-      draw_text(video, frame, mixer[super ? 0x1B : 0x07] << 8 & 0x7F00);
+   {
+      namco22_video_scroll(video, NAMCO22_HEIGHT, frame);
+      draw_text(video, mixer[super ? 0x1B : 0x07] << 8 & 0x7F00, 0, NAMCO22_HEIGHT);
+   }
    else
       memset(video->text, 0xFF, NAMCO22_PIXELS * sizeof(*video->text));
 }

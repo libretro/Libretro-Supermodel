@@ -1337,7 +1337,7 @@ static void draw_frame(namco23_t *m)
       namco23_geometry_set_fog(m->geometry, s->c412_flags & 1 ? &m->c412_ram[C412_FOG + (s->c412_control & 4 ? 0x100 : 0)] : NULL);
    namco23_geometry_finish(m->geometry, m->render ? namco23_render_extension(m->render) : 0, skip, &m->scene.frame);
    if (m->pixels)
-      namco23_picture_draw(m->picture, m->geometry, &m->scene.frame, m->pixels, m->pitch);
+      namco23_picture_draw(m->picture, &m->bands, m->geometry, &m->scene.frame, m->pixels, m->pitch);
    else if (!skip)
    {
       namco23_picture_prepare(m->picture, m->geometry, &m->scene.frame);
@@ -1848,8 +1848,11 @@ bool namco23_load(namco23_t *m, const game_t *game, rom_set_t *roms)
 namco23_t *namco23_create(const config_t *config)
 {
    namco23_t *m = (namco23_t *)calloc(1, sizeof(*m));
-   if (m)
-      m->config = config;
+   if (!m)
+      return NULL;
+   m->config = config;
+   if (config_get_bool(config, "MultiThreaded", false))
+      board_bands_start(&m->bands, -1);
    return m;
 }
 
@@ -1858,6 +1861,7 @@ void namco23_free(namco23_t *m)
    if (!m)
       return;
    net_ring_disconnect();
+   board_bands_stop(&m->bands);
    namco23_geometry_free(m->geometry);
    namco23_picture_free(m->picture);
    free(m->memory);

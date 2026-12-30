@@ -14,8 +14,11 @@ else
 EXE         := .exe
 endif
 
-SOURCES := board_thread_test.c ../board_thread.c \
-           $(COMMON)/rthreads/rthreads.c $(COMMON)/rthreads/retro_eventcount.c
+BANDS_SOURCES := ../board_bands.c ../board_thread.c $(COMMON)/rthreads/rthreads.c $(COMMON)/rthreads/retro_eventcount.c
+BANDS_HEADERS := ../board_bands.h ../board_thread.h
+
+SOURCES := board_thread_test.c $(BANDS_SOURCES) \
+           $(COMMON)/features/features_cpu.c $(COMMON)/compat/compat_strl.c $(COMMON)/time/rtime.c
 
 PPC_SOURCES := ppc_jit_test.c $(ROOT)/Src/CPU/PowerPC/ppc.c $(ROOT)/Src/CPU/PowerPC/Jit/JitBlocks.c \
                $(ROOT)/Src/CPU/PowerPC/Jit/JitX86.c $(ROOT)/Src/CPU/PowerPC/Jit/JitArm32.c \
@@ -26,7 +29,7 @@ PPC_HEADERS := $(ROOT)/Src/CPU/PowerPC/ppc.h $(ROOT)/Src/CPU/PowerPC/ppc_regs.h 
 
 all: board_thread_test$(EXE) blockfile_test$(EXE) net_board_test$(EXE) scsp_test$(EXE) dsb_test$(EXE) ppc_jit_test$(EXE) real3d_test$(EXE) new3d_test$(EXE) inputs_test$(EXE) game_loader_test$(EXE) options_test$(EXE) tilegen_test$(EXE) sound_board_test$(EXE) devices_test$(EXE) state_test$(EXE) model2_cpu_test$(EXE) model2_video_test$(EXE) model2_comm_test$(EXE) model1_link_test$(EXE) namco22_link_test$(EXE) sound_chips_test$(EXE) model1_test$(EXE) namco21_test$(EXE) namco22_test$(EXE) namco23_test$(EXE)
 
-board_thread_test$(EXE): $(SOURCES) ../board_thread.h
+board_thread_test$(EXE): $(SOURCES) $(BANDS_HEADERS)
 	$(CC) $(CFLAGS) $(SOURCES) $(LDFLAGS) $(LIBS) -o $@
 
 blockfile_test$(EXE): blockfile_test.c $(ROOT)/Src/BlockFile.c $(ROOT)/Src/BlockFile.h
@@ -146,25 +149,25 @@ namco21_test$(EXE): $(NAMCO21_SOURCES) $(ROOT)/Src/Namco21/Namco21.c $(wildcard 
 	$(CC) $(CFLAGS) -std=gnu99 -w -I$(MUSASHI) -I$(MUSASHI)/generated $(NAMCO21_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
 
 # The test includes Namco22.c
-NAMCO22_SOURCES := namco22_test.c no_network.c $(ROOT)/Src/Network/net_ring.c $(ROOT)/Src/Namco22/Namco22Link.c $(ROOT)/Src/Namco22/Namco22Polygons.c $(ROOT)/Src/Namco22/Namco22Video.c \
+NAMCO22_SOURCES := namco22_test.c no_network.c $(BANDS_SOURCES) $(ROOT)/Src/Network/net_ring.c $(ROOT)/Src/Namco22/Namco22Link.c $(ROOT)/Src/Namco22/Namco22Polygons.c $(ROOT)/Src/Namco22/Namco22Video.c \
                    $(ROOT)/Src/CPU/M37710/M37710.c $(ROOT)/Src/CPU/TMS32025/TMS32025.c $(ROOT)/Src/Sound/C352.c \
                    $(ROOT)/Src/Util/Config.c $(ROOT)/Src/OSD/Logger.c $(COMMON)/string/rstrtod.c $(ROOT)/Src/CPU/68K/68K.c \
                    $(MUSASHI)/m68kcpu.c $(MUSASHI_OPS) $(ROOT)/Src/CPU/Bus.c $(ROOT)/Src/BlockFile.c \
                    $(COMMON)/features/features_cpu.c $(COMMON)/compat/compat_strl.c $(COMMON)/time/rtime.c
 
-namco22_test$(EXE): $(NAMCO22_SOURCES) $(ROOT)/Src/Namco22/Namco22.c $(ROOT)/Src/Namco22/Namco22.h $(ROOT)/Src/Namco22/Namco22Link.h $(ROOT)/Src/Namco22/Namco22Polygons.h $(ROOT)/Src/Namco22/Namco22Video.h
-	$(CC) $(CFLAGS) -std=gnu99 -w -I$(MUSASHI) -I$(MUSASHI)/generated $(NAMCO22_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
+namco22_test$(EXE): $(NAMCO22_SOURCES) $(BANDS_HEADERS) $(ROOT)/Src/Namco22/Namco22.c $(ROOT)/Src/Namco22/Namco22.h $(ROOT)/Src/Namco22/Namco22Link.h $(ROOT)/Src/Namco22/Namco22Polygons.h $(ROOT)/Src/Namco22/Namco22Video.h
+	$(CC) $(CFLAGS) -std=gnu99 -w -DHAVE_BOARD_THREAD -I$(MUSASHI) -I$(MUSASHI)/generated $(NAMCO22_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
 
 # The test includes Namco23.c
-NAMCO23_SOURCES := namco23_test.c no_network.c $(ROOT)/Src/Network/net_ring.c $(ROOT)/Src/CPU/F2MC16/F2MC16.c $(ROOT)/Src/CPU/F2MC16/MB90611A.c $(ROOT)/Src/Namco23/Namco23AMC.c $(ROOT)/Src/Namco23/Namco23Camera.c $(ROOT)/Src/Namco23/Namco23Geometry.c $(ROOT)/Src/Namco23/Namco23IO.c $(ROOT)/Src/Namco23/Namco23Wheel.c \
+NAMCO23_SOURCES := namco23_test.c no_network.c $(BANDS_SOURCES) $(ROOT)/Src/Network/net_ring.c $(ROOT)/Src/CPU/F2MC16/F2MC16.c $(ROOT)/Src/CPU/F2MC16/MB90611A.c $(ROOT)/Src/Namco23/Namco23AMC.c $(ROOT)/Src/Namco23/Namco23Camera.c $(ROOT)/Src/Namco23/Namco23Geometry.c $(ROOT)/Src/Namco23/Namco23IO.c $(ROOT)/Src/Namco23/Namco23Wheel.c \
                    $(ROOT)/Src/Namco23/Namco23Picture.c $(ROOT)/Src/Namco22/Namco22Link.c $(ROOT)/Src/Model3/RTC72421.c \
                    $(ROOT)/Src/CPU/MIPS3/R4650.c $(ROOT)/Src/CPU/H8/H8.c $(ROOT)/Src/CPU/H8/H8Periph.c $(ROOT)/Src/CPU/H8/H83002.c \
                    $(ROOT)/Src/CPU/H8/H83334.c $(ROOT)/Src/Sound/C352.c $(ROOT)/Src/Util/Config.c \
                    $(ROOT)/Src/OSD/Logger.c $(COMMON)/string/rstrtod.c $(ROOT)/Src/CPU/Bus.c $(ROOT)/Src/BlockFile.c \
                    $(COMMON)/features/features_cpu.c $(COMMON)/compat/compat_strl.c $(COMMON)/time/rtime.c
 
-namco23_test$(EXE): $(NAMCO23_SOURCES) $(ROOT)/Src/Namco23/Namco23.c $(wildcard $(ROOT)/Src/Namco23/*.h) $(wildcard $(ROOT)/Src/CPU/F2MC16/*.h) $(wildcard $(ROOT)/Src/CPU/H8/*.h) $(ROOT)/Src/CPU/MIPS3/R4650.h
-	$(CC) $(CFLAGS) -std=gnu99 -w $(NAMCO23_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
+namco23_test$(EXE): $(NAMCO23_SOURCES) $(BANDS_HEADERS) $(ROOT)/Src/Namco23/Namco23.c $(wildcard $(ROOT)/Src/Namco23/*.h) $(wildcard $(ROOT)/Src/CPU/F2MC16/*.h) $(wildcard $(ROOT)/Src/CPU/H8/*.h) $(ROOT)/Src/CPU/MIPS3/R4650.h
+	$(CC) $(CFLAGS) -std=gnu99 -w -DHAVE_BOARD_THREAD $(NAMCO23_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
 
 SOUND_CHIPS_SOURCES := sound_chips_test.c $(ROOT)/Src/Sound/Resampler.c $(ROOT)/Src/Sound/YM3438.c $(ROOT)/Src/Sound/YMOperator.c $(ROOT)/Src/Sound/MultiPCM.c $(ROOT)/Src/BlockFile.c
 

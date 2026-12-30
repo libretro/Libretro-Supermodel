@@ -687,7 +687,7 @@ static const struct retro_core_option_v2_definition option_defs[] = {
       "supermodel_emulation_threading",
       "Emulation Threading",
       NULL,
-      "Select how Supermodel distributes emulation work across host CPU threads. Multi-threaded runs the sound and drive boards on worker threads; Multi-threaded + GPU also overlaps PowerPC emulation with graphics processing. This is independent of RetroArch's Threaded Video setting. Restart content to apply.",
+      "Select how Supermodel distributes emulation work across host CPU threads. Multi-threaded runs the sound and drive boards on worker threads; Multi-threaded + GPU also overlaps PowerPC emulation with graphics processing. With both, the picture of a Namco System 22 or 23 is drawn by several threads. This is independent of RetroArch's Threaded Video setting. Restart content to apply.",
       NULL,
       "cpu",
       {

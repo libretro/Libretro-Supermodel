@@ -30,6 +30,7 @@
 #define INCLUDED_NAMCO22POLYGONSCORE_H
 
 #include "Namco22Polygons.h"
+#include "OSD/libretro/board_bands.h"
 
 #define MAX_QUADS   16384           /* of a frame, */
 #define MAX_SPRITES 0x400           /* sprites */
@@ -130,6 +131,7 @@ struct namco22_polygons
    unsigned count, sprite_count;
    polygon_t *quads;
    UINT32 *order, *spare;           /* the quads, those to be drawn first before others */
+   INT16 (*rows)[2];                /* of each quad the first, and that after the last */
    sprite_t sprites[MAX_SPRITES];
 
    /* Of a Super System 22: the depth of the polygon at each pixel, and the layer that the
@@ -143,7 +145,8 @@ struct namco22_polygons
 
    UINT32 open[NAMCO22_HEIGHT][NAMCO22_WIDTH / 32];    /* a bit for each pixel that has no polygon yet, */
    UINT16 open_count[NAMCO22_HEIGHT];                  /* and how many a row has */
-   run_t run;
+   run_t runs[BOARD_BANDS_THREADS];
+   mix_t mix;                       /* of the frame */
    UINT8 texel[16][256];            /* where one of a tile is, by how that is turned */
 };
 

@@ -1046,7 +1046,7 @@ static void shade_run(run_t *run, int count)
 }
 
 /* The colours, up to the fog */
-static void colour_run(namco22_polygons_t *p, const polygon_t *q, const look_t *look, const span_t *span,
+static void colour_run(const namco22_polygons_t *p, const polygon_t *q, const look_t *look, const span_t *span,
       int from, int count, run_t *run)
 {
    const UINT32 *pens = p->video->pens;
@@ -1100,13 +1100,12 @@ static void mix_run(const namco22_polygons_t *p, const look_t *look, int row, in
       blend_run(rgb, look->fade_rgb, look->fade, count);
 }
 
-static void draw_run(namco22_polygons_t *p, const polygon_t *q, const look_t *look, const span_t *span,
+static void draw_run(namco22_polygons_t *p, run_t *run, const polygon_t *q, const look_t *look, const span_t *span,
       int from, int end)
 {
    const int row      = span->y * NAMCO22_WIDTH;
    const int count    = end - from;
    UINT8 *priority    = &p->video->priority[row + from];
-   run_t *run         = &p->run;
    int i;
 
    colour_run(p, q, look, span, from, count, run);
@@ -1126,7 +1125,8 @@ static void draw_run(namco22_polygons_t *p, const polygon_t *q, const look_t *lo
 
 /* One that others are seen through. All that are not have been drawn, and the number of the one at a
  * pixel is in owners. */
-static void draw_translucent(namco22_polygons_t *p, const polygon_t *q, const look_t *look, const span_t *span, UINT32 number)
+static void draw_translucent(namco22_polygons_t *p, run_t *run, const polygon_t *q, const look_t *look, const span_t *span,
+      UINT32 number)
 {
    const int row        = span->y * NAMCO22_WIDTH + span->start;
    const int count      = span->end - span->start;
@@ -1134,7 +1134,6 @@ static void draw_translucent(namco22_polygons_t *p, const polygon_t *q, const lo
    UINT8 *priority      = &p->video->priority[row];
    UINT32 *depths       = &p->depths[row];
    const UINT32 *owners = &p->owners[row];
-   run_t *run           = &p->run;
    int i;
 
    colour_run(p, q, look, span, span->start, count, run);
@@ -1151,16 +1150,19 @@ static void draw_translucent(namco22_polygons_t *p, const polygon_t *q, const lo
 }
 
 /* @number: from 1 on, the farthest first. Returns whether it is one that others are seen through, which
- * is drawn only if @translucent, and the others only if not. */
-static bool draw_quad(namco22_polygons_t *p, const polygon_t *q, const mix_t *mix, UINT32 number, bool translucent)
+ * is drawn only if @translucent, and the others only if not. Of its rows those from @top to before @bottom are. */
+static bool draw_quad(namco22_polygons_t *p, run_t *run, UINT32 number, bool translucent, int top, int bottom)
 {
+   const UINT32 index = p->order[number - 1];
+   const polygon_t *q = &p->quads[index];
+   const int first    = MAX(p->rows[index][0], top);
+   const int end      = MIN(p->rows[index][1], bottom);
    look_t look;
    span_t span;
-   int first, end;
 
-   if (!find_rows(q->corner, q->corners, q->top, q->bottom, &first, &end))
+   if (first >= end)
       return false;
-   namco22_polygons_get_look(p, q, mix, &look);
+   namco22_polygons_get_look(p, q, p->memory.super ? &p->mix : NULL, &look);
    if ((look.alpha != 0xFF) != translucent)
       return !translucent;
    for (span.y = first; span.y < end; span.y++)
@@ -1172,12 +1174,12 @@ static bool draw_quad(namco22_polygons_t *p, const polygon_t *q, const mix_t *mi
          continue;
       if (translucent)
       {
-         draw_translucent(p, q, &look, &span, number);
+         draw_translucent(p, run, q, &look, &span, number);
          continue;
       }
       for (from = span.start; (to = find_run(open, &from, span.end)) != 0; from = to)
       {
-         draw_run(p, q, &look, &span, from, to);
+         draw_run(p, run, q, &look, &span, from, to);
          close_run(open, from, to);
          p->open_count[span.y] = (UINT16)(p->open_count[span.y] - (to - from));
          if (p->owners)
@@ -1196,28 +1198,30 @@ static bool draw_quad(namco22_polygons_t *p, const polygon_t *q, const mix_t *mi
  * All quads, of a Super System 22 those that are over the text or the others. The nearest is drawn first, and
  * what is behind another is not. Then those that are not opaque come, the farthest first.
  */
-static void draw_quads(namco22_polygons_t *p, const mix_t *mix, bool over_text)
+static void draw_quads(namco22_polygons_t *p, run_t *run, bool over_text, int top, int bottom)
 {
+   const bool super = p->memory.super;
    bool translucent = false;
    unsigned i;
+   int y;
 
-   memset(p->open, 0xFF, sizeof(p->open));
-   for (i = 0; i < NAMCO22_HEIGHT; i++)
-      p->open_count[i] = NAMCO22_WIDTH;
+   memset(p->open[top], 0xFF, (size_t)(bottom - top) * sizeof(p->open[0]));
+   for (y = top; y < bottom; y++)
+      p->open_count[y] = NAMCO22_WIDTH;
    if (p->owners)
-      memset(p->owners, 0, NAMCO22_PIXELS * sizeof(*p->owners));
+      memset(&p->owners[top * NAMCO22_WIDTH], 0, (size_t)(bottom - top) * NAMCO22_WIDTH * sizeof(*p->owners));
    for (i = p->count; i-- > 0; )
    {
       const polygon_t *q = &p->quads[p->order[i]];
-      if (!mix || ((q->mode & 7) == 1) == over_text)
-         translucent |= draw_quad(p, q, mix, i + 1, false);
+      if (!super || ((q->mode & 7) == 1) == over_text)
+         translucent |= draw_quad(p, run, i + 1, false, top, bottom);
    }
    if (translucent)
       for (i = 0; i < p->count; i++)
       {
          const polygon_t *q = &p->quads[p->order[i]];
          if (((q->mode & 7) == 1) == over_text)
-            draw_quad(p, q, mix, i + 1, true);
+            draw_quad(p, run, i + 1, true, top, bottom);
       }
 }
 
@@ -1310,8 +1314,10 @@ void namco22_polygons_add_sprites(namco22_polygons_t *p)
    }
 }
 
-static void draw_sprite(namco22_polygons_t *p, sprite_t *s, const mix_t *mix)
+/* The rows from @top to before @bottom. Where one is seen is only found out for a GPU, for which it is all rows. */
+static void draw_sprite(namco22_polygons_t *p, sprite_t *s, int top, int bottom)
 {
+   const mix_t *mix      = &p->mix;
    const UINT32 *pens    = &p->video->pens[(s->colour & 0x7F) << 8];
    /* of a tile: rounded from 16 bits below */
    const int width       = ((INT32)((UINT32)s->width << 16) / 32 * 32 + 0x8000) >> 16;
@@ -1325,17 +1331,20 @@ static void draw_sprite(namco22_polygons_t *p, sprite_t *s, const mix_t *mix)
    const UINT16 number   = (UINT16)(s - p->sprites + 1);
    int row, column;
 
-   memset(&s->seen, 0, sizeof(s->seen));
+   if (p->keeps)
+      memset(&s->seen, 0, sizeof(s->seen));
    if (s->left > s->right || s->top > s->bottom || !width || !height)
       return;
-   s->seen.left = NAMCO22_WIDTH;
-   s->seen.top  = NAMCO22_HEIGHT;
+   if (p->keeps)
+   {
+      s->seen.left = NAMCO22_WIDTH;
+      s->seen.top  = NAMCO22_HEIGHT;
+   }
    for (row = 0; row < s->rows; row++)
       for (column = 0; column < s->columns; column++, offset++)
       {
-         const unsigned link = s->link == 0xFF ? offset
-            : get_word(p->memory.sprite_ram, (0x400 + offset + s->link * 4u) & 0x3FFF);
-         const UINT8 *tile   = &p->memory.sprite_texels[(((unsigned)s->tile + link) & 0x3FFF) * 32 * 32];
+         const UINT8 *tile;
+         unsigned link;
          corner_t corners[4];
          span_t span;
          int first, end;
@@ -1353,8 +1362,10 @@ static void draw_sprite(namco22_polygons_t *p, sprite_t *s, const mix_t *mix)
          corners[2].values[0] = 32.0f;
          corners[2].values[1] = 32.0f;
          corners[3].values[1] = 32.0f;
-         if (!find_rows(corners, 4, s->top, s->bottom, &first, &end))
+         if (!find_rows(corners, 4, MAX(s->top, top), MIN(s->bottom, bottom - 1), &first, &end))
             continue;
+         link = s->link == 0xFF ? offset : get_word(p->memory.sprite_ram, (0x400 + offset + s->link * 4u) & 0x3FFF);
+         tile = &p->memory.sprite_texels[(((unsigned)s->tile + link) & 0x3FFF) * 32 * 32];
          for (span.y = first; span.y < end; span.y++)
          {
             const int out = span.y * NAMCO22_WIDTH;
@@ -1368,10 +1379,13 @@ static void draw_sprite(namco22_polygons_t *p, sprite_t *s, const mix_t *mix)
             line = &tile[MAX(0, MIN(31, v)) * 32];
             at   = (float)(span.values[0] - s->flip_x);
             step = (float)span.steps[0];
-            s->seen.left   = MIN(s->seen.left, span.start);
-            s->seen.top    = MIN(s->seen.top, span.y);
-            s->seen.right  = MAX(s->seen.right, span.end);
-            s->seen.bottom = MAX(s->seen.bottom, span.y + 1);
+            if (p->keeps)
+            {
+               s->seen.left   = MIN(s->seen.left, span.start);
+               s->seen.top    = MIN(s->seen.top, span.y);
+               s->seen.right  = MAX(s->seen.right, span.end);
+               s->seen.bottom = MAX(s->seen.bottom, span.y + 1);
+            }
             for (x = span.start; x < span.end; x++, at += step)
             {
                const int u        = (int)at;
@@ -1401,13 +1415,13 @@ static void draw_sprite(namco22_polygons_t *p, sprite_t *s, const mix_t *mix)
 }
 
 /* Those over the text, or the others, where they are nearer than the polygons */
-static void mix_sprites(namco22_polygons_t *p, unsigned over_text)
+static void mix_sprites(namco22_polygons_t *p, unsigned over_text, int top, int bottom)
 {
    UINT32 *image   = p->video->image;
    UINT8 *priority = p->video->priority;
    int i;
 
-   for (i = 0; i < NAMCO22_PIXELS; i++)
+   for (i = top * NAMCO22_WIDTH; i < bottom * NAMCO22_WIDTH; i++)
    {
       const unsigned there = p->sprite_there[i];
       if (!there || (there & NAMCO22_OVER_TEXT) != over_text || p->sprite_depths[i] >= p->depths[i])
@@ -1509,29 +1523,23 @@ static void sort_quads(namco22_polygons_t *p)
  * sprites where they are nearer. Of those the first of the list is on top, and what is under it is
  * not seen through it.
  */
-static void draw_super(namco22_polygons_t *p)
+static void draw_super(namco22_polygons_t *p, run_t *run, int top, int bottom)
 {
-   mix_t mix;
+   const size_t pixels = (size_t)(bottom - top) * NAMCO22_WIDTH;
    unsigned i, over;
 
-   namco22_polygons_read_mix(p, &mix);
    if (p->sprite_count)
    {
-      if (p->keeps)
-         memset(p->sprite_numbers, 0, NAMCO22_PIXELS * sizeof(*p->sprite_numbers));
-      else
-         memset(p->sprite_there, 0, NAMCO22_PIXELS);
+      memset(&p->sprite_there[top * NAMCO22_WIDTH], 0, pixels);
       for (i = p->sprite_count; i-- > 0; )
-         draw_sprite(p, &p->sprites[i], &mix);
+         draw_sprite(p, &p->sprites[i], top, bottom);
    }
-   if (p->keeps)
-      return;
    for (over = 0; over < 2; over++)
    {
-      memset(p->depths, 0xFF, NAMCO22_PIXELS * sizeof(*p->depths));
-      draw_quads(p, &mix, over != 0);
+      memset(&p->depths[top * NAMCO22_WIDTH], 0xFF, pixels * sizeof(*p->depths));
+      draw_quads(p, run, over != 0, top, bottom);
       if (p->sprite_count)
-         mix_sprites(p, over);
+         mix_sprites(p, over, top, bottom);
    }
 }
 
@@ -1547,17 +1555,40 @@ void namco22_polygons_draw(namco22_polygons_t *p, bool skip)
             p->fog_changed[i] = 0;
          }
    begin_frame(p);
-   if (!skip)
-   {
-      sort_quads(p);
-      if (p->memory.super)
-         draw_super(p);
-      else if (!p->keeps)
-         draw_quads(p, NULL, false);
-   }
    p->drawn = true;
-   if (!p->keeps || skip)
+   if (skip)
+   {
       begin_frame(p);
+      return;
+   }
+   sort_quads(p);
+   if (p->memory.super)
+      namco22_polygons_read_mix(p, &p->mix);
+   if (!p->keeps)
+      for (i = 0; i < p->count; i++)
+      {
+         const polygon_t *q = &p->quads[i];
+         int first, end;
+
+         if (!find_rows(q->corner, q->corners, q->top, q->bottom, &first, &end))
+            first = end = 0;
+         p->rows[i][0] = (INT16)first;
+         p->rows[i][1] = (INT16)end;
+      }
+   else if (p->sprite_count)
+   {
+      memset(p->sprite_numbers, 0, NAMCO22_PIXELS * sizeof(*p->sprite_numbers));
+      for (i = p->sprite_count; i-- > 0; )
+         draw_sprite(p, &p->sprites[i], 0, NAMCO22_HEIGHT);
+   }
+}
+
+void namco22_polygons_draw_lines(namco22_polygons_t *p, int thread, int top, int bottom)
+{
+   if (p->memory.super)
+      draw_super(p, &p->runs[thread], top, bottom);
+   else
+      draw_quads(p, &p->runs[thread], false, top, bottom);
 }
 
 void namco22_polygons_keep(namco22_polygons_t *p, bool keeps, int extension)
@@ -1596,9 +1627,10 @@ namco22_polygons_t *namco22_polygons_create(const namco22_polygons_memory_t *mem
    p->video  = video;
    p->quads  = (polygon_t *)malloc(MAX_QUADS * sizeof(*p->quads));
    p->order  = (UINT32 *)malloc(2 * MAX_QUADS * sizeof(*p->order));
+   p->rows   = (INT16 (*)[2])malloc(MAX_QUADS * sizeof(*p->rows));
    if (memory->super)
       p->depths = (UINT32 *)malloc(NAMCO22_PIXELS * (4 * sizeof(*p->depths) + 2));
-   if (!p->quads || !p->order || (memory->super && !p->depths))
+   if (!p->quads || !p->order || !p->rows || (memory->super && !p->depths))
    {
       namco22_polygons_free(p);
       return NULL;
@@ -1633,6 +1665,7 @@ void namco22_polygons_free(namco22_polygons_t *p)
    if (!p)
       return;
    free(p->quads);
+   free(p->rows);
    free(MIN(p->order, p->spare ? p->spare : p->order));
    free(p->depths);
    free(p);

@@ -648,6 +648,8 @@ static UINT32 run_polygons(void)
    static UINT16 stencil[NAMCO23_STENCIL], mixer[0x400], fog[0x100], scroll[NAMCO23_HEIGHT];
    namco23_geometry_memory_t memory;
    namco23_picture_memory_t video;
+   static UINT32 alone[NAMCO23_PIXELS];
+   board_bands_t bands;
    namco23_geometry_t *g;
    namco23_picture_t *p;
    namco23_frame_t frame;
@@ -719,6 +721,8 @@ static UINT32 run_polygons(void)
    video.scroll_y     = scroll;
    g = namco23_geometry_create(&memory);
    p = namco23_picture_create(&video);
+   memset(&bands, 0, sizeof(bands));
+   board_bands_start(&bands, BOARD_BANDS_HELPERS);
    CHECK(g && p);
    namco23_geometry_reset(g);
    n = 0;
@@ -760,12 +764,15 @@ static UINT32 run_polygons(void)
       }
       namco23_geometry_set_fog(g, pictures & 8 ? fog : NULL);
       namco23_geometry_finish(g, 0, false, &frame);
-      namco23_picture_draw(p, g, &frame, picture, NAMCO23_WIDTH * sizeof(*picture));
+      namco23_picture_draw(p, NULL, g, &frame, alone, NAMCO23_WIDTH * sizeof(*alone));
+      namco23_picture_draw(p, &bands, g, &frame, picture, NAMCO23_WIDTH * sizeof(*picture));
+      CHECK(!memcmp(alone, picture, sizeof(alone)));   /* several threads draw the same */
       n += (int)frame.count;
       for (i = 0; i < NAMCO23_PIXELS; i++)
          add_to_hash(picture[i] & 0xFFFFFF);
    }
    CHECK(n > 1000);
+   board_bands_stop(&bands);
    namco23_picture_free(p);
    namco23_geometry_free(g);
    return hash;

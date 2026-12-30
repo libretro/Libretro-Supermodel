@@ -165,6 +165,7 @@ SOURCES_C := \
     $(COMM_DIR)/features/features_cpu.c \
     $(COMM_DIR)/rthreads/rthreads.c \
     $(COMM_DIR)/rthreads/retro_eventcount.c \
+    $(CORE_DIR)/Src/OSD/libretro/board_bands.c \
     $(CORE_DIR)/Src/OSD/libretro/board_thread.c \
     $(COMM_DIR)/glsym/glsym_es3.c
 

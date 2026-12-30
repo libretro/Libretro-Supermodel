@@ -1987,6 +1987,20 @@ static void copy_sprites(namco22_t *m)
    }
 }
 
+#define BAND_LINES 32
+
+/* No line of it has to do with another: several threads can draw bands of them */
+static void draw_band(void *data, int band, int thread)
+{
+   namco22_t *m     = (namco22_t *)data;
+   const int top    = band * BAND_LINES;
+   const int bottom = top + BAND_LINES;
+
+   namco22_video_begin_lines(&m->video, top, bottom);
+   namco22_polygons_draw_lines(m->polygons, thread, top, bottom);
+   namco22_video_end_lines(&m->video, m->picture, m->pitch, top, bottom);
+}
+
 /* At the start of the vertical blanking. The display list is drawn again and again until the master has begun a
  * new frame after the PDP was started. */
 static void draw_frame(namco22_t *m)
@@ -2001,25 +2015,21 @@ static void draw_frame(namco22_t *m)
       s->pdp_ran = 0;
    s->refreshed = 0;
    namco22_video_scroll(&m->video, NAMCO22_HEIGHT, s->frame);
-   if (!skip && !m->picture)
+   if (m->picture)
+      namco22_video_begin(&m->video, s->frame, m->super, spots);
+   else if (!skip)
       namco22_video_prepare(&m->video, s->frame, m->super, spots);
    if (m->super)
    {
       layers = m->mixer_ram[0x1F];
-      if (m->picture)
-         namco22_video_begin_super(&m->video, s->frame, spots);
       if (layers & NAMCO22_LAYER_SPRITES)
          namco22_polygons_add_sprites(m->polygons);
    }
-   else if (m->picture)
-      namco22_video_begin(&m->video, s->frame);
    if ((layers & NAMCO22_LAYER_POLYGONS) && s->pdp_ran && s->slave_on)
       namco22_polygons_run_list(m->polygons);
    namco22_polygons_draw(m->polygons, skip);
-   if (m->picture && m->super)
-      namco22_video_end_super(&m->video, m->picture, m->pitch);
-   else if (m->picture)
-      namco22_video_end(&m->video, m->picture, m->pitch);
+   if (m->picture)
+      board_bands_run(&m->bands, draw_band, m, NAMCO22_HEIGHT / BAND_LINES);
    else if (!skip)
       namco22_render_frame(m);
    if (m->super)
@@ -2546,8 +2556,11 @@ bool namco22_load(namco22_t *m, const game_t *game, rom_set_t *roms)
 namco22_t *namco22_create(const config_t *config)
 {
    namco22_t *m = (namco22_t *)calloc(1, sizeof(*m));
-   if (m)
-      m->config = config;
+   if (!m)
+      return NULL;
+   m->config = config;
+   if (config_get_bool(config, "MultiThreaded", false))
+      board_bands_start(&m->bands, -1);
    return m;
 }
 
@@ -2556,6 +2569,7 @@ void namco22_free(namco22_t *m)
    if (!m)
       return;
    net_ring_disconnect();
+   board_bands_stop(&m->bands);
    namco22_polygons_free(m->polygons);
    namco22_video_free(&m->video);
    free(m->memory);

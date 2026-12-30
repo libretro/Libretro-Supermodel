@@ -1,11 +1,12 @@
 /* Checks what the machine relies on: that waiting really covers everything
  * posted, that nothing runs once a wait has returned, that a board which
- * runs at its own pace can be interrupted, and that threads can be stopped
- * and started again. Counts, never clocks: a lost wake-up hangs the test. */
+ * runs at its own pace can be interrupted, that threads can be stopped and
+ * started again, and that each band of a picture is done, once. Counts, never clocks: a lost wake-up hangs the test. */
 
 #include <stdio.h>
 #include <string.h>
 
+#include "board_bands.h"
 #include "board_thread.h"
 
 #define FRAMES 20000
@@ -98,10 +99,57 @@ static void test_pause(void)
    board_thread_stop(&c.thread);
 }
 
+#define BANDS 15
+
+struct picture
+{
+   int done[BANDS];                       /* plain as well */
+   int by_thread[BOARD_BANDS_THREADS];
+};
+
+static void do_band(void *data, int band, int thread)
+{
+   struct picture *p = (struct picture*)data;
+   p->done[band]++;
+   p->by_thread[thread]++;
+}
+
+static void test_bands(int helpers)
+{
+   static board_bands_t bands;
+   struct picture p;
+   int i, k, sum;
+
+   memset(&p, 0, sizeof(p));
+   board_bands_start(&bands, helpers);
+   CHECK(helpers < 0 || bands.count == helpers, "all helpers run");
+   for (i = 1; i <= FRAMES; i++)
+   {
+      board_bands_run(&bands, do_band, &p, BANDS);
+      for (k = 0; k < BANDS && p.done[k] == i; k++) ;
+      if (k < BANDS)
+         break;
+   }
+   CHECK(i > FRAMES, "each band once in each frame");
+   for (sum = k = 0; k < BOARD_BANDS_THREADS; k++)
+      sum += p.by_thread[k];
+   CHECK(sum == FRAMES * BANDS, "no thread has the number of another");
+   board_bands_run(&bands, do_band, &p, 0);
+   board_bands_stop(&bands);
+   board_bands_run(&bands, do_band, &p, BANDS);
+   board_bands_run(NULL, do_band, &p, BANDS);
+   CHECK(p.done[0] == FRAMES + 2 && p.done[BANDS - 1] == FRAMES + 2, "bands without helpers");
+   CHECK(sum + 2 * BANDS == p.by_thread[0] + p.by_thread[1] + p.by_thread[2] + p.by_thread[3], "all by the owner then");
+}
+
 int main(void)
 {
    test_frames();
    test_pause();
+   test_bands(0);
+   test_bands(1);
+   test_bands(BOARD_BANDS_HELPERS);
+   test_bands(-1);
    printf("%s (%s)\n", failures ? "FAILED" : "OK", retro_eventcount_backend_name());
    return failures ? 1 : 0;
 }

@@ -52,6 +52,7 @@
 #include "Namco22Render.h"
 #include "Namco22Video.h"
 #include "OSD/Outputs.h"
+#include "OSD/libretro/board_bands.h"
 #include "Sound/C352.h"
 #include "Types.h"
 #include "Util/Config.h"
@@ -175,6 +176,7 @@ typedef struct namco22
    namco22_link_t link;
    namco22_video_t video;
    namco22_polygons_t *polygons;
+   board_bands_t bands;
    namco22_state_t state;
    game_t game;
 

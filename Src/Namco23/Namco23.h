@@ -155,6 +155,7 @@ typedef struct namco23
    namco23_amc_t amc;
    namco23_geometry_t *geometry;
    namco23_picture_t *picture;
+   board_bands_t bands;
    namco23_state_t state;
    game_t game;
 

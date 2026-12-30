@@ -36,6 +36,7 @@
 #include <boolean.h>
 
 #include "Namco23Geometry.h"
+#include "OSD/libretro/board_bands.h"
 #include "Types.h"
 
 #ifdef __cplusplus
@@ -70,9 +71,9 @@ typedef struct namco23_picture namco23_picture_t;
 namco23_picture_t *namco23_picture_create(const namco23_picture_memory_t *memory);
 void namco23_picture_free(namco23_picture_t *p);
 
-/* @g: for the tiles of the sprites. @pixels: 0x00RRGGBB, in rows that are @pitch bytes apart. */
-void namco23_picture_draw(namco23_picture_t *p, const namco23_geometry_t *g, const namco23_frame_t *frame,
-      UINT32 *pixels, size_t pitch);
+/* @bands: the threads for it, or NULL. @g: for the tiles of the sprites. @pixels: 0x00RRGGBB, in rows that are @pitch bytes apart. */
+void namco23_picture_draw(namco23_picture_t *p, board_bands_t *bands, const namco23_geometry_t *g,
+      const namco23_frame_t *frame, UINT32 *pixels, size_t pitch);
 
 /*
  * The same for a GPU: what there is of the frame but for the polygons. It stays until the next one.
