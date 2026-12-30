@@ -768,6 +768,31 @@ static void write_bus(model1_t *m, UINT32 addr, UINT32 data, UINT32 mask)
    }
 }
 
+/* Whether read16() only reads memory there, which nothing but the V60 changes while it runs */
+static bool is_steady(void *object, UINT32 addr)
+{
+   (void)object;
+   switch (addr >> 20)
+   {
+      case 0x0:
+      case 0x1:
+      case 0x2:
+      case 0x4:
+      case 0x5:
+      case 0x7:
+      case 0x9:
+         return true;
+      case 0x6:
+         return addr < 0x600000 + 2 * LIST_SIZE;
+      case 0xC:
+         return addr < 0xC00000 + 2 * IO_RAM_SIZE;
+      case 0xF:
+         return addr >= 0xF80000;
+      default:
+         return false;
+   }
+}
+
 static UINT8 read8(void *object, UINT32 addr)
 {
    return (UINT8)(read16(object, addr) >> ((addr & 1) * 8));
@@ -1447,6 +1472,7 @@ bool model1_load(model1_t *m, const game_t *game, rom_set_t *roms)
    m->io_bus.write8   = io_write8;
    m->io_bus.write16  = io_write16;
    v60_init(&m->bus, &m->io_bus, take_irq, m);
+   v60_skip_idle(is_steady);
    v60_set_fetch_region(0x000000, MB, m->program);
    v60_set_fetch_region(0x200000, MB, m->program + PROGRAM_UPPER);
    v60_set_fetch_region(0xF80000, BOOT_SIZE, m->boot);

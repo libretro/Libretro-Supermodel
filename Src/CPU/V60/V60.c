@@ -29,6 +29,7 @@
 #include <string.h>
 
 #include <retro_inline.h>
+#include <retro_miscellaneous.h>
 
 #include "V60.h"
 #include "OSD/Logger.h"
@@ -52,13 +53,32 @@ typedef struct
    const UINT8 *data;
 } region_t;
 
+/* A loop that waits for something that only comes from outside is not found by its instructions, but by what a pass
+ * does. If the registers are as they were a pass before, and nothing was done that can make the next one another, all of
+ * them are the same up to the end of the run: they are only counted. */
+typedef struct
+{
+   UINT32 reg[NUM_REGISTERS];
+   UINT8 flags[4];
+   UINT32 start;                    /* of the loop that is looked at */
+   int icount;
+   UINT32 wait;                     /* the passes until it is */
+   int tries;                       /* in which it was not idle, one after the other */
+   bool watched;                    /* there is a pass to compare with, of this run */
+   bool spoiled;                    /* something was done that can make the next pass another */
+   bool found;                      /* it was idle the last time */
+} idle_t;
+
 static struct
 {
    space_t program, io;
    region_t regions[NUM_REGIONS];
    int num_regions;
+   region_t current;                /* the one the last instruction was in, less its last bytes */
    v60_irq_ack_t irq_ack;
    void *object;
+   bool (*steady)(void *object, UINT32 addr);
+   idle_t idle;
 
    bool runs;
    bool crashed;
@@ -105,12 +125,21 @@ static jmp_buf v60_way_out;
  * Memory
  */
 
+/* What a wait can't be in */
+static INLINE void check_read(const space_t *space, UINT32 a)
+{
+   if (v60.idle.watched && (space != &v60.program || !v60.steady(v60.object, a & ADDRESS_MASK)))
+      v60.idle.spoiled = true;
+}
+
 static UINT64 read_n(const space_t *space, UINT32 a, unsigned size)
 {
    const bus_t *bus = space->bus;
    unsigned shift   = 0;
    UINT64 data      = 0;
 
+   check_read(space, a);
+   check_read(space, a + size - 1);
    if (!bus)
       return size >= 8 ? ~(UINT64)0 : ((UINT64)1 << (size * 8)) - 1;
    if (a & 1)
@@ -135,6 +164,7 @@ static void write_n(const space_t *space, UINT32 a, unsigned size, UINT64 data)
 {
    const bus_t *bus = space->bus;
 
+   v60.idle.spoiled = true;
    if (!bus)
       return;
    if (a & 1)
@@ -156,13 +186,17 @@ static void write_n(const space_t *space, UINT32 a, unsigned size, UINT64 data)
 
 static UINT8 read_byte(const space_t *space, UINT32 a)
 {
+   check_read(space, a);
    return space->bus ? bus_read8(space->bus, a & ADDRESS_MASK) : 0xFF;
 }
 
 static UINT16 read_word_unaligned(const space_t *space, UINT32 a)
 {
    if (space->bus && !(a & 1))
+   {
+      check_read(space, a);
       return bus_read16(space->bus, a & ADDRESS_MASK);
+   }
    return (UINT16)read_n(space, a, 2);
 }
 
@@ -171,6 +205,8 @@ static UINT32 read_dword_unaligned(const space_t *space, UINT32 a)
    if (space->bus && !(a & 1))
    {
       const UINT32 low = bus_read16(space->bus, a & ADDRESS_MASK);
+      check_read(space, a);
+      check_read(space, a + 2);
       return low | (UINT32)bus_read16(space->bus, (a + 2) & ADDRESS_MASK) << 16;
    }
    return (UINT32)read_n(space, a, 4);
@@ -183,6 +219,7 @@ static UINT64 read_qword_unaligned(const space_t *space, UINT32 a)
 
 static void write_byte(const space_t *space, UINT32 a, UINT8 data)
 {
+   v60.idle.spoiled = true;
    if (space->bus)
       bus_write8(space->bus, a & ADDRESS_MASK, data);
 }
@@ -202,36 +239,48 @@ static void write_qword_unaligned(const space_t *space, UINT32 a, UINT64 data)
    write_n(space, a, 8, data);
 }
 
-/* Where @size bytes of a program are, if that is in one of the regions */
-static INLINE const UINT8 *find_program(UINT32 a, unsigned size)
+/* So that no read from it goes over its end */
+#define NEAR_END 3
+
+static const UINT8 *find_region(UINT32 a, unsigned size)
 {
    int i;
 
-   a &= ADDRESS_MASK;
    for (i = 0; i < v60.num_regions; i++)
    {
       const region_t *region = &v60.regions[i];
       const UINT32 at        = a - region->start;
 
       if (at < region->size && region->size - at >= size)
+      {
+         v60.current      = *region;
+         v60.current.size = region->size > NEAR_END ? region->size - NEAR_END : 0;
          return region->data + at;
+      }
    }
    return NULL;
 }
 
-static UINT8 OpRead8(UINT32 a)
+/* Where @size bytes of a program are, 4 at most, if that is in one of the regions */
+static INLINE const UINT8 *find_program(UINT32 a, unsigned size)
+{
+   const UINT32 at = (a & ADDRESS_MASK) - v60.current.start;
+   return at < v60.current.size ? v60.current.data + at : find_region(a & ADDRESS_MASK, size);
+}
+
+static INLINE UINT8 OpRead8(UINT32 a)
 {
    const UINT8 *p = find_program(a, 1);
    return p ? p[0] : read_byte(&v60.program, a);
 }
 
-static UINT16 OpRead16(UINT32 a)
+static INLINE UINT16 OpRead16(UINT32 a)
 {
    const UINT8 *p = find_program(a, 2);
    return p ? (UINT16)(p[0] | (p[1] << 8)) : read_word_unaligned(&v60.program, a);
 }
 
-static UINT32 OpRead32(UINT32 a)
+static INLINE UINT32 OpRead32(UINT32 a)
 {
    const UINT8 *p = find_program(a, 4);
    return p ? (UINT32)p[0] | ((UINT32)p[1] << 8) | ((UINT32)p[2] << 16) | ((UINT32)p[3] << 24)
@@ -993,8 +1042,129 @@ static void take_irq(void)
    PC      = GETINTVECT(vector);
 }
 
+/* The register that the loop which ends with this instruction only counts down, or -1: the instructions before do not
+ * have it. Any that they name is in the lower 5 bits of a byte, or one of the last. */
+static int find_counter(UINT32 start, UINT32 end)
+{
+   const UINT8 op = OpRead8(end);
+   const int reg  = OpRead8(end + 1) & 0x1F;
+
+   if ((op != 0xC6 && op != 0xC7) || reg >= 26)
+      return -1;
+   for (; start < end; start++)
+      if ((OpRead8(start) & 0x1F) == (UINT32)reg)
+         return -1;
+   return reg;
+}
+
+/* Does a pass of a loop of so many instructions. False if it is not one after the other. */
+static bool follow_pass(UINT32 start, UINT32 end, int instructions)
+{
+   while (v60.icount > 0)
+   {
+      v60.last_pc = PC;
+      v60.icount -= 8;
+      PC         += OpCodeTable[OpRead8(PC)]();
+      if (v60.irq_line)
+         take_irq();
+      if (!--instructions)
+         return v60.last_pc == end && PC == start;
+      if (PC <= v60.last_pc || PC > end)
+         return false;
+   }
+   return false;
+}
+
+/* A loop that waits with a timeout: all of its passes are the same but for a register that each has one less of */
+static bool skip_counted(void)
+{
+   idle_t *idle     = &v60.idle;
+   const UINT32 end = v60.last_pc;
+   const int length = idle->icount - v60.icount;
+   const int reg    = find_counter(PC, end);
+   UINT32 passes;
+
+   if (reg < 0)
+      return false;
+   idle->reg[reg]--;
+   if (memcmp(idle->reg, v60.reg, sizeof(idle->reg)) || !follow_pass(PC, end, length / 8) || idle->spoiled)
+      return false;
+   idle->reg[reg]--;
+   if (memcmp(idle->reg, v60.reg, sizeof(idle->reg)) || memcmp(idle->flags, &v60.flags, sizeof(idle->flags)))
+      return false;
+   passes           = v60.icount > length ? (UINT32)((v60.icount - 1) / length) : 0;
+   passes           = MIN(passes, v60.reg[reg] - 1);
+   v60.reg[reg]    -= passes;
+   v60.icount      -= (int)passes * length;
+   return true;
+}
+
+/* Back at the start of a loop. One that is not idle is looked at less and less. */
+static void check_idle(void)
+{
+   idle_t *idle = &v60.idle;
+
+   if (idle->start != PC)
+   {
+      idle->start   = PC;
+      idle->wait    = 2;
+      idle->tries   = 0;
+      idle->watched = false;
+      idle->found   = false;
+      return;
+   }
+   if (idle->wait)
+   {
+      idle->wait--;
+      return;
+   }
+   if (idle->watched)
+   {
+      const bool same = !idle->spoiled && !memcmp(idle->flags, &v60.flags, sizeof(idle->flags));
+
+      if (same && !memcmp(idle->reg, v60.reg, sizeof(idle->reg)))
+      {
+         const int length = idle->icount - v60.icount;
+
+         idle->found = true;
+         idle->tries = 0;
+         if (v60.icount > length)
+            v60.icount -= (v60.icount - 1) / length * length;
+      }
+      else if (same && skip_counted())
+      {
+         idle->found = true;
+         idle->tries = 0;
+      }
+      else if (PC != idle->start)
+      {
+         idle->watched = false;
+         return;
+      }
+      else if (++idle->tries >= 3)
+      {
+         idle->found   = false;
+         idle->watched = false;
+         idle->wait    = 1u << (2 * idle->tries < 24 ? 2 * idle->tries : 24);
+         return;
+      }
+   }
+   idle->watched = true;
+   idle->spoiled = false;
+   idle->icount  = v60.icount;
+   memcpy(idle->flags, &v60.flags, sizeof(idle->flags));
+   memcpy(idle->reg, v60.reg, sizeof(idle->reg));
+}
+
+#define LONGEST_LOOP 0x100
+
 static void run_instructions(void)
 {
+   /* What a pass read before can have changed since */
+   v60.idle.watched = false;
+   if (v60.idle.found)
+      v60.idle.tries = 0;
+
    take_irq();
    while (v60.icount > 0)
    {
@@ -1003,6 +1173,8 @@ static void run_instructions(void)
       PC         += OpCodeTable[OpRead8(PC)]();
       if (v60.irq_line)
          take_irq();
+      if (v60.last_pc - PC < LONGEST_LOOP && v60.steady)
+         check_idle();
    }
 }
 
@@ -1084,10 +1256,16 @@ void v60_init(const bus_t *memory, const bus_t *io, v60_irq_ack_t irq_ack, void 
    v60.reg[45]     = 0x6000;        /* which processor it is */
 }
 
+void v60_skip_idle(bool (*steady)(void *object, UINT32 addr))
+{
+   v60.steady = steady;
+}
+
 void v60_set_fetch_region(UINT32 start, UINT32 size, const UINT8 *data)
 {
    int i;
 
+   v60.current.size = 0;
    for (i = 0; i < v60.num_regions && v60.regions[i].start != start; i++);
    if (i == v60.num_regions)
    {

@@ -542,8 +542,75 @@ static void test_comm(void)
    CHECK(comm.state.ram[0] == 5 && !comm.state.linked);
 }
 
+/******************************************************************************
+ Loops of the V60 that wait
+******************************************************************************/
+
+static UINT8 v60_memory[0x20000];
+static unsigned v60_reads;
+
+static UINT8 v60_read8(void *object, UINT32 addr) { (void)object; v60_reads++; return v60_memory[addr & 0x1FFFF]; }
+static UINT16 v60_read16(void *object, UINT32 addr) { return (UINT16)(v60_read8(object, addr) | v60_read8(object, addr + 1) << 8); }
+static void v60_write8(void *object, UINT32 addr, UINT8 data) { (void)object; v60_memory[addr & 0x1FFFF] = data; }
+static void v60_write16(void *object, UINT32 addr, UINT16 data) { v60_write8(object, addr, (UINT8)data); v60_write8(object, addr + 1, (UINT8)(data >> 8)); }
+static bool v60_steady(void *object, UINT32 addr) { (void)object; (void)addr; return true; }
+
+/* For a byte, without an end and with one: whether they are skipped makes no difference but for what is read */
+static void test_v60_waits(void)
+{
+   static const UINT8 waits[2][20] =
+   {
+      { 0x09, 0x20, 0x39, 0x00, 0x70, 0xF1, 0x60, 0x64, 0xF9 },               /* mov.b 7000[r25],r0; test.b r0; be */
+      { 0x09, 0x20, 0x39, 0x00, 0x70, 0xF1, 0x60, 0xC7, 0xC1, 0xF9, 0xFF }    /* and dbge r1 */
+   };
+   static UINT32 seen[2][400];
+   bus_t bus;
+   unsigned reads[2];
+   int which, skips, i;
+
+   memset(&bus, 0, sizeof(bus));
+   bus.read8   = v60_read8;
+   bus.read16  = v60_read16;
+   bus.write8  = v60_write8;
+   bus.write16 = v60_write16;
+   for (which = 0; which < 2; which++)
+   {
+      for (skips = 0; skips < 2; skips++)
+      {
+         v60_init(&bus, NULL, NULL, NULL);
+         v60_skip_idle(skips ? v60_steady : NULL);
+         memset(v60_memory, 0xCD, sizeof(v60_memory));  /* nop */
+         memcpy(&v60_memory[0x1000], waits[which], which ? 11 : 9);
+         v60_memory[0x1040] = 0x6A;                     /* back to it, */
+         v60_memory[0x1041] = 0xC0;
+         v60_memory[0x17000] = 0;
+         v60_set_fetch_region(0, 0x10000, v60_memory);
+         v60_reset();
+         for (i = 0; i < 32; i++)
+            v60_set_register(i, 0);
+         v60_set_register(1, 5000);
+         v60_set_register(25, 0x10000);
+         v60_set_register(32, 0x1000);
+         v60_reads = 0;
+         for (i = 0; i < 100; i++)
+         {
+            v60_memory[0x17000] = i % 9 == 4;
+            seen[skips][i * 4]     = (UINT32)v60_run(1 + i * 397 % 9000);
+            seen[skips][i * 4 + 1] = v60_get_pc();
+            seen[skips][i * 4 + 2] = v60_get_register(1);
+            seen[skips][i * 4 + 3] = v60_get_register(33);
+         }
+         CHECK(!v60_has_crashed());
+         reads[skips] = v60_reads;
+      }
+      CHECK(!memcmp(seen[0], seen[1], sizeof(seen[0])));
+      CHECK(reads[1] * 8 < reads[0]);
+   }
+}
+
 int main(void)
 {
+   test_v60_waits();
    test_geometry();
    test_machine();
    test_comm();

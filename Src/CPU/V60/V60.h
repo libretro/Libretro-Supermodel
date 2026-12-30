@@ -55,8 +55,12 @@ void   v60_init(const bus_t *memory, const bus_t *io, v60_irq_ack_t irq_ack, voi
 void   v60_reset(void);
 
 /* Instructions that are wholly in there are read from @data and not from the bus. Another one
- * with the same start takes its place, and none does with a size of 0. */
+ * with the same start takes its place, and none does with a size of 0. They are not over each other. */
 void   v60_set_fetch_region(UINT32 start, UINT32 size, const UINT8 *data);
+
+/* @steady: whether reading an address of the memory again within a run gives the same, unless it is written, and does
+ * nothing. Loops that only wait for something there are skipped then, to the same result. */
+void   v60_skip_idle(bool (*steady)(void *object, UINT32 addr));
 
 /* Runs for @cycles, up to an instruction more, or until v60_stop(). Gives how many it was. */
 int    v60_run(int cycles);
