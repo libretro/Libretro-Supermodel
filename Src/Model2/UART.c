@@ -28,6 +28,7 @@
 #include <string.h>
 
 #include <retro_inline.h>
+#include <retro_miscellaneous.h>
 
 #include "OSD/Logger.h"
 #include "UART.h"
@@ -193,10 +194,44 @@ static void run_transmitter(uart_t *uart)
    }
 }
 
+/* Up to @most clocks in which nothing happens but that they are counted. At the end of a bit while nothing is sent
+ * uart->ready() is called, which is the same once for several of them. */
+static unsigned skip_quiet(uart_t *uart, unsigned most)
+{
+   uart_state_t *s   = &uart->state;
+   const UINT32 busy = MAX(s->line_busy, s->arrival);
+   UINT32 clocks     = most;
+
+   /* What is received next */
+   if (s->line_count)
+      clocks         = MIN(clocks, busy ? busy - 1 : 0);
+   if (s->arrival)
+      clocks         = MIN(clocks, s->arrival - 1);
+   if (     s->bits_to_send || character_waits(s) || !(s->status & TX_EMPTY)
+         || !s->clocks_per_bit || s->clock >= s->clocks_per_bit)
+      clocks         = MIN(clocks, s->clocks_per_bit - s->clock - 1);
+   if (!clocks)
+      return 0;
+
+   s->line_busy     -= MIN(clocks, s->line_busy);
+   if (s->arrival)
+      s->arrival    -= clocks;
+   s->clock         += clocks;
+   if (s->clocks_per_bit && s->clock >= s->clocks_per_bit)
+   {
+      s->clock      %= s->clocks_per_bit;
+      uart->ready(uart->object);
+   }
+   return clocks;
+}
+
 void uart_run(uart_t *uart, unsigned clocks)
 {
-   while (clocks--)
+   for (;;)
    {
+      clocks -= skip_quiet(uart, clocks);
+      if (!clocks--)
+         return;
       run_receiver(uart);
       run_transmitter(uart);
    }
