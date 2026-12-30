@@ -47,8 +47,8 @@ Raspberry Pi and other ARM64 Linux systems.
   and Direct3D 9, which stay with the picture of the CPU. Cabinets
   [can be linked](#linked-cabinet-networking).
 - **Games of the Namco System 23, Super System 23 and System 22.5:** Time Crisis II, Crisis Zone, Panic Park,
-  Downhill Bikers, Final Furlong, Final Furlong 2, Rapid River, Gunmen Wars, Race On!, 500 GP and Angler King. The
-  picture is drawn as that of a System 22: by the CPU, or above the 640x480 pixels of the board by the GPU. Two
+  Downhill Bikers, Final Furlong, Final Furlong 2, Rapid River, Gunmen Wars, Race On!, Motocross Go!, 500 GP and
+  Angler King. The picture is drawn as that of a System 22: by the CPU, or above the 640x480 pixels of the board by the GPU. Two
   cabinets of Time Crisis II [can be linked](#linked-cabinet-networking).
 - **Video options:** internal resolution from half to 8x native, supersampling,
   edge anti-aliasing, CRT colour profiles, a widescreen hack (optionally with a wide background
@@ -63,6 +63,7 @@ Raspberry Pi and other ARM64 Linux systems.
   Touring Car). Of the Namco games Rave Racer, Ace Driver, Victory Lap and Dirt Dash have
   it, without a ROM of its own; Rave Racer only with FEEDBACK STEERING on, under CHECK
   in its test mode. Race On! needs that of its motor board, `ro1_str-0a.ic16`.
+  Motocross Go! has that of its own in its set.
 - **Linked cabinets:** experimental network play of Model 2 and 3 games through RetroArch
   Netplay (see [Linked-cabinet networking](#linked-cabinet-networking)).
 
@@ -101,7 +102,7 @@ done in it:
 | --- | --- |
 | Time Crisis II | `tssioprog.ic3` |
 | Crisis Zone | `csz1prg0a.8f` |
-| Panic Park, Final Furlong 2 | `asca-3a.ic14` |
+| Panic Park, Final Furlong 2, Motocross Go! | `asca-3a.ic14` |
 | Gunmen Wars, Race On! | `asc5_io-a.ic14`, or `asca-3a.ic14` |
 | Downhill Bikers | `asc3_io-c.ic14` |
 | Final Furlong, Rapid River | `asc1_io-a.ic13` |

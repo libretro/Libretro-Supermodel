@@ -100,13 +100,14 @@ enum
    CONTROLS_RAFT,                         /* Rapid River */
    CONTROLS_GUNMEN,                       /* Gunmen Wars */
    CONTROLS_RACE_ON,
+   CONTROLS_MOTOCROSS,                    /* Motocross Go! */
    CONTROLS_500GP,
    CONTROLS_FISHING                       /* Angler King */
 };
 
 /* Bit 6 of the DIP switches off is for the camera board, and without it the games that have one can do. Race On! can't,
- * and has bit 4 for a test of the motor of its wheel, which is off if the ROM of the board for that is there. Those with controls that turn a cabinet take their
- * middle from where they are when they first look, 11 seconds after a reset. */
+ * and has bit 4 for a test of the motor of its wheel, which is off if the ROM of the board for that is there. Those with
+ * controls that turn a cabinet take their middle from where they are when they first look, 11 seconds after a reset. */
 static const struct board
 {
    const char *name;
@@ -127,6 +128,7 @@ static const struct board
    { "rapidrvr", CONTROLS_RAFT,    NAMCO23_BOARD_ASCA,  "asca1",  "asc1_io-a.ic13", 0xFF, false },
    { "gunwars",  CONTROLS_GUNMEN,  NAMCO23_BOARD_ASCA,  "asca5",  "asc5_io-a.ic14", 0xBF, true },
    { "raceon",   CONTROLS_RACE_ON, NAMCO23_BOARD_ASCA,  "asca5",  "asc5_io-a.ic14", 0xEF, false },
+   { "motoxgo",  CONTROLS_MOTOCROSS, NAMCO23_BOARD_ASCA, "asca3a", "asca-3a.ic14",  0xFF, false },
    { "500gp",    CONTROLS_500GP,   NAMCO23_BOARD_FCA1,  NULL,     NULL,             0xFF, false },
    { "aking",    CONTROLS_FISHING, NAMCO23_BOARD_FCA1,  NULL,     NULL,             0xFF, false }
 };
@@ -907,13 +909,16 @@ static UINT16 sub_read_analog(void *object, unsigned channel)
    return 0;
 }
 
-/* Whoever sends has the line to itself */
+/* Whoever sends has the line to itself, and all the others hear it */
 static void sub_serial_out(void *object, unsigned channel, UINT8 data)
 {
    namco23_t *m = (namco23_t *)object;
 
-   if (!channel && (m->state.port_b & 1))
-      namco23_io_receive(&m->io, data);
+   if (channel || !(m->state.port_b & 1))
+      return;
+   namco23_io_receive(&m->io, data);
+   if (m->amc.rom)
+      namco23_amc_receive(&m->amc, data);
 }
 
 static void io_serial_out(void *object, UINT8 data)
@@ -922,6 +927,17 @@ static void io_serial_out(void *object, UINT8 data)
 
    if (!(m->state.port_b & 1))
       h83002_serial_in(&m->sub, 0, data);
+   if (m->amc.rom)
+      namco23_amc_receive(&m->amc, data);
+}
+
+static void amc_serial_out(void *object, UINT8 data)
+{
+   namco23_t *m = (namco23_t *)object;
+
+   if (!(m->state.port_b & 1))
+      h83002_serial_in(&m->sub, 0, data);
+   namco23_io_receive(&m->io, data);
 }
 
 /* Eight bits of the time, of which the lowest comes first. The day of the week has only 4. */
@@ -1121,6 +1137,14 @@ static void read_controls(namco23_t *m)
          c.analog[1] = (UINT16)(1020 - in->accelerator.value * (1020 - 636) / 0xFF);
          c.analog[2] = (UINT16)(1020 - in->brake.value * (1020 - 636) / 0xFF);
          break;
+      case CONTROLS_MOTOCROSS:            /* the handlebar, the throttle, the brake, and how the bike leans */
+         SWITCH(in->start[0], ENTER);
+         SWITCH(in->view_change, START1);
+         c.analog[0] = scale_axis(in->steering.value);
+         c.analog[1] = (UINT16)(0x200 + MAX(0, MIN(0xFF, in->accelerator.value)) * 0x1FF / 0xFF);
+         c.analog[2] = (UINT16)(0x200 - MAX(0, MIN(0xFF, in->brake.value)) * 0x200 / 0xFF);
+         c.analog[3] = scale_axis(in->analog_joy_x.value);
+         break;
       case CONTROLS_500GP:
          SWITCH(in->start[0], START1);
          SWITCH(in->gear_shift_up, UP);
@@ -1190,15 +1214,23 @@ static void run_wheel(namco23_t *m)
    set_cause(m, CAUSE_SERIAL, namco23_wheel_irq(&m->wheel));
 }
 
+/* Motocross Go!'s is on the second board of its controls */
+static void run_amc(namco23_t *m)
+{
+   namco23_amc_run(&m->amc, count_cycles(&m->amc.state.credit, NAMCO23_AMC_CLOCK / 100, LINE_PIXELS));
+   m->io.next_ready = m->amc.state.ready != 0;
+}
+
 static void push_wheel(namco23_t *m)
 {
-   const int force = namco23_wheel_take_force(&m->wheel);
+   const int force = m->amc.rom ? namco23_amc_get_force(&m->amc) : namco23_wheel_take_force(&m->wheel);
+   const int most  = m->amc.rom ? NAMCO23_AMC_FORCE : NAMCO23_WHEEL_FORCE;
 
    if (force == m->force)
       return;
    m->force        = force;
    if (m->inputs)
-      inputs_effect(m->inputs, &m->inputs->steering, DRIVE_EFFECT_CONSTANT_FORCE, (float)force / NAMCO23_WHEEL_FORCE);
+      inputs_effect(m->inputs, &m->inputs->steering, DRIVE_EFFECT_CONSTANT_FORCE, (float)force / most);
 }
 
 static void run_sub(namco23_t *m, UINT32 pixels)
@@ -1289,6 +1321,8 @@ static void run_line(namco23_t *m)
       const int time     = count_cycles(&s->io_credit, clock, LINE_PIXELS);
       s->io_credit      -= (namco23_io_run(&m->io, time) - time) * PIXEL_CLOCK * 10;
    }
+   if (m->amc.rom)
+      run_amc(m);
 }
 
 static void draw_frame(namco23_t *m)
@@ -1357,7 +1391,7 @@ void namco23_run_frame(namco23_t *m, bool skip_render, INT16 *audio, unsigned au
       run_line(m);
    }
    namco22_link_exchange(&m->link);
-   if (m->wheel.rom)
+   if (m->wheel.rom || m->amc.rom)
       push_wheel(m);
    m->timings.ppc = timing_ticks() - start;
    draw_frame(m);
@@ -1394,6 +1428,8 @@ void namco23_save_state(namco23_t *m, blockfile_t *file)
       namco23_camera_save_state(&m->camera, file);
    if (m->wheel.rom)
       namco23_wheel_save_state(&m->wheel, file);
+   if (m->amc.rom)
+      namco23_amc_save_state(&m->amc, file);
    namco23_geometry_save_state(m->geometry, file);
    rtc_save_state(&m->clock, file);
 }
@@ -1423,6 +1459,11 @@ void namco23_load_state(namco23_t *m, blockfile_t *file)
       namco23_camera_load_state(&m->camera, file);
    if (m->wheel.rom)
       namco23_wheel_load_state(&m->wheel, file);
+   if (m->amc.rom)
+   {
+      namco23_amc_load_state(&m->amc, file);
+      m->io.next_ready = m->amc.state.ready != 0;
+   }
    namco23_geometry_load_state(m->geometry, file);
    rtc_load_state(&m->clock, file);
 }
@@ -1493,6 +1534,9 @@ void namco23_reset(namco23_t *m)
    r4650_reset(&m->main);
    h83002_reset(&m->sub);
    namco23_io_reset(&m->io);
+   if (m->amc.rom)
+      namco23_amc_reset(&m->amc);
+   m->io.next_ready    = false;
    c352_reset(&m->c352);
    s->sound_frames     = s->sub_time / SAMPLE_STATES;
    m->sound_count      = 0;
@@ -1509,6 +1553,12 @@ static void *take(UINT8 **memory, size_t size)
    void *taken = *memory;
    *memory    += (size + 15) & ~(size_t)15;
    return taken;
+}
+
+/* It is on the line behind the other board */
+static bool has_amc(const namco23_t *m)
+{
+   return m->controls == CONTROLS_MOTOCROSS && m->io.board != NAMCO23_BOARD_NONE;
 }
 
 static size_t program_size(const namco23_t *m)
@@ -1544,6 +1594,8 @@ static size_t divide_memory(namco23_t *m, UINT8 *memory)
       m->sprite_texels = (UINT8 *)take(&at, SPRITE_SIZE);
    if (m->controls == CONTROLS_RACE_ON)
       m->wheel_program = (UINT8 *)take(&at, NAMCO23_WHEEL_ROM);
+   if (m->controls == CONTROLS_MOTOCROSS)
+      m->amc_program   = (UINT8 *)take(&at, NAMCO23_AMC_ROM);
    return (size_t)(at - start);
 }
 
@@ -1643,6 +1695,8 @@ static bool load_roms(namco23_t *m, rom_set_t *roms, const struct board *board)
       m->wheel.rom = m->wheel_program;
       m->dips     |= 0x10;
    }
+   if (has_amc(m) && !rom_set_load_region(roms, "amc", m->amc_program, NAMCO23_AMC_ROM, 1, false))
+      return false;
    return true;
 }
 
@@ -1702,6 +1756,11 @@ static void init_chips(namco23_t *m)
    m->sub_pins.serial_clocked = sub_serial_clocked;
    h83002_init(&m->sub, &m->sub_bus, &m->sub_pins, m->sub_program, SUB_ROM_SIZE, SERIAL_BIT, 0);
    namco23_io_init(&m->io, m->io.board, m->io_program, m, io_serial_out);
+   if (has_amc(m))
+   {
+      namco23_amc_init(&m->amc, m->amc_program, m, amc_serial_out);
+      m->io.has_next = true;
+   }
    c352_init(&m->c352, m->sample_rom, SAMPLE_SIZE);
    m->c352.rear_as_front = true;         /* run_sound() adds them */
    rtc_init(&m->clock);

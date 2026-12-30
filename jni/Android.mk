@@ -101,6 +101,8 @@ SOURCES_C := \
     $(CORE_DIR)/Src/CPU/H8/H83002.c \
     $(CORE_DIR)/Src/CPU/H8/H83334.c \
     $(CORE_DIR)/Src/CPU/M37710/M37710.c \
+    $(CORE_DIR)/Src/CPU/F2MC16/F2MC16.c \
+    $(CORE_DIR)/Src/CPU/F2MC16/MB90611A.c \
     $(CORE_DIR)/Src/CPU/HD63705/HD63705.c \
     $(CORE_DIR)/Src/CPU/M6809/M6809.c \
     $(CORE_DIR)/Src/CPU/M740/M740.c \
@@ -117,6 +119,7 @@ SOURCES_C := \
     $(CORE_DIR)/Src/Namco22/Namco22RenderGL.c \
     $(CORE_DIR)/Src/Namco22/Namco22Video.c \
     $(CORE_DIR)/Src/Namco23/Namco23.c \
+    $(CORE_DIR)/Src/Namco23/Namco23AMC.c \
     $(CORE_DIR)/Src/Namco23/Namco23Camera.c \
     $(CORE_DIR)/Src/Namco23/Namco23Geometry.c \
     $(CORE_DIR)/Src/Namco23/Namco23IO.c \

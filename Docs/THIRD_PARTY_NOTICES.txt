@@ -81,8 +81,8 @@ Distributed under GPLv3+, as the emulator is.
 
 The Sega Model 1 and 2 and the Namco System 21, 22 and 23, from MAME
 Source: Src/CPU/V60, Src/CPU/I960, Src/CPU/MB86233, Src/CPU/MB86235, Src/CPU/SHARC, Src/Model1, Src/Model2, Src/Sound/MultiPCM.c, Src/Sound/YM3438.c,
-Src/Sound/YMOperator.c, Src/Sound/YM2151.c, Src/Sound/C140.c, Src/CPU/M740, Src/CPU/M6809, Src/CPU/HD63705, Src/Namco21,
-Src/CPU/TMS32025, Src/CPU/M37710, Src/CPU/H8, Src/CPU/MIPS3, Src/Namco22, Src/Namco23, Src/Sound/C352.c
+Src/Sound/YMOperator.c, Src/Sound/YM2151.c, Src/Sound/C140.c, Src/CPU/M740, Src/CPU/M6809, Src/CPU/HD63705, Src/CPU/F2MC16,
+Src/Namco21, Src/CPU/TMS32025, Src/CPU/M37710, Src/CPU/H8, Src/CPU/MIPS3, Src/Namco22, Src/Namco23, Src/Sound/C352.c
 Copyright (c) Farfetch'd
 Copyright (c) Olivier Galibert
 Copyright (c) R. Belmont

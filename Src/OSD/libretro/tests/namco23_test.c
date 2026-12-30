@@ -889,6 +889,153 @@ static void test_wheel(void)
    CHECK(wheel_force == 0.0f);
 }
 
+/******************************************************************************
+ The F2MC-16, and the board of Motocross Go! that has one
+******************************************************************************/
+
+static UINT8 f2mc16_memory[0x10000];
+
+static UINT8 f2mc16_test_read(void *object, UINT32 addr)
+{
+   (void)object;
+   return f2mc16_memory[(addr ^ addr >> 8) & 0xFFFF];
+}
+
+static void f2mc16_test_write(void *object, UINT32 addr, UINT8 data)
+{
+   (void)object;
+   add_to_hash(addr);
+   add_to_hash(data);
+}
+
+static UINT8 f2mc16_test_acknowledge(void *object)
+{
+   (void)object;
+   return (UINT8)(next_random() % 3 ? 0 : 11 + next_random() % 30);
+}
+
+/* One instruction at a time, each with its own registers */
+static UINT32 run_f2mc16(void)
+{
+   static UINT8 ram[F2MC16_RAM_SIZE];
+   f2mc16_bus_t bus;
+   f2mc16_t cpu;
+   int i, j;
+
+   seed            = 0x12345678;
+   hash            = 2166136261u;
+   for (i = 0; i < (int)sizeof(f2mc16_memory); i++)
+      f2mc16_memory[i] = (UINT8)next_random();
+   memset(&bus, 0, sizeof(bus));
+   bus.ram         = ram;
+   bus.rom         = f2mc16_memory;
+   bus.rom_start   = 0xFF0000;
+   bus.read        = f2mc16_test_read;
+   bus.write       = f2mc16_test_write;
+   bus.acknowledge = f2mc16_test_acknowledge;
+   f2mc16_init(&cpu, &bus);
+   for (i = 0; i < 200000; i++)
+   {
+      for (j = 0; j < F2MC16_RAM_SIZE; j += 4)
+      {
+         const UINT32 word = next_random();
+         memcpy(&ram[j], &word, 4);
+      }
+      cpu.a          = next_random();
+      cpu.pc         = (UINT16)next_random();
+      cpu.usp        = (UINT16)next_random();
+      cpu.ssp        = (UINT16)next_random();
+      cpu.ps         = (UINT16)next_random();
+      cpu.pcb        = 0xFF;
+      cpu.dtb        = (UINT8)next_random();
+      cpu.usb        = (UINT8)next_random();
+      cpu.ssb        = (UINT8)next_random();
+      cpu.adb        = (UINT8)next_random();
+      cpu.dpr        = (UINT8)next_random();
+      cpu.prefix     = (UINT8)next_random();
+      cpu.has_prefix = next_random() % 4 == 0;
+      cpu.irq_level  = (UINT8)(next_random() & 7);
+      cpu.is_stopped = false;
+      if (f2mc16_memory[cpu.pc] == 0x6E)  /* a string of up to 64K */
+         continue;
+      add_to_hash((UINT32)f2mc16_step(&cpu));
+      add_to_hash(cpu.a);
+      add_to_hash((UINT32)cpu.pcb << 16 | cpu.pc);
+      add_to_hash((UINT32)cpu.usp << 16 | cpu.ssp);
+      add_to_hash(cpu.ps);
+      add_to_hash((UINT32)cpu.dtb << 24 | (UINT32)cpu.usb << 16 | (UINT32)cpu.ssb << 8 | cpu.adb);
+      add_to_hash((UINT32)cpu.dpr << 16 | cpu.has_prefix << 8 | cpu.is_stopped);
+      for (j = 0; j < F2MC16_RAM_SIZE; j++)
+         hash        = (hash ^ ram[j]) * 16777619u;
+   }
+   return hash;
+}
+
+static void hear(void *object, UINT8 data)
+{
+   (void)object;
+   said[num_said++ & 0xFF] = (char)data;
+}
+
+/* It says what it hears, and turns the motor the other way each time */
+static void test_amc(void)
+{
+   static const UINT8 program[] =
+   {
+      0x54, 0x12, 0x10, 0x54, 0x02, 0x10, /* the wire that it has an address on */
+      0x54, 0x18, 0x03, 0x54, 0x08, 0x02, /* the motor: to the right, */
+      0x54, 0x36, 0x2F, 0x54, 0x37, 0x0F, 0x54, 0x31, 0xA0, /* and on 16 of 64 */
+      0x54, 0x19, 0x04, 0x54, 0x09, 0x00, /* it listens */
+      0x54, 0x24, 0x09, 0x54, 0x25, 0x13, 0x54, 0x53, 0x0F,
+      0x6C, 0x84, 0x27, 0xFC,             /* until there is a byte */
+      0x50, 0x26, 0x53, 0xC8, 0x00,       /* which it puts on the lamps, */
+      0x54, 0x09, 0x04, 0x51, 0x26,       /* and sends */
+      0xA8, 0x00, 0x01, 0x76, 0xE0, 0xFD,
+      0x54, 0x09, 0x00,
+      0x50, 0x08, 0x36, 0x02, 0x51, 0x08,
+      0x60, 0xE1
+   };
+   static UINT8 rom[NAMCO23_AMC_ROM], saved[80 << 10];
+   static namco23_t machine;
+   static inputs_t inputs;
+   namco23_t *m = &machine;
+   blockfile_t file;
+   int i;
+
+   memcpy(rom, program, sizeof(program));
+   put_word(rom, 0x1FFDC, 0);
+   rom[0x1FFDE] = 0xFE;
+   m->inputs    = &inputs;
+   num_said     = 0;
+   namco23_amc_init(&m->amc, rom, NULL, hear);
+   namco23_amc_reset(&m->amc);
+   CHECK(!m->io.next_ready && !namco23_amc_get_force(&m->amc));
+   for (i = 0; i < 100; i++)
+      run_amc(m);
+   push_wheel(m);
+   CHECK(m->io.next_ready && m->force == 16 && wheel_force == 16.0f / 63);
+
+   m->state.port_b = 1;                   /* the sub CPU sends, and then the other board */
+   sub_serial_out(m, 0, 0x5A);
+   for (i = 0; i < 100; i++)
+      run_amc(m);
+   push_wheel(m);
+   CHECK(num_said == 1 && said[0] == 0x5A && m->amc.state.lamps == 0x5A && m->force == -16);
+
+   blockfile_open_write(&file, saved, sizeof(saved));
+   namco23_amc_save_state(&m->amc, &file);
+   CHECK(blockfile_finish(&file));
+   io_serial_out(m, 0x33);
+   for (i = 0; i < 100; i++)
+      run_amc(m);
+   push_wheel(m);
+   CHECK(num_said == 2 && said[1] == 0x33 && m->force == 16);
+   blockfile_open_read(&file, saved, sizeof(saved));
+   namco23_amc_load_state(&m->amc, &file);
+   push_wheel(m);
+   CHECK(m->force == -16 && m->amc.state.lamps == 0x5A);
+}
+
 int main(void)
 {
    check_hash("R4650", run_mips(false), 0x049E4BE0);
@@ -901,6 +1048,8 @@ int main(void)
    test_machine();
    test_games();
    test_wheel();
+   check_hash("F2MC-16", run_f2mc16(), 0x06D74842);
+   test_amc();
    printf("namco23_test: %s\n", failures ? "FAILED" : "ok");
    return failures != 0;
 }

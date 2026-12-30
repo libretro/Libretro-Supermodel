@@ -120,6 +120,7 @@ typedef struct namco23_io
    bus_t bus;
    h8_pins_t pins;
    namco23_controls_t controls;
+   bool has_next, next_ready;            /* another board behind it on the line, and what its wire shows */
    enum namco23_board board;
    void *object;                         /* what this is called with, for each byte that is sent */
    void (*send)(void *object, UINT8 data);

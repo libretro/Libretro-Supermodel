@@ -133,8 +133,8 @@ static UINT8 read_port(void *object, unsigned port)
 {
    const namco23_io_t *io = (const namco23_io_t *)object;
 
-   if (port == 4)
-      return 0xEF;
+   if (port == 4)                        /* bits 3 and 4 are about the next board: it has no address yet, and it is there */
+      return (UINT8)(0xE7 | (io->has_next ? 0x10 : 0) | (io->next_ready ? 0 : 0x08));
    if (port == 6)
       return io->controls.switches & NAMCO23_SW_SERVICE ? 0xEF : 0xFF;
    return 0xFF;
