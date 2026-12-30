@@ -111,6 +111,14 @@ void namco22_video_scroll(namco22_video_t *video, unsigned line, UINT32 frame)
       video->row_scroll[video->last_row++] = scroll;
 }
 
+/* 8 bytes: transparent pixels, or 4 pens that are none */
+static INLINE bool is_transparent(const void *data)
+{
+   UINT32 words[2];
+   memcpy(words, data, sizeof(words));
+   return (words[0] & words[1]) == 0xFFFFFFFF;
+}
+
 /* The scroll of a line is four lines late. All that the rows of tiles have to do with
  * the line is which of the 16 of a tile it is. */
 static void draw_text(namco22_video_t *video, UINT32 palette, int top, int bottom)
@@ -140,6 +148,11 @@ static void draw_text(namco22_video_t *video, UINT32 palette, int top, int botto
          const int end       = MIN(16, NAMCO22_WIDTH - x);
          int i;
 
+         if (is_transparent(pixels))         /* as most of it is */
+         {
+            memset(&out[x + first], 0xFF, (size_t)(end - first) * sizeof(*out));
+            continue;
+         }
          for (i = first; i < end; i++)
          {
             const unsigned at    = (unsigned)i ^ flip;
@@ -185,6 +198,11 @@ static void mix_line(namco22_video_t *video, int y)
    {
       const unsigned pen = text[x];
 
+      if (!(x & 3) && is_transparent(&text[x]))
+      {
+         x += 3;
+         continue;
+      }
       if (pen != NAMCO22_NO_TEXT && !(priority[x] & NAMCO22_OVER_TEXT))
       {
          const unsigned low = pen & 0xFF;
@@ -236,6 +254,11 @@ static void mix_text(namco22_video_t *video, unsigned where, int top, int bottom
       unsigned pen = video->text[i];
       UINT32 rgb;
 
+      if (!(i & 3) && is_transparent(&video->text[i]))
+      {
+         i += 3;
+         continue;
+      }
       if (video->priority[i] != where)
          continue;
       if (light && (pen & 0xF0) == 0xF0)
