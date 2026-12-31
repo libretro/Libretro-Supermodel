@@ -1030,6 +1030,12 @@ static UINT16 scale_axis(int value)
    return (UINT16)(value << 2 | value >> 6);
 }
 
+/* Downhill Bikers' handlebar and Race On!'s wheel: the games have 0 as the other end */
+static UINT16 scale_steering(int value)
+{
+   return (UINT16)(0x200 + (MAX(0, MIN(0xFF, value)) - 0x80) * 0x1FF / 0x80);
+}
+
 static UINT16 scale_long_axis(int value)
 {
    value = MAX(0, MIN(0xFF, value));
@@ -1098,7 +1104,7 @@ static void read_controls(namco23_t *m)
       case CONTROLS_BIKE:
          SWITCH(in->start[0], ENTER);
          SWITCH(in->start[1], START);
-         c.analog[6] = scale_axis(in->steering.value);
+         c.analog[6] = scale_steering(in->steering.value);
          if (in->brake.value >= 0x40)
             c.switches |= NAMCO23_SW_BRAKE_LEFT | NAMCO23_SW_BRAKE_RIGHT;
          s->turned    += (UINT32)(in->accelerator.value * 8 * 256 / 0xFF);
@@ -1139,7 +1145,7 @@ static void read_controls(namco23_t *m)
       case CONTROLS_RACE_ON:
          SWITCH(in->start[0], ENTER);
          SWITCH(in->view_change, START1);
-         c.analog[0] = scale_axis(in->steering.value);
+         c.analog[0] = scale_steering(in->steering.value);
          namco23_wheel_turn(&m->wheel, c.analog[0]);
          c.analog[1] = (UINT16)(1020 - in->accelerator.value * (1020 - 636) / 0xFF);
          c.analog[2] = (UINT16)(1020 - in->brake.value * (1020 - 636) / 0xFF);
@@ -1163,8 +1169,9 @@ static void read_controls(namco23_t *m)
          c.analog[2] = scale_long_axis(in->steering.value);
          break;
       case CONTROLS_FISHING:              /* the arm that holds the rod, the rod, and the reel */
-         SWITCH(in->start[0], START1);
-         SWITCH(in->fishing_cast, START1);
+         SWITCH(in->start[0], CAST);
+         SWITCH(in->start[1], START1);               /* the operator's */
+         SWITCH(in->fishing_cast, CAST);
          SWITCH(in->fishing_select, DOWN);
          c.analog[0]   = scale_long_axis(0xFF - in->fishing_stick_x.value);
          c.analog[1]   = scale_long_axis(in->fishing_stick_y.value);
@@ -1785,6 +1792,7 @@ static bool init_video(namco23_t *m)
    geometry.point_words       = POINT_SIZE / 4;
    geometry.mixer             = m->state.mixer;
    geometry.sprite_attributes = m->gorgon ? m->state.sprite_attributes : NULL;
+   geometry.is_super          = m->evolution2 || !strcmp(m->game.stepping, "SS23");
    geometry.object            = m;
    geometry.interrupt         = geometry_interrupt;
    geometry.flushed           = geometry_flushed;

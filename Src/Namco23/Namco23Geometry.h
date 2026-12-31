@@ -127,6 +127,7 @@ typedef struct namco23_geometry_memory
    UINT32 point_words;
    const UINT16 *mixer;                  /* 0x400 registers of the C404 */
    const UINT16 *sprite_attributes;      /* NAMCO23_MAX_SPRITES * 4, only of a System 22.5 */
+   bool is_super;                        /* of a Super System 23 */
    void *object;                         /* what these are called with */
    void (*interrupt)(void *object, bool state);          /* a command asks for one, or takes it away, */
    void (*flushed)(void *object, bool state);            /* or for that at the end of a list */

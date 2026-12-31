@@ -695,6 +695,129 @@ static void send_long(namco23_geometry_t *g, UINT32 data)
    namco23_geometry_write(g, (UINT16)data);
 }
 
+static void send_direct(namco23_geometry_t *g, unsigned mode, unsigned stencil)
+{
+   static const UINT16 places[4][2] = { { 0, 0 }, { 64, 0 }, { 64, 32 }, { 0, 32 } };
+   UINT16 words[NAMCO23_DIRECT_WORDS];
+   unsigned i;
+
+   memset(words, 0, sizeof(words));
+   words[0] = 0x123;
+   words[2] = (UINT16)(0x8000 | mode << 4);
+   for (i = 0; i < 4; i++)
+   {
+      words[4 + 6 * i] = (UINT16)(places[i][0] << 4);
+      words[5 + 6 * i] = (UINT16)(places[i][1] << 4);
+      words[6 + 6 * i] = (UINT16)(places[i][0] - 320);
+      words[7 + 6 * i] = (UINT16)(places[i][1] - 240);
+   }
+   words[8] = (UINT16)(stencil << 7);
+   namco23_geometry_open_direct(g, 1);
+   namco23_geometry_write_direct(g, 0);
+   for (i = 0; i < NAMCO23_DIRECT_WORDS; i++)
+      namco23_geometry_write_direct(g, words[i]);
+}
+
+/* What of a polygon comes out of the words that make it */
+static void test_geometry(void)
+{
+   static UINT32 points[0x40];
+   static UINT16 mixer[0x400];
+   int super;
+
+   for (super = 0; super < 2; super++)
+   {
+      unsigned mode;
+
+      for (mode = 0; mode < 8; mode++)
+      {
+         namco23_geometry_memory_t memory;
+         namco23_geometry_t *g;
+         namco23_frame_t frame;
+         unsigned at = 0x10, i;
+
+         /* A model of one polygon with half of its pixels, and u and v of 0 at the first corner */
+         memset(points, 0, sizeof(points));
+         points[1]    = at;
+         points[at++] = (UINT32)mode << 28 | 0x10000 | 4 << 8;
+         points[at++] = 0x400;
+         points[at++] = 0;
+         for (i = 0; i < 4; i++)
+         {
+            points[at++] = (i == 1 || i == 2 ? 100 : (UINT32)-100) & 0xFFFFFF;
+            points[at++] = (i >= 2 ? 100 : (UINT32)-100) & 0xFFFFFF;
+            points[at++] = 0;
+         }
+         memset(mixer, 0, sizeof(mixer));
+         mixer[NAMCO23_LAYERS] = 1;
+         memset(&memory, 0, sizeof(memory));
+         memory.point_rom   = points;
+         memory.point_words = ARRAY_SIZE(points);
+         memory.mixer       = mixer;
+         memory.is_super    = super != 0;
+         memory.interrupt   = nothing;
+         memory.flushed     = nothing;
+         g = namco23_geometry_create(&memory);
+         CHECK(g != NULL);
+         namco23_geometry_reset(g);
+
+         namco23_geometry_write(g, 0x4F00 | 18);          /* the focus is in the third line */
+         namco23_geometry_write(g, 0x00C8);
+         for (i = 0; i < 17; i++)
+            namco23_geometry_write(g, 0);
+         for (i = 0; i < 2; i++)
+         {
+            unsigned k;
+            namco23_geometry_write(g, 0x4F00 | 18);
+            namco23_geometry_write(g, 0x00C8);
+            for (k = 0; k < 17; k++)
+               namco23_geometry_write(g, i && k == 14 ? 0x28 : i && k == 15 ? 0x4000 : 0);
+         }
+         namco23_geometry_write(g, 0x004A);
+         namco23_geometry_write(g, 0);
+         for (i = 0; i < 9; i++)
+            namco23_geometry_write(g, i % 4 ? 0 : 0x4000);
+         namco23_geometry_write(g, 0x0057);
+         namco23_geometry_write(g, 0);
+         send_long(g, 0);
+         send_long(g, 0);
+         send_long(g, 1000);
+         namco23_geometry_write(g, 0x4201);               /* u of -4, v of 5 */
+         namco23_geometry_write(g, 0xFFFC);
+         namco23_geometry_write(g, 0x4301);
+         namco23_geometry_write(g, 5);
+         namco23_geometry_write(g, 0x8203);
+         namco23_geometry_write(g, 1);
+         namco23_geometry_write(g, 0);
+         namco23_geometry_write(g, 0);
+         namco23_geometry_finish(g, 0, false, &frame);
+         namco23_geometry_finish(g, 0, false, &frame);
+         CHECK(frame.count == 1);
+         if (frame.count == 1)
+         {
+            CHECK(frame.polygons[0].base[0] == -4.0f && frame.polygons[0].base[1] == 5.0f);
+            CHECK(frame.polygons[0].half == (super && mode == 2 ? 0 : 1));
+            CHECK(frame.polygons[0].mode == (super ? 0 : mode));
+            CHECK(frame.polygons[0].over_text == (!super && mode == 1));
+         }
+
+         /* The texture of one that is on the screen already ends where its corners say */
+         send_direct(g, mode, mode & 1);
+         namco23_geometry_finish(g, 0, false, &frame);
+         namco23_geometry_finish(g, 0, false, &frame);
+         CHECK(frame.count == 1);
+         if (frame.count == 1)
+         {
+            const namco23_corner_t *corner = &frame.corners[frame.polygons[0].first];
+            CHECK(corner[0].values[1] == 0.0f && corner[0].values[2] == 0.0f);
+            CHECK(corner[2].values[1] == 64.0f && corner[2].values[2] == 32.0f);
+            CHECK(frame.polygons[0].stencil == (mode & 1) && frame.polygons[0].mode == mode);
+         }
+         namco23_geometry_free(g);
+      }
+   }
+}
+
 /* Commands with random matrices, vectors and models: 0 pixels differ from upstream's */
 static UINT32 run_polygons(void)
 {
@@ -1107,6 +1230,7 @@ int main(void)
    test_h8_wait();
    check_hash("H8/3334", run_h8(false, false), 0x44047246);
    check_hash("H8/3334 with states", run_h8(false, true), 0x44047246);
+   test_geometry();
    check_hash("polygons", run_polygons(), 0x875F39D4);
    test_machine();
    test_games();

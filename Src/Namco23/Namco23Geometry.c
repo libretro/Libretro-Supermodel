@@ -89,7 +89,7 @@ typedef struct model
    UINT16 number, other;                 /* it is between both, */
    UINT16 blend;                         /* and how far */
    UINT16 light_power, light_ambient;
-   UINT16 u, v;                          /* added to all of its corners */
+   INT16 u, v;                           /* added to all of its corners */
    UINT8 transposed;
    UINT8 one_texel;                      /* all of it has the one at u and v */
    UINT8 own_palette;
@@ -520,8 +520,8 @@ static void send_model(namco23_geometry_t *g)
    m->light_ambient = g->r.light_ambient;
    if (command[0] & 0x600)
    {
-      m->u = g->r.u;
-      m->v = g->r.v;
+      m->u = (INT16)g->r.u;
+      m->v = (INT16)g->r.v;
    }
    memcpy(m->light_vector, g->r.light_vector, sizeof(m->light_vector));
    read_matrix(g, command[(length - 1) & 0xFF], false, m->matrix);
@@ -992,10 +992,10 @@ static bool faces_away(const vertex_t *a, const vertex_t *b, const vertex_t *c)
 }
 
 /* Boards have the video in Motocross Go!'s attract, which is text, behind these, and Downhill Bikers' marker of the
- * course over its bar, but 500 GP's fences, with half of their pixels, behind the text */
+ * course over its bar. 500 GP's fences, with half of their pixels, are behind the text: see draw_model(). */
 static INLINE bool is_over_text(const namco23_polygon_t *q)
 {
-   return q->mode == 1 && !q->half;
+   return q->mode == 1;
 }
 
 /*
@@ -1102,6 +1102,13 @@ static void draw_model(namco23_geometry_t *g, entry_t *entry)
             q->all_alpha = colour != s->alpha_colour || (type >> 21 & 1);
             q->stencil   = format >> 11 & 1;
             q->half      = format >> 10 & 1;
+            if (q->half && g->memory.is_super)
+            {
+               /* The mode is how it is drawn there, always with 256 colours: 1 with half of its pixels, 2 with all, as
+                * the video on 500 GP's big screen */
+               q->half   = q->mode != 2;
+               q->mode   = 0;
+            }
             q->over_text = is_over_text(q);
             if (format & 0x80000000)
             {
@@ -1176,8 +1183,8 @@ static void draw_direct(namco23_geometry_t *g, const entry_t *entry)
       corner->x         = (float)((INT16)from[2] + 320);
       corner->y         = (float)((INT16)from[3] + 240);
       corner->values[0] = over_z;
-      corner->values[1] = (float)((from[0] >> 4) + 0.5) * over_z;
-      corner->values[2] = (float)((from[1] >> 4) + 0.5) * over_z;
+      corner->values[1] = (float)(from[0] >> 4) * over_z;
+      corner->values[2] = (float)(from[1] >> 4) * over_z;
       corner->values[3] = ((float)(from[4] >> 8) - q->base[2]) * over_z;
    }
    g->corner_count += 4;
@@ -1187,6 +1194,7 @@ static void draw_direct(namco23_geometry_t *g, const entry_t *entry)
    q->palette   = words[2] & 0x7F00;
    q->bank      = (UINT32)(words[2] & 0xF) << 12 | (UINT32)(words[2] >> 7 & 1) << 16;
    q->mode      = words[2] >> 4 & 7;
+   q->stencil   = words[8] >> 7 & 1;
    q->over_text = is_over_text(q);
    q->all_alpha = (words[2] >> 8 & 0x7F) != entry->settings.alpha_colour;
 }
@@ -1228,7 +1236,7 @@ static void sort_polygons(namco23_geometry_t *g)
  The Sprites of a System 22.5
 
  They are those of a Super System 22, but words of the list are 32 bits apart: 0 has whether they
- are off, 1 and 2 the first and the last one, 3, 5 and 6 where the screen is, 100 windows, 400
+ are off, 1 and 2 the first and the last one, 5 and 6 where the screen is, 100 windows, 400
  lists of tiles, 2000 the sprites, of 8 words each. The mixer has 4 for each: the key that it is
  sorted by with the polygons, the palette, and the fog.
 ******************************************************************************/
@@ -1265,7 +1273,7 @@ static void read_sprites(namco23_geometry_t *g)
    const UINT16 *mixer  = g->memory.mixer;
    const unsigned flags = sprite_word(g, 0);
    const int lines      = flags & 4 ? 1 : 2;             /* that y is in */
-   const int left       = (INT16)(sprite_word(g, 3) + sprite_word(g, 5) + 0x50);
+   const int left       = (INT16)(sprite_word(g, 5) + 0x80);
    const int top        = (INT16)(sprite_word(g, 6) + (lines == 2 ? 0x15 : 0x2A));
    const int last       = (int)sprite_word(g, 2);
    int i, k;

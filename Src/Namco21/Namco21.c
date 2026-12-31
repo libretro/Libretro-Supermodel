@@ -1525,6 +1525,9 @@ static void read_controls(namco21_t *m)
 
    memset(m->analog, 0xFF, sizeof(m->analog));
    m->coins   = (UINT8)~(BUTTON(in->coin[0], 5) | BUTTON(in->coin[1], 4) | BUTTON(in->service[0], 7));
+   /* A switch of its own, not one of the DIPs */
+   if (m->state.test && m->kind == AIR_COMBAT)
+      m->coins &= (UINT8)~0x40;
    m->gearbox = 0xFF;
    m->buttons = 0xFF;
    m->dips    = (UINT8)(m->state.test && m->kind != AIR_COMBAT ? 0xFE : 0xFF);

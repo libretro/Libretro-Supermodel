@@ -348,8 +348,8 @@ static void run_fca_command(namco23_io_t *io, answer_t *a)
             break;
          to[1] = s & NAMCO23_SW_TEST ? 0x80 : 0;
          if (p[0] && p[1])
-            to[2] = (UINT8)((s & NAMCO23_SW_START1 ? 0x02 : 0) | (s & NAMCO23_SW_DOWN ? 0x10 : 0)
-               | (s & NAMCO23_SW_UP ? 0x20 : 0) | (s & NAMCO23_SW_SERVICE ? 0x40 : 0));
+            to[2] = (UINT8)((s & NAMCO23_SW_START1 ? 0x02 : 0) | (s & NAMCO23_SW_CAST ? 0x04 : 0)
+               | (s & NAMCO23_SW_DOWN ? 0x10 : 0) | (s & NAMCO23_SW_UP ? 0x20 : 0) | (s & NAMCO23_SW_SERVICE ? 0x40 : 0));
          if (p[0] && p[1] == 2)
             to[3] = (UINT8)((s & NAMCO23_SW_VIEW ? 0x02 : 0) | (s & NAMCO23_SW_START2 ? 0x01 : 0));
          break;

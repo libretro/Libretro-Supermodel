@@ -76,7 +76,8 @@ enum namco23_switch
    NAMCO23_SW_LINK_RIGHT  = 0x04000,     /* wired in the harness of the right one of two cabinets */
    NAMCO23_SW_MOTOR       = 0x08000,     /* of the gun: it turns */
    NAMCO23_SW_GUN         = 0x10000,     /* it sees the screen */
-   NAMCO23_SW_VIEW        = 0x20000
+   NAMCO23_SW_VIEW        = 0x20000,
+   NAMCO23_SW_CAST        = 0x40000      /* the one button of Angler King's player */
 };
 
 typedef struct namco23_controls
