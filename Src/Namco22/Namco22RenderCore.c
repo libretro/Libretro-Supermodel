@@ -530,9 +530,8 @@ void namco22_render_draw_scene(namco22_render_t *r)
       namco22_render_upload(r, PAGE_FRAME, 0, SCREEN_ROWS, r->sent_text);
       r->memory_sent = true;
    }
-   room  = r->system->send_frame(r);
-   room  = MIN(room, RHI_RAM_VERTS);
-   looks = (r->look_count * r->system->look_words + RHI_BANK_WIDTH - 1) / RHI_BANK_WIDTH;
+   room = r->system->send_frame(r);
+   room = MIN(room, RHI_RAM_VERTS);
 
    vertices = r->rhi ? (rhi_vertex_t *)r->rhi->ram_map() : namco22_gl_map(&r->gl, room);
    if (!vertices)
@@ -545,6 +544,7 @@ void namco22_render_draw_scene(namco22_render_t *r)
       r->rhi->ram_unmap((unsigned)(r->next - vertices));
    else
       there = namco22_gl_unmap(&r->gl);
+   looks = (r->look_count * r->system->look_words + RHI_BANK_WIDTH - 1) / RHI_BANK_WIDTH;
    if (looks)
       namco22_render_upload(r, PAGE_FRAME, ROW_LOOKS, looks, r->looks);
    if (!there)

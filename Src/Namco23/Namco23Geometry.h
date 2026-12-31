@@ -51,6 +51,7 @@ extern "C" {
 #define NAMCO23_MAX_POLYGONS   40000     /* that they make */
 #define NAMCO23_MAX_CORNERS    0x40000   /* of all of these */
 #define NAMCO23_MAX_SPRITES    0x280
+#define NAMCO23_FRAMES         3         /* that are kept */
 #define NAMCO23_POLYGON_CORNERS 24       /* 15, and one more for each plane that it is cut at */
 #define NAMCO23_DIRECT_WORDS   28
 #define NAMCO23_FOG_DISTANCES  0x2000
@@ -90,20 +91,18 @@ typedef struct namco23_polygon
    UINT32 first;                         /* of its corners */
    float base[3];                        /* u, v and brightness of the first corner that it had */
    UINT32 polygon_fade;                  /* 0xRRGGBB, FFFFFF for none */
-   UINT32 fade_rgb;
    UINT32 bank;                          /* where in the textures it is */
    UINT16 palette;                       /* the first of its 256 pens */
    UINT8 corners;
    UINT8 mode;                           /* how many bits a texel has */
    UINT8 fog;                            /* how much of it: 0 for none */
-   UINT8 fade;                           /* FF for none */
-   UINT8 alpha;                          /* FF for none, */
-   UINT8 alpha_pen;                      /* which this pen has, */
-   UINT8 all_alpha;                      /* or every one */
+   UINT8 alpha_pen;                      /* the alpha is for this one, */
+   UINT8 all_alpha;                      /* or for every one */
    UINT8 stencil;                        /* it has holes */
    UINT8 half;                           /* only every second pixel is drawn */
    UINT8 over_text;                      /* where it is seen the text is not */
-   UINT8 unused[2];
+   UINT8 clears;                         /* it is the background, and not a polygon */
+   UINT8 unused[3];
 } namco23_polygon_t;
 
 typedef struct namco23_sprite
@@ -136,13 +135,23 @@ typedef struct namco23_geometry_memory
 struct namco23_geometry;
 typedef struct namco23_geometry namco23_geometry_t;
 
-/* What there is to draw, farthest first */
+/*
+ * What there is to draw, farthest first.
+ *
+ * The board has two pictures, one that is shown while the other is drawn, and only polygons of the game clear them:
+ * what those leave of it is what the picture had before. That is @before, or NULL if there is none. Then
+ * Namco23Picture.c puts the polygons of it that are still seen behind the others: there is room for NAMCO23_MAX_...
+ */
 typedef struct namco23_frame
 {
-   const namco23_polygon_t *polygons;
-   const namco23_corner_t *corners;
-   const UINT32 *order;                  /* the polygons' numbers */
-   unsigned count;
+   namco23_polygon_t *polygons;
+   namco23_corner_t *corners;
+   UINT32 *order;                        /* the polygons' numbers, */
+   unsigned count;                       /* of which there are so many */
+   UINT32 *spare;                        /* memory for another order */
+   unsigned polygon_count, corner_count; /* that the memories have */
+   const struct namco23_frame *before;
+   unsigned slot;                        /* below NAMCO23_FRAMES. It is another one than that of @before. */
    const namco23_sprite_t *sprites;      /* the first is on top */
    unsigned sprite_count;
 } namco23_frame_t;
@@ -163,18 +172,21 @@ void namco23_geometry_write_control(namco23_geometry_t *g, UINT16 data);
 /* On a System 22.5: words of commands are for the list of sprites */
 void namco23_geometry_sprite_mode(namco23_geometry_t *g, bool on);
 
-/* The fog of the next frame. @distances: 0x100 in rising order, or NULL for none */
+/* The fog. @distances: 0x100 in rising order, or NULL for none */
 void namco23_geometry_set_fog(namco23_geometry_t *g, const UINT16 *distances);
 /* That of a System 22.5: 4 tables of 0x100, and 8 registers */
 void namco23_geometry_set_fog_banks(namco23_geometry_t *g, const UINT16 *banks, const UINT16 *registers);
 
-/* The frame is over: what was sent before the last call is to be drawn. It stays until the next one.
+/* The frame is over: what was sent before the last call is to be drawn. It stays until the next one, with the fog
+ * that was set before the last call, too.
  * @extension: pixels that are seen at each side of the screen, where windows that reach its sides go on.
  * @skip: nothing is to be drawn. */
-void namco23_geometry_finish(namco23_geometry_t *g, int extension, bool skip, namco23_frame_t *frame);
+namco23_frame_t *namco23_geometry_finish(namco23_geometry_t *g, int extension, bool skip);
 
 /* The number of a sprite's tile, from left to right and then down */
 unsigned namco23_geometry_sprite_tile(const namco23_geometry_t *g, const namco23_sprite_t *s, unsigned number);
+
+#define NAMCO23_FRAMES_BLOCK "Namco System 23 C435 Frames"
 
 void namco23_geometry_save_state(const namco23_geometry_t *g, blockfile_t *file);
 void namco23_geometry_load_state(namco23_geometry_t *g, blockfile_t *file);

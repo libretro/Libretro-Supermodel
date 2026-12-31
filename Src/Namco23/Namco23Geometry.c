@@ -72,9 +72,10 @@ typedef struct settings
    float focus;                          /* of the projection */
    INT32 depth_offset;
    INT32 centre_x, centre_y;             /* from that of the screen, y down */
-   UINT32 polygon_fade, fade_rgb;
-   UINT8 fade;
-   UINT8 alpha_colour, alpha_pen, alpha;
+   UINT32 polygon_fade, unused;
+   UINT8 unused2;
+   UINT8 alpha_colour, alpha_pen;
+   UINT8 unused3;
    UINT8 layer;                          /* 0 is in front, 7 at the back */
    UINT8 flip_x, flip_y;
    UINT8 half_depth;
@@ -144,6 +145,14 @@ typedef struct registers
    UINT8 unused;
 } registers_t;
 
+/* The memory of a frame, */
+typedef struct slot
+{
+   namco23_frame_t frame;
+   UINT32 *orders;                       /* two of them */
+   UINT32 number;                        /* and which one it is, 0 for none */
+} slot_t;
+
 struct namco23_geometry
 {
    namco23_geometry_memory_t memory;
@@ -156,6 +165,11 @@ struct namco23_geometry
    bool fog_on[NAMCO23_FOG_TYPES];
    int extension;
 
+   slot_t slots[NAMCO23_FRAMES];         /* a System 22.5 has only one */
+   namco23_frame_t nothing;              /* for one that is not drawn */
+   UINT32 number;                        /* of the last frame, drawn or not */
+
+   /* What is made now */
    unsigned count, corner_count, sprite_count;
    namco23_polygon_t *polygons;
    namco23_corner_t *corners;
@@ -363,12 +377,9 @@ static entry_t *new_entry(namco23_geometry_t *g, UINT32 kind)
    s->half_depth   = g->r.half_depth;
 #define RGB(at) (((UINT32)(mixer[at] & 0xFF) << 16) | ((mixer[(at) + 1] & 0xFF) << 8) | (mixer[(at) + 2] & 0xFF))
    s->polygon_fade = RGB(NAMCO23_POLYGON_FADE);
-   s->fade_rgb     = RGB(NAMCO23_FADE_COLOUR);
 #undef RGB
-   s->fade         = (UINT8)(mixer[NAMCO23_FADE_FLAGS] & 1 ? 0xFF - (mixer[NAMCO23_FADE_FACTOR] & 0xFF) : 0xFF);
    s->alpha_colour = (UINT8)mixer[NAMCO23_ALPHA_COLOUR];
    s->alpha_pen    = (UINT8)mixer[NAMCO23_ALPHA_PEN];
-   s->alpha        = (UINT8)(0xFF - (mixer[NAMCO23_ALPHA] & 0xFF));
    return entry;
 }
 
@@ -850,9 +861,21 @@ static UINT32 sort_key(const settings_t *s, float depth, UINT32 word, bool limit
       key      += s->depth_offset + SIGNED18(word);
       priority += word >> 18 & 7;
    }
+   key = MIN(key, DEPTH_MASK);
    if (limited)
-      key = key < 0 ? 0 : MIN(key, DEPTH_MASK);
+      key = MAX(key, 0);
    return ((UINT32)key + (priority << DEPTH_BITS)) & 0xFFFFFF;
+}
+
+/*
+ * The games clear the screen with a polygon that is as large, and send it first. It is the background and has no
+ * colour of its own: Downhill Bikers' would be white. Boards show that it is black, as is the small one that Angler
+ * King ends its frames with. That the farthest place and distance make it one is what the games send, and nobody
+ * has tested the chip.
+ */
+static INLINE bool is_background(UINT32 key, unsigned distance)
+{
+   return key == 0xFFFFFF && distance == NAMCO23_FOG_DISTANCES - 1;
 }
 
 /* The next polygon, or NULL without room for one of 24 corners */
@@ -865,9 +888,6 @@ static namco23_polygon_t *new_polygon(namco23_geometry_t *g, const settings_t *s
    memset(q, 0, sizeof(*q));
    q->first        = g->corner_count;
    q->polygon_fade = s->polygon_fade;
-   q->fade_rgb     = s->fade_rgb;
-   q->fade         = s->fade;
-   q->alpha        = s->alpha;
    q->alpha_pen    = s->alpha_pen;
    return q;
 }
@@ -879,6 +899,7 @@ static namco23_polygon_t *add_polygon(namco23_geometry_t *g, settings_t *s, vert
    namco23_polygon_t *q = new_polygon(g, s);
    vertex_t kept[NAMCO23_POLYGON_CORNERS];
    float depth = 0.0f, farthest = 0.0f;
+   unsigned distance;
    int left, i;
 
    if (!q)
@@ -903,7 +924,9 @@ static namco23_polygon_t *add_polygon(namco23_geometry_t *g, settings_t *s, vert
    if (s->half_depth)
       farthest /= 2.0f;
    q->key     = sort_key(s, depth, depth_word, limited);
-   q->fog     = get_fog(g, 0, (unsigned)MIN(farthest, (float)DEPTH_MASK) >> 8);
+   distance   = (unsigned)MIN(farthest, (float)DEPTH_MASK) >> 8;
+   q->fog     = get_fog(g, 0, distance);
+   q->clears  = is_background(q->key, distance);
    q->corners = (UINT8)left;
    q->base[0] = v[0].values[0];
    q->base[1] = v[0].values[1];
@@ -1110,6 +1133,7 @@ static void draw_model(namco23_geometry_t *g, entry_t *entry)
                q->mode   = 0;
             }
             q->over_text = is_over_text(q);
+            q->clears    = 0;            /* Race On!'s sky is as far, and is seen */
             if (format & 0x80000000)
             {
                q->polygon_fade = 0xFFFFFF;
@@ -1157,7 +1181,10 @@ static void draw_sent_polygon(namco23_geometry_t *g, entry_t *entry)
    q->stencil   = sent->format >> 11 & 1;
    q->half      = sent->format >> 10 & 1;
    if (sent->palette & 0x8000)
-      q->fog = 0;
+   {
+      q->fog    = 0;
+      q->clears = 0;
+   }
 }
 
 /* One that is on the screen already, with its key and distance */
@@ -1197,6 +1224,7 @@ static void draw_direct(namco23_geometry_t *g, const entry_t *entry)
    q->stencil   = words[8] >> 7 & 1;
    q->over_text = is_over_text(q);
    q->all_alpha = (words[2] >> 8 & 0x7F) != entry->settings.alpha_colour;
+   q->clears    = !(words[2] & 0x8000) && is_background(q->key, words[3] >> 2 & 0x1FFF);
 }
 
 /* The farthest first, and of those at one place the one that came first: three passes, a byte of the key each */
@@ -1340,9 +1368,51 @@ static void read_sprites(namco23_geometry_t *g)
  A Frame
 ******************************************************************************/
 
-void namco23_geometry_finish(namco23_geometry_t *g, int extension, bool skip, namco23_frame_t *frame)
+/* Where frame @number goes. A state can go back, and then those from there on are not needed any more, else the oldest. */
+static slot_t *find_free_slot(namco23_geometry_t *g, UINT32 number)
 {
-   entry_t *other = g->shown;
+   slot_t *slot = g->slots;
+   int i;
+
+   for (i = 0; i < NAMCO23_FRAMES && !g->sprite_list; i++)
+   {
+      if (!g->slots[i].number || g->slots[i].number >= number)
+         return &g->slots[i];
+      if (g->slots[i].number < slot->number)
+         slot = &g->slots[i];
+   }
+   return slot;
+}
+
+/* What is in the picture that frame @number is drawn to: the frame before the last one. If that was not drawn it is the
+ * latest that was, if that isn't long ago. */
+static const namco23_frame_t *find_before(const namco23_geometry_t *g, UINT32 number)
+{
+   const slot_t *latest = NULL;
+   int i;
+
+   if (g->sprite_list)                   /* those games have no polygon that clears it */
+      return NULL;
+   for (i = 0; i < NAMCO23_FRAMES; i++)
+   {
+      const slot_t *slot = &g->slots[i];
+      if (!slot->number || slot->number >= number || slot->number + 8 < number)
+         continue;
+      if (slot->number + 2 == number)
+         return &slot->frame;
+      if (!latest || slot->number > latest->number)
+         latest = slot;
+   }
+   return latest ? &latest->frame : NULL;
+}
+
+namco23_frame_t *namco23_geometry_finish(namco23_geometry_t *g, int extension, bool skip)
+{
+   entry_t *other         = g->shown;
+   const UINT32 number    = g->number + 1;
+   slot_t *slot           = find_free_slot(g, number);
+   namco23_frame_t *frame = skip ? &g->nothing : &slot->frame;
+   const bool is_on       = (g->memory.mixer[NAMCO23_LAYERS] & 1) != 0;
    unsigned i;
 
    g->extension    = extension;
@@ -1351,7 +1421,14 @@ void namco23_geometry_finish(namco23_geometry_t *g, int extension, bool skip, na
    g->sprite_count = 0;
    if (!skip)
    {
-      if (g->memory.mixer[NAMCO23_LAYERS] & 1)
+      g->polygons   = frame->polygons;
+      g->corners    = frame->corners;
+      g->order      = slot->orders;
+      g->spare      = slot->orders + NAMCO23_MAX_POLYGONS;
+      slot->number  = 0;
+      frame->before = is_on ? find_before(g, number) : NULL;
+      slot->number  = number;
+      if (is_on)
          for (i = 0; i < g->r.shown; i++)
          {
             entry_t *entry = &g->shown[i];
@@ -1372,25 +1449,40 @@ void namco23_geometry_finish(namco23_geometry_t *g, int extension, bool skip, na
       if (g->sprite_list)
          read_sprites(g);
    }
-   g->shown            = g->entries;
-   g->entries          = other;
-   g->r.shown          = g->r.entries;
-   g->r.entries        = 0;
-   frame->polygons     = g->polygons;
-   frame->corners      = g->corners;
-   frame->order        = g->order;
-   frame->count        = g->count;
-   frame->sprites      = g->sprites;
-   frame->sprite_count = g->sprite_count;
+   g->number    = number;
+   g->shown     = g->entries;
+   g->entries   = other;
+   g->r.shown   = g->r.entries;
+   g->r.entries = 0;
+   if (skip)
+      return frame;
+   frame->order         = g->order;
+   frame->spare         = g->spare;
+   frame->count         = g->count;
+   frame->polygon_count = g->count;
+   frame->corner_count  = g->corner_count;
+   frame->sprites       = g->sprites;
+   frame->sprite_count  = g->sprite_count;
+   return frame;
 }
 
 /******************************************************************************
  Interface
 ******************************************************************************/
 
+static void forget_frames(namco23_geometry_t *g)
+{
+   int i;
+
+   g->number = 0;
+   for (i = 0; i < NAMCO23_FRAMES; i++)
+      g->slots[i].number = 0;
+}
+
 void namco23_geometry_reset(namco23_geometry_t *g)
 {
    memset(&g->r, 0, sizeof(g->r));
+   forget_frames(g);
    g->r.scale[0] = ONE;
    reset_window(g->r.window);
    if (g->sprite_list)
@@ -1399,38 +1491,50 @@ void namco23_geometry_reset(namco23_geometry_t *g)
 
 void namco23_geometry_free(namco23_geometry_t *g)
 {
+   int i;
+
    if (!g)
       return;
+   for (i = 0; i < NAMCO23_FRAMES; i++)
+   {
+      free(g->slots[i].frame.polygons);
+      free(g->slots[i].frame.corners);
+      free(g->slots[i].orders);
+   }
    free(g->entries < g->shown ? g->entries : g->shown);  /* one allocation */
    free(g->sprite_list);
-   free(g->polygons);
-   free(g->corners);
-   free(g->order < g->spare ? g->order : g->spare);
    free(g);
 }
 
 namco23_geometry_t *namco23_geometry_create(const namco23_geometry_memory_t *memory)
 {
    namco23_geometry_t *g = (namco23_geometry_t *)calloc(1, sizeof(*g));
+   const unsigned slots  = memory->sprite_attributes ? 1 : NAMCO23_FRAMES;
+   bool there            = true;
+   unsigned i;
 
    if (!g)
       return NULL;
    g->memory   = *memory;
    g->entries  = (entry_t *)calloc(2 * NAMCO23_MAX_ENTRIES, sizeof(*g->entries));
    g->shown    = g->entries;
-   g->polygons = (namco23_polygon_t *)malloc(NAMCO23_MAX_POLYGONS * sizeof(*g->polygons));
-   g->corners  = (namco23_corner_t *)malloc(NAMCO23_MAX_CORNERS * sizeof(*g->corners));
-   g->order    = (UINT32 *)malloc(2 * NAMCO23_MAX_POLYGONS * sizeof(*g->order));
-   g->spare    = g->order;
+   for (i = 0; i < slots; i++)
+   {
+      slot_t *slot         = &g->slots[i];
+      slot->frame.slot     = i;
+      slot->frame.polygons = (namco23_polygon_t *)malloc(NAMCO23_MAX_POLYGONS * sizeof(namco23_polygon_t));
+      slot->frame.corners  = (namco23_corner_t *)malloc(NAMCO23_MAX_CORNERS * sizeof(namco23_corner_t));
+      slot->orders         = (UINT32 *)malloc(2 * NAMCO23_MAX_POLYGONS * sizeof(*slot->orders));
+      there                = there && slot->frame.polygons && slot->frame.corners && slot->orders;
+   }
    if (memory->sprite_attributes)
       g->sprite_list = (UINT16 *)malloc(0x10000 * sizeof(*g->sprite_list));
-   if (!g->entries || !g->polygons || !g->corners || !g->order || (memory->sprite_attributes && !g->sprite_list))
+   if (!g->entries || !there || (memory->sprite_attributes && !g->sprite_list))
    {
       namco23_geometry_free(g);
       return NULL;
    }
    g->shown += NAMCO23_MAX_ENTRIES;
-   g->spare += NAMCO23_MAX_POLYGONS;
    namco23_geometry_reset(g);
    return g;
 }
@@ -1443,6 +1547,8 @@ void namco23_geometry_save_state(const namco23_geometry_t *g, blockfile_t *file)
       blockfile_write(file, g->sprite_list, 0x10000 * sizeof(*g->sprite_list));
    blockfile_write(file, g->entries, NAMCO23_MAX_ENTRIES * sizeof(*g->entries));
    blockfile_write(file, g->shown, NAMCO23_MAX_ENTRIES * sizeof(*g->shown));
+   blockfile_new_block(file, NAMCO23_FRAMES_BLOCK, "");
+   blockfile_write(file, &g->number, sizeof(g->number));
 }
 
 void namco23_geometry_load_state(namco23_geometry_t *g, blockfile_t *file)
@@ -1459,4 +1565,7 @@ void namco23_geometry_load_state(namco23_geometry_t *g, blockfile_t *file)
    g->r.clip_line = MIN(g->r.clip_line, 2);
    if (!g->sprite_list)
       g->r.sprite_mode = false;
+   /* older ones do not have which frame it is, and then the picture begins empty */
+   if (!blockfile_find_block(file, NAMCO23_FRAMES_BLOCK) || !blockfile_read(file, &g->number, sizeof(g->number)))
+      forget_frames(g);
 }

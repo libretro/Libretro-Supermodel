@@ -93,7 +93,7 @@ static unsigned send_frame(namco22_render_t *r)
    namco22_render_send_text(r, layers->text);
    namco22_render_upload(r, PAGE_FRAME, ROW_PENS, NAMCO23_COLOURS * 2 / RHI_BANK_WIDTH, layers->pens);
    namco22_render_upload(r, PAGE_FRAME, ROW_STENCIL, NAMCO23_STENCIL / RHI_BANK_WIDTH, memory->stencil);
-   if (scene->frame.sprite_count)
+   if (scene->frame->sprite_count)
    {
       namco22_render_upload(r, PAGE_FRAME, ROW_SPRITES, SCREEN_ROWS, layers->sprites);
       namco22_render_upload(r, PAGE_FRAME, ROW_NUMBERS, SCREEN_ROWS, layers->sprite_numbers);
@@ -105,25 +105,96 @@ static unsigned send_frame(namco22_render_t *r)
    to->background[1] = (UINT16)(layers->background >> 16);
    to->place[7]      = (UINT16)(memory->tile_mask >> 8);
    namco22_render_send_tables(r, 0);
-   r->look_count     = scene->frame.count + scene->frame.sprite_count;
-   return scene->frame.count * VERTICES + MOST_VERTICES + (scene->frame.sprite_count + 1) * 6;
+   r->look_count     = scene->frame->polygon_count + scene->frame->sprite_count;
+   return scene->frame->count * VERTICES * (layers->polygon_alpha != 0xFF ? 2 : 1) + MOST_VERTICES + (scene->frame->sprite_count + 1) * 6;
 }
 
 /******************************************************************************
  Polygons and Sprites
 ******************************************************************************/
 
-static void put_polygon(namco22_render_t *r, const namco23_frame_t *frame, UINT32 fog_rgb, unsigned number)
+/*
+ * Which texel it is is what is before the point of u or v, also below 0. There the shader, which adds a bit as a float
+ * loses some, would be off by one. So all of a polygon that is below 0 goes to where the same texels are above it:
+ * returns how many times 0x1000 that is away.
+ */
+static UINT32 raise_texels(const namco23_corner_t *corners, int count, int which, float *base)
+{
+   float least = 0.0f;
+   UINT32 times;
+   int i;
+
+   for (i = 0; i < count; i++)
+   {
+      const float value = *base + corners[i].values[which] / corners[i].values[0];
+      if (!(value <= 0.0f) || value < -65536.0f)
+         return 0;
+      least = MIN(least, value);
+   }
+   if (least == 0.0f)
+      return 0;
+   times  = (UINT32)(-least / 4096.0f) + 1;
+   *base += (float)times * 4096.0f + 1.0f - 1.0f / 512.0f;
+   return times;
+}
+
+/*
+ * How the background is seen through polygons, and only that, whatever is behind them: DRAW_MIXED is for those that
+ * are drawn once, where the alpha is a part of the fade. If only one of the pens has it, there is the background
+ * first and then what is blended with it.
+ */
+enum { DRAW_MIXED = 0, DRAW_BELOW, DRAW_BLENDED };
+
+/* What is left of a colour after two steps to others, and the one that is a single step to the same */
+static UINT32 fold(UINT32 first, UINT32 first_factor, UINT32 second, UINT32 second_factor, UINT32 *factor)
+{
+   const UINT32 a    = first_factor == 0xFF ? 0x100 : first_factor;
+   const UINT32 b    = second_factor == 0xFF ? 0x100 : second_factor;
+   const UINT32 left = MIN((a * b + 0x80) >> 8, 0xFE);
+   UINT32 rgb        = 0;
+   int k;
+
+   for (k = 16; k >= 0; k -= 8)
+   {
+      const UINT32 sum = (first >> k & 0xFF) * (0x100 - a) * b + (second >> k & 0xFF) * (0x100 - b) * 0x100;
+      rgb             |= MIN((sum / 0x100 + (0x100 - left) / 2) / (0x100 - left), 0xFF) << k;
+   }
+   *factor = left;
+   return rgb;
+}
+
+static void put_polygon(namco22_render_t *r, const namco23_frame_t *frame, const namco23_layers_t *layers, unsigned number, int how)
 {
    const UINT32 index         = frame->order[number];
    const namco23_polygon_t *q = &frame->polygons[index];
+   unsigned look              = index;
    unsigned pen               = q->palette;
    unsigned shift             = 0;
    unsigned mask              = 0xFF;
+   UINT32 fade_rgb            = layers->fade_rgb;
+   UINT32 fade                = layers->polygon_fade;
+   UINT32 alpha               = 0xFF;
+   UINT32 bank                = q->bank;
+   float base[3];
    common_t c;
 
    if (!namco22_render_has_room(r, MOST_VERTICES))
       return;
+   if (how == DRAW_BLENDED)
+      alpha = layers->polygon_alpha;
+   else if (q->clears || how == DRAW_BELOW)
+   {
+      fade_rgb = layers->background;
+      fade     = 0;
+      if (how == DRAW_BELOW)
+      {
+         if (r->look_count >= r->system->looks)
+            return;
+         look = r->look_count++;
+      }
+   }
+   else if (layers->polygon_alpha != 0xFF && q->all_alpha)
+      fade_rgb = fold(layers->behind, layers->polygon_alpha, layers->fade_rgb, layers->polygon_fade, &fade);
    if (q->mode & 4)
    {
       pen  += 0xEC;
@@ -136,15 +207,21 @@ static void put_polygon(namco22_render_t *r, const namco23_frame_t *frame, UINT3
       mask  = 15;
       shift = 4 * (~q->mode & 1u);
    }
-   namco22_render_set_look(&r->looks[index * LOOK], fog_rgb, q->fade_rgb, q->fade, q->polygon_fade, q->alpha, q->all_alpha ? 0x100 : q->alpha_pen);
+   namco22_render_set_look(&r->looks[look * LOOK], layers->fog_rgb, fade_rgb, fade, q->polygon_fade, alpha, q->alpha_pen);
+   memcpy(base, q->base, sizeof(base));
+   if (!q->stencil)                      /* whose holes are not at the same place there */
+   {
+      raise_texels(&frame->corners[q->first], q->corners, 1, &base[0]);
+      bank -= raise_texels(&frame->corners[q->first], q->corners, 2, &base[1]) << 12;
+   }
    c.bits  = (UINT8)(IS_TEXTURED | IS_SHADED | IS_SUPER | (q->over_text ? IS_OVER_TEXT : 0));
    c.fog   = (UINT8)(0xFF - q->fog);
    c.pen   = pen;
-   c.kind  = (float)((q->bank >> 12 & 15) | (q->bank & KIND_BANK_4) | shift << 4 | mask << 8 | KIND_SYSTEM_23
+   c.kind  = (float)((bank >> 12 & 15) | (bank & KIND_BANK_4) | shift << 4 | mask << 8 | KIND_SYSTEM_23
          | (q->stencil ? KIND_STENCIL : 0) | (q->half ? KIND_HALF : 0));
-   c.look  = (float)index;
+   c.look  = (float)look;
    c.depth = (float)(number + 1) / (float)(frame->count + 1);
-   namco22_render_put_polygon(r, &c, (const render_corner_t *)&frame->corners[q->first], q->corners, q->base);
+   namco22_render_put_polygon(r, &c, (const render_corner_t *)&frame->corners[q->first], q->corners, base);
 }
 
 static void put_sprite(namco22_render_t *r, const namco23_frame_t *frame, const namco23_layers_t *layers, unsigned number)
@@ -156,7 +233,7 @@ static void put_sprite(namco22_render_t *r, const namco23_frame_t *frame, const 
    const int top             = MAX(MIN(s->y, y), s->top);
    const int right           = MIN(MAX(s->x, x), s->right);
    const int bottom          = MIN(MAX(s->y, y), s->bottom);
-   const unsigned look       = frame->count + number;
+   const unsigned look       = frame->polygon_count + number;
    common_t c;
 
    if (left >= right || top >= bottom || !namco22_render_has_room(r, 6))
@@ -173,9 +250,15 @@ static void put_sprite(namco22_render_t *r, const namco23_frame_t *frame, const 
    namco22_render_put_rectangle(r, &c, left, top, right, bottom);
 }
 
+static bool is_blended(const namco23_frame_t *frame, const namco23_layers_t *layers, unsigned number)
+{
+   const namco23_polygon_t *q = &frame->polygons[frame->order[number]];
+   return layers->polygon_alpha != 0xFF && !q->all_alpha && !q->clears;
+}
+
 static void put(namco22_render_t *r, bool over_text, unsigned part)
 {
-   const namco23_frame_t *frame   = &SCENE(r)->frame;
+   const namco23_frame_t *frame   = SCENE(r)->frame;
    const namco23_layers_t *layers = namco23_picture_layers(SCENE(r)->picture);
    unsigned i;
 
@@ -184,17 +267,16 @@ static void put(namco22_render_t *r, bool over_text, unsigned part)
       if (over_text)
          return;
       for (i = frame->count; i-- > 0; )
-         if (frame->polygons[frame->order[i]].alpha == 0xFF)
-            put_polygon(r, frame, layers->fog_rgb, i);
+         put_polygon(r, frame, layers, i, is_blended(frame, layers, i) ? DRAW_BELOW : DRAW_MIXED);
       namco22_render_put_background(r, 0);
    }
    else if (part == PART_TRANSLUCENT)
    {
       if (over_text)
          return;
-      for (i = 0; i < frame->count; i++)
-         if (frame->polygons[frame->order[i]].alpha != 0xFF)
-            put_polygon(r, frame, layers->fog_rgb, i);
+      for (i = 0; i < frame->count && layers->polygon_alpha != 0xFF; i++)
+         if (is_blended(frame, layers, i))
+            put_polygon(r, frame, layers, i, DRAW_BLENDED);
    }
    else
       for (i = 0; i < frame->sprite_count; i++)

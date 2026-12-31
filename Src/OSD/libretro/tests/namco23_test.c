@@ -447,6 +447,32 @@ static void send_quad(namco23_t *m, unsigned depth, unsigned colour, unsigned li
    }
 }
 
+/* The background as a polygon */
+static void clear_screen(namco23_geometry_t *g, int left, int top, int right, int bottom)
+{
+   int i;
+
+   namco23_geometry_open_direct(g, 1);
+   for (i = 0; i < 3; i++)
+      namco23_geometry_write_direct(g, i ? 0xFFF : 0);
+   namco23_geometry_write_direct(g, 0x7F00);
+   namco23_geometry_write_direct(g, 0xFFFF);
+   for (i = 0; i < 4; i++)
+   {
+      namco23_geometry_write_direct(g, 0);
+      namco23_geometry_write_direct(g, 0);
+      namco23_geometry_write_direct(g, (UINT16)((i == 1 || i == 2 ? right : left) - 320));
+      namco23_geometry_write_direct(g, (UINT16)((i >= 2 ? bottom : top) - 240));
+      namco23_geometry_write_direct(g, 0x402E);
+      namco23_geometry_write_direct(g, 0x8000);
+   }
+}
+
+static void send_clear(namco23_t *m, int left, int top, int right, int bottom)
+{
+   clear_screen(m->geometry, left, top, right, bottom);
+}
+
 #define PIXEL(x, y) (picture[(y) * NAMCO23_WIDTH + (x)] & 0xFFFFFF)
 static UINT32 picture[NAMCO23_PIXELS];
 
@@ -558,6 +584,7 @@ static void test_machine(void)
    /* The nearer is on top, and what is sent is there a frame later */
    for (i = 0; i < 2; i++)
    {
+      send_clear(m, 0, 0, 640, 480);
       send_quad(m, 100, 1, 0x40, 100, 50, 200, 150);
       send_quad(m, 200, 2, 0x40, 150, 50, 250, 150);
       send_quad(m, 50, 3, 0x80, 120, 60, 130, 70);
@@ -572,6 +599,7 @@ static void test_machine(void)
    /* One of the mode 1 is over the text, but not where another is nearer */
    for (i = 0; i < 2; i++)
    {
+      send_clear(m, 0, 0, 640, 480);
       send_quad(m, 100, 1, 0x40, 20, 0, 40, 8);
       send_quad(m, 200, 0x100 | 2, 0x40, 20, 0, 40, 16);
       namco23_run_frame(m, false, audio, 1472);
@@ -623,7 +651,7 @@ static void test_machine(void)
       send_quad(m, 100, 1, 0x40, 100, 50, 200, 150);
       namco23_run_frame(m, i == 2, audio, 1472);
    }
-   CHECK(gpu_pictures == 3 && m->scene.frame.count == 1);
+   CHECK(gpu_pictures == 3 && m->scene.frame->count == 1);
    {
       const namco23_layers_t *layers = namco23_picture_layers(m->scene.picture);
       CHECK(layers->background == 0x010203 && layers->pens[0x100] == 0x204060);
@@ -637,6 +665,119 @@ static void test_machine(void)
    blockfile_open_write(&file, state, sizeof(state));
    namco23_save_state(m, &file);
    CHECK(blockfile_finish(&file) && file.offset == size && !memcmp(state, after, size));
+   namco23_free(m);
+}
+
+/* Each of the two pictures has what was drawn there two frames ago, but where polygons of the game clear it */
+static void test_frames(void)
+{
+   static INT16 audio[2 * 2000];
+   static UINT32 before[NAMCO23_PIXELS];
+   blockfile_t file;
+   namco23_t *m;
+   size_t size;
+   int i, pass;
+
+   make_program();
+   m = start("downhill", "S23");
+   set_colour(m, 0x100, 0x204060);
+   set_colour(m, 0x200, 0x300000);
+   for (i = 0; i < 2; i++)
+   {
+      send_clear(m, 0, 0, 640, 480);
+      send_quad(m, 100, 1, 0x40, 100, 100, 200, 200);
+      send_quad(m, 200, 2, 0x40, 400, 100, 500, 200);
+      namco23_run_frame(m, false, audio, 1472);
+   }
+   send_quad(m, 300, 2, 0x40, 150, 100, 250, 200);       /* one behind the others, and nothing is cleared */
+   namco23_run_frame(m, false, audio, 1472);
+   CHECK(PIXEL(120, 150) == 0x204060 && PIXEL(170, 150) == 0x204060 && PIXEL(220, 150) == 0x010203 && PIXEL(450, 150) == 0x300000);
+
+   /* It is nearer than what there was. That keeps its colours, but the background is what is shown now. */
+   set_colour(m, 0x100, 0x111111);
+   m->state.mixer[NAMCO23_BACKGROUND] = 0x55;
+   send_clear(m, 400, 100, 450, 200);
+   blockfile_open_write(&file, state, sizeof(state));
+   namco23_save_state(m, &file);
+   CHECK(blockfile_finish(&file));
+   size = (size_t)file.offset;
+   for (pass = 0; pass < 2; pass++)
+   {
+      namco23_run_frame(m, false, audio, 1472);
+      CHECK(PIXEL(120, 150) == 0x204060 && PIXEL(170, 150) == 0x300000 && PIXEL(220, 150) == 0x300000 && PIXEL(300, 150) == 0x550203);
+      namco23_run_frame(m, false, audio, 1472);
+      CHECK(PIXEL(120, 150) == 0x204060 && PIXEL(220, 150) == 0x010203 + 0x540000);
+      CHECK(PIXEL(420, 150) == 0x550203 && PIXEL(470, 150) == 0x300000);
+      if (!pass)
+         memcpy(before, picture, sizeof(before));
+      CHECK(!memcmp(before, picture, sizeof(before)));
+      blockfile_open_read(&file, state, size);
+      namco23_load_state(m, &file);
+   }
+
+   /* A frontend that runs ahead draws only frames that it goes back from */
+   for (i = 0; i < 8; i++)
+   {
+      if (i & 1)
+         send_clear(m, 600, 400, 640, 480);
+      for (pass = 0; pass < 2; pass++)
+      {
+         namco23_set_picture(m, pass ? picture : NULL, NAMCO23_WIDTH * sizeof(*picture));
+         namco23_run_frame(m, false, audio, 1472);
+         if (pass)
+            break;
+         blockfile_open_write(&file, state, sizeof(state));
+         namco23_save_state(m, &file);
+         CHECK(blockfile_finish(&file));
+      }
+      CHECK(PIXEL(300, 150) == 0x550203 && PIXEL(120, 150) == 0x204060);
+      namco23_run_frame(m, false, audio, 1472);        /* and the same one twice */
+      blockfile_open_read(&file, state, size);
+      namco23_load_state(m, &file);
+      namco23_run_frame(m, false, audio, 1472);
+      CHECK(PIXEL(300, 150) == 0x550203 && PIXEL(120, 150) == 0x204060);
+      blockfile_open_read(&file, state, size);
+      namco23_load_state(m, &file);
+   }
+
+   /* Two frames that are not drawn leave the last one that was */
+   for (i = 0; i < 3; i++)
+   {
+      namco23_set_picture(m, i == 2 ? picture : NULL, NAMCO23_WIDTH * sizeof(*picture));
+      namco23_run_frame(m, false, audio, 1472);
+   }
+   CHECK(PIXEL(300, 150) == 0x550203 && PIXEL(120, 150) == 0x204060);
+
+   /* A clearing polygon has the fade, and only the background is seen through others, with the fade after that */
+   m->state.mixer[NAMCO23_BACKGROUND]     = 0x40;
+   m->state.mixer[NAMCO23_BACKGROUND + 1] = 0x40;
+   m->state.mixer[NAMCO23_BACKGROUND + 2] = 0x40;
+   m->state.mixer[NAMCO23_ALPHA]          = 0x7F;
+   m->state.mixer[NAMCO23_ALPHA_COLOUR]   = 0x55;
+   for (i = 0; i < 2; i++)
+   {
+      send_clear(m, 0, 0, 640, 480);
+      send_quad(m, 200, 2, 0x40, 100, 100, 200, 200);
+      send_quad(m, 100, 1, 0x40, 150, 100, 250, 200);
+      namco23_run_frame(m, false, audio, 1472);
+   }
+   CHECK(PIXEL(120, 150) == 0x382020 && PIXEL(170, 150) == 0x282828 && PIXEL(50, 50) == 0x404040);
+   m->state.mixer[NAMCO23_FADE_FLAGS]  = 1;
+   m->state.mixer[NAMCO23_FADE_FACTOR] = 0x7F;
+   namco23_run_frame(m, false, audio, 1472);
+   CHECK(PIXEL(50, 50) == 0x202020 && PIXEL(120, 150) == 0x1C1010);
+   namco23_free(m);
+
+   /* Games of a System 22.5 have no such polygon: it clears the picture itself */
+   m = start("finfurl", "S22.5");
+   set_colour(m, 0x100, 0x204060);
+   for (i = 0; i < 5; i++)
+   {
+      if (i < 2)
+         send_quad(m, 100, 1, 0x40, 100, 100, 200, 200);
+      namco23_run_frame(m, false, audio, 1472);
+      CHECK(PIXEL(150, 150) == (i == 1 || i == 2 ? 0x204060u : 0x010203u));
+   }
    namco23_free(m);
 }
 
@@ -733,7 +874,7 @@ static void test_geometry(void)
       {
          namco23_geometry_memory_t memory;
          namco23_geometry_t *g;
-         namco23_frame_t frame;
+         const namco23_frame_t *frame;
          unsigned at = 0x10, i;
 
          /* A model of one polygon with half of its pixels, and u and v of 0 at the first corner */
@@ -790,35 +931,51 @@ static void test_geometry(void)
          namco23_geometry_write(g, 1);
          namco23_geometry_write(g, 0);
          namco23_geometry_write(g, 0);
-         namco23_geometry_finish(g, 0, false, &frame);
-         namco23_geometry_finish(g, 0, false, &frame);
-         CHECK(frame.count == 1);
-         if (frame.count == 1)
+         namco23_geometry_finish(g, 0, false);
+         frame = namco23_geometry_finish(g, 0, false);
+         CHECK(frame->count == 1);
+         if (frame->count == 1)
          {
-            CHECK(frame.polygons[0].base[0] == -4.0f && frame.polygons[0].base[1] == 5.0f);
-            CHECK(frame.polygons[0].half == (super && mode == 2 ? 0 : 1));
-            CHECK(frame.polygons[0].mode == (super ? 0 : mode));
-            CHECK(frame.polygons[0].over_text == (!super && mode == 1));
+            CHECK(frame->polygons[0].base[0] == -4.0f && frame->polygons[0].base[1] == 5.0f);
+            CHECK(frame->polygons[0].half == (super && mode == 2 ? 0 : 1));
+            CHECK(frame->polygons[0].mode == (super ? 0 : mode));
+            CHECK(frame->polygons[0].over_text == (!super && mode == 1));
          }
 
          /* The texture of one that is on the screen already ends where its corners say */
          send_direct(g, mode, mode & 1);
-         namco23_geometry_finish(g, 0, false, &frame);
-         namco23_geometry_finish(g, 0, false, &frame);
-         CHECK(frame.count == 1);
-         if (frame.count == 1)
+         namco23_geometry_finish(g, 0, false);
+         frame = namco23_geometry_finish(g, 0, false);
+         CHECK(frame->count == 1);
+         if (frame->count == 1)
          {
-            const namco23_corner_t *corner = &frame.corners[frame.polygons[0].first];
+            const namco23_corner_t *corner = &frame->corners[frame->polygons[0].first];
             CHECK(corner[0].values[1] == 0.0f && corner[0].values[2] == 0.0f);
             CHECK(corner[2].values[1] == 64.0f && corner[2].values[2] == 32.0f);
-            CHECK(frame.polygons[0].stencil == (mode & 1) && frame.polygons[0].mode == mode);
+            CHECK(frame->polygons[0].stencil == (mode & 1) && frame->polygons[0].mode == mode);
          }
          namco23_geometry_free(g);
       }
    }
 }
 
-/* Commands with random matrices, vectors and models: 0 pixels differ from upstream's */
+/* No sides, and a focus of @focus pixels */
+static void send_window(namco23_geometry_t *g, unsigned focus)
+{
+   int line, i;
+
+   for (line = 0; line < 3; line++)
+   {
+      namco23_geometry_write(g, 0x4F00 | 18);
+      namco23_geometry_write(g, 0x00C8);
+      namco23_geometry_write(g, 0);
+      for (i = 0; i < 8; i++)
+         send_long(g, line * 8 + i == 23 ? 0x2E0000 | focus : 0);
+   }
+}
+
+/* Commands with random matrices, vectors and models, where some frames are cleared and others are drawn over those
+ * before */
 static UINT32 run_polygons(void)
 {
    static UINT32 points[0x8000], tiles[0x10000], palette[0xC000], text[0x8000];
@@ -830,7 +987,8 @@ static UINT32 run_polygons(void)
    board_bands_t bands;
    namco23_geometry_t *g;
    namco23_picture_t *p;
-   namco23_frame_t frame;
+   namco23_frame_t *frame;
+   int others = 0;
    int i, k, n, model, pictures;
 
    seed = 0x2468ACE1;
@@ -903,6 +1061,7 @@ static UINT32 run_polygons(void)
    board_bands_start(&bands, BOARD_BANDS_HELPERS);
    CHECK(g && p);
    namco23_geometry_reset(g);
+   send_window(g, 400);
    n = 0;
    for (pictures = 0; pictures < 40; pictures++)
    {
@@ -915,7 +1074,9 @@ static UINT32 run_polygons(void)
       if (pictures & 4)
          mixer[NAMCO23_FADE_FLAGS]   = 0;
       mixer[NAMCO23_LAYERS] = 5;
-      for (k = 0; k < 30; k++)
+      if (pictures % 5 == 0)
+         clear_screen(g, 0, 0, 640, 480);
+      for (k = 0; k < (pictures & 1 ? 30 : 3); k++)
       {
          const UINT32 r = next_random();
          namco23_geometry_write(g, 0x004A);            /* a matrix, */
@@ -941,15 +1102,18 @@ static UINT32 run_polygons(void)
          namco23_geometry_write(g, (UINT16)(r & 3));
       }
       namco23_geometry_set_fog(g, pictures & 8 ? fog : NULL);
-      namco23_geometry_finish(g, 0, false, &frame);
-      namco23_picture_draw(p, NULL, g, &frame, alone, NAMCO23_WIDTH * sizeof(*alone));
-      namco23_picture_draw(p, &bands, g, &frame, picture, NAMCO23_WIDTH * sizeof(*picture));
+      frame = namco23_geometry_finish(g, 0, false);
+      namco23_picture_draw(p, NULL, g, frame, alone, NAMCO23_WIDTH * sizeof(*alone));
+      namco23_picture_draw(p, &bands, g, frame, picture, NAMCO23_WIDTH * sizeof(*picture));
       CHECK(!memcmp(alone, picture, sizeof(alone)));   /* several threads draw the same */
-      n += (int)frame.count;
+      n += (int)frame->count;
       for (i = 0; i < NAMCO23_PIXELS; i++)
+      {
          add_to_hash(picture[i] & 0xFFFFFF);
+         others += picture[i] != picture[0];
+      }
    }
-   CHECK(n > 1000);
+   CHECK(n > 1000 && others > 20 * NAMCO23_PIXELS);
    board_bands_stop(&bands);
    namco23_picture_free(p);
    namco23_geometry_free(g);
@@ -1231,8 +1395,9 @@ int main(void)
    check_hash("H8/3334", run_h8(false, false), 0x44047246);
    check_hash("H8/3334 with states", run_h8(false, true), 0x44047246);
    test_geometry();
-   check_hash("polygons", run_polygons(), 0x875F39D4);
+   check_hash("polygons", run_polygons(), 0x608A318A);
    test_machine();
+   test_frames();
    test_games();
    test_wheel();
    check_hash("F2MC-16", run_f2mc16(), 0x06D74842);

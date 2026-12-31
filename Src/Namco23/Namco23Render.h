@@ -42,7 +42,7 @@
 typedef struct namco23_scene
 {
    const namco23_picture_t *picture;
-   namco23_frame_t frame;
+   namco23_frame_t *frame;
 } namco23_scene_t;
 
 /* @rhi: NULL for OpenGL, whose context has to be current. Only the callbacks of @render that have to do with the

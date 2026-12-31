@@ -137,7 +137,7 @@ static enum state_layout find_layout(machine_t *machine, const blockfile_t *file
       "WheelBoardServo", NET_BOARD_STATE_BLOCK, "Sound Board UART", "SCSP 1", "SCSP 2", "Sound Link",
       "Model 3 Outputs", PPC_INTERRUPT_BLOCK, "53C810 SCRIPTS", TILEGEN_FRAME_BLOCK, "Real3D Frame",
       "Sega 315-5881 Stream", "DriveBoard Z80", "DriveBoard.3", SESSION_BLOCK, INPUTS_STATE_BLOCK,
-      "Model 2 Drive", "Model 2 Drive Z80", NAMCO21_PARTS_BLOCK, NULL
+      "Model 2 Drive", "Model 2 Drive Z80", NAMCO21_PARTS_BLOCK, NAMCO23_FRAMES_BLOCK, NULL
    };
    /* No longer written, or not with these settings or ROMs */
    static const char *const former[]   = { "SCSP x 2", TILEGEN_FRAME_BLOCK, "DSB Music", "Model 2 Drive", "Model 2 Drive Z80", NULL };

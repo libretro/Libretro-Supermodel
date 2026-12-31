@@ -71,9 +71,10 @@ typedef struct namco23_picture namco23_picture_t;
 namco23_picture_t *namco23_picture_create(const namco23_picture_memory_t *memory);
 void namco23_picture_free(namco23_picture_t *p);
 
-/* @bands: the threads for it, or NULL. @g: for the tiles of the sprites. @pixels: 0x00RRGGBB, in rows that are @pitch bytes apart. */
+/* Either this or namco23_picture_prepare() once for each frame, which gets what it has from the one before.
+ * @bands: the threads for it, or NULL. @g: for the tiles of the sprites. @pixels: 0x00RRGGBB, in rows that are @pitch bytes apart. */
 void namco23_picture_draw(namco23_picture_t *p, board_bands_t *bands, const namco23_geometry_t *g,
-      const namco23_frame_t *frame, UINT32 *pixels, size_t pitch);
+      namco23_frame_t *frame, UINT32 *pixels, size_t pitch);
 
 /*
  * The same for a GPU: what there is of the frame but for the polygons. It stays until the next one.
@@ -88,13 +89,15 @@ typedef struct namco23_layers
    const UINT16 *sprite_numbers;         /* which one has a pixel, from 1 on, or 0 */
    UINT16 text_mix[256][6];              /* for each colour what is added, and the factors */
    UINT32 background;
-   UINT32 fog_rgb, fade_rgb, fade;       /* of the sprites. FF for none. */
+   UINT32 fog_rgb, fade_rgb;
+   UINT32 fade, polygon_fade;            /* of the sprites, and of the polygons. FF for none. */
+   UINT32 polygon_alpha, behind;         /* and what is seen through them: the background before the fade */
    unsigned alpha_pen;                   /* those from here on have the alpha of a sprite */
 } namco23_layers_t;
 
 #define NAMCO23_NO_TEXT 0xFFFF
 
-void namco23_picture_prepare(namco23_picture_t *p, const namco23_geometry_t *g, const namco23_frame_t *frame);
+void namco23_picture_prepare(namco23_picture_t *p, const namco23_geometry_t *g, namco23_frame_t *frame);
 const namco23_layers_t *namco23_picture_layers(const namco23_picture_t *p);
 const namco23_picture_memory_t *namco23_picture_memory(const namco23_picture_t *p);
 

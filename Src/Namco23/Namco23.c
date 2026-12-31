@@ -357,6 +357,7 @@ static UINT16 read_c412(namco23_t *m, UINT32 reg)
 
    switch (reg)
    {
+      case 0x00: return m->state.c412_control;   /* the games only clear the screen if it says that it runs */
       case 0x06: return 0x0002;
       case 0x10: return (UINT16)m->state.c412_address;
       case 0x12: return (UINT16)(m->state.c412_address >> 16);
@@ -1339,22 +1340,30 @@ static void run_line(namco23_t *m)
       run_amc(m);
 }
 
-static void draw_frame(namco23_t *m)
+/* A game changes it for the next scene while the last picture of one is still to be drawn: it is that of the frame
+ * before. */
+static void set_fog(namco23_t *m)
 {
-   const UINT64 start     = timing_ticks();
-   namco23_state_t *s     = &m->state;
-   const bool skip        = !m->pixels && (m->skips || !m->render);
+   const namco23_state_t *s = &m->state;
 
    if (m->gorgon)
       namco23_geometry_set_fog_banks(m->geometry, s->cz_banks, s->cz_registers);
    else
       namco23_geometry_set_fog(m->geometry, s->c412_flags & 1 ? &m->c412_ram[C412_FOG + (s->c412_control & 4 ? 0x100 : 0)] : NULL);
-   namco23_geometry_finish(m->geometry, m->render ? namco23_render_extension(m->render) : 0, skip, &m->scene.frame);
+}
+
+static void draw_frame(namco23_t *m)
+{
+   const UINT64 start     = timing_ticks();
+   const bool skip        = !m->pixels && (m->skips || !m->render);
+
+   m->scene.frame = namco23_geometry_finish(m->geometry, m->render ? namco23_render_extension(m->render) : 0, skip);
+   set_fog(m);
    if (m->pixels)
-      namco23_picture_draw(m->picture, &m->bands, m->geometry, &m->scene.frame, m->pixels, m->pitch);
+      namco23_picture_draw(m->picture, &m->bands, m->geometry, m->scene.frame, m->pixels, m->pitch);
    else if (!skip)
    {
-      namco23_picture_prepare(m->picture, m->geometry, &m->scene.frame);
+      namco23_picture_prepare(m->picture, m->geometry, m->scene.frame);
       namco23_render_frame(m);
    }
    m->timings.render = timing_ticks() - start;
@@ -1479,6 +1488,7 @@ void namco23_load_state(namco23_t *m, blockfile_t *file)
       m->io.next_ready = m->amc.state.ready != 0;
    }
    namco23_geometry_load_state(m->geometry, file);
+   set_fog(m);
    rtc_load_state(&m->clock, file);
 }
 

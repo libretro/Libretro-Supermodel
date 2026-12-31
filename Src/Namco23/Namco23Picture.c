@@ -24,11 +24,15 @@
  *
  * See Namco23Picture.h.
  *
- * The polygons that nothing is seen through are drawn from the nearest on, so that a pixel gets only one of them.
- * Then come the others, the farthest first. A polygon is drawn a line at a time: what it has at its edges changes
+ * The polygons are drawn from the nearest on, so that a pixel gets only one of them. Nothing is seen through any of
+ * them but the background, whose colour the mixer adds to those with an alpha. A polygon is drawn a line at a time: what it has at its edges changes
  * evenly along them, and what a pixel has does between those.
  *
  * No line has to do with another, so that several threads can draw bands of them: see draw_band().
+ *
+ * Where a game doesn't clear the screen it still has what was drawn there two frames ago. That is not kept as pixels,
+ * but as the polygons that are still seen: see settle_frame(). So it is the same with a GPU at any resolution, and
+ * the mixer's fog and fades are those of now, as on a board, where these come after the pictures.
  */
 
 #include <math.h>
@@ -67,7 +71,10 @@ typedef struct job
    size_t pitch;
    UINT32 background;
    bool hides;                           /* there is something over the text */
-   unsigned translucent;                 /* polygons */
+   UINT32 fog_rgb;
+   UINT32 alpha;                         /* of polygons, FF for none, */
+   UINT32 behind;                        /* and what is seen through them: the background before the fade */
+   UINT32 fade_rgb, fade;
    UINT32 gamma[3][256];
 } job_t;
 
@@ -81,7 +88,9 @@ typedef struct span
 struct namco23_picture
 {
    namco23_picture_memory_t memory;
-   UINT32 pens[NAMCO23_COLOURS];
+   UINT32 *pens;                         /* those of the frame, of these */
+   UINT32 slots[NAMCO23_FRAMES][NAMCO23_COLOURS];
+   UINT32 kept[NAMCO23_MAX_POLYGONS];    /* polygons of the frame before */
    UINT32 image[NAMCO23_PIXELS];
    UINT16 owners[NAMCO23_PIXELS];        /* the place of the polygon that a pixel has, from 1 on */
    UINT32 open[NAMCO23_HEIGHT][NAMCO23_WIDTH / 32];      /* a bit for each pixel that has none yet, */
@@ -107,7 +116,7 @@ typedef struct look
 {
    const UINT32 *pens;
    UINT32 pen_shift, pen_mask;
-   UINT32 fog, fog_rgb;                  /* 0xFF less the polygon's */
+   UINT32 fog;                           /* 0xFF less the polygon's */
 } look_t;
 
 /******************************************************************************
@@ -127,13 +136,14 @@ static INLINE UINT32 mixer_rgb(const UINT16 *mixer, unsigned at)
    return ((UINT32)(mixer[at] & 0xFF) << 16) | ((mixer[at + 1] & 0xFF) << 8) | (mixer[at + 2] & 0xFF);
 }
 
-static void read_palette(namco23_picture_t *p)
+static void read_palette(namco23_picture_t *p, const namco23_frame_t *frame)
 {
    const UINT32 *red   = p->memory.palette;
    const UINT32 *green = red + 0x10000 / 4;
    const UINT32 *blue  = green + 0x10000 / 4;
    int i;
 
+   p->pens = p->slots[frame->slot];
    for (i = 0; i < NAMCO23_COLOURS / 2; i++)
    {
       p->pens[2 * i]     = (red[i] & 0xFF0000) | (green[i] >> 8 & 0xFF00) | (blue[i] >> 16 & 0xFF);
@@ -350,20 +360,28 @@ static void read_texels(const namco23_picture_t *p, const namco23_polygon_t *q, 
 }
 
 /* All that is done to them */
-static void colour_run(const namco23_polygon_t *q, const look_t *look, int count, run_t *run)
+static void colour_run(const job_t *job, const namco23_polygon_t *q, const look_t *look, int count, run_t *run)
 {
+   int i;
+
    colour_scale_run(run->rgb, run->light, count);
    if (q->polygon_fade != 0xFFFFFF)
       colour_multiply_run(run->rgb, q->polygon_fade, count);
    if (q->fog)
-      colour_blend_run(run->rgb, look->fog_rgb, look->fog, count);
-   if (q->fade != 0xFF)
-      colour_blend_run(run->rgb, q->fade_rgb, q->fade, count);
+      colour_blend_run(run->rgb, job->fog_rgb, look->fog, count);
+   if (job->alpha != 0xFF && q->all_alpha)
+      colour_blend_run(run->rgb, job->behind, job->alpha, count);
+   else if (job->alpha != 0xFF)
+      for (i = 0; i < count; i++)
+         if (run->texel[i] == q->alpha_pen)
+            run->rgb[i] = blend(run->rgb[i], job->behind, job->alpha);
+   if (job->fade != 0xFF)
+      colour_blend_run(run->rgb, job->fade_rgb, job->fade, count);
 }
 
-/* The pixels from @from to before @end. @solid: those that nothing is seen through, else the others. */
+/* The pixels from @from to before @end, which are open */
 static void draw_run(namco23_picture_t *p, run_t *run, const namco23_polygon_t *q, const look_t *look, const span_t *span,
-      int y, int from, int end, unsigned place, bool solid)
+      int y, int from, int end, unsigned place)
 {
    const UINT16 *stencil = p->memory.stencil;
    const int count       = end - from;
@@ -373,9 +391,15 @@ static void draw_run(namco23_picture_t *p, run_t *run, const namco23_polygon_t *
    int i;
 
    project_run(p, q, span, from - span->first, count, run);
-   read_texels(p, q, look, count, run);
-   colour_run(q, look, count, run);
-   if (solid && !q->stencil && !q->half && q->alpha == 0xFF)
+   if (q->clears)
+      for (i = 0; i < count; i++)
+         run->rgb[i] = p->job.background;
+   else
+   {
+      read_texels(p, q, look, count, run);
+      colour_run(&p->job, q, look, count, run);
+   }
+   if (!q->stencil && !q->half)
    {
       memcpy(image, run->rgb, (size_t)count * sizeof(*image));
       for (i = 0; i < count; i++)
@@ -385,23 +409,15 @@ static void draw_run(namco23_picture_t *p, run_t *run, const namco23_polygon_t *
    }
    for (i = 0; i < count; i++)
    {
-      const UINT32 u   = (UINT32)run->u[i];
-      const int x      = from + i;
-      const bool alpha = q->alpha != 0xFF && (q->all_alpha || run->texel[i] == q->alpha_pen);
+      const UINT32 u = (UINT32)run->u[i];
+      const int x    = from + i;
 
-      if (     alpha == solid || (!alpha && q->half && ((x ^ y) & 1))
+      if (     (q->half && ((x ^ y) & 1))
             || (q->stencil && !(stencil[(((UINT32)run->v[i] << 6) | (u >> 4)) & (NAMCO23_STENCIL - 1)] >> (~u & 15) & 1)))
          continue;
-      if (solid)
-      {
-         image[i]      = run->rgb[i];
-         open[x >> 5] &= ~((UINT32)1 << (x & 31));
-      }
-      else if (owners[i] < place)
-         image[i]      = blend(run->rgb[i], image[i], q->alpha);
-      else
-         continue;
-      owners[i] = (UINT16)place;
+      image[i]      = run->rgb[i];
+      open[x >> 5] &= ~((UINT32)1 << (x & 31));
+      owners[i]     = (UINT16)place;
    }
 }
 
@@ -426,7 +442,7 @@ static void find_lines(const namco23_corner_t *corners, int count, INT16 *lines)
 
 /* The lines from @y to before @end */
 static void draw_polygon(namco23_picture_t *p, run_t *run, const namco23_polygon_t *q, const namco23_corner_t *corners,
-      int y, int end, unsigned place, bool solid)
+      int y, int end, unsigned place)
 {
    const int count = q->corners;
    look_t look;
@@ -446,8 +462,7 @@ static void draw_polygon(namco23_picture_t *p, run_t *run, const namco23_polygon
       look.pen_mask  = 15;
       look.pen_shift = 4 * (~q->mode & 1);
    }
-   look.fog     = 0xFFu - q->fog;
-   look.fog_rgb = mixer_rgb(p->memory.mixer, NAMCO23_FOG_COLOUR);
+   look.fog = 0xFFu - q->fog;
 
    for (; y < end; y++)
    {
@@ -456,11 +471,8 @@ static void draw_polygon(namco23_picture_t *p, run_t *run, const namco23_polygon
 
       if (!find_span(corners, count, y, &span))
          continue;
-      if (solid)
-         for (x = span.first; (last = find_run(p->open[y], &x, span.end)) != 0; x = last)
-            draw_run(p, run, q, &look, &span, y, x, last, place, true);
-      else
-         draw_run(p, run, q, &look, &span, y, span.first, span.end, place, false);
+      for (x = span.first; (last = find_run(p->open[y], &x, span.end)) != 0; x = last)
+         draw_run(p, run, q, &look, &span, y, x, last, place);
    }
 }
 
@@ -470,9 +482,8 @@ static void prepare_polygons(namco23_picture_t *p, job_t *job)
    const namco23_frame_t *frame = job->frame;
    unsigned i;
 
-   job->hides       = false;
-   job->translucent = 0;
-   p->is_over[0]    = 0;
+   job->hides    = false;
+   p->is_over[0] = 0;
    for (i = 0; i < frame->count; i++)
    {
       const namco23_polygon_t *q = &frame->polygons[frame->order[i]];
@@ -480,14 +491,12 @@ static void prepare_polygons(namco23_picture_t *p, job_t *job)
       find_lines(&frame->corners[q->first], q->corners, p->lines[i]);
       p->is_over[i + 1] = q->over_text;
       job->hides       |= q->over_text != 0;
-      job->translucent += q->alpha != 0xFF;
    }
 }
 
 static void draw_polygons(namco23_picture_t *p, run_t *run, const job_t *job, int top, int bottom)
 {
    const namco23_frame_t *frame = job->frame;
-   unsigned translucent         = job->translucent;
    unsigned i;
 
    memset(p->open[top], 0xFF, (size_t)(bottom - top) * sizeof(p->open[0]));
@@ -496,26 +505,243 @@ static void draw_polygons(namco23_picture_t *p, run_t *run, const job_t *job, in
    {
       const int first = MAX(p->lines[i][0], top);
       const int end   = MIN(p->lines[i][1], bottom);
-      const namco23_polygon_t *q;
 
-      if (first >= end)
-         continue;
-      q = &frame->polygons[frame->order[i]];
-      if (q->alpha == 0xFF || !q->all_alpha)
-         draw_polygon(p, run, q, &frame->corners[q->first], first, end, i + 1, true);
+      if (first < end)
+      {
+         const namco23_polygon_t *q = &frame->polygons[frame->order[i]];
+         draw_polygon(p, run, q, &frame->corners[q->first], first, end, i + 1);
+      }
    }
-   for (i = 0; i < frame->count && translucent; i++)
+}
+
+/******************************************************************************
+ What was in the picture before
+******************************************************************************/
+
+static bool is_opaque(const namco23_polygon_t *q)
+{
+   return !q->stencil && !q->half;
+}
+
+/* All of the screen */
+static bool covers_screen(const namco23_frame_t *frame, const namco23_polygon_t *q)
+{
+   const namco23_corner_t *corners = &frame->corners[q->first];
+   INT16 lines[2];
+   int y;
+
+   if (!is_opaque(q))
+      return false;
+   find_lines(corners, q->corners, lines);
+   if (lines[0] || lines[1] != NAMCO23_HEIGHT)
+      return false;
+   for (y = 0; y < NAMCO23_HEIGHT; y++)
    {
-      const int first            = MAX(p->lines[i][0], top);
-      const int end              = MIN(p->lines[i][1], bottom);
+      span_t span;
+      if (!find_span(corners, q->corners, y, &span) || span.first || span.end != NAMCO23_WIDTH)
+         return false;
+   }
+   return true;
+}
+
+/* Leaves out what is behind a polygon as large as the screen, if one of the farthest is. Returns whether that is so. */
+static bool drop_covered(namco23_frame_t *frame)
+{
+   bool covered   = false;
+   unsigned first = 0;
+   unsigned i;
+
+   for (i = 0; i < frame->count; i++)
+   {
       const namco23_polygon_t *q = &frame->polygons[frame->order[i]];
 
-      if (q->alpha == 0xFF)
-         continue;
-      translucent--;
-      if (first < end)
-         draw_polygon(p, run, q, &frame->corners[q->first], first, end, i + 1, false);
+      if (i && !q->clears)
+         break;
+      if (covers_screen(frame, q))
+      {
+         covered = true;
+         first   = i + (q->clears ? 1 : 0);      /* there is only the background then */
+      }
    }
+   frame->order += first;
+   frame->count -= first;
+   return covered;
+}
+
+/* Lines of a picture of which nothing is open any more */
+typedef struct closed
+{
+   UINT8 is_line[NAMCO23_HEIGHT];
+   int lines;
+} closed_t;
+
+static bool is_closed(const UINT32 *open)
+{
+   UINT32 bits = 0;
+   int i;
+
+   for (i = 0; i < NAMCO23_WIDTH / 32; i++)
+      bits |= open[i];
+   return !bits;
+}
+
+/* Closes the pixels that a polygon has. False if none was open. */
+static bool close_polygon(namco23_picture_t *p, closed_t *closed, const namco23_frame_t *frame, const namco23_polygon_t *q)
+{
+   const namco23_corner_t *corners = &frame->corners[q->first];
+   const bool closes               = is_opaque(q);
+   bool is_seen                    = false;
+   INT16 lines[2];
+   int y;
+
+   find_lines(corners, q->corners, lines);
+   for (y = lines[0]; y < lines[1]; y++)
+   {
+      span_t span;
+      int x;
+
+      if (closed->is_line[y] || !find_span(corners, q->corners, y, &span))
+         continue;
+      x = span.first;
+      if (!find_run(p->open[y], &x, span.end))
+         continue;
+      is_seen = true;
+      if (!closes)
+         return true;
+      close_run(p->open[y], span.first, span.end);
+      if (is_closed(p->open[y]))
+      {
+         closed->is_line[y] = 1;
+         closed->lines++;
+      }
+   }
+   return is_seen;
+}
+
+/* Those of a frame, the large ones first. Mostly these are enough. True if nothing is open then. */
+static bool close_frame(namco23_picture_t *p, closed_t *closed, const namco23_frame_t *frame)
+{
+   int pass;
+   unsigned i;
+
+   memset(closed, 0, sizeof(*closed));
+   memset(p->open, 0xFF, sizeof(p->open));
+   for (pass = 0; pass < 2; pass++)
+      for (i = 0; i < frame->count && closed->lines < NAMCO23_HEIGHT; i++)
+      {
+         const namco23_polygon_t *q      = &frame->polygons[frame->order[i]];
+         const namco23_corner_t *corners = &frame->corners[q->first];
+         float left = corners[0].x, right = corners[0].x, top = corners[0].y, bottom = corners[0].y;
+         int k;
+
+         if (!is_opaque(q))
+            continue;
+         for (k = 1; k < q->corners; k++)
+         {
+            left   = MIN(left, corners[k].x);
+            right  = MAX(right, corners[k].x);
+            top    = MIN(top, corners[k].y);
+            bottom = MAX(bottom, corners[k].y);
+         }
+         if (((right - left) * (bottom - top) >= NAMCO23_PIXELS / 64) == !pass)
+            close_polygon(p, closed, frame, q);
+      }
+   return closed->lines == NAMCO23_HEIGHT;
+}
+
+/* The pictures of the board have colours, and polygons pens, which may be others now. Such a polygon gets a palette
+ * that nothing else has. */
+static void keep_palettes(namco23_picture_t *p, namco23_frame_t *frame, const UINT32 *pens, unsigned first)
+{
+   enum { BANKS = NAMCO23_COLOURS / 0x100, NEW = 0x80 };
+   UINT8 is_used[BANKS];
+   UINT8 bank_of[BANKS];                 /* with NEW, or 0 if that is not known */
+   unsigned next = 0;
+   unsigned i;
+
+   memset(is_used, 0, sizeof(is_used));
+   memset(bank_of, 0, sizeof(bank_of));
+   is_used[p->memory.mixer[NAMCO23_TEXT_PALETTE] & 0x7F] = 1;
+   for (i = 0; i < first; i++)
+      is_used[frame->polygons[i].palette >> 8 & 0x7F] = 1;
+   for (i = first; i < frame->polygon_count; i++)
+   {
+      const unsigned bank = frame->polygons[i].palette >> 8 & 0x7F;
+      if (!bank_of[bank] && !memcmp(&pens[bank * 0x100], &p->pens[bank * 0x100], 0x100 * sizeof(*pens)))
+      {
+         bank_of[bank] = (UINT8)(bank | NEW);
+         is_used[bank] = 1;
+      }
+   }
+   for (i = first; i < frame->polygon_count; i++)
+   {
+      namco23_polygon_t *q = &frame->polygons[i];
+      const unsigned bank  = q->palette >> 8 & 0x7F;
+
+      if (!bank_of[bank])
+      {
+         while (next < BANKS && is_used[next])
+            next++;
+         if (next == BANKS)
+            bank_of[bank] = (UINT8)(bank | NEW);
+         else
+         {
+            is_used[next] = 1;
+            bank_of[bank] = (UINT8)(next | NEW);
+            memcpy(&p->pens[next * 0x100], &pens[bank * 0x100], 0x100 * sizeof(*pens));
+         }
+      }
+      q->palette = (UINT16)((bank_of[bank] & 0x7F) << 8);
+   }
+}
+
+/* Puts what is still seen of the frame before behind the polygons of this one */
+static void settle_frame(namco23_picture_t *p, namco23_frame_t *frame)
+{
+   const namco23_frame_t *before = frame->before;
+   const unsigned first          = frame->polygon_count;
+   unsigned count                = 0;
+   unsigned corners              = frame->corner_count;
+   UINT32 *order                 = frame->spare;
+   closed_t closed;
+   unsigned i;
+
+   frame->before = NULL;
+   if (!before || drop_covered(frame) || !before->count || close_frame(p, &closed, frame))
+      return;
+   for (i = before->count; i-- > 0 && closed.lines < NAMCO23_HEIGHT; )
+   {
+      const UINT32 number        = before->order[i];
+      const namco23_polygon_t *q = &before->polygons[number];
+
+      if (!close_polygon(p, &closed, before, q))
+         continue;
+      if (first + count >= NAMCO23_MAX_POLYGONS || corners + q->corners > NAMCO23_MAX_CORNERS)
+         break;
+      p->kept[count++] = number;
+      corners         += q->corners;
+   }
+   while (count && before->polygons[p->kept[count - 1]].clears)
+      count--;
+   if (!count)
+      return;
+
+   for (i = 0; i < count; i++)
+   {
+      const namco23_polygon_t *from = &before->polygons[p->kept[count - 1 - i]];
+      namco23_polygon_t *to         = &frame->polygons[frame->polygon_count];
+
+      *to       = *from;
+      to->first = frame->corner_count;
+      memcpy(&frame->corners[to->first], &before->corners[from->first], from->corners * sizeof(*frame->corners));
+      frame->corner_count += from->corners;
+      order[i]             = frame->polygon_count++;
+   }
+   memcpy(&order[count], frame->order, frame->count * sizeof(*order));
+   frame->spare  = frame->order;
+   frame->order  = order;
+   frame->count += count;
+   keep_palettes(p, frame, p->slots[before->slot], first);
 }
 
 /******************************************************************************
@@ -714,13 +940,18 @@ static void read_text(namco23_picture_t *p)
  Interface
 ******************************************************************************/
 
+/* What is left of the polygons and the background, FF for all */
+static UINT32 polygon_fade(const UINT16 *mixer)
+{
+   return mixer[NAMCO23_FADE_FLAGS] & 1 ? 0xFFu - (mixer[NAMCO23_FADE_FACTOR] & 0xFF) : 0xFF;
+}
+
 static UINT32 background_rgb(const UINT16 *mixer)
 {
-   const UINT32 rgb = mixer_rgb(mixer, NAMCO23_BACKGROUND);
+   const UINT32 rgb  = mixer_rgb(mixer, NAMCO23_BACKGROUND);
+   const UINT32 fade = polygon_fade(mixer);
 
-   if (!(mixer[NAMCO23_FADE_FLAGS] & 1) || !(mixer[NAMCO23_FADE_FACTOR] & 0xFF))
-      return rgb;
-   return blend(rgb, mixer_rgb(mixer, NAMCO23_FADE_COLOUR), 0xFFu - (mixer[NAMCO23_FADE_FACTOR] & 0xFF));
+   return fade == 0xFF ? rgb : blend(rgb, mixer_rgb(mixer, NAMCO23_FADE_COLOUR), fade);
 }
 
 static void draw_band(void *data, int band, int thread)
@@ -753,9 +984,10 @@ static void draw_band(void *data, int band, int thread)
 }
 
 void namco23_picture_draw(namco23_picture_t *p, board_bands_t *bands, const namco23_geometry_t *g,
-      const namco23_frame_t *frame, UINT32 *pixels, size_t pitch)
+      namco23_frame_t *frame, UINT32 *pixels, size_t pitch)
 {
-   const UINT16 *gamma = &p->memory.mixer[NAMCO23_GAMMA];
+   const UINT16 *mixer = p->memory.mixer;
+   const UINT16 *gamma = &mixer[NAMCO23_GAMMA];
    job_t *job          = &p->job;
    int i, k;
 
@@ -763,16 +995,22 @@ void namco23_picture_draw(namco23_picture_t *p, board_bands_t *bands, const namc
    job->frame      = frame;
    job->pixels     = pixels;
    job->pitch      = pitch;
-   job->background = background_rgb(p->memory.mixer);
+   job->background = background_rgb(mixer);
+   job->behind     = mixer_rgb(mixer, NAMCO23_BACKGROUND);
+   job->fog_rgb    = mixer_rgb(mixer, NAMCO23_FOG_COLOUR);
+   job->fade_rgb   = mixer_rgb(mixer, NAMCO23_FADE_COLOUR);
+   job->fade       = polygon_fade(mixer);
+   job->alpha      = 0xFFu - (mixer[NAMCO23_ALPHA] & 0xFF);
    for (k = 0; k < 3; k++)
       for (i = 0; i < 0x100; i++)
          job->gamma[k][i] = (UINT32)(gamma[k * 0x100 + i] & 0xFF) << (16 - 8 * k);
-   read_palette(p);
+   read_palette(p, frame);
+   settle_frame(p, frame);
    prepare_polygons(p, job);
    board_bands_run(bands, draw_band, p, BANDS);
 }
 
-void namco23_picture_prepare(namco23_picture_t *p, const namco23_geometry_t *g, const namco23_frame_t *frame)
+void namco23_picture_prepare(namco23_picture_t *p, const namco23_geometry_t *g, namco23_frame_t *frame)
 {
    const UINT16 *mixer = p->memory.mixer;
    namco23_layers_t *l = &p->layers;
@@ -781,7 +1019,8 @@ void namco23_picture_prepare(namco23_picture_t *p, const namco23_geometry_t *g, 
    UINT32 alpha;
    unsigned i, k;
 
-   read_palette(p);
+   read_palette(p, frame);
+   settle_frame(p, frame);
    alpha = text_colours(p, colours, translucent);
    for (i = 0; i < 256; i++)
    {
@@ -811,6 +1050,9 @@ void namco23_picture_prepare(namco23_picture_t *p, const namco23_geometry_t *g, 
    l->fog_rgb        = mixer_rgb(mixer, NAMCO23_FOG_COLOUR);
    l->fade_rgb       = mixer_rgb(mixer, NAMCO23_FADE_COLOUR);
    l->fade           = 0xFFu - (mixer[NAMCO23_FADE_FACTOR] & 0xFF);
+   l->polygon_fade   = polygon_fade(mixer);
+   l->behind         = mixer_rgb(mixer, NAMCO23_BACKGROUND);
+   l->polygon_alpha  = 0xFFu - (mixer[NAMCO23_ALPHA] & 0xFF);
    l->alpha_pen      = mixer[NAMCO23_ALPHA_PEN] & 0xFF;
 }
 
@@ -837,6 +1079,7 @@ namco23_picture_t *namco23_picture_create(const namco23_picture_memory_t *memory
    if (!p)
       return NULL;
    p->memory          = *memory;
+   p->pens            = p->slots[0];
    p->project_fitting = project_fitting;
 #if defined(HAVE_KERNELS_AVX2)
    if (cpu_features_get() & RETRO_SIMD_AVX2)
