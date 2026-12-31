@@ -163,7 +163,7 @@ static const unsigned char cycleTables[5][256] = {
     0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
     0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
     16,16,16,16,0,0,0,0,16,16,16,16,0,0,0,0,
-    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    16,0,0,0,0,0,0,0,16,0,0,0,0,0,0,0,
     0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
     0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
     0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
@@ -238,6 +238,37 @@ static const unsigned char cycleTables[5][256] = {
     else                                \
       pc += 2;                          \
   }
+
+/* The table has what these take if the condition is false: 7 cycles for a JR, 8 for DJNZ, 5 for a
+ * RET and 10 for a CALL */
+#define JR_IF(cond)                         \
+  do                                        \
+  {                                         \
+    if (cond)                               \
+    {                                       \
+      cycles -= 5;                          \
+      pc     += (signed char)GetBYTE(pc);   \
+    }                                       \
+    pc++;                                   \
+  } while (0)
+
+#define RET_IF(cond)   \
+  do                   \
+  {                    \
+    if (cond)          \
+    {                  \
+      cycles -= 6;     \
+      POP(pc);         \
+    }                  \
+  } while (0)
+
+#define CALL_IF(cond)  \
+  do                   \
+  {                    \
+    if (cond)          \
+      cycles -= 7;     \
+    CALLC(cond);       \
+  } while (0)
 
 
 /* Takes an interrupt with the registers a callback can see up to date */
@@ -370,7 +401,7 @@ int z80_run(z80_t *z80, int numCycles)
     break;
   case 0x10:      /* DJNZ dd */
     cycles -= cycleTables[0][0x10];
-    pc += ((BC -= 0x100) & 0xff00) ? (signed char) GetBYTE(pc) + 1 : 1;
+    JR_IF((BC -= 0x100) & 0xff00);
     break;
   case 0x11:      /* LD DE,nnnn */
     cycles -= cycleTables[0][0x11];
@@ -465,7 +496,7 @@ int z80_run(z80_t *z80, int numCycles)
     break;
   case 0x20:      /* JR NZ,dd */
     cycles -= cycleTables[0][0x20];
-    pc += (!TSTFLAG(Z)) ? (signed char) GetBYTE(pc) + 1 : 1;
+    JR_IF(!TSTFLAG(Z));
     break;
   case 0x21:      /* LD HL,nnnn */
     cycles -= cycleTables[0][0x21];
@@ -535,7 +566,7 @@ int z80_run(z80_t *z80, int numCycles)
     break;
   case 0x28:      /* JR Z,dd */
     cycles -= cycleTables[0][0x28];
-    pc += (TSTFLAG(Z)) ? (signed char) GetBYTE(pc) + 1 : 1;
+    JR_IF(TSTFLAG(Z));
     break;
   case 0x29:      /* ADD HL,HL */
     cycles -= cycleTables[0][0x29];
@@ -584,7 +615,7 @@ int z80_run(z80_t *z80, int numCycles)
     break;
   case 0x30:      /* JR NC,dd */
     cycles -= cycleTables[0][0x30];
-    pc += (!TSTFLAG(C)) ? (signed char) GetBYTE(pc) + 1 : 1;
+    JR_IF(!TSTFLAG(C));
     break;
   case 0x31:      /* LD SP,nnnn */
     cycles -= cycleTables[0][0x31];
@@ -629,7 +660,7 @@ int z80_run(z80_t *z80, int numCycles)
     break;
   case 0x38:      /* JR C,dd */
     cycles -= cycleTables[0][0x38];
-    pc += (TSTFLAG(C)) ? (signed char) GetBYTE(pc) + 1 : 1;
+    JR_IF(TSTFLAG(C));
     break;
   case 0x39:      /* ADD HL,SP */
     cycles -= cycleTables[0][0x39];
@@ -1511,7 +1542,7 @@ int z80_run(z80_t *z80, int numCycles)
     break;
   case 0xC0:      /* RET NZ */
     cycles -= cycleTables[0][0xC0];
-    if (!TSTFLAG(Z)) POP(pc);
+    RET_IF(!TSTFLAG(Z));
     break;
   case 0xC1:      /* POP BC */
     cycles -= cycleTables[0][0xC1];
@@ -1527,7 +1558,7 @@ int z80_run(z80_t *z80, int numCycles)
     break;
   case 0xC4:      /* CALL NZ,nnnn */
     cycles -= cycleTables[0][0xC4];
-    CALLC(!TSTFLAG(Z));
+    CALL_IF(!TSTFLAG(Z));
     break;
   case 0xC5:      /* PUSH BC */
     cycles -= cycleTables[0][0xC5];
@@ -1550,7 +1581,7 @@ int z80_run(z80_t *z80, int numCycles)
     break;
   case 0xC8:      /* RET Z */
     cycles -= cycleTables[0][0xC8];
-    if (TSTFLAG(Z)) POP(pc);
+    RET_IF(TSTFLAG(Z));
     break;
   case 0xC9:      /* RET */
     cycles -= cycleTables[0][0xC9];
@@ -1644,7 +1675,7 @@ int z80_run(z80_t *z80, int numCycles)
     break;
   case 0xCC:      /* CALL Z,nnnn */
     cycles -= cycleTables[0][0xCC];
-    CALLC(TSTFLAG(Z));
+    CALL_IF(TSTFLAG(Z));
     break;
   case 0xCD:      /* CALL nnnn */
     cycles -= cycleTables[0][0xCD];
@@ -1667,7 +1698,7 @@ int z80_run(z80_t *z80, int numCycles)
     break;
   case 0xD0:      /* RET NC */
     cycles -= cycleTables[0][0xD0];
-    if (!TSTFLAG(C)) POP(pc);
+    RET_IF(!TSTFLAG(C));
     break;
   case 0xD1:      /* POP DE */
     cycles -= cycleTables[0][0xD1];
@@ -1683,7 +1714,7 @@ int z80_run(z80_t *z80, int numCycles)
     break;
   case 0xD4:      /* CALL NC,nnnn */
     cycles -= cycleTables[0][0xD4];
-    CALLC(!TSTFLAG(C));
+    CALL_IF(!TSTFLAG(C));
     break;
   case 0xD5:      /* PUSH DE */
     cycles -= cycleTables[0][0xD5];
@@ -1706,7 +1737,7 @@ int z80_run(z80_t *z80, int numCycles)
     break;
   case 0xD8:      /* RET C */
     cycles -= cycleTables[0][0xD8];
-    if (TSTFLAG(C)) POP(pc);
+    RET_IF(TSTFLAG(C));
     break;
   case 0xD9:      /* EXX */
     cycles -= cycleTables[0][0xD9];
@@ -1728,7 +1759,7 @@ int z80_run(z80_t *z80, int numCycles)
     break;
   case 0xDC:      /* CALL C,nnnn */
     cycles -= cycleTables[0][0xDC];
-    CALLC(TSTFLAG(C));
+    CALL_IF(TSTFLAG(C));
     break;
   case 0xDD:      /* DD prefix */
     op = GetBYTE_pp(pc);
@@ -2379,7 +2410,7 @@ int z80_run(z80_t *z80, int numCycles)
     break;
   case 0xE0:      /* RET PO */
     cycles -= cycleTables[0][0xE0];
-    if (!TSTFLAG(P)) POP(pc);
+    RET_IF(!TSTFLAG(P));
     break;
   case 0xE1:      /* POP HL */
     cycles -= cycleTables[0][0xE1];
@@ -2395,7 +2426,7 @@ int z80_run(z80_t *z80, int numCycles)
     break;
   case 0xE4:      /* CALL PO,nnnn */
     cycles -= cycleTables[0][0xE4];
-    CALLC(!TSTFLAG(P));
+    CALL_IF(!TSTFLAG(P));
     break;
   case 0xE5:      /* PUSH HL */
     cycles -= cycleTables[0][0xE5];
@@ -2413,7 +2444,7 @@ int z80_run(z80_t *z80, int numCycles)
     break;
   case 0xE8:      /* RET PE */
     cycles -= cycleTables[0][0xE8];
-    if (TSTFLAG(P)) POP(pc);
+    RET_IF(TSTFLAG(P));
     break;
   case 0xE9:      /* JP (HL) */
     cycles -= cycleTables[0][0xE9];
@@ -2429,7 +2460,7 @@ int z80_run(z80_t *z80, int numCycles)
     break;
   case 0xEC:      /* CALL PE,nnnn */
     cycles -= cycleTables[0][0xEC];
-    CALLC(TSTFLAG(P));
+    CALL_IF(TSTFLAG(P));
     break;
   case 0xED:      /* ED prefix */
     op = GetBYTE_pp(pc);
@@ -2806,15 +2837,18 @@ int z80_run(z80_t *z80, int numCycles)
       SETFLAG(Z, hreg(BC) == 0);
       break;
     case 0xB0:      /* LDIR */
+      /* A byte at a time, as an interrupt may come after each: it is done again while BC is not 0 */
       cycles -= cycleTables[2][0xB0];
-      acu = hreg(AF);
-      BC = ((BC - 1) & 0xffff) + 1;   /* 0 is 65536 */
-      do {
-        acu = GetBYTE_pp(HL);
-        PutBYTE_pp(DE, acu);
-      } while (--BC);
+      acu = GetBYTE_pp(HL);
+      PutBYTE_pp(DE, acu);
       acu += hreg(AF);
-      AF = (AF & ~0x3e) | (acu & 8) | ((acu & 2) << 4);
+      BC = (BC - 1) & 0xffff;
+      AF = (AF & ~0x3e) | (acu & 8) | ((acu & 2) << 4) | (BC != 0) << 2;
+      if (BC)
+      {
+        cycles -= 5;
+        pc     -= 2;
+      }
       break;
     case 0xB1:      /* CPIR */
       cycles -= cycleTables[2][0xB1];
@@ -2854,14 +2888,18 @@ int z80_run(z80_t *z80, int numCycles)
       SETFLAG(Z, 1);
       break;
     case 0xB8:      /* LDDR */
+      /* A byte at a time, as an interrupt may come after each: it is done again while BC is not 0 */
       cycles -= cycleTables[2][0xB8];
-      BC = ((BC - 1) & 0xffff) + 1;   /* 0 is 65536 */
-      do {
-        acu = GetBYTE_mm(HL);
-        PutBYTE_mm(DE, acu);
-      } while (--BC);
+      acu = GetBYTE_mm(HL);
+      PutBYTE_mm(DE, acu);
       acu += hreg(AF);
-      AF = (AF & ~0x3e) | (acu & 8) | ((acu & 2) << 4);
+      BC = (BC - 1) & 0xffff;
+      AF = (AF & ~0x3e) | (acu & 8) | ((acu & 2) << 4) | (BC != 0) << 2;
+      if (BC)
+      {
+        cycles -= 5;
+        pc     -= 2;
+      }
       break;
     case 0xB9:      /* CPDR */
       cycles -= cycleTables[2][0xB9];
@@ -2916,7 +2954,7 @@ int z80_run(z80_t *z80, int numCycles)
     break;
   case 0xF0:      /* RET P */
     cycles -= cycleTables[0][0xF0];
-    if (!TSTFLAG(S)) POP(pc);
+    RET_IF(!TSTFLAG(S));
     break;
   case 0xF1:      /* POP AF */
     cycles -= cycleTables[0][0xF1];
@@ -2932,7 +2970,7 @@ int z80_run(z80_t *z80, int numCycles)
     break;
   case 0xF4:      /* CALL P,nnnn */
     cycles -= cycleTables[0][0xF4];
-    CALLC(!TSTFLAG(S));
+    CALL_IF(!TSTFLAG(S));
     break;
   case 0xF5:      /* PUSH AF */
     cycles -= cycleTables[0][0xF5];
@@ -2949,7 +2987,7 @@ int z80_run(z80_t *z80, int numCycles)
     break;
   case 0xF8:      /* RET M */
     cycles -= cycleTables[0][0xF8];
-    if (TSTFLAG(S)) POP(pc);
+    RET_IF(TSTFLAG(S));
     break;
   case 0xF9:      /* LD SP,HL */
     cycles -= cycleTables[0][0xF9];
@@ -2965,7 +3003,7 @@ int z80_run(z80_t *z80, int numCycles)
     break;
   case 0xFC:      /* CALL M,nnnn */
     cycles -= cycleTables[0][0xFC];
-    CALLC(TSTFLAG(S));
+    CALL_IF(TSTFLAG(S));
     break;
   case 0xFD:      /* FD prefix */
     op = GetBYTE_pp(pc);

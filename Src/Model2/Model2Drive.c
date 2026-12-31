@@ -40,7 +40,7 @@
 #define CTC_CYCLES        139072
 
 #define TIMED_FULL_POWER  63
-#define CTC_FULL_POWER    16        /* what the games use: their 0 to 7 and what the board adds */
+#define CTC_FULL_POWER    63
 
 #define WHEEL_UNIT        64
 #define WHEEL_CENTRE      0x80
@@ -48,35 +48,14 @@
  * DIP switch has it leave that out, and then they would pull to the left all the time. */
 #define DAYTONA_CRC       0x546C5D1A
 #define DAYTONA_CENTRE    0x122     /* in the RAM */
-#define WHEEL_REST        8         /* a stick that is let go is at most this far off */
 
 /*
  * The wheel
- *
- * When it is turned on, the timed board turns the wheel to either end to find out where
- * its centre is, and drives no force if the wheel does not move. The stick of a pad can't,
- * so this has the wheel turn by the motor for as long as nobody holds it.
  */
 
 static UINT8 stick(const model2_drive_t *drive)
 {
    return drive->host.position ? drive->host.position(drive->host.object, DRIVE_AXIS_X) : WHEEL_CENTRE;
-}
-
-static void turn_wheel(model2_drive_state_t *s, int held_at, int power)
-{
-   const int off = held_at - WHEEL_CENTRE;
-
-   if (off > WHEEL_REST || off < -WHEEL_REST)
-      s->wheel = held_at * WHEEL_UNIT;
-   else
-   {
-      s->wheel += power * 2;
-      if (s->wheel < 0)
-         s->wheel = 0;
-      else if (s->wheel > 0xFF * WHEEL_UNIT)
-         s->wheel = 0xFF * WHEEL_UNIT;
-   }
 }
 
 static void send_force(model2_drive_t *drive, int effect, INT8 force)
@@ -112,15 +91,16 @@ static int timed_power(const model2_drive_state_t *s)
    return s->motor[0] & 0x40 ? 0 : power;
 }
 
-/* 6 bits, inverted and the wrong way round */
+/* In the upper 6 bits, inverted and the wrong way round. What Indy 500 asks for goes from 6 to 34, and the DIP switches
+ * add up to 7. */
 static int ctc_power(UINT8 port)
 {
    int power = 0;
    int i;
 
    for (i = 0; i < 6; i++)
-      if (!(port & 1 << i))
-         power |= 0x20 >> i;
+      if (!(port & 0x80 >> i))
+         power |= 1 << i;
    return power;
 }
 
@@ -302,12 +282,11 @@ void model2_drive_write(model2_drive_t *drive, UINT8 command)
 static void run_timed(model2_drive_t *drive)
 {
    model2_drive_state_t *s = &drive->state;
-   const int held_at       = stick(drive);
    int left                = TIMED_CYCLES;
    int power               = 0;
    int count               = 0;
 
-   turn_wheel(s, held_at, 0);
+   s->wheel                = stick(drive) * WHEEL_UNIT;
    while (left > 0)
    {
       const int cycles = z80_run(&drive->z80, left < s->timer ? left : s->timer);
@@ -316,12 +295,9 @@ static void run_timed(model2_drive_t *drive)
       s->timer -= cycles;
       if (s->timer <= 0)
       {
-         const int now  = timed_power(s);
-
          s->timer      += TIMED_INTERRUPT;
          z80_set_int(&drive->z80, true);
-         turn_wheel(s, held_at, now);
-         power         += now;
+         power         += timed_power(s);
          count++;
       }
    }
@@ -424,8 +400,9 @@ void model2_drive_reset(model2_drive_t *drive, bool force_feedback, unsigned str
    z80_reset(&drive->z80);
    z80ctc_reset(&s->ctc);
    strength     = strength < 1 ? 1 : strength > 8 ? 8 : strength;
-   /* The strength, and on the timed board to find the wheel's centre when it is turned on */
-   drive->dip   = (UINT8)(drive->type == MODEL2_DRIVE_CTC ? 0xE3 | (8 - strength) << 2 : 0xF8 | (8 - strength));
+   /* The strength, inverted. On the timed board bit 3 off has it leave out what it does when it is turned on: it would
+    * measure the spring of the cabinet, which takes a minute, and there is none. */
+   drive->dip   = (UINT8)(drive->type == MODEL2_DRIVE_CTC ? 0x1F | (8 - strength) << 5 : 0xF0 | (8 - strength));
    drive->on    = force_feedback;
    if (drive->on)
       send_force(drive, DRIVE_EFFECT_STOP, 0);

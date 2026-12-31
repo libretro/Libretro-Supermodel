@@ -96,9 +96,9 @@ void model2_drive_init(model2_drive_t *drive, int type, const drive_board_host_t
  * there were none. */
 void model2_drive_reset(model2_drive_t *drive, bool force_feedback, unsigned strength);
 
-/* A command of the game. Only the CTC boards have their reply connected. */
+/* A command of the game, and the reply, which is only there while the board is on */
 void model2_drive_write(model2_drive_t *drive, UINT8 command);
-#define model2_drive_replies(drive) ((drive)->on && (drive)->type == MODEL2_DRIVE_CTC)
+#define model2_drive_replies(drive) ((drive)->on)
 #define model2_drive_read(drive)    ((drive)->state.reply)
 
 void model2_drive_run_frame(model2_drive_t *drive);

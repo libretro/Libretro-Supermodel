@@ -366,6 +366,38 @@ static void run_motor(motor_wheel_t *wheel, UINT8 command, unsigned frames)
       model2_drive_run_frame(&wheel->drive);
 }
 
+/* The Z80 at 4 MHz counts how often it gets around until the interrupt that stops it */
+static void test_z80_cycles(void)
+{
+   static const struct
+   {
+      UINT8 code[12];
+      int size, cycles;
+   } programs[] =
+   {
+      { { 0x06, 0x03, 0x10, 0xFE }, 4, 7 + 13 + 13 + 8 },                 /* LD B,3; DJNZ to it */
+      { { 0xAF, 0x28, 0x01, 0x76, 0x20, 0xFD }, 6, 4 + 12 + 7 },          /* XOR A; JR Z over HALT; JR NZ */
+      { { 0xAF, 0xCC, 0x08, 0x00, 0x18, 0x05, 0, 0, 0xC0, 0xC8 }, 10, 4 + 17 + 5 + 11 + 12 },  /* CALL Z; JR; RET NZ; RET Z */
+      { { 0x21, 0x00, 0x01, 0x54, 0x01, 0x04, 0x00, 0xED, 0xB0 }, 9, 10 + 4 + 10 + 3 * 21 + 16 },   /* LDIR of 4 bytes */
+      { { 0x21, 0x00, 0x01, 0x54, 0x01, 0x04, 0x00, 0xED, 0xB8 }, 9, 10 + 4 + 10 + 3 * 21 + 16 }    /* and LDDR */
+   };
+   static motor_wheel_t wheel;
+   unsigned i;
+
+   for (i = 0; i < sizeof(programs) / sizeof(programs[0]); i++)
+   {
+      z80_t *z80 = &wheel.drive.z80;
+      int cycles = 0;
+
+      start_motor(&wheel, MODEL2_DRIVE_TIMED, programs[i].code, (size_t)programs[i].size, true);
+      z80->pc    = 0;
+      z80->sp    = 0xF000;
+      while (z80->pc != (unsigned)programs[i].size + (i == 2 ? 1u : 0u) && cycles < 1000)
+         cycles += z80_run(z80, 1);
+      CHECK(cycles == programs[i].cycles);
+   }
+}
+
 static void test_motors(void)
 {
    static motor_wheel_t wheel, other;
@@ -373,15 +405,14 @@ static void test_motors(void)
    size_t size;
    unsigned i;
 
-   /* A wheel that nobody holds turns as far as it goes, one that somebody holds does not */
    start_motor(&wheel, MODEL2_DRIVE_TIMED, timed_program, sizeof(timed_program), true);
-   CHECK(!model2_drive_replies(&wheel.drive));
+   CHECK(model2_drive_replies(&wheel.drive));
    run_motor(&wheel, 0xC0, 3);
    CHECK(wheel.force == 0.0f && model2_drive_read(&wheel.drive) == 0x80);
    run_motor(&wheel, 0x5F, 300);   /* the power is inverted: 20h */
-   CHECK(wheel.force < -0.49f && wheel.force > -0.52f && model2_drive_read(&wheel.drive) == 0x00);
+   CHECK(wheel.force < -0.49f && wheel.force > -0.52f && model2_drive_read(&wheel.drive) == 0x80);
    run_motor(&wheel, 0x9F, 300);
-   CHECK(wheel.force > 0.49f && wheel.force < 0.52f && model2_drive_read(&wheel.drive) == 0xFF);
+   CHECK(wheel.force > 0.49f && wheel.force < 0.52f && model2_drive_read(&wheel.drive) == 0x80);
    wheel.position = 0x40;
    run_motor(&wheel, 0x9F, 2);
    CHECK(model2_drive_read(&wheel.drive) == 0x40);
@@ -401,8 +432,8 @@ static void test_motors(void)
    start_motor(&wheel, MODEL2_DRIVE_CTC, ctc_program, sizeof(ctc_program), true);
    start_motor(&other, MODEL2_DRIVE_CTC, ctc_program, sizeof(ctc_program), true);
    CHECK(model2_drive_replies(&wheel.drive));
-   run_motor(&wheel, 0xFB, 2);
-   CHECK(wheel.force == 63.0f / 127.0f && model2_drive_read(&wheel.drive) == 0xFB);
+   run_motor(&wheel, 0x37, 2);     /* 19 of 63 */
+   CHECK(wheel.force == 38.0f / 127.0f && model2_drive_read(&wheel.drive) == 0x37);
    for (i = 0; i < 20; i++)
       model2_drive_write(&wheel.drive, (UINT8)i);
    open_state(&file, state, true);
@@ -482,6 +513,7 @@ int main(void)
    test_wheel();
    test_ski();
    test_no_forces();
+   test_z80_cycles();
    test_motors();
    printf(failures ? "devices_test: %u failed\n" : "devices_test: ok\n", failures);
    return failures != 0;

@@ -865,6 +865,8 @@ static void run_io_board(model2_t *m)
 
    memcpy(ram, m->analog, sizeof(m->analog));
    memcpy(&ram[0x08], m->buttons, sizeof(m->buttons));
+   if (m->drive && model2_drive_replies(m->drive))
+      ram[0x0A] = model2_drive_read(m->drive);
    memset(&ram[0x0B], 0xFF, 4);       /* DIP switches, and buttons that no game has */
    set_lamps(m, ram[0x0F]);
    if (m->game.inputs & (GAME_INPUT_GUN1 | GAME_INPUT_GUN2))
