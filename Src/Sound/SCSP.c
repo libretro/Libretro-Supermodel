@@ -1525,8 +1525,24 @@ static void run_slot(scsp_t *chip, int number, int count, bool mixes)
          const int shift      = by > SILENT ? 22 : (int)(by >> 6) + 7;
          INT16 *to            = samples + done;
          UINT32 phase         = slot->phase;
+         /* All that a kernel may read, from the first word on */
+         const UINT32 more    = (UINT32)((phase + (UINT32)(stays + SCSP_VECTOR) * step) >> 14) + 2;
+         scsp_wave_t wave;
          int i;
 
+         wave.is_8bit = slot->is_8bit != 0;
+         wave.start   = ((wave.is_8bit ? slot->start : slot->start >> 1) + (from & mask));
+         if ((from & mask) + more <= mask && (wave.start >> wave.is_8bit) + more < RAM_MASK)
+         {
+            wave.ram    = ram;
+            wave.phase  = phase;
+            wave.step   = step;
+            wave.invert = invert;
+            wave.factor = slot->direct ? 1 : factor;
+            wave.shift  = slot->direct ? 0 : shift;
+            chip->kernels->wave(to, &wave, stays);
+            goto played;
+         }
          if (slot->is_8bit)
          {
             for (i = 0; i < stays; i++, phase += step)
@@ -1557,8 +1573,9 @@ static void run_slot(scsp_t *chip, int number, int count, bool mixes)
             for (i = 0; i < stays; i++)
                to[i] = (INT16)((to[i] * factor) >> shift);
          }
+played:
          heard = true;
-         shown = (UINT16)(from + ((phase - step) >> 14));
+         shown = (UINT16)(from + ((slot->phase + (UINT32)(stays - 1) * step) >> 14));
       }
       advance(slot, (UINT32)stays * step);
       skip_lfo(slot, (unsigned)stays);

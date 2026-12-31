@@ -222,7 +222,7 @@ typedef struct scsp
       INT32 inputs[16][SCSP_MAX_BLOCK];
    } queue;
    /* The output of each slot in a block, and the last four samples before */
-   INT16 made[SCSP_SLOTS][4 + SCSP_MAX_BLOCK];
+   INT16 made[SCSP_SLOTS][4 + SCSP_MAX_BLOCK + SCSP_VECTOR];
    const scsp_kernels_t *kernels;
 } scsp_t;
 

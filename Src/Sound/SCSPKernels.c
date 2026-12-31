@@ -158,9 +158,40 @@ static void finish_c(INT16 *out, const INT32 *left, const INT32 *right, const IN
    }
 }
 
+static void wave_c(INT16 *to, const scsp_wave_t *wave, int count)
+{
+   const UINT32 invert = wave->invert;
+   const UINT32 step   = wave->step;
+   const INT32 factor  = wave->factor;
+   const int shift     = wave->shift;
+   UINT32 phase        = wave->phase;
+   int i;
+
+   if (wave->is_8bit)
+      for (i = 0; i < count; i++, phase += step)
+      {
+         const UINT32 at   = wave->start + (phase >> 14);
+         const INT32 part  = (INT32)((phase >> 8) & 0x3F);
+         const UINT32 word = (UINT32)wave->ram[at >> 1] << 16 | wave->ram[(at >> 1) + 1];
+         const UINT32 two  = word << ((at & 1) * 8);
+         const INT32 a     = (INT16)((two >> 16 & 0xFF00) ^ invert);
+         const INT32 b     = (INT16)((two >> 8 & 0xFF00) ^ invert);
+         to[i] = (INT16)((((a * (0x40 - part) + b * part) >> 6) * factor) >> shift);
+      }
+   else
+      for (i = 0; i < count; i++, phase += step)
+      {
+         const UINT16 *from = &wave->ram[wave->start + (phase >> 14)];
+         const INT32 part   = (INT32)((phase >> 8) & 0x3F);
+         const INT32 a      = (INT16)(from[0] ^ invert);
+         const INT32 b      = (INT16)(from[1] ^ invert);
+         to[i] = (INT16)((((a * (0x40 - part) + b * part) >> 6) * factor) >> shift);
+      }
+}
+
 static const scsp_kernels_t kernels_c =
 {
-   "C", sum_c, hold_c, unpack_c, pack_c, effect_c, mix_c, send_c, finish_c
+   "C", sum_c, hold_c, unpack_c, pack_c, effect_c, mix_c, send_c, finish_c, wave_c
 };
 
 /*
@@ -219,6 +250,7 @@ TARGET static INLINE __m128i max_sse2(__m128i a, __m128i b)
    return CHOOSE(greater, a, b);
 }
 
+#define WAVE               wave_c
 #include "SCSPVector.h"
 #undef CHOOSE
 #endif
@@ -253,6 +285,7 @@ TARGET static INLINE __m128i max_sse2(__m128i a, __m128i b)
 #define LOG2(v)            SSE_LOG2(v)
 #define STEREO(l, r)       _mm_blend_epi16(l, _mm_slli_epi32(r, 16), 0xAA)
 #define DONE()             ((void)0)
+#define WAVE               wave_c
 #include "SCSPVector.h"
 #endif
 
@@ -294,6 +327,49 @@ TARGET static INLINE __m128i max_sse2(__m128i a, __m128i b)
    _mm256_sub_epi32(_mm256_srli_epi32(_mm256_castps_si256(_mm256_cvtepi32_ps(v)), 23), _mm256_set1_epi32(127))
 #define STEREO(l, r)       _mm256_blend_epi16(l, _mm256_slli_epi32(r, 16), 0xAA)
 #define DONE()             _mm256_zeroupper()
+#define WAVE               wave_avx2
+
+TARGET static void wave_avx2(INT16 *to, const scsp_wave_t *wave, int count)
+{
+   const __m256i start  = _mm256_set1_epi32((INT32)wave->start);
+   const __m256i invert = _mm256_set1_epi16((INT16)wave->invert);
+   const __m256i factor = _mm256_set1_epi32(wave->factor);
+   const __m128i shift  = _mm_cvtsi32_si128(wave->shift);
+   const __m256i step   = _mm256_set1_epi32((INT32)(wave->step * 8));
+   const __m256i ones   = _mm256_set1_epi32(1);
+   /* 0x40 - part in the lower half and part in the upper one are this much for each, and 0x40 */
+   const __m256i pair   = _mm256_set1_epi32(0xFFFF);
+   __m256i phase        = _mm256_add_epi32(_mm256_set1_epi32((INT32)wave->phase),
+         _mm256_mullo_epi32(_mm256_set1_epi32((INT32)wave->step), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7)));
+   int i;
+
+   for (i = 0; i < count; i += 8)
+   {
+      const __m256i at   = _mm256_add_epi32(start, _mm256_srli_epi32(phase, 14));
+      const __m256i part = _mm256_and_si256(_mm256_srli_epi32(phase, 8), _mm256_set1_epi32(0x3F));
+      const __m256i by   = _mm256_add_epi32(_mm256_mullo_epi32(part, pair), _mm256_set1_epi32(0x40));
+      __m256i two, sample;
+
+      if (wave->is_8bit)
+      {
+         /* The upper byte of a word is the first */
+         two = _mm256_i32gather_epi32((const int *)(const void *)wave->ram, _mm256_srli_epi32(at, 1), 2);
+         two = _mm256_or_si256(_mm256_slli_epi32(two, 16), _mm256_srli_epi32(two, 16));
+         two = _mm256_sllv_epi32(two, _mm256_slli_epi32(_mm256_and_si256(at, ones), 3));
+         two = _mm256_or_si256(_mm256_and_si256(_mm256_srli_epi32(two, 16), _mm256_set1_epi32(0xFF00)),
+               _mm256_and_si256(_mm256_slli_epi32(two, 8), _mm256_set1_epi32((INT32)0xFF000000)));
+      }
+      else
+         two = _mm256_i32gather_epi32((const int *)(const void *)wave->ram, at, 2);
+      sample = _mm256_srai_epi32(_mm256_madd_epi16(_mm256_xor_si256(two, invert), by), 6);
+      sample = _mm256_sra_epi32(_mm256_madd_epi16(sample, factor), shift);
+      _mm_storeu_si128((__m128i *)(void *)(to + i), _mm256_castsi256_si128(_mm256_permute4x64_epi64(
+                  _mm256_packs_epi32(sample, sample), 0x08)));
+      phase  = _mm256_add_epi32(phase, step);
+   }
+   DONE();
+}
+
 #include "SCSPVector.h"
 #endif
 
@@ -331,6 +407,7 @@ TARGET static INLINE __m128i max_sse2(__m128i a, __m128i b)
 #define LOG2(v)            vsubq_s32(vdupq_n_s32(31), vclzq_s32(v))
 #define STEREO(l, r)       vsliq_n_s32(l, r, 16)
 #define DONE()             ((void)0)
+#define WAVE               wave_c
 #include "SCSPVector.h"
 #endif
 

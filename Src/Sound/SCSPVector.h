@@ -163,9 +163,10 @@ TARGET static void KERNEL(finish)(INT16 *out, const INT32 *left, const INT32 *ri
 static const scsp_kernels_t KERNEL(kernels) =
 {
    KERNEL_NAME, KERNEL(sum), KERNEL(hold), KERNEL(unpack), KERNEL(pack), KERNEL(effect), KERNEL(mix),
-   KERNEL(send), KERNEL(finish)
+   KERNEL(send), KERNEL(finish), WAVE
 };
 
+#undef WAVE
 #undef PRODUCT
 #undef HOLD
 #undef KERNEL

@@ -29,6 +29,8 @@
 #ifndef INCLUDED_SCSPKERNELS_H
 #define INCLUDED_SCSPKERNELS_H
 
+#include <boolean.h>
+
 #include "Types.h"
 
 #ifdef __cplusplus
@@ -44,6 +46,18 @@ typedef struct scsp_term
    const INT32 *x;      /* 24 bits */
    INT32 y;             /* 13 bits, 1.12 */
 } scsp_term_t;
+
+/* What a slot plays while nothing of it changes and it is all in one piece */
+typedef struct scsp_wave
+{
+   const UINT16 *ram;
+   UINT32 start;        /* in bytes if they are of 8 bits, or else in words */
+   UINT32 phase, step;  /* from there on, 18.14 */
+   UINT32 invert;       /* the bits that are turned around */
+   INT32 factor;        /* the volume, 7 bits, */
+   int shift;           /* and what the product is shifted to the right */
+   bool is_8bit;
+} scsp_wave_t;
 
 /* How a sum of the DSP is taken from its 26 bits to 24 */
 enum
@@ -71,6 +85,8 @@ typedef struct scsp_kernels
    void (*send)(INT32 *to, const INT16 *from, int shift, int count);
    /* Both channels and what is added to them, held within 16 bits */
    void (*finish)(INT16 *out, const INT32 *left, const INT32 *right, const INT32 *added, int count);
+   /* Each sample is between two of the wave. This one, too, reads and writes whole vectors, and a word more. */
+   void (*wave)(INT16 *to, const scsp_wave_t *wave, int count);
 } scsp_kernels_t;
 
 /* The best ones for a CPU with the features @cpu, of cpu_features_get() */
