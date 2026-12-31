@@ -114,26 +114,46 @@ static unsigned send_frame(namco22_render_t *r)
 ******************************************************************************/
 
 /*
- * Which texel it is is what is before the point of u or v, also below 0. There the shader, which adds a bit as a float
- * loses some, would be off by one. So all of a polygon that is below 0 goes to where the same texels are above it:
- * returns how many times 0x1000 that is away.
+ * A texel is what a coordinate has without its fraction, which for those below 0 is the next higher whole one. The
+ * shader has to add a little to them, since most are whole and the way there loses some of it: -1 would become 0.
+ * So all of a polygon that is below 0 goes to where the same texels are above it. The larger they are, the more
+ * is lost, so that those past 0x1000 come back. One with the same texel all over takes the middle of that, which
+ * nothing that is lost can leave. Returns how many times 0x1000 it went up.
+ * @moves: whether it can. A stencil's holes are at the same place there for v, but not for u.
  */
-static UINT32 raise_texels(const namco23_corner_t *corners, int count, int which, float *base)
+static INT32 move_texels(const namco23_corner_t *corners, int count, int which, bool moves, float *base)
 {
-   float least = 0.0f;
-   UINT32 times;
+   float least = 65536.0f;
+   float most  = -65536.0f;
+   INT32 times;
    int i;
 
    for (i = 0; i < count; i++)
    {
       const float value = *base + corners[i].values[which] / corners[i].values[0];
-      if (!(value <= 0.0f) || value < -65536.0f)
-         return 0;
+
       least = MIN(least, value);
+      most  = MAX(most, value);
    }
-   if (least == 0.0f)
+   if (most - least < 1.0f / 64.0f)
+   {
+      const float texel = (float)(INT32)(least + (least < 0.0f ? -1.0f : 1.0f) / 64.0f);
+
+      least  = texel;
+      most   = texel;
+      *base += texel + (texel < 0.0f ? -0.5f : 0.5f) - (*base + corners[0].values[which] / corners[0].values[0]);
+   }
+   if (!moves)
       return 0;
-   times  = (UINT32)(-least / 4096.0f) + 1;
+   if (least >= 0.0f)
+   {
+      times  = -(INT32)((least + 1.0f / 16.0f) / 4096.0f);
+      *base += (float)times * 4096.0f;
+      return times;
+   }
+   if (most > 0.0f || least < -65536.0f)
+      return 0;
+   times  = (INT32)(-least / 4096.0f) + 1;
    *base += (float)times * 4096.0f + 1.0f - 1.0f / 512.0f;
    return times;
 }
@@ -209,11 +229,8 @@ static void put_polygon(namco22_render_t *r, const namco23_frame_t *frame, const
    }
    namco22_render_set_look(&r->looks[look * LOOK], layers->fog_rgb, fade_rgb, fade, q->polygon_fade, alpha, q->alpha_pen);
    memcpy(base, q->base, sizeof(base));
-   if (!q->stencil)                      /* whose holes are not at the same place there */
-   {
-      raise_texels(&frame->corners[q->first], q->corners, 1, &base[0]);
-      bank -= raise_texels(&frame->corners[q->first], q->corners, 2, &base[1]) << 12;
-   }
+   move_texels(&frame->corners[q->first], q->corners, 1, !q->stencil, &base[0]);
+   bank -= (UINT32)move_texels(&frame->corners[q->first], q->corners, 2, true, &base[1]) << 12;
    c.bits  = (UINT8)(IS_TEXTURED | IS_SHADED | IS_SUPER | (q->over_text ? IS_OVER_TEXT : 0));
    c.fog   = (UINT8)(0xFF - q->fog);
    c.pen   = pen;
