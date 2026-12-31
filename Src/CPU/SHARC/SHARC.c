@@ -1884,6 +1884,7 @@ static INLINE void wait_for_pin(sharc_t *sharc)
    if (sharc->icount > 4 && !s->mode1_delay && !(s->dma_busy | s->dma_delay))
    {
       s->old_astat[0] = s->old_astat[1] = s->old_astat[2] = s->astat;
+      sharc->waited   = sharc->icount - 1;
       sharc->icount   = 1;
    }
 }
@@ -2338,8 +2339,16 @@ static void end_pass(sharc_t *sharc)
       go_to(s, s->pcstk);
 }
 
+/* It is not delayed, and nothing else happens with it */
+static INLINE bool is_simple_jump(const sharc_t *sharc, const sharc_op_t *op)
+{
+   const unsigned kind = sharc->kinds[op->hi >> 7];
+   return (kind == OP_JUMP || kind == OP_JUMP_RELATIVE) && !(op->hi & 0xC0) && !(op->lo & 0x05000000);
+}
+
 /* Executes what comes one after another, with nothing else going on: only the program counter is
- * kept, and not all of the pipeline. Counted loops belong to it. Stops at whatever is different. */
+ * kept, and not all of the pipeline. Counted loops belong to it, and
+ * most jumps. Stops at whatever is different. */
 static void run_straight(sharc_t *sharc)
 {
    sharc_state_t *s  = &sharc->state;
@@ -2374,7 +2383,24 @@ static void run_straight(sharc_t *sharc)
          if (op->hi != word >> 16 || op->lo != lo)
             decode(sharc, op, word >> 16, lo);
          if (!op->execute)
-            goto done;
+         {
+            /* Jumps end most runs, but the usual ones leave the pipeline as it is */
+            if (pc == last || s->mode1_delay || !is_simple_jump(sharc, op))
+               goto done;
+            next    = sharc->kinds[op->hi >> 7] == OP_JUMP ? op->lo & ADDR_MASK : pc + SIGN_EXTEND(op->lo, 24);
+            if (next == pc)           /* it may wait */
+               goto done;
+            if (if_condition(s, op->hi >> 1 & 31))
+               s->pc = next;
+            else
+            {
+               s->pc = pc;
+               next  = pc + 1;
+            }
+            before[executed++ & 3] = s->astat;
+            sharc->icount--;
+            break;
+         }
          before[executed & 3] = s->astat;
          s->pc                = pc;
          next                 = pc + 1;
@@ -2423,6 +2449,7 @@ int sharc_run(sharc_t *sharc, int cycles)
    sharc_state_t *s = &sharc->state;
    int ran;
 
+   sharc->waited = 0;
    if (cycles <= 0)
       return 0;
    if (s->failed)

@@ -861,12 +861,38 @@ static int execute_any(mb86233_t *tgp, UINT32 op)
 
 INSTRUCTIONS(LOAD_FUNCTION, MOVE_FUNCTION, REGISTER_FUNCTION, CALCULATE_FUNCTION)
 
+/* What is left of the opcodes */
+#define PART_FUNCTION(name, mask, bits) \
+   static int name(mb86233_t *tgp, UINT32 op) { return execute(tgp, (op & ~(mask)) | (bits)); }
+PART_FUNCTION(branch_always,   0xFFFE0000u, 0xBF600000u)
+PART_FUNCTION(branch_call,     0xFFFE4000u, 0xBF640000u)
+PART_FUNCTION(branch_return,   0xFFFE0000u, 0xBF6A0000u)
+PART_FUNCTION(branch_register, 0xFFFE4000u, 0xBF624000u)
+PART_FUNCTION(branch_until_c0, 0xFFFE0000u, 0xFE000000u)
+PART_FUNCTION(branch_until_c1, 0xFFFE0000u, 0xFE200000u)
+PART_FUNCTION(branch_if,       0xFC000000u, 0xBC000000u)
+PART_FUNCTION(branch_unless,   0xFC000000u, 0xFC000000u)
+PART_FUNCTION(load_any,        0xFC000000u, 0x00000000u)
+PART_FUNCTION(register_any,    0xFC1C0000u, 0x1C1C0000u)
+PART_FUNCTION(move_any,        0xFC000000u, 0x1C000000u)
+PART_FUNCTION(set_a,           0xFF000000u, 0x39000000u)
+PART_FUNCTION(set_b,           0xFF000000u, 0x3A000000u)
+PART_FUNCTION(set_d,           0xFF000000u, 0x3B000000u)
+PART_FUNCTION(control_any,     0xFC000000u, 0x3C000000u)
+
+/* Opcodes 10 to 1F are all the same */
+static int set_register(mb86233_t *tgp, UINT32 op)
+{
+   write_register(tgp, op >> 24, SIGN_EXTEND(op, 24));
+   return DONE;
+}
+
 #define LOAD_ENTRY(alu, kind)       { load_ ## alu ## _ ## kind, KIND_MASK, LOAD_BITS(alu, kind) },
 #define MOVE_ENTRY(alu, kind)       { move_ ## alu ## _ ## kind, KIND_MASK, MOVE_BITS(alu, kind) },
 #define REGISTER_ENTRY(alu, kind)   { register_ ## alu ## _ ## kind, REGISTER_MASK, REGISTER_BITS(alu, kind) },
 #define CALCULATE_ENTRY(alu)        { calculate_ ## alu, KIND_MASK, CALCULATE_BITS(alu) },
 
-/* The last one is for all others */
+/* The first one that fits, and the last one is for all others */
 static const struct
 {
    int (*execute)(mb86233_t *tgp, UINT32 op);
@@ -874,22 +900,36 @@ static const struct
 } instructions[] =
 {
    INSTRUCTIONS(LOAD_ENTRY, MOVE_ENTRY, REGISTER_ENTRY, CALCULATE_ENTRY)
+   /* The rest of each opcode, where fewer bits say what it is */
+   { branch_always,    0xFFFE0000u, 0xBF600000u },
+   { branch_call,      0xFFFE4000u, 0xBF640000u },
+   { branch_return,    0xFFFE0000u, 0xBF6A0000u },
+   { branch_register,  0xFFFE4000u, 0xBF624000u },
+   { branch_until_c0,  0xFFFE0000u, 0xFE000000u },
+   { branch_until_c1,  0xFFFE0000u, 0xFE200000u },
+   { branch_if,        0xFC000000u, 0xBC000000u },
+   { branch_unless,    0xFC000000u, 0xFC000000u },
+   { load_any,         0xFC000000u, 0x00000000u },
+   { register_any,     0xFC1C0000u, 0x1C1C0000u },
+   { move_any,         0xFC000000u, 0x1C000000u },
+   { set_a,            0xFF000000u, 0x39000000u },
+   { set_b,            0xFF000000u, 0x3A000000u },
+   { set_d,            0xFF000000u, 0x3B000000u },
+   { set_register,     0xC0000000u, 0x40000000u },
+   { control_any,      0xFC000000u, 0x3C000000u },
    { execute_any, 0, 0 }
 };
 
 /* Their numbers have to be of 8 bits */
-typedef char instructions_fit[sizeof(instructions) / sizeof(instructions[0]) <= 256 ? 1 : -1];
+typedef char instructions_fit[sizeof(instructions) / sizeof(instructions[0]) <= MB86233_UNKNOWN ? 1 : -1];
 
-static void find_kinds(mb86233_t *tgp)
+static UINT8 find_kind(UINT32 op)
 {
-   const unsigned any = sizeof(instructions) / sizeof(instructions[0]) - 1;
-   unsigned i;
-   UINT32 low;
+   unsigned i = 0;
 
-   memset(tgp->kinds, (int)any, sizeof(tgp->kinds));
-   for (i = 0; i < any; i++)
-      for (low = 0; low <= ~instructions[i].mask >> MB86233_KIND_SHIFT; low++)
-         tgp->kinds[(instructions[i].bits >> MB86233_KIND_SHIFT) + low] = (UINT8)i;
+   while ((op & instructions[i].mask) != instructions[i].bits)
+      i++;
+   return (UINT8)i;
 }
 
 int mb86233_run(mb86233_t *tgp, int cycles)
@@ -900,12 +940,24 @@ int mb86233_run(mb86233_t *tgp, int cycles)
    while (tgp->icount > 0)
    {
       const UINT32 pc = tgp->pc;
-      const UINT32 op = READ_PROGRAM(tgp, pc);
+      UINT32 op     = 0;
+      unsigned kind = MB86233_UNKNOWN;
       int done;
 
+      if (pc < tgp->program_words)
+      {
+         op   = tgp->program[pc];
+         kind = tgp->kinds[pc];
+      }
+      if (kind == MB86233_UNKNOWN)
+      {
+         kind = find_kind(op);
+         if (pc < tgp->program_words)
+            tgp->kinds[pc] = (UINT8)kind;
+      }
       tgp->ppc = (UINT16)pc;
       tgp->pc  = (UINT16)(pc + 1);
-      done     = instructions[tgp->kinds[op >> MB86233_KIND_SHIFT]].execute(tgp, op);
+      done     = instructions[kind].execute(tgp, op);
       if (done == STALLED)
       {
          tgp->pc      = tgp->ppc;
@@ -956,6 +1008,7 @@ void mb86233_reset(mb86233_t *tgp)
    tgp->mode       = 1;
    tgp->stalled    = false;
    memset(tgp->callers, 0, sizeof(tgp->callers));
+   memset(tgp->kinds, MB86233_UNKNOWN, sizeof(tgp->kinds));
 }
 
 void mb86233_init(mb86233_t *tgp, const mb86233_ports_t *ports, const UINT32 *program, UINT32 program_words)
@@ -964,7 +1017,6 @@ void mb86233_init(mb86233_t *tgp, const mb86233_ports_t *ports, const UINT32 *pr
    tgp->ports         = ports;
    tgp->program       = program;
    tgp->program_words = program_words;
-   find_kinds(tgp);
    mb86233_reset(tgp);
 }
 
@@ -1016,4 +1068,5 @@ void mb86233_load_state(mb86233_t *tgp, blockfile_t *file, const char *name)
    }
    transfer_state(tgp, file);
    tgp->stalled = false;
+   memset(tgp->kinds, MB86233_UNKNOWN, sizeof(tgp->kinds));
 }

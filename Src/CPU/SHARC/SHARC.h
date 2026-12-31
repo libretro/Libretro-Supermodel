@@ -138,6 +138,8 @@ typedef struct sharc
    const sharc_ports_t *ports;
    int icount;
    int requested;                   /* by sharc_run(), what was given up not included */
+   int waited;                      /* cycles at the end of the last run that did nothing, as before each there is
+                                     * nothing to do until a pin or the host says so. 0 if it does not wait. */
    UINT8 kinds[512];                /* of the instructions, by their upper 9 bits */
    sharc_op_t ops[SHARC_OPS];       /* by the lower bits of their address */
    sharc_state_t state;

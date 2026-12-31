@@ -917,7 +917,7 @@ static void test_tgp_kinds(void)
 {
    static UINT32 program[4];
    static mb86233_ports_t ports[2];
-   const UINT32 opcodes = MB86233_KIND_SHIFT;
+   const UINT32 opcodes = 15;                                   /* the bits above say what an instruction does */
    UINT32 seed          = 7;
    UINT32 kind, special = 0;
    UINT8 any;
@@ -933,13 +933,17 @@ static void test_tgp_kinds(void)
       ports[i].write_port = hash_write_port;
       mb86233_init(&tgps[i], &ports[i], program, 4);
    }
-   any = tgps[0].kinds[0x3F << (26 - opcodes)];                 /* of a branch */
-   memset(tgps[1].kinds, any, sizeof(tgps[1].kinds));
-   for (kind = 0; kind < sizeof(tgps[0].kinds); kind++)
+   program[0] = 0x04000000;                                     /* that there is not */
+   mb86233_run(&tgps[0], 1);
+   any = tgps[0].kinds[0];
+   for (kind = 0; kind < 1u << (32 - opcodes); kind++)
    {
-      if (tgps[0].kinds[kind] != any)
+      program[0] = kind << opcodes;
+      mb86233_reset(&tgps[0]);
+      mb86233_run(&tgps[0], 1);
+      if (tgps[0].kinds[0] != any)
          special++;
-      else if (kind % 211)
+      if (tgps[0].kinds[0] == any ? kind % 211 != 0 : kind % 64 > 15 && kind % 7)
          continue;
       for (round = 0; round < 6; round++)
       {
@@ -967,6 +971,7 @@ static void test_tgp_kinds(void)
          for (i = 0; i < MB86233_RAM_WORDS; i++)
             tgp->ram[i] = random_word(&seed);
          memcpy(&tgps[1].st, &tgp->st, offsetof(mb86233_t, kinds) - offsetof(mb86233_t, st));
+         memset(tgps[1].kinds, any, sizeof(tgps[1].kinds));
 
          k              = 2 + (round & 1);
          hash           = tgp_hash;
@@ -982,7 +987,7 @@ static void test_tgp_kinds(void)
          }
       }
    }
-   CHECK(special > 150);
+   CHECK(special > 0x8000);
 }
 
 /******************************************************************************
@@ -1068,6 +1073,7 @@ static void test_sharc_waits(void)
    for (i = 0; i < 1000; i++)
       CHECK(sharc_run(&slow, 1) == 1);
    CHECK(!memcmp(&sharc.state, &slow.state, sizeof(sharc.state)));
+   CHECK(sharc.waited > 980 && !slow.waited);
    CHECK(sharc.state.pc == 0x20009 && !num_written);
 
    blockfile_open_write(&file, state, sizeof(state));

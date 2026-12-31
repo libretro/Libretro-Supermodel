@@ -57,7 +57,8 @@ extern "C" {
 #endif
 
 #define MB86233_RAM_WORDS 0x400
-#define MB86233_KIND_SHIFT 15
+#define MB86233_PROGRAM_WORDS 0x1000
+#define MB86233_UNKNOWN   0xFF
 
 /* What is around the chip */
 typedef struct mb86233_ports
@@ -100,11 +101,13 @@ typedef struct mb86233
    int requested;                   /* by mb86233_run(), what was given up not included */
    bool stalled;
    bool inputs[4];                  /* pins that branches test */
-   UINT8 kinds[1 << (32 - MB86233_KIND_SHIFT)];    /* of the instructions, by the bits that say what they do */
+   UINT8 kinds[MB86233_PROGRAM_WORDS];    /* of the instructions, or MB86233_UNKNOWN until they are executed */
 } mb86233_t;
 
-/* @program has to stay there. Past the end of it instructions are 0. */
+/* @program has to stay there, and has up to MB86233_PROGRAM_WORDS. Past the end of it instructions are 0. */
 void mb86233_init(mb86233_t *tgp, const mb86233_ports_t *ports, const UINT32 *program, UINT32 program_words);
+/* To be called after the program is written to. A reset and mb86233_load_state() do it for all of it. */
+#define mb86233_written(tgp, addr) ((tgp)->kinds[addr] = MB86233_UNKNOWN)
 /* The RAM stays as it is */
 void mb86233_reset(mb86233_t *tgp);
 

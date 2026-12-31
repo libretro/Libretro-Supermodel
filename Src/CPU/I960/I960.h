@@ -177,6 +177,15 @@ int i960_run(i960_t *cpu, int cycles);
 /* For the handlers of the bus: the access takes some cycles more */
 #define i960_wait(cpu, cycles) do { if (!(cpu)->fetching) (cpu)->icount -= (cycles); } while (0)
 
+/* Something else has to run soon: this run ends after so many cycles, if it goes on for longer */
+#define i960_limit(cpu, cycles) do { \
+   if ((cpu)->running && (cpu)->icount > (cycles)) \
+   { \
+      (cpu)->requested -= (cpu)->icount - (cycles); \
+      (cpu)->icount     = (cycles); \
+   } \
+} while (0)
+
 /* ...or cannot be completed now, as with an empty FIFO. The rest of this run is
  * given up, and the instruction executed again in the next. */
 void i960_stall(i960_t *cpu);

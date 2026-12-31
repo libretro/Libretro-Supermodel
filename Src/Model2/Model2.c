@@ -73,7 +73,8 @@
 #define UART_CLOCK      1600          /* 500 kHz */
 #define LINE_TIME       32800         /* 656 pixels at 16 MHz */
 #define LINES           424
-#define AHEAD           (64 * MAIN_CYCLE)   /* how far a CPU may get ahead of the other */
+#define AHEAD_CYCLES    64                  /* how far a CPU may get ahead of the other */
+#define AHEAD           (AHEAD_CYCLES * MAIN_CYCLE)
 
 #define WAIT_CYCLES     3             /* for each wait that is set, as measured */
 #define END_OF_LIST     0x07800F0F    /* a command of the geometry engine */
@@ -289,6 +290,15 @@ static void wake(model2_t *m, int cpu, int by)
       sharc_end_run(m->sharc);
 }
 
+/* The SHARC has been waiting for the main CPU, which must not be long ahead of it from now on */
+static void wake_sharc(model2_t *m)
+{
+   if (!m->state.halted[MODEL2_COPRO])
+      return;
+   wake(m, MODEL2_COPRO, MODEL2_MAIN);
+   i960_limit(&m->main_cpu, AHEAD_CYCLES);
+}
+
 /* The SHARC has two pins to know whether there is something for it, or room */
 static INLINE void update_pins(model2_t *m)
 {
@@ -296,6 +306,7 @@ static INLINE void update_pins(model2_t *m)
       return;
    sharc_set_flag(m->sharc, 0, !m->state.fifos[TO_COPRO].count);
    sharc_set_flag(m->sharc, 1, m->state.fifos[FROM_COPRO].count >= m->fifo_words);
+   wake_sharc(m);
 }
 
 static INLINE UINT32 fifo_read(model2_t *m, int which)
@@ -379,7 +390,10 @@ static void write_copro_control(model2_t *m, UINT32 data, UINT32 mask)
 
          s->copro_held   = false;
          if (m->sharc)
+         {
             sharc_set_halt(m->sharc, false);
+            s->halted[MODEL2_COPRO] = false;
+         }
          else if (!m->tgpx4)
             mb86233_reset(&m->copro);
          if (s->time[MODEL2_COPRO] < now)
@@ -398,7 +412,11 @@ static INLINE void write_copro(model2_t *m, UINT32 data)
    else if (m->tgpx4)
       m->tgpx4->state.program[m->state.copro_count++ & (MB86235_PROGRAM_WORDS - 1)] = data;
    else
-      m->copro_program[m->state.copro_count++ & (COPRO_RAM_SIZE / 4 - 1)] = data;
+   {
+      const UINT32 addr      = m->state.copro_count++ & (COPRO_RAM_SIZE / 4 - 1);
+      m->copro_program[addr] = data;
+      mb86233_written(&m->copro, addr);
+   }
 }
 
 static UINT32 lookup_sincos(const model2_t *m, UINT32 which)
@@ -1385,7 +1403,10 @@ static void write_word(model2_t *m, UINT32 addr, UINT32 data, UINT32 mask)
          else if (addr >= 0x84000 && addr < 0x88000)
             write_copro(m, data);
          else if (m->sharc && addr >= 0xC0000 && addr < 0xC1000)
+         {
             sharc_write_host(m->sharc, (addr & 0xFFF) / 4, data);
+            wake_sharc(m);
+         }
          break;
       case 0x009:
       case 0x00E:
@@ -1930,6 +1951,11 @@ static void run_cpus(model2_t *m)
       ran          = is_main ? i960_run(&m->main_cpu, cycles) : m->sharc ? sharc_run(m->sharc, cycles)
          : m->tgpx4 ? mb86235_run(m->tgpx4, cycles) : mb86233_run(&m->copro, cycles);
       m->running   = MODEL2_NUM_CPUS;
+      if (!is_main && m->sharc && m->sharc->waited)
+      {
+         ran                    -= m->sharc->waited;
+         s->halted[MODEL2_COPRO] = true;
+      }
       s->time[cpu] += (INT64)(ran > 0 ? ran : 1) * cycle;
       if (is_main)
          run_timers(m);
