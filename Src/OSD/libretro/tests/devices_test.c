@@ -398,6 +398,52 @@ static void test_z80_cycles(void)
    }
 }
 
+/* Loops that only wait are not run, but it has to be as if they were. The others are: a byte changes, a port is
+ * read, a register counts, or it is only the same as the time before the last. */
+static void test_z80_waits(void)
+{
+   static const UINT8 programs[][24] =
+   {
+      { 0x3A, 0x01, 0xE2, 0xFE, 0x50, 0xDA, 0x00, 0x00, 0x18, 0xFE },  /* LD A,(E201); CP 50; JP C */
+      { 0x3A, 0x01, 0xE2, 0xB7, 0x28, 0xFA, 0x18, 0xFE },  /* OR A; JR Z */
+      { 0x18, 0xFE },  /* JR to itself */
+      { 0x21, 0x01, 0xE3, 0x34, 0x3A, 0x01, 0xE2, 0xB7, 0xCA, 0x00, 0x00, 0x18, 0xFE },  /* INC (HL) */
+      { 0x13, 0x3A, 0x01, 0xE2, 0xB7, 0x28, 0xF9, 0x18, 0xFE },  /* INC DE */
+      { 0xD9, 0x3A, 0x01, 0xE2, 0x23, 0xB7, 0x28, 0xF8, 0x18, 0xFE },  /* EXX; INC HL */
+      { 0x78, 0xEE, 0x01, 0x47, 0x3A, 0x01, 0xE2, 0xB7, 0x28, 0xF6, 0x18, 0xFE },  /* B has two values in turn */
+      { 0xDB, 0x20, 0x3A, 0x01, 0xE2, 0xB7, 0x28, 0xF8, 0x18, 0xFE }   /* IN A */
+   };
+   static motor_wheel_t whole, steps;
+   unsigned i;
+   int length;
+
+   for (i = 0; i < sizeof(programs) / sizeof(programs[0]); i++)
+      for (length = 1; length < 400; length += 7)
+      {
+         z80_t *a  = &whole.drive.z80;
+         z80_t *b  = &steps.drive.z80;
+         int ran   = 0;
+         int count = 0;
+
+         start_motor(&whole, MODEL2_DRIVE_TIMED, programs[i], sizeof(programs[i]), true);
+         start_motor(&steps, MODEL2_DRIVE_TIMED, programs[i], sizeof(programs[i]), true);
+         a->pc = b->pc = 0;
+         ran   = z80_run(a, length);
+         while (count < length)
+            count += z80_run(b, 1);
+         CHECK(ran == count && a->pc == b->pc && a->af[a->af_sel] == b->af[b->af_sel]);
+         CHECK(a->af_sel == b->af_sel && a->regs_sel == b->regs_sel && !memcmp(a->regs, b->regs, sizeof(a->regs)));
+         CHECK(!memcmp(whole.drive.state.ram, steps.drive.state.ram, sizeof(whole.drive.state.ram)));
+         /* What it waits for is there */
+         whole.drive.state.ram[0x201] = steps.drive.state.ram[0x201] = 0x60;
+         ran   = z80_run(a, 90);
+         count = 0;
+         while (count < 90)
+            count += z80_run(b, 1);
+         CHECK(ran == count && a->pc == b->pc && a->af[a->af_sel] == b->af[b->af_sel] && !memcmp(a->regs, b->regs, sizeof(a->regs)));
+      }
+}
+
 static void test_motors(void)
 {
    static motor_wheel_t wheel, other;
@@ -514,6 +560,7 @@ int main(void)
    test_ski();
    test_no_forces();
    test_z80_cycles();
+   test_z80_waits();
    test_motors();
    printf(failures ? "devices_test: %u failed\n" : "devices_test: ok\n", failures);
    return failures != 0;

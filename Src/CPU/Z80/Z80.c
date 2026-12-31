@@ -30,6 +30,7 @@
  */
 
 #include <stddef.h>
+#include <string.h>
 
 #include <retro_inline.h>
 
@@ -55,10 +56,11 @@ static INLINE UINT8 read_byte(const bus_t *bus, UINT32 addr)
 #define GetBYTE_mm(a) ( read_byte(bus, ((a)--)&0xFFFF) )
 #define mm_GetBYTE(a) ( read_byte(bus, (--(a))&0xFFFF) )
 
-#define PutBYTE(a,v)  bus_write8(bus, (a)&0xFFFF,v)
-#define PutBYTE_pp(a,v) bus_write8(bus, ((a)++)&0xFFFF,v)
-#define PutBYTE_mm(a,v) bus_write8(bus, ((a)--)&0xFFFF,v)
-#define mm_PutBYTE(a,v) bus_write8(bus, (--(a))&0xFFFF,v)
+/* Loops that do any of this are not skipped: see looped */
+#define PutBYTE(a,v)  (acts = true, bus_write8(bus, (a)&0xFFFF,v))
+#define PutBYTE_pp(a,v) (acts = true, bus_write8(bus, ((a)++)&0xFFFF,v))
+#define PutBYTE_mm(a,v) (acts = true, bus_write8(bus, ((a)--)&0xFFFF,v))
+#define mm_PutBYTE(a,v) (acts = true, bus_write8(bus, (--(a))&0xFFFF,v))
 
 #define GetWORD(a)    (read_byte(bus, (a)&0xFFFF) | (read_byte(bus, ((a)+1)&0xFFFF)<<8))
 
@@ -69,8 +71,8 @@ static INLINE UINT8 read_byte(const bus_t *bus, UINT32 addr)
     PutBYTE((a)+1,((v)>>8));  \
   } while (0)
 
-#define OUTPUT(a,v)   (z80->ran = numCycles - cycles, bus_io_write8(bus, (a)&0xFF,v))
-#define INPUT(a)    ( z80->ran = numCycles - cycles, bus_io_read8(bus, (a)&0xFF) )
+#define OUTPUT(a,v)   (acts = true, z80->ran = numCycles - cycles, bus_io_write8(bus, (a)&0xFF,v))
+#define INPUT(a)    ( acts = true, z80->ran = numCycles - cycles, bus_io_read8(bus, (a)&0xFF) )
 
 /* Flags */
 #define FLAG_C  1
@@ -225,7 +227,19 @@ static const unsigned char cycleTables[5][256] = {
   } while (0)
 
 /* Branching */
-#define Jpc(cond) pc = cond ? GetWORD(pc) : pc+2
+#define Jpc(cond)             \
+  do                          \
+  {                           \
+    if (cond)                 \
+    {                         \
+      const UINT16 from = pc; \
+      pc = GetWORD(pc);       \
+      if (pc < from)          \
+        goto looped;          \
+    }                         \
+    else                      \
+      pc += 2;                \
+  } while (0)
 
 #define CALLC(cond)                     \
   {                                     \
@@ -246,10 +260,14 @@ static const unsigned char cycleTables[5][256] = {
   {                                         \
     if (cond)                               \
     {                                       \
+      const signed char by = (signed char)GetBYTE(pc); \
       cycles -= 5;                          \
-      pc     += (signed char)GetBYTE(pc);   \
+      pc     += by + 1;                     \
+      if (by < 0)                           \
+        goto looped;                        \
     }                                       \
-    pc++;                                   \
+    else                                    \
+      pc++;                                 \
   } while (0)
 
 #define RET_IF(cond)   \
@@ -278,6 +296,14 @@ static const unsigned char cycleTables[5][256] = {
  Functions
 *******************************************************************************/
 
+/* The CPU after a jump back, in the way that z80_run() has it */
+typedef struct loop
+{
+  unsigned int af, bc, de, hl, sp, ix, iy;
+  int cycles;
+  UINT16 pc;
+} loop_t;
+
 int z80_run(z80_t *z80, int numCycles)
 {
   const bus_t *const bus = z80->bus;
@@ -298,7 +324,10 @@ int z80_run(z80_t *z80, int numCycles)
   unsigned int adr = 0;
 
   int cycles = numCycles;
+  bool acts  = true;            /* it has done something else than to read memory since: */
+  loop_t loop;                  /* the last jump back */
 
+  memset(&loop, 0, sizeof(loop));
   while (cycles > 0)
   {
   op = GetBYTE_pp(pc);
@@ -350,6 +379,7 @@ int z80_run(z80_t *z80, int numCycles)
     cycles -= cycleTables[0][0x08];
     z80->af[z80->af_sel] = AF;
     z80->af_sel = 1 - z80->af_sel;
+    acts = true;
     AF = z80->af[z80->af_sel];
     break;
   case 0x09:      /* ADD HL,BC */
@@ -445,7 +475,8 @@ int z80_run(z80_t *z80, int numCycles)
     break;
   case 0x18:      /* JR dd */
     cycles -= cycleTables[0][0x18];
-    pc += (1) ? (signed char) GetBYTE(pc) + 1 : 1;
+    cycles += 5;                        /* the table has them already */
+    JR_IF(1);
     break;
   case 0x19:      /* ADD HL,DE */
     cycles -= cycleTables[0][0x19];
@@ -1745,6 +1776,7 @@ int z80_run(z80_t *z80, int numCycles)
     z80->regs[z80->regs_sel].de = DE;
     z80->regs[z80->regs_sel].hl = HL;
     z80->regs_sel = 1 - z80->regs_sel;
+    acts = true;
     BC = z80->regs[z80->regs_sel].bc;
     DE = z80->regs[z80->regs_sel].de;
     HL = z80->regs[z80->regs_sel].hl;
@@ -3655,6 +3687,32 @@ int z80_run(z80_t *z80, int numCycles)
     break;
     }
 
+    goto interrupts;
+
+  /*
+   * A jump back was taken. If all is as it was after the last one, and it has only read memory and calculated, it
+   * will do the same until something else happens, and that is after this run: only the cycles are counted.
+   */
+looped:
+    if (  !acts && loop.pc == pc && loop.af == AF && loop.bc == BC && loop.de == DE && loop.hl == HL && loop.sp == SP
+       && loop.ix == IX && loop.iy == IY && !z80->nmi_trigger && cycles > 0)
+    {
+      const int cost = loop.cycles - cycles;
+      if (cost > 0)
+        cycles -= (cycles - 1) / cost * cost;
+    }
+    acts        = false;
+    loop.pc     = pc;
+    loop.af     = AF;
+    loop.bc     = BC;
+    loop.de     = DE;
+    loop.hl     = HL;
+    loop.sp     = SP;
+    loop.ix     = IX;
+    loop.iy     = IY;
+    loop.cycles = cycles;
+
+interrupts:
   /* Interrupts */
 
     if (z80->nmi_trigger)   /* NMI triggered (higher priority than INT) */
