@@ -62,6 +62,7 @@
 #include <retro_inline.h>
 #define M68K_INLINE static INLINE
 #include <limits.h>
+#include <string.h>
 
 #if M68K_EMULATE_ADDRESS_ERROR
 #include <setjmp.h>
@@ -862,6 +863,73 @@ extern const uint8    m68ki_ea_idx_cycle_table[];
 extern uint           m68ki_aerr_address;
 extern uint           m68ki_aerr_write_mode;
 extern uint           m68ki_aerr_fc;
+
+/******************************************************************************
+ Supermodel Interface
+******************************************************************************/
+
+/* Most of what a CPU does is to read its program, so that it does not go through the bus */
+M68K_INLINE uint M68KFetch8(uint a)
+{
+	return bus_read8(m68ki_cpu.bus, a);
+}
+
+M68K_INLINE uint M68KFetch16(uint a)
+{
+	const uint at = a - m68ki_cpu.rom_start;
+
+	if(at < m68ki_cpu.rom_ends && !(at & 1))
+	{
+		UINT16 data;
+		memcpy(&data, &m68ki_cpu.rom[at], sizeof(data));
+		return data;
+	}
+	return bus_read16(m68ki_cpu.bus, a);
+}
+
+M68K_INLINE uint M68KFetch32(uint a)
+{
+	const uint at = a - m68ki_cpu.rom_start;
+
+	if(at < m68ki_cpu.rom_ends && !(at & 1))
+	{
+		UINT16 high, low;
+		memcpy(&high, &m68ki_cpu.rom[at], sizeof(high));
+		memcpy(&low, &m68ki_cpu.rom[at + 2], sizeof(low));
+		return ((uint)high << 16) | low;
+	}
+	return bus_read32(m68ki_cpu.bus, a);
+}
+
+M68K_INLINE uint M68KRead8(uint a)
+{
+	return bus_read8(m68ki_cpu.bus, a);
+}
+
+M68K_INLINE uint M68KRead16(uint a)
+{
+	return bus_read16(m68ki_cpu.bus, a);
+}
+
+M68K_INLINE uint M68KRead32(uint a)
+{
+	return bus_read32(m68ki_cpu.bus, a);
+}
+
+M68K_INLINE void M68KWrite8(uint a, uint d)
+{
+	bus_write8(m68ki_cpu.bus, a, (UINT8)d);
+}
+
+M68K_INLINE void M68KWrite16(uint a, uint d)
+{
+	bus_write16(m68ki_cpu.bus, a, (UINT16)d);
+}
+
+M68K_INLINE void M68KWrite32(uint a, uint d)
+{
+	bus_write32(m68ki_cpu.bus, a, d);
+}
 
 /* Read data immediately after the program counter */
 M68K_INLINE uint m68ki_read_imm_16(void);

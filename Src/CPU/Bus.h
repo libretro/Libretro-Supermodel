@@ -30,6 +30,8 @@
 #ifndef INCLUDED_BUS_H
 #define INCLUDED_BUS_H
 
+#include <boolean.h>
+
 #include "Types.h"
 
 #ifdef __cplusplus
@@ -55,6 +57,10 @@ typedef struct bus
    const UINT8 *rom;
    UINT32 rom_start;
    UINT32 rom_size;
+   /* For a 68K, to skip loops that wait: whether reading the byte or 16-bit word there does nothing
+    * else, and gives the same until the end of the run if the 68K does not write to it. For a byte that it
+    * @writes: whether writing the same there again does nothing. May be NULL. */
+   bool (*steady)(void *object, UINT32 addr, bool writes);
 } bus_t;
 
 /* An empty bus: reads give all ones and writes go nowhere. The machine then

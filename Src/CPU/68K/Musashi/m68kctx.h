@@ -26,7 +26,11 @@
  * save state management. It is used internally by m68kcpu.h. 
  */
  
+#ifndef M68KCTX__HEADER
+#define M68KCTX__HEADER
+
 #include "Types.h"	/* Supermodel types */
+#include "CPU/Bus.h"
 
 typedef struct
 {
@@ -84,4 +88,12 @@ typedef struct
 	void (*set_fc_callback)(unsigned int new_fc);     /* Called when the CPU function code changes */
 	void (*instr_hook_callback)(void);                /* Called every instruction cycle prior to execution */
 
+	/* What the CPU is connected to, and the ROM of it: the last address that a long word
+	 * can be read from is before the end. M68KSetContext() sets all of them. */
+	const bus_t* bus;
+	const UINT8* rom;
+	UINT32 rom_start;
+	UINT32 rom_ends;
 } m68ki_cpu_core;
+
+#endif /* M68KCTX__HEADER */

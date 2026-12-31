@@ -68,6 +68,7 @@ static const char* copyright_notice =
 
 #include "m68kops.h"
 #include "m68kcpu.h"
+#include "CPU/68K/68KLoops.h"
 
 /* ======================================================================== */
 /* ================================= DATA ================================= */
@@ -749,6 +750,10 @@ int m68k_execute(int num_cycles)
 
 			/* Trace m68k_exception, if necessary */
 			m68ki_exception_if_trace(); /* auto-disable (see m68kcpu.h) */
+
+			/* It may wait there */
+			if(REG_PPC - REG_PC <= M68K_LOOP_SIZE)
+				m68k_follow_loop();
 		} while(GET_CYCLES() > 0);
 
 		/* set previous PC to current PC for the next entry into the loop */

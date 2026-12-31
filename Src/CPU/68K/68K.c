@@ -34,26 +34,24 @@
 #include <string.h>
 
 #include "68K.h"
+#include "68KLoops.h"
+#include "m68kcpu.h"
 #include "OSD/Logger.h"
 
-static const bus_t		*s_bus = NULL;
 static m68k_irq_ack_t	s_irq_ack = NULL;
-/* The bus' ROM: the last address that a long word can be read from is before the end */
-static const UINT8		*s_rom = NULL;
-static UINT32			s_rom_start = 0;
-static UINT32			s_rom_ends = 0;
 
+/* After the rest of the context: it is a part of it */
 static void set_bus(const bus_t *bus)
 {
-	s_bus = bus;
-	s_rom = NULL;
-	s_rom_start = 0;
-	s_rom_ends = 0;
+	m68ki_cpu.bus = bus;
+	m68ki_cpu.rom = NULL;
+	m68ki_cpu.rom_start = 0;
+	m68ki_cpu.rom_ends = 0;
 	if (bus && bus->rom_size >= 4)
 	{
-		s_rom = bus->rom;
-		s_rom_start = bus->rom_start;
-		s_rom_ends = bus->rom_size - 3;
+		m68ki_cpu.rom = bus->rom;
+		m68ki_cpu.rom_start = bus->rom_start;
+		m68ki_cpu.rom_ends = bus->rom_size - 3;
 	}
 }
 
@@ -142,15 +140,15 @@ void M68KReset(void)
 void M68KGetContext(M68KCtx *ctx)
 {
 	ctx->irq_ack = s_irq_ack;
-	ctx->bus = s_bus;
+	ctx->bus = m68ki_cpu.bus;
 	m68k_get_context(&ctx->musashiCtx);
 }
 
 void M68KSetContext(const M68KCtx *ctx)
 {
 	s_irq_ack = ctx->irq_ack;
-	set_bus(ctx->bus);
 	m68k_set_context((void *)&ctx->musashiCtx);
+	set_bus(ctx->bus);
 }
 
 void M68KInit(const bus_t *bus, m68k_irq_ack_t irq_ack)
@@ -161,6 +159,7 @@ void M68KInit(const bus_t *bus, m68k_irq_ack_t irq_ack)
 	memset(&ctx, 0, sizeof(ctx));
 	m68k_set_context(&ctx);
 	m68k_init();
+	m68k_forget_loops();
 	m68k_set_cpu_type(M68K_CPU_TYPE_68000);
 	m68k_set_int_ack_callback(M68KIRQCallback);
 	set_bus(bus);
@@ -176,66 +175,4 @@ int M68KIRQCallback(int irq)
 		return s_irq_ack(irq);
 	m68k_set_irq(0);	/* clear line */
 	return M68K_IRQ_AUTOVECTOR;
-}
-
-unsigned int M68KFetch8(unsigned int a)
-{
-	return bus_read8(s_bus, a);
-}
-
-unsigned int M68KFetch16(unsigned int a)
-{
-	const UINT32 at = a - s_rom_start;
-
-	if (at < s_rom_ends && !(at & 1))
-	{
-		UINT16 data;
-		memcpy(&data, &s_rom[at], sizeof(data));
-		return data;
-	}
-	return bus_read16(s_bus, a);
-}
-
-unsigned int M68KFetch32(unsigned int a)
-{
-	const UINT32 at = a - s_rom_start;
-
-	if (at < s_rom_ends && !(at & 1))
-	{
-		UINT16 high, low;
-		memcpy(&high, &s_rom[at], sizeof(high));
-		memcpy(&low, &s_rom[at + 2], sizeof(low));
-		return ((UINT32)high << 16) | low;
-	}
-	return bus_read32(s_bus, a);
-}
-
-unsigned int M68KRead8(unsigned int a)
-{
-	return bus_read8(s_bus, a);
-}
-
-unsigned int M68KRead16(unsigned int a)
-{
-	return bus_read16(s_bus, a);
-}
-
-unsigned int M68KRead32(unsigned int a)
-{
-	return bus_read32(s_bus, a);
-}
-
-void M68KWrite8(unsigned int a, unsigned int d)
-{
-	bus_write8(s_bus, a, (UINT8)d);
-}
-
-void M68KWrite16(unsigned int a, unsigned int d)
-{
-	bus_write16(s_bus, a, (UINT16)d);
-}
-
-void M68KWrite32(unsigned int a, unsigned int d)
-{
-	bus_write32(s_bus, a, d);
 }

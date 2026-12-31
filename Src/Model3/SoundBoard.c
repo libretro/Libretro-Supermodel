@@ -219,12 +219,15 @@ static UINT8 sound_read8(void *object, UINT32 a)
 {
    sound_board_t *board = (sound_board_t *)object;
 
-   switch ((a>>20)&0xF)
+   /* SCSP RAM 1 (master): 000000-0FFFFF, where most is */
+   if (!(a & 0xF00000))
    {
-   case 0x0:   /* SCSP RAM 1 (master): 000000-0FFFFF */
       before_read(board, 0, a);
       return board->ram1[a^1];
+   }
 
+   switch ((a>>20)&0xF)
+   {
    case 0x1:   /* SCSP registers (master): 100000-10FFFF, mirrored up to 1FFFFF */
       return (UINT8)(a & 1 ? read_scsp(board, 0, a, 0x00FF) : read_scsp(board, 0, a, 0xFF00) >> 8);
 
@@ -257,13 +260,15 @@ static UINT16 sound_read16(void *object, UINT32 a)
    sound_board_t *board = (sound_board_t *)object;
    UINT16 d = 0;
 
-   switch ((a>>20)&0xF)
+   if (!(a & 0xF00000))
    {
-   case 0x0:
       before_read(board, 0, a);
       memcpy(&d, &board->ram1[a], sizeof(d));
-      break;
+      return d;
+   }
 
+   switch ((a>>20)&0xF)
+   {
    case 0x1:
       return read_scsp(board, 0, a, 0xFFFF);
 
@@ -350,13 +355,15 @@ static void sound_write8(void *object, UINT32 a, UINT8 d)
 {
    sound_board_t *board = (sound_board_t *)object;
 
-   switch ((a>>20)&0xF)
+   if (!(a & 0xF00000))
    {
-   case 0x0:
       before_write(board, 0, a);
       board->ram1[a^1] = d;
-      break;
+      return;
+   }
 
+   switch ((a>>20)&0xF)
+   {
    case 0x1:
       if (a & 1)
          write_scsp(board, 0, a, d, 0x00FF);

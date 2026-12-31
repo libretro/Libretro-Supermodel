@@ -116,6 +116,7 @@ SOURCES_C := $(CORE_DIR)/Src/CPU/68K/Musashi/m68kcpu.c \
              $(CORE_DIR)/Src/CPU/PowerPC/Jit/JitX86.c \
              $(CORE_DIR)/Src/CPU/Z80/Z80.c \
              $(CORE_DIR)/Src/CPU/68K/68K.c \
+             $(CORE_DIR)/Src/CPU/68K/68KLoops.c \
              $(CORE_DIR)/Src/Model3/93C46.c \
              $(CORE_DIR)/Src/Model3/JTAG.c \
              $(CORE_DIR)/Src/Model3/IRQ.c \

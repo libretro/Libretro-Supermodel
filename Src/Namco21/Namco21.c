@@ -1078,6 +1078,24 @@ static UINT16 read16(void *object, UINT32 addr)
    return read_word(cpu->board, cpu->index, addr & 0xFFFFFE);
 }
 
+/* See bus_t: memory, and what the board without chips for it has nothing at */
+static bool is_steady(void *object, UINT32 addr, bool writes)
+{
+   const namco21_main_t *cpu = (const namco21_main_t *)object;
+
+   addr &= 0xFFFFFE;
+   if (writes || cpu->index == GRAPHICS)
+      return false;
+   if (addr < 0x1C0000)
+      return true;
+   if (addr < 0x200000)             /* reading some of the registers of the interrupts ends one */
+   {
+      const UINT32 reg = (addr - 0x1C0000) >> 13;
+      return reg < 0xB || reg > 0xF;
+   }
+   return !HAS_ONE_DSP(cpu->board) && ((addr >> 16) == 0x90 || (addr >> 16) == 0xA0);
+}
+
 static UINT8 read8(void *object, UINT32 addr)
 {
    return (UINT8)(read16(object, addr) >> (addr & 1 ? 0 : 8));
@@ -2131,6 +2149,7 @@ static void init_mains(namco21_t *m)
       cpu->bus.write8     = write8;
       cpu->bus.write16    = write16;
       cpu->bus.write32    = write32;
+      cpu->bus.steady     = is_steady;
       cpu->bus.rom        = (const UINT8 *)m->program[i];
       cpu->bus.rom_size   = PROGRAM_SIZE(i);
       M68KInit(&cpu->bus, acknowledge_irq);

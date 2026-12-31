@@ -1303,6 +1303,22 @@ static INLINE UINT8 *find_ram(const namco22_t *m, UINT32 addr)
    return addr <= RAM_SIZE - 4 ? &m->ram[addr] : NULL;
 }
 
+/* See bus_t. The registers are those that do no more than to keep what is written, as the watchdog's. */
+static bool is_steady(void *object, UINT32 addr, bool writes)
+{
+   const namco22_t *m = (const namco22_t *)object;
+
+   if (writes)
+   {
+      const UINT32 reg = m->super ? (addr & 0xFFFFFF) - 0x700000 : addr - 0x40000000;
+      return reg < 0x20 && reg >= 10 && reg != SYSTEM_MCU(m) && reg != SYSTEM_DSPS(m);
+   }
+   if (find_ram(m, addr))
+      return true;
+   addr = m->super ? (addr & 0xFFFFFF) - 0xA04000 : addr - 0x60004000;
+   return addr < 0x8000;            /* what is shared with the MCU */
+}
+
 static UINT32 read_long(namco22_t *m, UINT32 addr, UINT32 mask)
 {
    return m->super ? read_bus_super(m, addr, mask) : read_bus(m, addr, mask);
@@ -2408,6 +2424,7 @@ static void init_chips(namco22_t *m)
    m->bus.write8           = write8;
    m->bus.write16          = write16;
    m->bus.write32          = write32;
+   m->bus.steady           = is_steady;
    m->bus.rom              = (const UINT8 *)m->program;
    /* But for the part of it that is a bank */
    m->bus.rom_size         = MIN(m->program_mask + 1, m->controls == CONTROLS_ALPINE_SURFER ? 0x200000 : 0x400000);

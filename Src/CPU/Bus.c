@@ -101,4 +101,5 @@ void bus_init(bus_t *bus, void *object)
    bus->rom       = NULL;
    bus->rom_start = 0;
    bus->rom_size  = 0;
+   bus->steady    = NULL;
 }

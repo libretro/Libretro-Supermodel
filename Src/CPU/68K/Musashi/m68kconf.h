@@ -196,19 +196,9 @@
  Supermodel Interface
 ******************************************************************************/
 
-/* Supermodel 68K interface (these functions defined in CPU/68K.c) */
+/* This is defined in CPU/68K.c, the accesses to memory in m68kcpu.h */
 
 extern int M68KIRQCallback(int nIRQ);
-
-unsigned int M68KFetch8(unsigned int a);
-unsigned int M68KFetch16(unsigned int a);
-unsigned int M68KFetch32(unsigned int a);
-unsigned int M68KRead8(unsigned int a);
-unsigned int M68KRead16(unsigned int a);
-unsigned int M68KRead32(unsigned int a);
-void M68KWrite8(unsigned int a, unsigned int d);
-void M68KWrite16(unsigned int a, unsigned int d);
-void M68KWrite32(unsigned int a, unsigned int d);
 
 /* Read data relative to the PC */
 #define m68k_read_pcrelative_8(address) M68KFetch8(address)
