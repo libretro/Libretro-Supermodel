@@ -22,7 +22,7 @@
 /*
  * C140.h
  *
- * Namco C140: 24 voices of samples of 12 bits, or 8 that stand for more, a timer, and two outputs of 16 bits. A
+ * Namco C140: 24 voices of samples of 12 bits, or 8 that stand for more, a timer, and two outputs. A
  * sample takes 288 of its clocks. This is it as the Namco System 21 has it, with a ROM of 16 bits.
  *
  * Based on original work by R. Belmont in MAME. Portions Copyright (c) R. Belmont, used under the BSD 3-Clause
@@ -77,8 +77,8 @@ void c140_reset(c140_t *chip);
 UINT8 c140_read(const c140_t *chip, unsigned reg);
 void c140_write(c140_t *chip, unsigned reg, UINT8 data);
 
-/* Left and right for each of the @frames */
-void c140_render(c140_t *chip, INT16 *out, unsigned frames);
+/* Left and right for each of the @frames, with 12 bits below a step of 16 bits */
+void c140_render(c140_t *chip, INT32 *out, unsigned frames);
 
 /* @name: the block's */
 void c140_save_state(const c140_t *chip, blockfile_t *file, const char *name);

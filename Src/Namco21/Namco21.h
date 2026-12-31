@@ -71,6 +71,8 @@ extern "C" {
 #define NAMCO21_C140_FRAMES  1024
 /* and that can be left when a frame is over */
 #define NAMCO21_SOUND_LEFT   64
+/* What a state has below their 16 bits. Older ones have none. */
+#define NAMCO21_PARTS_BLOCK  "Namco System 21 C140 Parts"
 
 #define NAMCO21_MAINS        3           /* 68000s, with that of the graphics */
 
@@ -231,7 +233,7 @@ typedef struct namco21
    UINT8 buttons, more_buttons, coins, dips, gearbox;
    UINT8 analog[8];
 
-   INT16 c140_samples[NAMCO21_C140_FRAMES * 2];
+   INT32 c140_samples[NAMCO21_C140_FRAMES * 2];
    unsigned c140_count;                  /* that are there */
    resampler_t resampler;                /* brings them to the rate of the YM2151 */
    INT32 (*filter)[RESAMPLER_TAPS];

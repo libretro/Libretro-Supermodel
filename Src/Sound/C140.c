@@ -49,12 +49,13 @@ static INT32 read_sample(const c140_t *chip, const c140_voice_t *v)
    return (v->mode & MODE_8_BITS ? chip->expanded[word >> 8] : (INT16)(word & 0xFFF0)) >> 4;
 }
 
-static void add_voice(c140_t *chip, c140_voice_t *v, const UINT8 *reg, INT32 *mix, unsigned frames)
+/* Adds products of samples with 16 bits below their 12, and volumes of 8 bits */
+static void add_voice(c140_t *chip, c140_voice_t *v, const UINT8 *reg, INT64 *mix, unsigned frames)
 {
-   /* Two steps to a sample. Its 24 voices have the volume of 32. */
+   /* Two steps to a sample */
    const UINT32 step = ((UINT32)reg[2] << 8 | reg[3]) * 2;
-   const INT32 left  = reg[1] * 32 / C140_VOICES;
-   const INT32 right = reg[0] * 32 / C140_VOICES;
+   const INT32 left  = reg[1];
+   const INT32 right = reg[0];
    unsigned i;
 
    if (!step)
@@ -82,18 +83,26 @@ static void add_voice(c140_t *chip, c140_voice_t *v, const UINT8 *reg, INT32 *mi
          v->next       = read_sample(chip, v);
          v->difference = v->next - v->last;
       }
-      value           = (INT32)((INT64)v->difference * v->fraction >> 16) + v->last;
-      mix[i * 2]     += value * left >> 9;
-      mix[i * 2 + 1] += value * right >> 9;
+      value           = v->difference * (INT32)v->fraction + v->last * 65536;
+      mix[i * 2]     += (INT64)value * left;
+      mix[i * 2 + 1] += (INT64)value * right;
    }
 }
 
-void c140_render(c140_t *chip, INT16 *out, unsigned frames)
+/* In steps of 1/4096 of the 16 bits. A voice has a third of what there is at most: products of 2048 * 65536 * 256. */
+static INT32 convert(INT64 sum)
+{
+   const INT64 value = sum < 0 ? -((384 - sum) / 768) : (sum + 384) / 768;
+
+   return (INT32)MAX(-32768 * 4096, MIN(32767 * 4096, value));
+}
+
+void c140_render(c140_t *chip, INT32 *out, unsigned frames)
 {
    while (frames)
    {
       const unsigned part = MIN(frames, MOST);
-      INT32 mix[MOST * 2];
+      INT64 mix[MOST * 2];
       unsigned i;
 
       memset(mix, 0, sizeof(mix));
@@ -101,7 +110,7 @@ void c140_render(c140_t *chip, INT16 *out, unsigned frames)
          if (chip->voices[i].key)
             add_voice(chip, &chip->voices[i], &chip->reg[i * 16], mix, part);
       for (i = 0; i < part * 2; i++)
-         out[i] = (INT16)(MAX(-4096, MIN(4095, mix[i])) * 8);
+         out[i] = convert(mix[i]);
       if (chip->timer >= 0 && (chip->timer -= (INT32)part) <= 0)
       {
          chip->timer     = -1;

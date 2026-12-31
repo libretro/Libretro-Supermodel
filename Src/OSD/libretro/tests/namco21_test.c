@@ -239,7 +239,7 @@ static UINT16 samples[0x40000];
 static UINT32 run_c140(bool saves)
 {
    static c140_t chip;
-   static INT16 out[256];
+   static INT32 out[256];
    unsigned i, k;
 
    hash = 2166136261u;
@@ -257,7 +257,10 @@ static UINT32 run_c140(bool saves)
       k = 1 + next_random() % 128;
       c140_render(&chip, out, k);
       while (k--)
-         add_to_hash((UINT32)(UINT16)out[k * 2] << 16 | (UINT16)out[k * 2 + 1]);
+      {
+         add_to_hash((UINT32)out[k * 2]);
+         add_to_hash((UINT32)out[k * 2 + 1]);
+      }
       add_to_hash((UINT32)chip.interrupt << 8 | c140_read(&chip, next_random() & 0x1FF));
       if (saves && !(i & 15))
       {
@@ -271,6 +274,36 @@ static UINT32 run_c140(bool saves)
       }
    }
    return hash;
+}
+
+/* Quiet voices are not rounded one by one: they are as exact as the output, and what is below 0 is as what is above */
+static void test_c140_precision(void)
+{
+   static c140_t chip;
+   static const UINT8 setup[] = { 3, 1, 1, 0, 0, 0, 0, 0, 0x7F, 0xFF, 0, 0 };
+   INT32 out[2 * 8];
+   int voices, i, k;
+
+   for (voices = 1; voices <= C140_VOICES; voices++)
+   {
+      for (i = 0; i < 0x8000; i++)
+         samples[i] = 0x0010;                            /* the smallest step */
+      c140_init(&chip, samples, ARRAY_SIZE(samples));
+      for (i = 0; i < voices; i++)
+      {
+         for (k = 0; k < (int)ARRAY_SIZE(setup); k++)
+            c140_write(&chip, (unsigned)(i * 16 + k), setup[k]);
+         c140_write(&chip, (unsigned)(i * 16 + 5), 0x90);
+      }
+      for (i = 0; i < 200; i++)
+         c140_render(&chip, out, 8);
+      CHECK(out[14] == (voices * 4096 + 24) / 48 && out[15] == (3 * voices * 4096 + 24) / 48);
+      for (i = 0; i < 0x8000; i++)
+         samples[i] = 0xFFF0;                            /* and the one below 0 */
+      for (i = 0; i < 200; i++)
+         c140_render(&chip, out, 8);
+      CHECK(out[14] == -((voices * 4096 + 24) / 48) && out[15] == -((3 * voices * 4096 + 24) / 48));
+   }
 }
 
 static UINT32 run_ym2151(bool saves)
@@ -947,8 +980,9 @@ int main(void)
    check_hash("C65 with states", run_c65(true), 0x132B3450);
    check_hash("6809", run_6809(false), 0xF9963E1F);
    check_hash("6809 with states", run_6809(true), 0xF9963E1F);
-   check_hash("C140", run_c140(false), 0x50C242AE);
-   check_hash("C140 with states", run_c140(true), 0x50C242AE);
+   test_c140_precision();
+   check_hash("C140", run_c140(false), 0xB4AE7B57);
+   check_hash("C140 with states", run_c140(true), 0xB4AE7B57);
    check_hash("YM2151", run_ym2151(false), 0x7A141FD6);
    check_hash("YM2151 with states", run_ym2151(true), 0x7A141FD6);
    test_resampler();

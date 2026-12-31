@@ -1351,9 +1351,8 @@ static void make_sound(namco21_t *m, unsigned frames)
          for (next = resampler_advance(&m->resampler); next; next--)
             if (taken < m->c140_count)
             {
-               /* With the 12 bits below a step that the mix has */
-               const INT16 *samples = &m->c140_samples[taken++ * 2];
-               resampler_put(&m->resampler, samples[0] * 4096, samples[1] * 4096);
+               const INT32 *samples = &m->c140_samples[taken++ * 2];
+               resampler_put(&m->resampler, samples[0], samples[1]);
             }
          for (side = 0; side < 2; side++)
             *out++ = (INT32)AUDIO_PRODUCT(pcm[0] * m->gains[0][side][0] + pcm[1] * m->gains[0][side][1]
@@ -1806,7 +1805,16 @@ void namco21_save_state(namco21_t *m, blockfile_t *file)
 {
    const UINT32 mixed = m->mixed_count;
    const UINT32 c140  = m->c140_count;
+   INT16 steps[NAMCO21_SOUND_LEFT * 2];
+   UINT16 parts[NAMCO21_SOUND_LEFT * 2];
    int i;
+
+   /* The samples of the C140 in two parts, the lower bits last */
+   for (i = 0; i < NAMCO21_SOUND_LEFT * 2; i++)
+   {
+      parts[i] = (UINT16)(m->c140_samples[i] & 0xFFF);
+      steps[i] = (INT16)((m->c140_samples[i] - parts[i]) / 4096);
+   }
 
    blockfile_new_block(file, STATE_BLOCK, "");
    blockfile_write(file, m->memory, state_size(m));
@@ -1814,7 +1822,7 @@ void namco21_save_state(namco21_t *m, blockfile_t *file)
    blockfile_write(file, &mixed, sizeof(mixed));
    blockfile_write(file, m->mixed, NAMCO21_SOUND_LEFT * 2 * sizeof(*m->mixed));
    blockfile_write(file, &c140, sizeof(c140));
-   blockfile_write(file, m->c140_samples, NAMCO21_SOUND_LEFT * 2 * sizeof(*m->c140_samples));
+   blockfile_write(file, steps, sizeof(steps));
    blockfile_write(file, m->resampler.history, sizeof(m->resampler.history));
    blockfile_write(file, &m->resampler.newest, sizeof(m->resampler.newest));
    blockfile_write(file, &m->resampler.phase, sizeof(m->resampler.phase));
@@ -1832,6 +1840,8 @@ void namco21_save_state(namco21_t *m, blockfile_t *file)
    m6809_save_state(&m->sound, file, "Namco System 21 6809");
    c140_save_state(&m->c140, file, "Namco System 21 C140");
    ym2151_save_state(&m->ym, file, "Namco System 21 YM2151");
+   blockfile_new_block(file, NAMCO21_PARTS_BLOCK, "");
+   blockfile_write(file, parts, sizeof(parts));
    namco22_link_save_state(&m->link, file);
    namco21_video_save_state(m->video, file);
 }
@@ -1861,6 +1871,8 @@ static void check_state(namco21_t *m)
 void namco21_load_state(namco21_t *m, blockfile_t *file)
 {
    UINT32 mixed = 0, c140 = 0;
+   INT16 steps[NAMCO21_SOUND_LEFT * 2];
+   UINT16 parts[NAMCO21_SOUND_LEFT * 2];
    int i;
 
    if (!blockfile_find_block(file, STATE_BLOCK))
@@ -1873,7 +1885,8 @@ void namco21_load_state(namco21_t *m, blockfile_t *file)
    blockfile_read(file, &mixed, sizeof(mixed));
    blockfile_read(file, m->mixed, NAMCO21_SOUND_LEFT * 2 * sizeof(*m->mixed));
    blockfile_read(file, &c140, sizeof(c140));
-   blockfile_read(file, m->c140_samples, NAMCO21_SOUND_LEFT * 2 * sizeof(*m->c140_samples));
+   if (!blockfile_read(file, steps, sizeof(steps)))
+      memset(steps, 0, sizeof(steps));
    blockfile_read(file, m->resampler.history, sizeof(m->resampler.history));
    blockfile_read(file, &m->resampler.newest, sizeof(m->resampler.newest));
    blockfile_read(file, &m->resampler.phase, sizeof(m->resampler.phase));
@@ -1895,6 +1908,11 @@ void namco21_load_state(namco21_t *m, blockfile_t *file)
    m6809_load_state(&m->sound, file, "Namco System 21 6809");
    c140_load_state(&m->c140, file, "Namco System 21 C140");
    ym2151_load_state(&m->ym, file, "Namco System 21 YM2151");
+   /* States from before there were any do not have them */
+   if (!blockfile_find_block(file, NAMCO21_PARTS_BLOCK) || !blockfile_read(file, parts, sizeof(parts)))
+      memset(parts, 0, sizeof(parts));
+   for (i = 0; i < NAMCO21_SOUND_LEFT * 2; i++)
+      m->c140_samples[i] = steps[i] * 4096 + (parts[i] & 0xFFF);
    namco22_link_load_state(&m->link, file);
    namco21_video_load_state(m->video, file);
    set_bank(m, m->state.bank);
