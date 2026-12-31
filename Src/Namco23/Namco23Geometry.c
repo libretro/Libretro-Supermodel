@@ -78,7 +78,7 @@ typedef struct settings
    UINT8 unused3;
    UINT8 layer;                          /* 0 is in front, 7 at the back */
    UINT8 flip_x, flip_y;
-   UINT8 half_depth;
+   UINT8 depth_shift;                    /* to the right */
 } settings_t;
 
 typedef struct model
@@ -139,7 +139,7 @@ typedef struct registers
    UINT16 u, v, blend, palette, light_power, light_ambient;
    UINT16 sprite_target;                 /* where the next word goes */
    UINT8 layer;
-   UINT8 flip_x, flip_y, half_depth;
+   UINT8 flip_x, flip_y, depth_shift;
    UINT8 direct_open, direct_used;
    UINT8 sprite_mode;
    UINT8 unused;
@@ -374,7 +374,7 @@ static entry_t *new_entry(namco23_geometry_t *g, UINT32 kind)
    s->layer        = g->r.layer;
    s->flip_x       = g->r.flip_x;
    s->flip_y       = g->r.flip_y;
-   s->half_depth   = g->r.half_depth;
+   s->depth_shift  = g->r.depth_shift;
 #define RGB(at) (((UINT32)(mixer[at] & 0xFF) << 16) | ((mixer[(at) + 1] & 0xFF) << 8) | (mixer[(at) + 2] & 0xFF))
    s->polygon_fade = RGB(NAMCO23_POLYGON_FADE);
 #undef RGB
@@ -478,12 +478,13 @@ static void run_setting(namco23_geometry_t *g, unsigned type, const UINT16 *word
       case 0x0046:
       {
          const UINT32 centre = word32(&words[7]);
-         g->r.centre_x   = SIGNED12(centre);
-         g->r.centre_y   = SIGNED12(centre >> 12);
-         g->r.layer      = words[3] & 7;
-         g->r.flip_x     = (words[5] & 0x04) != 0;
-         g->r.flip_y     = !(words[5] & 0x08);
-         g->r.half_depth = (words[5] & 0x50) == 0x50;    /* with both of these bits */
+         g->r.centre_x    = SIGNED12(centre);
+         g->r.centre_y    = SIGNED12(centre >> 12);
+         g->r.layer       = words[3] & 7;
+         g->r.flip_x      = (words[5] & 0x04) != 0;
+         g->r.flip_y      = !(words[5] & 0x08);
+         /* Race On! sorts by a half of the depth, and Rapid River with the other bit by a quarter */
+         g->r.depth_shift = !(words[5] & 0x40) ? 0 : words[5] & 0x10 ? 2 : 1;
          break;
       }
       case 0x00C8:
@@ -499,7 +500,7 @@ static void run_setting(namco23_geometry_t *g, unsigned type, const UINT16 *word
  * Bit 6: the matrix is transposed. Bit 7: with a scale, which has a sign, but not if bit 8 says that it is between
  * two models: then there is how much of each in the place of the scale. Downhill Bikers has that with both bits.
  * Bit 9: u and v are added to those of the corners. Bit 10: all of it has the texel that is there. Bit 11: it has the
- * palette that is set.
+ * palette that is set, as it has with bit 10: Crisis Zone flashes what is shot in a white of palette 0.
  */
 static void send_model(namco23_geometry_t *g)
 {
@@ -525,7 +526,7 @@ static void send_model(namco23_geometry_t *g)
    m->transposed    = command[0] >> 6 & 1;
    m->blend         = g->r.blend;
    m->one_texel     = command[0] >> 10 & 1;
-   m->own_palette   = !(command[0] & 0x800);
+   m->own_palette   = !(command[0] & 0xC00);
    m->palette       = g->r.palette & 0x7F;
    m->light_power   = g->r.light_power;
    m->light_ambient = g->r.light_ambient;
@@ -821,11 +822,12 @@ static void widen(window_t window, int centre_x, int extension)
 
 /*
  * The depth to sort by, of what the window has left: that of the nearest corner, the farthest or the middle, by
- * bits 8 and 9 of the format. The middle is as the screen has it, on which 1/z changes evenly.
+ * bits 8 and 9 of the format. The middle is as the screen has it, on which 1/z changes evenly. A viewport can have
+ * less of the depth, but not of what is added to that, or of the keys that a game makes.
  */
-static float sort_depth(const vertex_t *v, int count, UINT32 format, bool half, float *farthest)
+static float sort_depth(const vertex_t *v, int count, UINT32 format, unsigned shift, float *farthest)
 {
-   const float scale = half ? 0.5f : 1.0f;
+   const float scale = 1.0f / (float)(1 << shift);
    float near_z      = v[0].z * DEPTH_SCALE;
    float far_z       = 0.0f;
    int i;
@@ -835,13 +837,11 @@ static float sort_depth(const vertex_t *v, int count, UINT32 format, bool half, 
       near_z = MIN(near_z, v[i].z * DEPTH_SCALE);
       far_z  = MAX(far_z, v[i].z * DEPTH_SCALE);
    }
-   *farthest = far_z;
+   *farthest = far_z * scale;            /* the fog's */
    if (!(format & 0x300))
       return near_z * scale;
    if ((format & 0x300) == 0x100)
       return far_z * scale;
-   if (half)
-      return (near_z + far_z) / 2.0f * scale;
    return 2.0f * near_z * far_z / (near_z + far_z) * scale;
 }
 
@@ -906,7 +906,7 @@ static namco23_polygon_t *add_polygon(namco23_geometry_t *g, settings_t *s, vert
       return NULL;
    left = cut(count, v, kept, s->window, s->focus);
    if (left)
-      depth = sort_depth(kept, left, format, s->half_depth != 0, &farthest);
+      depth = sort_depth(kept, left, format, s->depth_shift, &farthest);
    if (g->extension)
    {
       /* It goes on past the window, but is sorted as if it didn't */
@@ -917,12 +917,10 @@ static namco23_polygon_t *add_polygon(namco23_geometry_t *g, settings_t *s, vert
       widen(wide, s->centre_x, g->extension);
       left = cut(count, v, kept, wide, s->focus);
       if (left && !inside)
-         depth = sort_depth(kept, left, format, s->half_depth != 0, &farthest);
+         depth = sort_depth(kept, left, format, s->depth_shift, &farthest);
    }
    if (!left)
       return NULL;
-   if (s->half_depth)
-      farthest /= 2.0f;
    q->key     = sort_key(s, depth, depth_word, limited);
    distance   = (unsigned)MIN(farthest, (float)DEPTH_MASK) >> 8;
    q->fog     = get_fog(g, 0, distance);

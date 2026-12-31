@@ -173,24 +173,6 @@ static polygon_t *new_quad(namco22_polygons_t *p)
    return NULL;
 }
 
-/* False if there is nothing of it on the screen */
-static bool set_window(polygon_t *q, int extension, int centre_x, int centre_y, int left, int top, int right, int bottom)
-{
-   left     = centre_x + left;
-   top      = MAX(0, centre_y + top);
-   right    = centre_x - right - 1;
-   bottom   = MIN(NAMCO22_HEIGHT - 1, centre_y - bottom - 1);
-   left     = left <= 0 ? -extension : left;
-   right    = right >= NAMCO22_WIDTH - 1 ? NAMCO22_WIDTH - 1 + extension : right;
-   if (left > right || top > bottom)
-      return false;
-   q->left   = (INT16)left;
-   q->top    = (INT16)top;
-   q->right  = (INT16)right;
-   q->bottom = (INT16)bottom;
-   return true;
-}
-
 /*
  * The words are: depth (12 bits, and 12 more), palette and texture, fog, and for each corner u, v,
  * x, y, brightness with the exponent of 1/z, and that. The texture's mode and bank are above
@@ -222,10 +204,6 @@ void namco22_polygons_add(namco22_polygons_t *p, const UINT16 *words)
       q->mode = (UINT8)(words[4] >> 12);
       q->bank = (UINT8)(words[5] >> 12);
    }
-   q->left   = (INT16)-p->extension;
-   q->top    = 0;
-   q->right  = (INT16)(NAMCO22_WIDTH - 1 + p->extension);
-   q->bottom = NAMCO22_HEIGHT - 1;
 
    for (i = 0, words += 4; i < 4; i++, words += 6)
    {
@@ -397,6 +375,19 @@ static int shift_depth(int depth, UINT32 shift, unsigned *priority)
    return depth + SIGNED18(shift);
 }
 
+static void find_depths(const cut_corner_t *corners, int count, float *near_z, float *far_z)
+{
+   int i;
+
+   *near_z = *far_z = (float)corners[0].z;
+   for (i = 1; i < count; i++)
+   {
+      const float z = (float)corners[i].z;
+      *near_z = MIN(*near_z, z);
+      *far_z  = MAX(*far_z, z);
+   }
+}
+
 /*
  * @points: u and v of the corners, of which the first two have the texture's mode and bank above
  * them, then x, y and z
@@ -411,10 +402,8 @@ static void add_quad(namco22_polygons_t *p, UINT32 colour, const INT32 *points, 
    cut_corner_t visible[MAX_CORNERS];
    vertex_t v[4];
    polygon_t *q;
-   float near_z, far_z, farthest;
-   float depth;
+   float near_z, far_z, depth, scale;
    unsigned priority = (unsigned)s->priority & 7;
-   const bool half   = (s->priority & 0x10) != 0;
    int corners;
    int sorted;
    int i;
@@ -430,12 +419,6 @@ static void add_quad(namco22_polygons_t *p, UINT32 colour, const INT32 *points, 
       v[i].u = points[i * 2];
       v[i].v = points[i * 2 + 1];
    }
-   farthest = v[0].z;
-   for (i = 1; i < 4; i++)
-      if (v[i].z > farthest)
-         farthest = v[i].z;
-   if (farthest < 0.0f)
-      return;
 
    if (flags & 0x20)
    {
@@ -446,19 +429,20 @@ static void add_quad(namco22_polygons_t *p, UINT32 colour, const INT32 *points, 
          return;
    }
    light_quad(s, v, points, colour, format);
-   if (!(corners = cut_quad(s, p->extension, v, visible)))
-      return;
 
-   /* By the nearest or the farthest of what is in the window, or the middle as it is seen:
-    * where 1/z is */
-   near_z = (float)visible[0].z;
-   far_z  = near_z;
-   for (i = 1; i < corners; i++)
+   /* By the nearest or the farthest of what is in the window, or the middle as it is seen: where 1/z is.
+    * If there is more of it at the sides that doesn't count. */
+   if ((corners = cut_quad(s, 0, v, visible)) != 0)
+      find_depths(visible, corners, &near_z, &far_z);
+   if (p->extension)
    {
-      const float z = (float)visible[i].z;
-      near_z = MIN(near_z, z);
-      far_z  = MAX(far_z, z);
+      const bool inside = corners != 0;
+      corners           = cut_quad(s, p->extension, v, visible);
+      if (corners && !inside)
+         find_depths(visible, corners, &near_z, &far_z);
    }
+   if (!corners)
+      return;
    switch (flags & 0x300)
    {
       case 0x000:
@@ -468,14 +452,13 @@ static void add_quad(namco22_polygons_t *p, UINT32 colour, const INT32 *points, 
          depth = far_z;
          break;
       default:
-         depth = half ? (near_z + far_z) / 2.0f : 2.0f * near_z * far_z / (near_z + far_z);
+         depth = 2.0f * near_z * far_z / (near_z + far_z);
          break;
    }
-   if (half)
-   {
-      depth    /= 2.0f;
-      farthest /= 2.0f;
-   }
+   /* Air Combat 22 has a quarter of the depth, but not of the shifts below, and the fog has it, too */
+   scale  = s->priority & 0x10 ? 0.25f : 1.0f;
+   depth *= scale;
+   far_z *= scale;
    sorted = (int)(MIN(depth, (float)DEPTH_MASK) + 0.5f);
    sorted = shift_depth(sorted, shift, &priority);
    sorted = shift_depth(sorted, (UINT32)s->shift, &priority);
@@ -483,16 +466,11 @@ static void add_quad(namco22_polygons_t *p, UINT32 colour, const INT32 *points, 
 
    if (!(q = new_quad(p)))
       return;
-   if (!set_window(q, p->extension, 320 + s->centre_x, 240 + s->centre_y, s->left, s->up, s->right, s->down))
-   {
-      p->count--;
-      return;
-   }
    q->depth     = (UINT32)sorted | (priority & 7) << 21;
    q->mode      = v[0].u >> 12 & 15;
    q->bank      = v[0].v >> 12 & 15;
    q->colour    = (UINT8)(colour >> 8);
-   q->cz        = (int)(MAX(0.0f, MIN((float)DEPTH_MASK, farthest)) + 0.5f) >> 8;
+   q->cz        = (int)(MIN((float)DEPTH_MASK, far_z) + 0.5f) >> 8;
    q->cz_type   = flags >> 10 & 3;
    q->cz_adjust = (UINT32)s->cz_adjust;
    q->flags     = (UINT8)s->flags;
@@ -1172,7 +1150,7 @@ static bool draw_quad(namco22_polygons_t *p, run_t *run, UINT32 number, bool tra
       UINT32 *open = p->open[span.y];
       int from, to;
 
-      if ((!translucent && !p->open_count[span.y]) || !find_span(q->corner, q->corners, q->left, q->right, &span))
+      if ((!translucent && !p->open_count[span.y]) || !find_span(q->corner, q->corners, 0, NAMCO22_WIDTH - 1, &span))
          continue;
       if (translucent)
       {
@@ -1572,7 +1550,7 @@ void namco22_polygons_draw(namco22_polygons_t *p, bool skip)
          const polygon_t *q = &p->quads[i];
          int first, end;
 
-         if (!find_rows(q->corner, q->corners, q->top, q->bottom, &first, &end))
+         if (!find_rows(q->corner, q->corners, 0, NAMCO22_HEIGHT - 1, &first, &end))
             first = end = 0;
          p->rows[i][0] = (INT16)first;
          p->rows[i][1] = (INT16)end;

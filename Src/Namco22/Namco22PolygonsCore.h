@@ -51,7 +51,6 @@ typedef struct polygon
    INT32 cz;                        /* the depth for the fog */
    UINT32 cz_adjust;
    float base[3];                   /* u, v and brightness of the first corner */
-   INT16 left, top, right, bottom;  /* of the window, all within the screen */
    UINT8 mode;                      /* how many bits a texel has, */
    UINT8 bank;                      /* where in the textures it is */
    UINT8 colour;

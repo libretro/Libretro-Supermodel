@@ -62,7 +62,6 @@
 #define IS_TEXTURED     1
 #define IS_SHADED       2
 #define IS_SUPER        4
-#define IS_CUT          8
 #define IS_SPRITE       16
 #define IS_BACKGROUND   32
 #define IS_LIT          64

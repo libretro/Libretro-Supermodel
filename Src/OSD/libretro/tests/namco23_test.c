@@ -1096,7 +1096,15 @@ static UINT32 run_polygons(void)
          namco23_geometry_write(g, (UINT16)(next_random() % 0x9000 - 0x1000));
          namco23_geometry_write(g, 0x4A01);
          namco23_geometry_write(g, (UINT16)(r >> 8 & 0x8000));
-         namco23_geometry_write(g, (UINT16)(0x8003 | (r >> 16 & 0x180)));      /* and a model */
+         if (pictures >= 20)                           /* a viewport, whose depth is a half or a quarter, */
+         {
+            namco23_geometry_write(g, 0x4F0E);
+            namco23_geometry_write(g, 0x0046);
+            for (i = 0; i < 13; i++)
+               namco23_geometry_write(g, (UINT16)(i == 5 ? 8 | (r >> 20 & 0x50) : 0));
+         }
+         /* and a model, some of which have one texel */
+         namco23_geometry_write(g, (UINT16)(0x8003 | (r >> 16 & 0x180) | (pictures >= 20 && !(r >> 28 & 3) ? 0x400 : 0)));
          namco23_geometry_write(g, (UINT16)(1 + (r >> 4 & 15)));
          namco23_geometry_write(g, (UINT16)(r & 3));
          namco23_geometry_write(g, (UINT16)(r & 3));
@@ -1395,7 +1403,7 @@ int main(void)
    check_hash("H8/3334", run_h8(false, false), 0x44047246);
    check_hash("H8/3334 with states", run_h8(false, true), 0x44047246);
    test_geometry();
-   check_hash("polygons", run_polygons(), 0x608A318A);
+   check_hash("polygons", run_polygons(), 0x192A9A05);
    test_machine();
    test_frames();
    test_games();

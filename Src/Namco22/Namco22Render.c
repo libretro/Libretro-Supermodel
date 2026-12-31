@@ -36,7 +36,8 @@
 #include "Namco22RenderCore.h"
 
 #define TILE_PAGES     4
-#define LOOK           16
+#define LOOK           16            /* as the shaders have it. They use 8, and 4 more for a window with a bit that is
+                                      * not set any more. */
 #define VERTICES       24            /* for each polygon there is room for so many, which few need */
 #define SCENE(r)       ((const namco22_scene_t *)(r)->scene)
 
@@ -85,23 +86,6 @@ static unsigned send_frame(namco22_render_t *r)
  Looks
 ******************************************************************************/
 
-/* A window that something is outside of. The sides of the screen are none, and those that a polygon was cut at
- * are where they were to a small part of a pixel. */
-static bool is_cut(const namco22_render_t *r, const polygon_t *q)
-{
-   int i;
-   for (i = 0; i < q->corners; i++)
-   {
-      const corner_t *corner = &q->corner[i];
-      if (     (q->left > -r->extension && corner->x < (float)q->left - 0.01f)
-            || (q->top > 0 && corner->y < (float)q->top - 0.01f)
-            || (q->right < NAMCO22_WIDTH - 1 + r->extension && corner->x > (float)q->right + 1.01f)
-            || (q->bottom < NAMCO22_HEIGHT - 1 && corner->y > (float)q->bottom + 1.01f))
-         return true;
-   }
-   return false;
-}
-
 /* Only if it is one that others are seen through, or is not */
 static void put_quad(namco22_render_t *r, const mix_t *mix, unsigned number, bool translucent)
 {
@@ -118,14 +102,6 @@ static void put_quad(namco22_render_t *r, const mix_t *mix, unsigned number, boo
    namco22_render_set_look(words, look.fog_rgb, look.fade_rgb, look.fade, look.polygon_fade, look.alpha, look.all_translucent ? 0x100 : look.alpha_pen);
    c.bits   = (UINT8)((look.texture ? IS_TEXTURED : 0) | (look.shade ? IS_SHADED : 0) | (mix ? IS_SUPER : 0)
       | (look.spot_light ? IS_LIT : 0) | (look.priority & NAMCO22_OVER_TEXT ? IS_OVER_TEXT : 0));
-   if (is_cut(r, q))
-   {
-      c.bits  |= IS_CUT;
-      words[8]  = (UINT16)q->left;
-      words[9]  = (UINT16)q->top;
-      words[10] = (UINT16)q->right;
-      words[11] = (UINT16)q->bottom;
-   }
    c.fog    = (UINT8)look.fog;
    c.pen    = look.pen;
    c.kind   = (float)(look.bank >> 12 | look.pen_shift << 4 | look.pen_mask << 8);
