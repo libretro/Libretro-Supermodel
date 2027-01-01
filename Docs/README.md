@@ -44,9 +44,9 @@ Raspberry Pi and other ARM64 Linux systems.
   too, and can be changed while the game runs: sprites and tilemaps that the board zooms have all of their own pixels then,
   which stay sharp. It is the same with every video driver. The two screens of a Multi 32, of Exhaust Note and of Air Rescue
   are next to each other, and a second player has the other wheel of OutRunners, Stadium Cross and Exhaust Note with the
-  second pad. Cabinets of OutRunners, Rad Rally, F1 Super Lap and the linkable version of Stadium Cross
-  [can be linked](#linked-cabinet-networking). Alien 3, Exhaust Note, Golden Axe, OutRunners, Rad Mobile, Rad Rally, SegaSonic
-  and Stadium Cross are tested.
+  second pad, as well as the other helicopter of Air Rescue. Cabinets of OutRunners, Rad Rally, F1 Super Lap and the linkable version of Stadium Cross
+  [can be linked](#linked-cabinet-networking). Air Rescue, Alien 3, Exhaust Note, Golden Axe, Jurassic Park, OutRunners, Rad
+  Mobile, Rad Rally, SegaSonic, Stadium Cross and Super Lap are tested.
 - **Games of the Namco System 21:** Starblade, Solvalou, Air Combat, Cyber Sled and Driver's Eyes, with its screens to
   the left and right as [linked cabinets](#linked-cabinet-networking); and Winning Run, Winning Run: Suzuka GP and Winning Run '91, which have an older board. The picture is drawn as that of a System 22: by the CPU, or above the 496x480 pixels of the board by
   the GPU.

@@ -153,6 +153,8 @@ typedef struct inputs
    input_t analog_joy2_y;
    input_t analog_joy2_trigger1;
    input_t analog_joy2_trigger2;
+   input_t throttle2_up;
+   input_t throttle2_down;
 
    /* Light guns (players 1 and 2) */
    input_t gun_left[2];
@@ -257,7 +259,9 @@ bool inputs_poll(inputs_t *inputs, uint32_t game_inputs, unsigned x, unsigned y,
  * something, and cursors. The size does not depend on what the inputs are mapped to.
  */
 #define INPUTS_STATE_BLOCK  "Libretro Inputs"
-#define INPUTS_WHEEL2_BLOCK "Libretro Inputs, Wheel 2"   /* this came later */
+/* These came later */
+#define INPUTS_WHEEL2_BLOCK "Libretro Inputs, Wheel 2"
+#define INPUTS_LEVER2_BLOCK "Libretro Inputs, Lever 2"
 void inputs_save_state(const inputs_t *inputs, blockfile_t *file);
 void inputs_load_state(inputs_t *inputs, blockfile_t *file);
 

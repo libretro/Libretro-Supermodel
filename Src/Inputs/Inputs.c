@@ -37,6 +37,7 @@
 
 #include <compat/posix_string.h>
 #include <compat/strl.h>
+#include <retro_miscellaneous.h>
 
 #include "Game.h"
 #include "Inputs/Inputs.h"
@@ -297,6 +298,8 @@ static const struct input_definition definitions[] = {
    AXIS("AnalogJoy2Y", ANALOG_JOYSTICK2, analog_joy2_y, analog_joy2_up, analog_joy2_down, 0, 0x80, 0xFF),
    SWITCH("AnalogJoy2Trigger", ANALOG_JOYSTICK2, analog_joy2_trigger1),
    SWITCH("AnalogJoy2Trigger2", ANALOG_JOYSTICK2, analog_joy2_trigger2),
+   SWITCH("ThrottleUp2", THROTTLE2, throttle2_up),
+   SWITCH("ThrottleDown2", THROTTLE2, throttle2_down),
 
    ANALOG("GunLeft", GUN1, gun_left[0]),
    ANALOG("GunRight", GUN1, gun_right[0]),
@@ -821,19 +824,28 @@ static void transfer_devices(input_devices_t *d, blockfile_t *file)
    blockfile_transfer_bool(file, &d->port2_lightgun);
 }
 
+/* Inputs that have a block of their own, for states from before there were any to be loaded */
+#define LATER_INPUTS (GAME_INPUT_VEHICLE2 | GAME_INPUT_THROTTLE2)
+
+static const struct { const char *name; uint32_t games; } later_blocks[] =
+{
+   { INPUTS_WHEEL2_BLOCK, GAME_INPUT_VEHICLE2 },
+   { INPUTS_LEVER2_BLOCK, GAME_INPUT_THROTTLE2 }
+};
+
 void inputs_save_state(const inputs_t *inputs, blockfile_t *file)
 {
    const input_devices_t *d   = &inputs->devices;
    const uint32_t num_sources = (uint32_t)inputs->num_sources;
    input_devices_t devices;
    int32_t picture[4];
-   size_t i;
+   size_t i, k;
 
    blockfile_new_block(file, INPUTS_STATE_BLOCK, "Src/Inputs/Inputs.c");
    for (i = 0; i < NUM_DEFINITIONS; i++)
    {
       input_t input = *INPUT_AT((inputs_t *)inputs, definitions[i].index);
-      if (definitions[i].games != GAME_INPUT_UI && definitions[i].games != GAME_INPUT_VEHICLE2)
+      if (definitions[i].games != GAME_INPUT_UI && !(definitions[i].games & LATER_INPUTS))
          transfer_input(&input, file);
    }
    blockfile_write(file, inputs->trigger_offscreen, sizeof(inputs->trigger_offscreen));
@@ -851,12 +863,15 @@ void inputs_save_state(const inputs_t *inputs, blockfile_t *file)
    blockfile_write(file, picture, sizeof(picture));
    devices = *d;
    transfer_devices(&devices, file);
-   blockfile_new_block(file, INPUTS_WHEEL2_BLOCK, "Src/Inputs/Inputs.c");
-   for (i = 0; i < NUM_DEFINITIONS; i++)
+   for (k = 0; k < ARRAY_SIZE(later_blocks); k++)
    {
-      input_t input = *INPUT_AT((inputs_t *)inputs, definitions[i].index);
-      if (definitions[i].games == GAME_INPUT_VEHICLE2)
-         transfer_input(&input, file);
+      blockfile_new_block(file, later_blocks[k].name, "Src/Inputs/Inputs.c");
+      for (i = 0; i < NUM_DEFINITIONS; i++)
+      {
+         input_t input = *INPUT_AT((inputs_t *)inputs, definitions[i].index);
+         if (definitions[i].games == later_blocks[k].games)
+            transfer_input(&input, file);
+      }
    }
 }
 
@@ -866,16 +881,17 @@ void inputs_load_state(inputs_t *inputs, blockfile_t *file)
    uint32_t num_sources = 0;
    input_devices_t devices;
    int32_t picture[4];
-   size_t i;
+   size_t i, k;
 
-   if (blockfile_find_block(file, INPUTS_WHEEL2_BLOCK))
-      for (i = 0; i < NUM_DEFINITIONS; i++)
-         if (definitions[i].games == GAME_INPUT_VEHICLE2)
-            transfer_input(INPUT_AT(inputs, definitions[i].index), file);
+   for (k = 0; k < ARRAY_SIZE(later_blocks); k++)
+      if (blockfile_find_block(file, later_blocks[k].name))
+         for (i = 0; i < NUM_DEFINITIONS; i++)
+            if (definitions[i].games == later_blocks[k].games)
+               transfer_input(INPUT_AT(inputs, definitions[i].index), file);
    if (!blockfile_find_block(file, INPUTS_STATE_BLOCK))
       return;
    for (i = 0; i < NUM_DEFINITIONS; i++)
-      if (definitions[i].games != GAME_INPUT_UI && definitions[i].games != GAME_INPUT_VEHICLE2)
+      if (definitions[i].games != GAME_INPUT_UI && !(definitions[i].games & LATER_INPUTS))
          transfer_input(INPUT_AT(inputs, definitions[i].index), file);
    blockfile_read(file, inputs->trigger_offscreen, sizeof(inputs->trigger_offscreen));
    blockfile_read(file, inputs->offscreen_count, sizeof(inputs->offscreen_count));

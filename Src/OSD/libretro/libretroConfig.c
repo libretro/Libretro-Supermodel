@@ -224,6 +224,8 @@ static const config_default_t defaults[] = {
    { "InputAnalogJoy2Y", "JOY2_YAXIS" },
    { "InputAnalogJoy2Trigger", "JOY2_BUTTON1" },
    { "InputAnalogJoy2Trigger2", "JOY2_BUTTON2" },
+   { "InputThrottleUp2", "JOY2_RYAXIS_NEG" },  /* Air Rescue */
+   { "InputThrottleDown2", "JOY2_RYAXIS_POS" },
 
    /* Light guns (Lost World) */
    { "InputGunLeft", "KEY_LEFT" },

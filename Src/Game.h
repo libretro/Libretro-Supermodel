@@ -53,7 +53,8 @@ enum game_inputs
    GAME_INPUT_GUN_PEDAL       = 0x02000000, /* to come out of cover */
    GAME_INPUT_TWO_STICKS      = 0x04000000, /* both analog joysticks are of one player */
    GAME_INPUT_VEHICLE2        = 0x08000000, /* the wheel of a second player */
-   GAME_INPUT_ALL             = 0x0FFFFFFF
+   GAME_INPUT_THROTTLE2       = 0x10000000, /* and a lever */
+   GAME_INPUT_ALL             = 0x1FFFFFFF
 };
 
 /* What Games.xml says of a game. No game has all of it zero. */

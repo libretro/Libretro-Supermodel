@@ -1139,7 +1139,8 @@ static unsigned read_air_rescue(system32_board_t *b, const inputs_t *in, unsigne
 
    b->analog[0]       = mirrored(n ? &in->analog_joy2_x : &in->analog_joy_x);
    b->analog[1]       = axis(n ? &in->analog_joy2_y : &in->analog_joy_y);
-   b->analog[2]       = (UINT8)(n ? 0x80 : in->throttle_up.value ? 0xFF : in->throttle_down.value ? 0 : 0x80);
+   b->analog[2]       = (UINT8)((n ? in->throttle2_up : in->throttle_up).value ? 0xFF
+                      : (n ? in->throttle2_down : in->throttle_down).value ? 0 : 0x80);
    *buttons           = BUTTON(n ? in->analog_joy2_trigger1 : in->analog_joy_trigger1, 0)
                       | BUTTON(n ? in->analog_joy2_trigger2 : in->analog_joy_trigger2, 1);
    return (n ? 0 : BUTTON(in->service[0], 0) | BUTTON(in->test[0], 1)) | BUTTON(in->coin[n], 2);

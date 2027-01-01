@@ -14190,6 +14190,7 @@
         <input type="analog_joystick" />
         <input type="analog_joystick2" />
         <input type="throttle" />
+        <input type="throttle2" />
       </inputs>
     </hardware>
     <roms>
@@ -14251,6 +14252,7 @@
         <input type="analog_joystick" />
         <input type="analog_joystick2" />
         <input type="throttle" />
+        <input type="throttle2" />
       </inputs>
     </hardware>
     <roms>
@@ -14280,6 +14282,7 @@
         <input type="analog_joystick" />
         <input type="analog_joystick2" />
         <input type="throttle" />
+        <input type="throttle2" />
       </inputs>
     </hardware>
     <roms>
