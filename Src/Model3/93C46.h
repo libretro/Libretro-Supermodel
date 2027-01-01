@@ -35,6 +35,17 @@
 extern "C" {
 #endif
 
+#define EEPROM_BLOCK "93C46"
+
+/* Times of a board that wants the chip as it is: how long it takes to change a word or all of them. Without these
+ * it is ready after a few reads, and a word that was read is followed by the next one. */
+typedef struct eeprom_times
+{
+   UINT64 (*clock)(void *object);
+   void *object;
+   UINT64 write, write_all, erase, erase_all;
+} eeprom_times_t;
+
 typedef struct eeprom
 {
    UINT16 regs[64];
@@ -46,6 +57,8 @@ typedef struct eeprom
    int busy;                            /* reads of the ready bit until it is set */
    bool receiving;                      /* a command, rather than sending data */
    bool locked;                         /* against writes */
+   const eeprom_times_t *times;         /* or NULL */
+   UINT64 ready;                        /* when a change is done. It is not in the state's block. */
 } eeprom_t;
 
 /* As from the factory: all bits set, locked */
@@ -60,8 +73,9 @@ void eeprom_write(eeprom_t *eeprom, unsigned cs, unsigned clk, unsigned di);
 /* The data out pin, 0 or 1 */
 unsigned eeprom_read(eeprom_t *eeprom);
 
-void eeprom_save_state(const eeprom_t *eeprom, blockfile_t *file);
-void eeprom_load_state(eeprom_t *eeprom, blockfile_t *file);
+/* @name: the block's, which is EEPROM_BLOCK but for a second one */
+void eeprom_save_state(const eeprom_t *eeprom, blockfile_t *file, const char *name);
+void eeprom_load_state(eeprom_t *eeprom, blockfile_t *file, const char *name);
 
 #ifdef __cplusplus
 }

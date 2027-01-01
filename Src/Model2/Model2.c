@@ -2183,7 +2183,7 @@ void model2_save_state(model2_t *m, blockfile_t *file)
    model2_video_save_state(m->video, file);
    uart_save_state(&m->uart, file, "UART");
    model2_comm_save_state(&m->comm, file);
-   eeprom_save_state(&m->eeprom, file);
+   eeprom_save_state(&m->eeprom, file, EEPROM_BLOCK);
    if (m->protection == PROTECTION_5881)
       crypto_save_state(&m->crypto, file);
    if (m->protection == PROTECTION_0229)
@@ -2227,7 +2227,7 @@ void model2_load_state(model2_t *m, blockfile_t *file)
    model2_video_load_state(m->video, file);
    uart_load_state(&m->uart, file, "UART");
    model2_comm_load_state(&m->comm, file);
-   eeprom_load_state(&m->eeprom, file);
+   eeprom_load_state(&m->eeprom, file, EEPROM_BLOCK);
    if (m->protection == PROTECTION_5881)
       crypto_load_state(&m->crypto, file);
    if (m->protection == PROTECTION_0229)
@@ -2263,7 +2263,7 @@ void model2_save_nvram(model2_t *m, blockfile_t *file)
    blockfile_new_block(file, "Model 2 NVRAM", "");
    blockfile_write(file, m->backup_ram, BACKUP_SIZE);
    blockfile_write(file, &m->io_ram[IO_EEPROM], IO_EEPROM_SIZE);
-   eeprom_save_state(&m->eeprom, file);
+   eeprom_save_state(&m->eeprom, file, EEPROM_BLOCK);
 }
 
 void model2_load_nvram(model2_t *m, blockfile_t *file)
@@ -2275,7 +2275,7 @@ void model2_load_nvram(model2_t *m, blockfile_t *file)
    }
    blockfile_read(file, m->backup_ram, BACKUP_SIZE);
    blockfile_read(file, &m->io_ram[IO_EEPROM], IO_EEPROM_SIZE);
-   eeprom_load_state(&m->eeprom, file);
+   eeprom_load_state(&m->eeprom, file, EEPROM_BLOCK);
 }
 
 void model2_clear_nvram(model2_t *m)

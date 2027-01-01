@@ -53,6 +53,24 @@ static void eeprom_fill(eeprom_t *eeprom, UINT16 word)
       eeprom->regs[i] = word;
 }
 
+/* The clock does nothing then until the chip is selected again */
+#define AFTER_COMMAND (-1)
+
+static void finish_command(eeprom_t *eeprom, UINT64 time, bool programs)
+{
+   const eeprom_times_t *times = eeprom->times;
+
+   if (programs)
+      eeprom->data_out         = 1;
+   if (!times)
+      return;
+   eeprom->busy                = AFTER_COMMAND;
+   if (programs && !eeprom->locked)
+      eeprom->ready            = times->clock(times->object) + time;
+}
+
+#define TIME_OF(eeprom, what) ((eeprom)->times ? (eeprom)->times->what : 0)
+
 /* The bits of a command are complete once its start bit is where it belongs */
 static void eeprom_command(eeprom_t *eeprom)
 {
@@ -64,44 +82,48 @@ static void eeprom_command(eeprom_t *eeprom)
       eeprom->bits_out  = eeprom_reverse(eeprom->regs[eeprom->addr]);
       eeprom->out_count = 0;
       eeprom->receiving = false;
+      if (eeprom->times)
+         eeprom->data_out = 0;  /* the leading 0 */
       DebugLog("93C46: READ %X\n", eeprom->addr);
    }
    else if (in == 0x13)
    {
       eeprom->locked = false;
+      finish_command(eeprom, 0, false);
       DebugLog("93C46: WEN\n");
    }
    else if (in == 0x10)
    {
       eeprom->locked = true;
+      finish_command(eeprom, 0, false);
       DebugLog("93C46: WDS\n");
    }
    else if ((in & 0xFFC00000) == 0x01400000)
    {
       if (!eeprom->locked)
          eeprom->regs[(in >> 16) & 0x3F] = (UINT16)in;
-      eeprom->data_out = 1;
+      finish_command(eeprom, TIME_OF(eeprom, write), true);
       DebugLog("93C46: WRITE %X=%04X (lock=%d)\n", (in >> 16) & 0x3F, in & 0xFFFF, eeprom->locked);
    }
    else if ((in & 0xFFF00000) == 0x01100000)
    {
       if (!eeprom->locked)
          eeprom_fill(eeprom, (UINT16)in);
-      eeprom->data_out = 1;
+      finish_command(eeprom, TIME_OF(eeprom, write_all), true);
       DebugLog("93C46: WRALL %04X (lock=%d)\n", in & 0xFFFF, eeprom->locked);
    }
    else if ((in & 0xFFFFFFC0) == 0x1C0)
    {
       if (!eeprom->locked)
          eeprom->regs[in & 0x3F] = 0xFFFF;
-      eeprom->data_out = 1;
+      finish_command(eeprom, TIME_OF(eeprom, erase), true);
       DebugLog("93C46: ERASE %X (lock=%d)\n", in & 0x3F, eeprom->locked);
    }
    else if ((in & 0xFFFFFFF0) == 0x120)
    {
       if (!eeprom->locked)
          eeprom_fill(eeprom, 0xFFFF);
-      eeprom->data_out = 1;
+      finish_command(eeprom, TIME_OF(eeprom, erase_all), true);
       DebugLog("93C46: ERALL (lock=%d)\n", eeprom->locked);
    }
 }
@@ -126,8 +148,21 @@ void eeprom_write(eeprom_t *eeprom, unsigned cs, unsigned clk, unsigned di)
 
    if (eeprom->receiving)
    {
+      const eeprom_times_t *times = eeprom->times;
+
+      /* No command starts while a change goes on */
+      if (times && (eeprom->busy == AFTER_COMMAND || (!eeprom->bits_in && eeprom->di && times->clock(times->object) < eeprom->ready)))
+         return;
       eeprom->bits_in = (eeprom->bits_in << 1) | eeprom->di;
       eeprom_command(eeprom);
+      return;
+   }
+   if (eeprom->times)
+   {
+      /* only 0s follow for as long again, and then 1s */
+      eeprom->data_out  = eeprom->out_count < 16 ? eeprom->bits_out & 1 : eeprom->out_count >= 32;
+      eeprom->bits_out >>= 1;
+      eeprom->out_count += eeprom->out_count < 32;
       return;
    }
    eeprom->data_out = eeprom->bits_out & 1;
@@ -146,7 +181,9 @@ unsigned eeprom_read(eeprom_t *eeprom)
 {
    if (!eeprom->receiving)
       return eeprom->data_out;
-   /* the pin tells whether the chip is ready */
+   /* the pin tells whether the chip is ready, or is not driven */
+   if (eeprom->times)
+      return !eeprom->cs || eeprom->bits_in || eeprom->busy == AFTER_COMMAND || eeprom->times->clock(eeprom->times->object) >= eeprom->ready;
    if (eeprom->busy <= 0)
       return 1;
    eeprom->busy--;
@@ -167,11 +204,13 @@ void eeprom_reset(eeprom_t *eeprom)
    eeprom->addr      = 0;
    eeprom->busy      = 0;
    eeprom->cs        = 0;
+   eeprom->ready     = 0;
 }
 
 void eeprom_init(eeprom_t *eeprom)
 {
    eeprom_clear(eeprom);
+   eeprom->times     = NULL;
    eeprom->clk       = 0;
    eeprom->di        = 0;
    eeprom->data_out  = 0;
@@ -179,9 +218,9 @@ void eeprom_init(eeprom_t *eeprom)
    eeprom_reset(eeprom);
 }
 
-void eeprom_save_state(const eeprom_t *eeprom, blockfile_t *file)
+void eeprom_save_state(const eeprom_t *eeprom, blockfile_t *file, const char *name)
 {
-   blockfile_new_block(file, "93C46", "Src/Model3/93C46.cpp");
+   blockfile_new_block(file, name, "Src/Model3/93C46.cpp");
    blockfile_write(file, eeprom->regs, sizeof(eeprom->regs));
    blockfile_write(file, &eeprom->cs, sizeof(eeprom->cs));
    blockfile_write(file, &eeprom->clk, sizeof(eeprom->clk));
@@ -196,9 +235,9 @@ void eeprom_save_state(const eeprom_t *eeprom, blockfile_t *file)
    blockfile_write(file, &eeprom->locked, 1);
 }
 
-void eeprom_load_state(eeprom_t *eeprom, blockfile_t *file)
+void eeprom_load_state(eeprom_t *eeprom, blockfile_t *file, const char *name)
 {
-   if (!blockfile_find_block(file, "93C46"))
+   if (!blockfile_find_block(file, name))
    {
       ErrorLog("Unable to load EEPROM state. File is corrupt.");
       return;
@@ -216,5 +255,6 @@ void eeprom_load_state(eeprom_t *eeprom, blockfile_t *file)
    blockfile_read(file, &eeprom->busy, sizeof(eeprom->busy));
    blockfile_read_bool(file, &eeprom->locked);
    eeprom->addr      &= 0x3F;
-   eeprom->out_count &= 15;
+   if (!eeprom->times)
+      eeprom->out_count &= 15;
 }

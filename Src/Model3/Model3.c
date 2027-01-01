@@ -1894,7 +1894,7 @@ void model3_save_state(model3_t *m, blockfile_t *file)
    irq_save_state(&m->irq, file);
    mpc10x_save_state(&m->pci_bridge, file);
    scsi_save_state(&m->scsi, file);
-   eeprom_save_state(&m->eeprom, file);
+   eeprom_save_state(&m->eeprom, file, EEPROM_BLOCK);
    tilegen_save_state(&m->tilegen, file);
    if (m->gpu_multi_threaded)
       tilegen_save_frame(&m->tilegen, file);   /* it is rendered with the next one */
@@ -1950,7 +1950,7 @@ void model3_load_state(model3_t *m, blockfile_t *file)
       if (m->render2d)
          render2d_attach_draw_buffers(m->render2d, m->tilegen.shown[0], m->tilegen.shown[1]);
    }
-   eeprom_load_state(&m->eeprom, file);
+   eeprom_load_state(&m->eeprom, file, EEPROM_BLOCK);
    scsi_load_state(&m->scsi, file);
    mpc10x_load_state(&m->pci_bridge, file);
    irq_load_state(&m->irq, file);
@@ -1975,14 +1975,14 @@ void model3_load_state(model3_t *m, blockfile_t *file)
 
 void model3_save_nvram(model3_t *m, blockfile_t *file)
 {
-   eeprom_save_state(&m->eeprom, file);
+   eeprom_save_state(&m->eeprom, file, EEPROM_BLOCK);
    blockfile_new_block(file, "Backup RAM", BLOCK_COMMENT);
    blockfile_write(file, m->backup_ram, BACKUP_RAM_SIZE);
 }
 
 void model3_load_nvram(model3_t *m, blockfile_t *file)
 {
-   eeprom_load_state(&m->eeprom, file);
+   eeprom_load_state(&m->eeprom, file, EEPROM_BLOCK);
    if (!blockfile_find_block(file, "Backup RAM"))
    {
       ErrorLog("Unable to load Model 3 backup RAM. NVRAM file is corrupt.");
