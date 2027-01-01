@@ -427,7 +427,8 @@ static void test_eeprom(void)
  The picture
 ******************************************************************************/
 
-static UINT32 picture[SYSTEM32_HEIGHT][SYSTEM32_MAX_WIDTH * 2];
+#define SCALE 3
+static UINT32 picture[SYSTEM32_HEIGHT * SCALE][SYSTEM32_MAX_WIDTH * 2 * SCALE];
 
 /* Sprites, windows, jumps, and one that waits for itself */
 static void make_list(UINT16 *list)
@@ -508,7 +509,7 @@ static void randomize_picture(system32_board_t *b)
 }
 
 /* The program is random and comes to an end soon. What it would do is done here. */
-static UINT32 run_board(const char *name, const char *stepping, bool with_states)
+static UINT32 run_board(const char *name, const char *stepping, int scale, bool with_states)
 {
    game_t game;
    system32_t *m;
@@ -523,9 +524,13 @@ static UINT32 run_board(const char *name, const char *stepping, bool with_states
    game.netboard_present = true;
    m          = system32_create(&config, &game);
    CHECK(m && system32_load(m, NULL));
+   system32_set_scale(m, scale);
+   CHECK(m->scale == scale);
    system32_reset(m);
    for (frame = 0; frame < 24; frame++)
    {
+      if (scale > 1 && frame == 20)      /* an option can change while it runs */
+         system32_set_scale(m, 1);
       system32_set_picture(m, picture, sizeof(picture[0]));
       for (k = 0; k < 2 && m->boards[k]; k++)
       {
@@ -545,8 +550,8 @@ static UINT32 run_board(const char *name, const char *stepping, bool with_states
          b->video_ram[0xFF80]  &= 0x7FFF;
       }
       system32_run_frame(m, audio, 900);
-      for (y = 0; y < SYSTEM32_HEIGHT; y++)
-         for (x = 0; x < (int)(m->width * system32_screens(m)); x++)
+      for (y = 0; y < SYSTEM32_HEIGHT * m->scale; y++)
+         for (x = 0; x < (int)(m->width * system32_screens(m)) * m->scale; x++)
             add_to_hash(picture[y][x]);
       for (i = 0; i < 1800; i++)
          add_to_hash((UINT32)(INT32)audio[i]);
@@ -624,12 +629,18 @@ int main(void)
    check_hash("V60 with states", run_v60_timed(true), 0x66D121CF);
    test_two_v60();
    test_eeprom();
-   check_hash("System 32", run_board("ga2", "S32", false), 0x19B7266E);
-   check_hash("System 32 with states", run_board("ga2", "S32", true), 0x19B7266E);
-   check_hash("two boards", run_board("f1en", "S32", false), 0xDC00418F);
-   check_hash("two boards with states", run_board("f1en", "S32", true), 0xDC00418F);
-   check_hash("System Multi 32", run_board("scross", "M32", false), 0x5972A89F);
-   check_hash("System Multi 32 with states", run_board("scross", "M32", true), 0x5972A89F);
+   check_hash("System 32", run_board("ga2", "S32", 1, false), 0x19B7266E);
+   check_hash("System 32 with states", run_board("ga2", "S32", 1, true), 0x19B7266E);
+   check_hash("two boards", run_board("f1en", "S32", 1, false), 0xDC00418F);
+   check_hash("two boards with states", run_board("f1en", "S32", 1, true), 0xDC00418F);
+   check_hash("System Multi 32", run_board("scross", "M32", 1, false), 0x5972A89F);
+   check_hash("System Multi 32 with states", run_board("scross", "M32", 1, true), 0x5972A89F);
+   check_hash("System 32, larger", run_board("ga2", "S32", SCALE, false), 0x04E0EB96);
+   check_hash("two boards, larger, with states", run_board("f1en", "S32", SCALE, true), 0x6A1572CF);
+   config_set_bool(&config, "MultiThreaded", true);
+   check_hash("System 32, larger, with threads and states", run_board("ga2", "S32", SCALE, true), 0x04E0EB96);
+   check_hash("two boards, larger, with threads", run_board("f1en", "S32", SCALE, false), 0x6A1572CF);
+   check_hash("System Multi 32, larger, with threads and states", run_board("scross", "M32", SCALE, true), 0xAE6E1477);
    test_link();
    printf("system32_test: %s\n", failures ? "FAILED" : "ok");
    return failures != 0;

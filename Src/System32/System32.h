@@ -46,6 +46,7 @@
 #include "Inputs/Inputs.h"
 #include "Model3/93C46.h"
 #include "OSD/Outputs.h"
+#include "OSD/libretro/board_bands.h"
 #include "Sound/MultiPCM.h"
 #include "Sound/RF5C68.h"
 #include "Sound/Resampler.h"
@@ -201,6 +202,8 @@ typedef struct system32
    UINT32 *picture;                      /* NULL if the frame is not seen */
    size_t pitch;
    unsigned width;                       /* of a screen: 320 or 416, as it was when the last frame was over */
+   int scale;                            /* how many times as large it is drawn, */
+   board_bands_t bands;                  /* which others help with */
 
    frame_timings_t timings;
 } system32_t;
@@ -218,10 +221,15 @@ void system32_reset(system32_t *m);
 /* Screens that are next to each other. Known from the start on. */
 unsigned system32_screens(const system32_t *m);
 
+/* How many times as large the picture is drawn in both directions, from 1 to SYSTEM32_MAX_SCALE, before or while the game
+ * runs. Without memory for it it is 1. */
+void system32_set_scale(system32_t *m, int scale);
+
 /* The audio is that of the YM3438, and its rate @rate / @part */
 void system32_audio_rate(const system32_t *m, unsigned frame_rate, unsigned *rate, unsigned *part);
 void system32_run_frame(system32_t *m, INT16 *audio, unsigned audio_frames);
-/* Where the next frames are drawn to: pixels of 0xXXRRGGBB, rows of @pitch bytes */
+/* Where the next frames are drawn to: pixels of 0xXXRRGGBB, rows of @pitch bytes, all screens and as large as the scale
+ * has them */
 void system32_set_picture(system32_t *m, void *pixels, size_t pitch);
 
 void system32_save_state(system32_t *m, blockfile_t *file);

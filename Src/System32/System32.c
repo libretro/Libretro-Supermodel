@@ -1384,10 +1384,10 @@ static void draw(system32_t *m)
    {
       system32_board_t *b = m->boards[m->multi32 ? 0 : i];
       const int screen    = m->multi32 ? (int)i : 0;
-      UINT32 *to          = m->picture + i * m->width;
+      UINT32 *to          = m->picture + i * m->width * (unsigned)m->scale;
 
       if (m->kind == HOLOSSEUM)
-         system32_video_draw(&b->video, screen, (UINT32 *)((UINT8 *)to + m->pitch * (SYSTEM32_HEIGHT - 1)), 0 - m->pitch, m->width,
+         system32_video_draw(&b->video, screen, (UINT32 *)((UINT8 *)to + m->pitch * (size_t)(SYSTEM32_HEIGHT * m->scale - 1)), 0 - m->pitch, m->width,
                b->state.display_on[screen] != 0, b->state.tile_bank);
       else
          system32_video_draw(&b->video, screen, to, m->pitch, m->width, b->state.display_on[screen] != 0, b->state.tile_bank);
@@ -1450,6 +1450,23 @@ void system32_set_picture(system32_t *m, void *pixels, size_t pitch)
 {
    m->picture = (UINT32 *)pixels;
    m->pitch   = pitch;
+}
+
+void system32_set_scale(system32_t *m, int scale)
+{
+   int i;
+
+   m->scale = MAX(1, MIN(SYSTEM32_MAX_SCALE, scale));
+   /* There is little to do without a scale */
+   if (m->scale > 1 && !m->bands.count && config_get_bool(m->config, "MultiThreaded", false))
+      board_bands_start(&m->bands, -1);
+   for (i = 0; i < 2; i++)
+      if (m->boards[i] && !system32_video_set_scale(&m->boards[i]->video, m->scale))
+      {
+         ErrorLog("There is not enough memory to draw the System 32 at %i times its size.", m->scale);
+         system32_set_scale(m, 1);
+         return;
+      }
 }
 
 unsigned system32_screens(const system32_t *m)
@@ -1863,7 +1880,7 @@ static void init_sound(system32_board_t *b)
 
 static bool init_video(system32_board_t *b)
 {
-   const system32_t *m = b->machine;
+   system32_t *m       = b->machine;
    system32_video_memory_t memory;
 
    memory.video_ram    = b->video_ram;
@@ -1877,7 +1894,10 @@ static bool init_video(system32_board_t *b)
    memory.tile_mask    = m->tile_mask;
    memory.sprite_banks = m->sprite_banks;
    memory.multi32      = m->multi32;
-   return system32_video_init(&b->video, &memory);
+   if (!system32_video_init(&b->video, &memory))
+      return false;
+   b->video.bands      = &b->machine->bands;
+   return true;
 }
 
 /* How long the EEPROM takes, in clocks of the V60: 1750, 8000 and 1000 us */
@@ -1977,6 +1997,7 @@ bool system32_load(system32_t *m, rom_set_t *roms)
       return false;
    }
    system32_clear_nvram(m);
+   system32_set_scale(m, m->scale);
 
    InfoLog("Title:          %s", m->game.title);
    InfoLog("ROM Set:        %s", m->game.name);
@@ -2006,6 +2027,7 @@ system32_t *system32_create(const config_t *config, const game_t *game)
    m->game       = *game;
    m->multi32    = !strcmp(game->stepping, "M32");
    m->width      = SYSTEM32_MAX_WIDTH;
+   m->scale      = 1;
    m->kind       = find_kind(game->name);
    if (!m->kind)
       m->kind    = find_kind(game->parent);
@@ -2019,6 +2041,7 @@ void system32_free(system32_t *m)
    if (!m)
       return;
    net_ring_disconnect();
+   board_bands_stop(&m->bands);
    for (i = 0; i < 2; i++)
       if (m->boards[i])
       {

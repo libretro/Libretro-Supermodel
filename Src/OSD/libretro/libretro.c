@@ -211,6 +211,8 @@ static void get_geometry(struct retro_game_geometry *geometry)
    geometry->max_height   = view_height;
    if (has_renderers())
       geometry->max_width = MAX(view_width, wide_width(view_height));
+   else
+      machine_picture_limit(session.machine, &geometry->max_width, &geometry->max_height);
    geometry->aspect_ratio = g_options.aspect_ratio == ASPECT_RATIO_16_9 || (g_options.widescreen && has_renderers())
       ? 16.0f / 9.0f : 4.0f / 3.0f;
    if (session.machine)
@@ -618,6 +620,20 @@ static void apply_options(void)
 
       output_width  = 0;
       output_height = 0;
+      if (!has_renderers())
+      {
+         /* What the machine draws without the GPU can be larger too */
+         uint32_t *larger;
+         unsigned width, height;
+
+         machine_set_scale(session.machine, (int)o->resolution_multiplier);
+         machine_picture_limit(session.machine, &width, &height);
+         larger     = (uint32_t *)realloc(picture, (size_t)width * height * sizeof(*picture));
+         if (larger)
+            picture = larger;
+         else
+            machine_set_scale(session.machine, 1);
+      }
       retro_get_system_av_info(&info);
       environ_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &info);
    }
@@ -994,6 +1010,7 @@ static bool set_up_picture(void)
 
    if ((session.machine->namco21 || session.machine->namco22 || session.machine->namco23) && wants_gpu())
       machine_use_gpu(session.machine);
+   machine_set_scale(session.machine, (int)g_options.resolution_multiplier);
    if (!machine_picture_size(session.machine, &width, &height))
    {
       if (select_renderer())
@@ -1002,6 +1019,7 @@ static bool set_up_picture(void)
       return false;
    }
    log_cb(RETRO_LOG_INFO, "[Supermodel] The picture is drawn without a GPU, at %ux%u.\n", width, height);
+   machine_picture_limit(session.machine, &width, &height);
    picture       = (uint32_t *)calloc((size_t)width * height, sizeof(*picture));
    context_ready = picture != NULL;
    return context_ready;

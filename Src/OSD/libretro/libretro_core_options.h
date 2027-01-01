@@ -107,7 +107,7 @@ static const struct retro_core_option_v2_definition option_defs[] = {
       "supermodel_resolution",
       "Internal Resolution",
       NULL,
-      "Render at higher internal resolution for improved image quality. Lower values reduce GPU load. 'Half' (248x192) recommended for low-end systems.",
+      "Render at higher internal resolution for improved image quality. Lower values reduce GPU load. 'Half' (248x192) recommended for low-end systems. The sizes are those of the Model 3. System 32 games are drawn at so many times their own 320x224 or 416x224.",
       NULL,
       "video",
       {

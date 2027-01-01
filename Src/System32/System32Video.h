@@ -38,6 +38,7 @@
 #include <boolean.h>
 
 #include "BlockFile.h"
+#include "OSD/libretro/board_bands.h"
 #include "Types.h"
 
 #ifdef __cplusplus
@@ -47,6 +48,10 @@ extern "C" {
 #define SYSTEM32_WIDTH        320
 #define SYSTEM32_MAX_WIDTH    416
 #define SYSTEM32_HEIGHT       224
+#define SYSTEM32_MAX_SCALE    8
+
+/* Pictures of sprites that are kept: the two in use, and those of states that may come back */
+#define SYSTEM32_FINE_SLOTS   4
 
 #define SYSTEM32_VIDEO_WORDS  0x10000
 #define SYSTEM32_SPRITE_WORDS 0x10000
@@ -68,6 +73,16 @@ typedef struct system32_video_memory
    UINT32 sprite_banks;                  /* of 4 MB */
    bool multi32;                         /* there are two screens */
 } system32_video_memory_t;
+
+struct system32_fine_job;
+
+/* The lines that the mixer needs, one of each layer */
+typedef struct system32_lines
+{
+   UINT16 layers[8][SYSTEM32_MAX_WIDTH];
+   UINT16 *fine[2];                      /* of the tilemaps that are zoomed, at the scale */
+   UINT32 *keep, *value;                 /* a row of a sprite, there as well: what stays of the pixels, and what comes to that */
+} system32_lines_t;
 
 enum { SYSTEM32_LIST_DONE = 0, SYSTEM32_LIST_WAITS, SYSTEM32_LIST_DRAWS };
 
@@ -94,13 +109,33 @@ typedef struct system32_video
    UINT8 (*blended[2])[SYSTEM32_HEIGHT][SYSTEM32_MAX_WIDTH];      /* the sprite there lets a layer below through */
    UINT8 *buffers;
 
-   UINT16 lines[8][SYSTEM32_MAX_WIDTH];  /* one of each layer */
+   system32_lines_t lines[BOARD_BANDS_THREADS];    /* the first ones without a scale */
+
+   /* With a scale above 1 the sprites are also drawn at that many times the size, where all of their own pixels are. This
+    * is no part of the state: what the board has is always drawn as well, and a state that comes back finds the pictures
+    * that belong to its own, or makes them out of those. */
+   int scale;
+   UINT32 *fine;                         /* a pixel, and 16 whether it is blended */
+   UINT32 *fine_slots[2][SYSTEM32_FINE_SLOTS];
+   UINT64 fine_hashes[SYSTEM32_FINE_SLOTS];
+   UINT32 fine_ages[SYSTEM32_FINE_SLOTS];
+   UINT32 fine_age;
+   UINT8 fine_from[SYSTEM32_FINE_SLOTS]; /* the buffer that it was the picture of then: both can look the same to the board */
+   bool fine_kept[SYSTEM32_FINE_SLOTS];  /* a state has it, and this is the hash of the board's */
+   UINT8 fine_of[2];                     /* the slot of each buffer */
+   struct system32_fine_job *jobs;       /* sprites that wait to be drawn */
+   int job_count;
+   board_bands_t *bands;                 /* other threads that help with these, or NULL */
 } system32_video_t;
 
 /* False if there is no memory */
 bool system32_video_init(system32_video_t *v, const system32_video_memory_t *memory);
 void system32_video_free(system32_video_t *v);
 void system32_video_reset(system32_video_t *v);
+
+/* How many times as large the picture is in both directions, 1 to SYSTEM32_MAX_SCALE. False if there is no memory for it: it
+ * is 1 then. */
+bool system32_video_set_scale(system32_video_t *v, int scale);
 
 /* A ROM of tiles as they are wanted: @to has two bytes for each of its */
 void system32_video_unpack(UINT8 *to, const UINT8 *rom, size_t size);
@@ -116,12 +151,12 @@ void system32_video_poll_sprites(system32_video_t *v);
 
 /* As the registers have it */
 unsigned system32_video_width(const system32_video_t *v);
-/* Draws a screen of 0xXXRRGGBB. @bank: of the tiles, from outside. */
+/* Draws a screen of 0xXXRRGGBB. @width: of the picture, without the scale. @bank: of the tiles, from outside. */
 void system32_video_draw(system32_video_t *v, int screen, UINT32 *picture, size_t pitch, unsigned width, bool is_on,
       UINT8 bank);
 
 /* @name: the block's */
-void system32_video_save_state(const system32_video_t *v, blockfile_t *file, const char *name);
+void system32_video_save_state(system32_video_t *v, blockfile_t *file, const char *name);
 void system32_video_load_state(system32_video_t *v, blockfile_t *file, const char *name);
 
 #ifdef __cplusplus

@@ -92,6 +92,10 @@ unsigned machine_frame_rate(const machine_t *machine);
 bool machine_picture_size(const machine_t *machine, unsigned *width, unsigned *height);
 /* until this one is told to have a GPU do it. Before it starts. */
 void machine_use_gpu(machine_t *machine);
+/* The most that it can be with the scale it has now */
+void machine_picture_limit(const machine_t *machine, unsigned *width, unsigned *height);
+/* How many times as large a picture that is drawn without a GPU is. Most machines can't do that: it stays as it is. */
+void machine_set_scale(machine_t *machine, int scale);
 /* Screens that are next to each other in it, each of them 4:3 */
 unsigned machine_screens(const machine_t *machine);
 /* Where that goes, in pixels of 0xXXRRGGBB and rows of @pitch bytes. NULL if a frame is not to be seen. */

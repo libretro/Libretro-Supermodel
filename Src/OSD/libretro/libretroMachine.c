@@ -210,13 +210,26 @@ bool machine_picture_size(const machine_t *machine, unsigned *width, unsigned *h
 
    if (machine->system32)
    {
-      *width  = machine->system32->width * system32_screens(machine->system32);
-      *height = SYSTEM32_HEIGHT;
+      *width  = machine->system32->width * system32_screens(machine->system32) * (unsigned)machine->system32->scale;
+      *height = SYSTEM32_HEIGHT * (unsigned)machine->system32->scale;
       return true;
    }
    *width  = namco ? NAMCO22_WIDTH : 496;
    *height = namco ? NAMCO22_HEIGHT : machine->namco21 ? NAMCO21_HEIGHT : 384;
    return (machine->namco21 && !machine->namco21->uses_gpu) || (machine->namco23 && !machine->namco23->uses_gpu) || (machine->namco22 && !machine->namco22->uses_gpu);
+}
+
+void machine_picture_limit(const machine_t *machine, unsigned *width, unsigned *height)
+{
+   machine_picture_size(machine, width, height);
+   if (machine->system32)
+      *width = SYSTEM32_MAX_WIDTH * system32_screens(machine->system32) * (unsigned)machine->system32->scale;
+}
+
+void machine_set_scale(machine_t *machine, int scale)
+{
+   if (machine->system32)
+      system32_set_scale(machine->system32, scale);
 }
 
 unsigned machine_screens(const machine_t *machine)

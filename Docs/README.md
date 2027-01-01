@@ -40,7 +40,9 @@ Raspberry Pi and other ARM64 Linux systems.
   Dragon Ball Z: V.R.V.S., F1 Exhaust Note, F1 Super Lap, Golden Axe: The Revenge of Death Adder, Hard Dunk,
   Holosseum, Jurassic Park, OutRunners, Rad Mobile, Rad Rally, SegaSonic The Hedgehog, Slip Stream, Spider-Man: The
   Videogame, Stadium Cross, Super Visual Football and its variants, and Title Fight. The picture is drawn by the CPU, at the 320 or
-  416x224 pixels of the board, and no GPU is asked for. The two screens of a Multi 32, of Exhaust Note and of Air Rescue
+  416x224 pixels of the board, and no GPU is asked for. A higher internal resolution, 2x to 8x of that, is drawn by the CPU
+  too, and can be changed while the game runs: sprites and tilemaps that the board zooms have all of their own pixels then,
+  which stay sharp. It is the same with every video driver. The two screens of a Multi 32, of Exhaust Note and of Air Rescue
   are next to each other. What a second player does at the other wheel of these is not there yet. Exhaust Note,
   Golden Axe, OutRunners, Rad Mobile, SegaSonic and Stadium Cross are tested.
 - **Games of the Namco System 21:** Starblade, Solvalou, Air Combat, Cyber Sled and Driver's Eyes, with its screens to
