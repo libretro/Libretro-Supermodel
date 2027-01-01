@@ -42,7 +42,8 @@
 
 #define WRITES      20000
 #define MAX_SAMPLES 512
-#define ROM_SIZE    (3 * MULTIPCM_PAGE)
+#define ROM_PAGES   6
+#define ROM_SIZE    (ROM_PAGES * MULTIPCM_PAGE)
 #define STATE_SIZE  0x10000
 
 #define YM_EXPECTED        0xD5854075u
@@ -167,7 +168,7 @@ static UINT32 run_pcm(void)
       unsigned reg         = next_random() % 11;
       UINT8 data           = (UINT8)next_random();
 
-      for (k = 0; k < 3; k++)
+      for (k = 0; k < ROM_PAGES; k++)
          multipcm_set_page(&chip, k, rom + k * MULTIPCM_PAGE);
       multipcm_generate(&chip, left, right, count);
       hash = hash_of(hash, count);

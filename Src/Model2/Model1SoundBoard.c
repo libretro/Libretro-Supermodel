@@ -111,10 +111,17 @@ static void catch_up_pcm(model1_sound_t *board, unsigned chip, UINT64 now)
       multipcm_generate(&board->pcm[chip], board->pcm_samples[chip][0] + at, board->pcm_samples[chip][1] + at, count);
 }
 
+/* The boards have banks of two of them */
+static void set_pages(multipcm_t *chip, unsigned page, const UINT8 *rom)
+{
+   multipcm_set_page(chip, page, rom);
+   multipcm_set_page(chip, page + 1, rom + MULTIPCM_PAGE);
+}
+
 static void set_bank(model1_sound_t *board, unsigned chip, unsigned bank)
 {
    board->state.banks[chip] = (UINT8)(bank & 3);
-   multipcm_set_page(&board->pcm[chip], 1, board->samples[chip] + (bank & 3) * MULTIPCM_PAGE);
+   set_pages(&board->pcm[chip], 2, board->samples[chip] + (bank & 3) * 2 * MULTIPCM_PAGE);
 }
 
 /******************************************************************************
@@ -482,8 +489,8 @@ void model1_sound_init(model1_sound_t *board, const UINT8 *rom, const UINT8 *sam
    board->resampler.filter = board->filter;
    board->resampler.rows   = MODEL1_SOUND_YM_ROWS;
    resampler_set_rates(&board->resampler, 56, 45);
-   multipcm_set_page(&board->pcm[0], 0, samples1);
-   multipcm_set_page(&board->pcm[1], 0, samples2);
+   set_pages(&board->pcm[0], 0, samples1);
+   set_pages(&board->pcm[1], 0, samples2);
    M68KInit(&board->bus, irq_ack);
    M68KGetContext(&board->m68k);
 }

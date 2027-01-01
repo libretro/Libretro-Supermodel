@@ -151,7 +151,7 @@ static void make_lfo(multipcm_t *chip, double rate)
 
 static INLINE UINT32 read_rom(const multipcm_t *chip, UINT32 address)
 {
-   const UINT8 *page = chip->pages[(address >> 20) & 3];
+   const UINT8 *page = chip->pages[(address >> 19) & 7];
 
    return page ? page[address & (MULTIPCM_PAGE - 1)] : 0;
 }
@@ -296,7 +296,7 @@ void multipcm_write(multipcm_t *chip, unsigned port, UINT8 data)
 
 void multipcm_set_page(multipcm_t *chip, unsigned page, const UINT8 *rom)
 {
-   chip->pages[page & 3] = rom;
+   chip->pages[page & 7] = rom;
 }
 
 /******************************************************************************

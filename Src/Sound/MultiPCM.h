@@ -45,7 +45,7 @@ extern "C" {
 
 #define MULTIPCM_VOICES 28
 #define MULTIPCM_CLOCKS 224           /* of its clock to a sample */
-#define MULTIPCM_PAGE   0x100000      /* of its 4 MB of ROM */
+#define MULTIPCM_PAGE   0x80000       /* of its 4 MB of ROM */
 
 typedef struct multipcm_voice
 {
@@ -83,7 +83,7 @@ typedef struct multipcm_state
 typedef struct multipcm
 {
    multipcm_state_t state;
-   const UINT8 *pages[4];             /* NULL reads as 0 */
+   const UINT8 *pages[8];             /* NULL reads as 0 */
 
    /* Factors, 1 << 30 is 1: */
    UINT32 left[16][128];              /* by the pan and the level */
