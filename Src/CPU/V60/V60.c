@@ -578,7 +578,7 @@ static UINT32 v60_update_psw_for_exception(int is_interrupt, int target_level)
    newPSW &= ~(1 << 29);  /* PSW.EM = 0 */
    if (is_interrupt)
       newPSW |=  (1 << 28);/* PSW.IS = 1 */
-   newPSW |=  (1 << 31);  /* PSW.ASA = 1 */
+   newPSW |=  (UINT32)1 << 31;  /* PSW.ASA = 1 */
    v60WritePSW(newPSW);
 
    return oldPSW;
@@ -1506,7 +1506,7 @@ void v60_save_state(blockfile_t *file, const char *name)
    INT32 stall = v60.stall_io;
 
    lines[0] = v60.irq_line;
-   lines[1] = 0;                    /* the other interrupt line, which nothing is connected to */
+   lines[1] = v60.crashed;
    blockfile_new_block(file, name, "Src/CPU/V60/V60.cpp");
    blockfile_write(file, v60.reg, sizeof(v60.reg));
    blockfile_write(file, lines, sizeof(lines));
@@ -1541,5 +1541,5 @@ void v60_load_state(blockfile_t *file, const char *name)
    v60.timing.idle  = MAX(0, MIN(v60.timing.idle, 0x100));
    v60.irq_line = lines[0] != 0;
    v60.stall_io = stall;
-   v60.crashed  = false;
+   v60.crashed  = lines[1] != 0;
 }

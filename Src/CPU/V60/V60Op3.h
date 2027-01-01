@@ -501,7 +501,7 @@ static UINT32 opPOPM(void)
          SP += 4;
       }
 
-   if (v60.amout & (1 << 31))
+   if (v60.amout & ((UINT32)1 << 31))
    {
       v60WritePSW((v60ReadPSW() & 0xffff0000) | read_word_unaligned(&v60.program, SP));
       SP += 4;
@@ -521,7 +521,7 @@ static UINT32 opPUSHM(void)
    v60.amlength1 = ReadAM();
    EXEC_CLOCKS(14 + 4 * count_bits(v60.amout));
 
-   if (v60.amout & (1 << 31))
+   if (v60.amout & ((UINT32)1 << 31))
    {
       SP -= 4;
       write_dword_unaligned(&v60.program, SP, v60ReadPSW());

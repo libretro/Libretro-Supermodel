@@ -258,10 +258,7 @@ static UINT32 opSCLFS(void)
 
    F2LOADOPFLOAT(2);
 
-   if ((INT16)v60.op1 < 0)
-      appf /= 1 << -(INT16)v60.op1;
-   else
-      appf *= 1 << v60.op1;
+   appf = (float)ldexp(appf, (INT16)v60.op1);
 
    appw = f2u(appf);
    _OV = _CY = 0;

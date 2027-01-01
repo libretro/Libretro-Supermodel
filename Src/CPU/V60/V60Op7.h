@@ -764,7 +764,7 @@ static UINT32 opMOVBSD(void)
       R28 = v60.op1;
       R27 = v60.op2;
 
-      dstdata &= ~(1 << v60.bamoffset2);
+      dstdata &= ~((UINT32)1 << v60.bamoffset2);
       dstdata |= ((srcdata >> v60.bamoffset1) & 1) << v60.bamoffset2;
 
       if (v60.bamoffset1 == 0)
@@ -814,7 +814,7 @@ static UINT32 opMOVBSU(void)
       R28 = v60.op1;
       R27 = v60.op2;
 
-      dstdata &= ~(1 << v60.bamoffset2);
+      dstdata &= ~((UINT32)1 << v60.bamoffset2);
       dstdata |= ((srcdata >> v60.bamoffset1) & 1) << v60.bamoffset2;
 
       v60.bamoffset1++;

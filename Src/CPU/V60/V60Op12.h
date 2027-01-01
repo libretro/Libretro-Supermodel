@@ -511,10 +511,10 @@ static UINT32 opCLR1(void)
 
    F12LOADOP2WORD();
 
-   _CY = ((appw & (1 << v60.op1)) != 0);
+   _CY = ((appw & ((UINT32)1 << (v60.op1 & 31))) != 0);
    _Z = !(_CY);
 
-   appw &= ~(1 << v60.op1);
+   appw &= ~((UINT32)1 << (v60.op1 & 31));
 
    F12STOREOP2WORD();
    F12END();
@@ -1131,7 +1131,7 @@ static UINT32 opMULUH(void)
 
    F12LOADOP2HALF();
 
-   tmp = apph * (UINT16)v60.op1;
+   tmp = (UINT32)apph * (UINT16)v60.op1;
    apph = tmp;
    _Z = (apph == 0);
    _S = ((apph & 0x8000) != 0);
@@ -1249,13 +1249,13 @@ static UINT32 opNOT1(void)
 
    F12LOADOP2WORD();
 
-   _CY = ((appw & (1 << v60.op1)) != 0);
+   _CY = ((appw & ((UINT32)1 << (v60.op1 & 31))) != 0);
    _Z = !(_CY);
 
    if (_CY)
-      appw &= ~(1 << v60.op1);
+      appw &= ~((UINT32)1 << (v60.op1 & 31));
    else
-      appw |= (1 << v60.op1);
+      appw |= ((UINT32)1 << (v60.op1 & 31));
 
    F12STOREOP2WORD();
    F12END();
@@ -1694,10 +1694,10 @@ static UINT32 opSET1(void)
 
    F12LOADOP2WORD();
 
-   _CY = ((appw & (1 << v60.op1)) != 0);
+   _CY = ((appw & ((UINT32)1 << (v60.op1 & 31))) != 0);
    _Z = !(_CY);
 
-   appw |= (1 << v60.op1);
+   appw |= ((UINT32)1 << (v60.op1 & 31));
 
    F12STOREOP2WORD();
    F12END();
@@ -1793,15 +1793,22 @@ static UINT32 opSETF(void)
 }
 */
 
+/* Shifts that can be by more bits than there are, which C does not have */
+static INLINE UINT64 shift_left(UINT64 value, int count)
+{
+   return count > 63 ? 0 : value << count;
+}
+
+static INLINE UINT64 shift_right(UINT64 value, int count)
+{
+   return count > 63 ? 0 : value >> count;
+}
+
 /* During the shift, the overflow is set if the sign bit changes at any point during the shift */
 #define SHIFTLEFT_OV(val, count, bitsize) \
 {\
-   UINT32 tmp; \
-   if (count == 32) \
-      tmp = 0xFFFFFFFF; \
-   else \
-      tmp = ((1 << (count)) - 1); \
-   tmp <<= (bitsize - (count)); \
+   const int most   = count < bitsize ? count : bitsize; \
+   const UINT32 tmp = (UINT32)(shift_left(1, most) - 1) << (bitsize - most); \
    if (((val) >> (bitsize - 1)) & 1) \
       _OV = (((val) & tmp) != tmp); \
    else \
@@ -1809,13 +1816,13 @@ static UINT32 opSETF(void)
 }
 
 #define SHIFTLEFT_CY(val, count, bitsize) \
-   _CY = (UINT8)(((val) >> (bitsize - count)) & 1);
+   _CY = (UINT8)(count > bitsize ? 0 : ((val) >> (bitsize - count)) & 1);
 
 #define SHIFTARITHMETICRIGHT_OV(val, count, bitsize) \
    _OV = 0;
 
 #define SHIFTARITHMETICRIGHT_CY(val, count, bitsize) \
-   _CY = (UINT8)(((val) >> (count - 1)) & 1);
+   _CY = (UINT8)(shift_right(val, count - 1) & 1);
 
 static UINT32 opSHAB(void)
 {
@@ -2002,11 +2009,11 @@ static UINT32 opSHLB(void)
 
       /* now handle carry */
       tmp = appb & 0xff;
-      tmp <<= count;
+      tmp = (UINT32)shift_left(tmp, count);
       SetCFB(tmp);    /* set carry properly */
 
       /* do the actual shift... */
-      appb <<= count;
+      appb = (UINT8)shift_left(appb, count);
 
       /* and set zero and sign */
       SetSZPF_Byte(appb);
@@ -2025,11 +2032,11 @@ static UINT32 opSHLB(void)
           * carry = last bit shifted out
           * overflow always cleared */
          tmp = appb & 0xff;
-         tmp >>= ((-count) - 1);
+         tmp = (UINT32)shift_right(tmp, -count - 1);
          _CY = (UINT8)(tmp & 0x1);
          _OV = 0;
 
-         appb >>= -count;
+         appb = (UINT8)shift_right(appb, -count);
          SetSZPF_Byte(appb);
       }
    }
@@ -2063,11 +2070,11 @@ static UINT32 opSHLH(void)
 
       /* now handle carry */
       tmp = apph & 0xffff;
-      tmp <<= count;
+      tmp = (UINT32)shift_left(tmp, count);
       SetCFW(tmp);    /* set carry properly */
 
       /* do the actual shift... */
-      apph <<= count;
+      apph = (UINT16)shift_left(apph, count);
 
       /* and set zero and sign */
       SetSZPF_Word(apph);
@@ -2086,11 +2093,11 @@ static UINT32 opSHLH(void)
           * carry = last bit shifted out
           * overflow always cleared */
          tmp = apph & 0xffff;
-         tmp >>= ((-count) - 1);
+         tmp = (UINT32)shift_right(tmp, -count - 1);
          _CY = (UINT8)(tmp & 0x1);
          _OV = 0;
 
-         apph >>= -count;
+         apph = (UINT16)shift_right(apph, -count);
          SetSZPF_Word(apph);
       }
    }
@@ -2123,11 +2130,11 @@ static UINT32 opSHLW(void)
 
       /* now handle carry */
       tmp = appw & 0xffffffff;
-      tmp <<= count;
+      tmp = shift_left(tmp, count);
       SetCFL(tmp);    /* set carry properly */
 
       /* do the actual shift... */
-      appw <<= count;
+      appw = (UINT32)shift_left(appw, count);
 
       /* and set zero and sign */
       SetSZPF_Long(appw);
@@ -2146,11 +2153,11 @@ static UINT32 opSHLW(void)
           * carry = last bit shifted out
           * overflow always cleared */
          tmp = (UINT64)(appw & 0xffffffff);
-         tmp >>= ((-count) - 1);
+         tmp = shift_right(tmp, -count - 1);
          _CY = (UINT8)(tmp & 0x1);
          _OV = 0;
 
-         appw >>= -count;
+         appw = (UINT32)shift_right(appw, -count);
          SetSZPF_Long(appw);
       }
    }
@@ -2260,7 +2267,7 @@ static UINT32 opTEST1(void)
 {
    F12DecodeOperands(ReadAM, 2,ReadAM, 2);
 
-   _CY = ((v60.op2 & (1 << v60.op1)) != 0);
+   _CY = ((v60.op2 & ((UINT32)1 << (v60.op1 & 31))) != 0);
    _Z = !(_CY);
 
    F12END();
