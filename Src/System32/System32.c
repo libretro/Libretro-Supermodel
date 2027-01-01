@@ -1124,11 +1124,11 @@ static unsigned read_exhaust_note(system32_board_t *b, const inputs_t *in, unsig
 {
    const int n        = b->number;
 
-   b->analog[0]       = n ? 0x80 : axis(&in->steering);
-   b->analog[1]       = n ? 0 : axis(&in->accelerator);
-   b->analog[2]       = n ? 0 : axis(&in->brake);
-   if (!n)
-      *buttons        = BUTTON(in->gear_shift_up, 0) | BUTTON(in->gear_shift_down, 1);
+   b->analog[0]       = axis(n ? &in->steering2 : &in->steering);
+   b->analog[1]       = axis(n ? &in->accelerator2 : &in->accelerator);
+   b->analog[2]       = axis(n ? &in->brake2 : &in->brake);
+   *buttons           = BUTTON(n ? in->gear_shift2_up : in->gear_shift_up, 0)
+                      | BUTTON(n ? in->gear_shift2_down : in->gear_shift_down, 1);
    return (n ? 0 : BUTTON(in->service[0], 0) | BUTTON(in->test[0], 1)) | BUTTON(in->coin[n], 2) | BUTTON(in->start[n], 4);
 }
 
@@ -1223,6 +1223,7 @@ static unsigned read_multi32(system32_board_t *b, const inputs_t *in, unsigned c
    unsigned second     = BUTTON(in->coin[1], 2) | BUTTON(in->start[1], 4);
 
    b->ports[1][0]      = 0xFF;
+   b->ports[1][1]      = 0xFF;
    if (m->game.inputs & GAME_INPUT_TWIN_JOYSTICKS)            /* Title Fight: a glove for each */
    {
       buttons[0]       = BUTTON(in->twin_joy_down1, 4) | BUTTON(in->twin_joy_up1, 5) | BUTTON(in->twin_joy_right1, 6)
@@ -1240,21 +1241,23 @@ static unsigned read_multi32(system32_board_t *b, const inputs_t *in, unsigned c
    {
       /* The wheelie is a switch that is on until it is pressed, and the brake is one too */
       buttons[0]       = BUTTON(in->vr[0], 0) | (in->vr[1].value ? 0 : 2) | (in->brake.value >= 0x40 ? 4 : 0);
-      b->ports[1][0]   = 0xFD;
+      b->ports[1][0]   = (UINT8)~(BUTTON(in->vr_second[0], 0) | (in->vr_second[1].value ? 0 : 2) | (in->brake2.value >= 0x40 ? 4 : 0));
       b->analog[0]     = mirrored(&in->steering);
       b->analog[1]     = axis(&in->accelerator);
-      b->analog[2]     = 0x80;
-      b->analog[3]     = 0;
+      b->analog[2]     = mirrored(&in->steering2);
+      b->analog[3]     = axis(&in->accelerator2);
    }
    else
    {
       /* OutRunners: a button for the radio, and two for its stations */
       buttons[0]       = BUTTON(in->gear_shift_up, 0) | BUTTON(in->gear_shift_down, 1);
       buttons[1]       = BUTTON(in->vr[0], 0) | BUTTON(in->vr[1], 1) | BUTTON(in->vr[2], 2);
+      b->ports[1][0]   = (UINT8)~(BUTTON(in->gear_shift2_up, 0) | BUTTON(in->gear_shift2_down, 1));
+      b->ports[1][1]   = (UINT8)~(BUTTON(in->vr_second[0], 0) | BUTTON(in->vr_second[1], 1) | BUTTON(in->vr_second[2], 2));
       read_wheel(b, in);
-      b->analog[3]     = 0x80;
-      b->analog[6]     = 0;
-      b->analog[7]     = 0;
+      b->analog[3]     = axis(&in->steering2);
+      b->analog[6]     = axis(&in->accelerator2);
+      b->analog[7]     = axis(&in->brake2);
    }
    b->ports[1][4]      = (UINT8)~second;
    return coins & ~8u;

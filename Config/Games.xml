@@ -14731,6 +14731,7 @@
       <inputs>
         <input type="common" />
         <input type="vehicle" />
+        <input type="vehicle2" />
         <input type="shiftupdown" />
       </inputs>
     </hardware>
@@ -14797,6 +14798,7 @@
       <inputs>
         <input type="common" />
         <input type="vehicle" />
+        <input type="vehicle2" />
         <input type="shiftupdown" />
       </inputs>
     </hardware>
@@ -14825,6 +14827,7 @@
       <inputs>
         <input type="common" />
         <input type="vehicle" />
+        <input type="vehicle2" />
         <input type="shiftupdown" />
       </inputs>
     </hardware>
@@ -15639,6 +15642,7 @@
       <inputs>
         <input type="common" />
         <input type="vehicle" />
+        <input type="vehicle2" />
         <input type="vr4" />
       </inputs>
       <netboard>true</netboard>
@@ -15687,6 +15691,7 @@
       <inputs>
         <input type="common" />
         <input type="vehicle" />
+        <input type="vehicle2" />
         <input type="vr4" />
       </inputs>
       <netboard>true</netboard>
@@ -15712,6 +15717,7 @@
       <inputs>
         <input type="common" />
         <input type="vehicle" />
+        <input type="vehicle2" />
         <input type="vr4" />
       </inputs>
       <netboard>true</netboard>
@@ -15834,6 +15840,7 @@
       <inputs>
         <input type="common" />
         <input type="vehicle" />
+        <input type="vehicle2" />
         <input type="shiftupdown" />
         <input type="vr4" />
       </inputs>
@@ -15887,6 +15894,7 @@
       <inputs>
         <input type="common" />
         <input type="vehicle" />
+        <input type="vehicle2" />
         <input type="shiftupdown" />
         <input type="vr4" />
       </inputs>
@@ -15919,6 +15927,7 @@
       <inputs>
         <input type="common" />
         <input type="vehicle" />
+        <input type="vehicle2" />
         <input type="shiftupdown" />
         <input type="vr4" />
       </inputs>

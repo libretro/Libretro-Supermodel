@@ -52,7 +52,8 @@ enum game_inputs
    GAME_INPUT_FLIGHT_VIEW4    = 0x01000000, /* four view buttons of an aeroplane */
    GAME_INPUT_GUN_PEDAL       = 0x02000000, /* to come out of cover */
    GAME_INPUT_TWO_STICKS      = 0x04000000, /* both analog joysticks are of one player */
-   GAME_INPUT_ALL             = 0x07FFFFFF
+   GAME_INPUT_VEHICLE2        = 0x08000000, /* the wheel of a second player */
+   GAME_INPUT_ALL             = 0x0FFFFFFF
 };
 
 /* What Games.xml says of a game. No game has all of it zero. */

@@ -96,9 +96,9 @@ static bool     options_changed;
 /* The driving inputs as they are before the ranges are applied. Those of keys go on
  * from where they were. */
 static bool     raw_valid;
-static uint16_t raw_steering;
-static uint16_t raw_accelerator;
-static uint16_t raw_brake;
+static uint16_t raw_steering[2];
+static uint16_t raw_accelerator[2];
+static uint16_t raw_brake[2];
 
 /******************************************************************************
  Helpers
@@ -517,6 +517,12 @@ static void set_input_descriptors(void)
       { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT, "P2 Coin" },
       { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L3,     "P2 Hold for Test with R3" },
       { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R3,     "P2 Service / with L3: Test" },
+      { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L,      "P2 Gear Shift Down" },
+      { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R,      "P2 Gear Shift Up" },
+      { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2,     "P2 Brake" },
+      { 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2,     "P2 Accelerator" },
+      { 1, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,  RETRO_DEVICE_ID_ANALOG_X, "P2 Steering / Move X" },
+      { 1, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,  RETRO_DEVICE_ID_ANALOG_Y, "P2 Move Y" },
       { 0, 0, 0, 0, NULL }
    };
    unsigned i;
@@ -556,24 +562,36 @@ static void poll_inputs(void)
 {
    const bool driving = (session.game.inputs & GAME_INPUT_VEHICLE) != 0;
    inputs_t *inputs   = session.inputs;
+   input_t *wheels[2][3];
+   int i;
 
+   wheels[0][0]       = &inputs->steering;
+   wheels[0][1]       = &inputs->accelerator;
+   wheels[0][2]       = &inputs->brake;
+   wheels[1][0]       = &inputs->steering2;
+   wheels[1][1]       = &inputs->accelerator2;
+   wheels[1][2]       = &inputs->brake2;
    if (driving && raw_valid)
-   {
-      inputs->steering.value    = raw_steering;
-      inputs->accelerator.value = raw_accelerator;
-      inputs->brake.value       = raw_brake;
-   }
+      for (i = 0; i < 2; i++)
+      {
+         wheels[i][0]->value = raw_steering[i];
+         wheels[i][1]->value = raw_accelerator[i];
+         wheels[i][2]->value = raw_brake[i];
+      }
    inputs_poll(inputs, session.game.inputs, (session.width - session.view_width) / 2,
          (session.height - session.view_height) / 2, session.view_width, session.view_height);
    if (!driving)
       return;
-   raw_valid                 = true;
-   raw_steering              = inputs->steering.value;
-   raw_accelerator           = inputs->accelerator.value;
-   raw_brake                 = inputs->brake.value;
-   inputs->steering.value    = scale_steering(raw_steering);
-   inputs->accelerator.value = scale_pedal(raw_accelerator, g_options.accelerator_output_range_per_mille);
-   inputs->brake.value       = scale_pedal(raw_brake, g_options.brake_output_range_per_mille);
+   raw_valid = true;
+   for (i = 0; i < 2; i++)
+   {
+      raw_steering[i]     = wheels[i][0]->value;
+      raw_accelerator[i]  = wheels[i][1]->value;
+      raw_brake[i]        = wheels[i][2]->value;
+      wheels[i][0]->value = scale_steering(raw_steering[i]);
+      wheels[i][1]->value = scale_pedal(raw_accelerator[i], g_options.accelerator_output_range_per_mille);
+      wheels[i][2]->value = scale_pedal(raw_brake[i], g_options.brake_output_range_per_mille);
+   }
 }
 
 /******************************************************************************

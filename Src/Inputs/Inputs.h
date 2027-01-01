@@ -90,6 +90,16 @@ typedef struct inputs
    input_t view_change;
    input_t hand_brake;
 
+   /* Of a second player at another wheel, with three buttons */
+   input_t steering2_left;
+   input_t steering2_right;
+   input_t steering2;
+   input_t accelerator2;
+   input_t brake2;
+   input_t gear_shift2_up;
+   input_t gear_shift2_down;
+   input_t vr_second[3];
+
    /* Harley Davidson */
    input_t rear_brake;
    input_t music_select;
@@ -246,7 +256,8 @@ bool inputs_poll(inputs_t *inputs, uint32_t game_inputs, unsigned x, unsigned y,
  * What the next poll goes on from, as a block of a save state: gears, how far keys have moved
  * something, and cursors. The size does not depend on what the inputs are mapped to.
  */
-#define INPUTS_STATE_BLOCK "Libretro Inputs"
+#define INPUTS_STATE_BLOCK  "Libretro Inputs"
+#define INPUTS_WHEEL2_BLOCK "Libretro Inputs, Wheel 2"   /* this came later */
 void inputs_save_state(const inputs_t *inputs, blockfile_t *file);
 void inputs_load_state(inputs_t *inputs, blockfile_t *file);
 

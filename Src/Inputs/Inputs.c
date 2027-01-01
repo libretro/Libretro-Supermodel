@@ -231,6 +231,17 @@ static const struct input_definition definitions[] = {
    SWITCH("VR3", VR4, vr[2]),
    SWITCH("VR4", VR4, vr[3]),
 
+   ANALOG("SteeringLeft2", VEHICLE2, steering2_left),
+   ANALOG("SteeringRight2", VEHICLE2, steering2_right),
+   AXIS("Steering2", VEHICLE2, steering2, steering2_left, steering2_right, 0, 0x80, 0xFF),
+   ANALOG("Accelerator2", VEHICLE2, accelerator2),
+   ANALOG("Brake2", VEHICLE2, brake2),
+   SWITCH("GearShiftUp2", VEHICLE2, gear_shift2_up),
+   SWITCH("GearShiftDown2", VEHICLE2, gear_shift2_down),
+   SWITCH("SecondVR1", VEHICLE2, vr_second[0]),
+   SWITCH("SecondVR2", VEHICLE2, vr_second[1]),
+   SWITCH("SecondVR3", VEHICLE2, vr_second[2]),
+
    SWITCH("ViewChange", VIEWCHANGE, view_change),
 
    SWITCH("HandBrake", HANDBRAKE, hand_brake),
@@ -822,7 +833,7 @@ void inputs_save_state(const inputs_t *inputs, blockfile_t *file)
    for (i = 0; i < NUM_DEFINITIONS; i++)
    {
       input_t input = *INPUT_AT((inputs_t *)inputs, definitions[i].index);
-      if (definitions[i].games != GAME_INPUT_UI)
+      if (definitions[i].games != GAME_INPUT_UI && definitions[i].games != GAME_INPUT_VEHICLE2)
          transfer_input(&input, file);
    }
    blockfile_write(file, inputs->trigger_offscreen, sizeof(inputs->trigger_offscreen));
@@ -840,6 +851,13 @@ void inputs_save_state(const inputs_t *inputs, blockfile_t *file)
    blockfile_write(file, picture, sizeof(picture));
    devices = *d;
    transfer_devices(&devices, file);
+   blockfile_new_block(file, INPUTS_WHEEL2_BLOCK, "Src/Inputs/Inputs.c");
+   for (i = 0; i < NUM_DEFINITIONS; i++)
+   {
+      input_t input = *INPUT_AT((inputs_t *)inputs, definitions[i].index);
+      if (definitions[i].games == GAME_INPUT_VEHICLE2)
+         transfer_input(&input, file);
+   }
 }
 
 void inputs_load_state(inputs_t *inputs, blockfile_t *file)
@@ -850,10 +868,14 @@ void inputs_load_state(inputs_t *inputs, blockfile_t *file)
    int32_t picture[4];
    size_t i;
 
+   if (blockfile_find_block(file, INPUTS_WHEEL2_BLOCK))
+      for (i = 0; i < NUM_DEFINITIONS; i++)
+         if (definitions[i].games == GAME_INPUT_VEHICLE2)
+            transfer_input(INPUT_AT(inputs, definitions[i].index), file);
    if (!blockfile_find_block(file, INPUTS_STATE_BLOCK))
       return;
    for (i = 0; i < NUM_DEFINITIONS; i++)
-      if (definitions[i].games != GAME_INPUT_UI)
+      if (definitions[i].games != GAME_INPUT_UI && definitions[i].games != GAME_INPUT_VEHICLE2)
          transfer_input(INPUT_AT(inputs, definitions[i].index), file);
    blockfile_read(file, inputs->trigger_offscreen, sizeof(inputs->trigger_offscreen));
    blockfile_read(file, inputs->offscreen_count, sizeof(inputs->offscreen_count));

@@ -412,6 +412,7 @@ static const struct name_value drive_board_types[] = {
 static const struct name_value input_types[] = {
    { "common",          GAME_INPUT_COMMON },
    { "vehicle",         GAME_INPUT_VEHICLE },
+   { "vehicle2",        GAME_INPUT_VEHICLE2 },
    { "joystick1",       GAME_INPUT_JOYSTICK1 },
    { "joystick2",       GAME_INPUT_JOYSTICK2 },
    { "fighting",        GAME_INPUT_FIGHTING },

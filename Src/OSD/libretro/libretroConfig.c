@@ -146,6 +146,18 @@ static const config_default_t defaults[] = {
    { "InputVR3", "JOY1_BUTTON3" },
    { "InputVR4", "JOY1_BUTTON4" },
 
+   /* The second wheel (OutRunners, Stadium Cross, F1 Exhaust Note) */
+   { "InputSteeringLeft2", "NONE" },
+   { "InputSteeringRight2", "NONE" },
+   { "InputSteering2", "JOY2_XAXIS" },
+   { "InputAccelerator2", "JOY2_RZAXIS_POS" },  /* R2 */
+   { "InputBrake2", "JOY2_ZAXIS_POS" },  /* L2 */
+   { "InputGearShiftUp2", "JOY2_BUTTON6" },  /* R */
+   { "InputGearShiftDown2", "JOY2_BUTTON5" },  /* L */
+   { "InputSecondVR1", "JOY2_BUTTON25" },  /* D-Pad Up */
+   { "InputSecondVR2", "JOY2_BUTTON26" },  /* D-Pad Down */
+   { "InputSecondVR3", "JOY2_BUTTON27" },  /* D-Pad Left */
+
    /* Single view change button (Dirt Devils, ECA, Harley-Davidson, Sega Rally 2) */
    { "InputViewChange", "JOY1_BUTTON1" },
 
