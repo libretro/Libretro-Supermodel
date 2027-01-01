@@ -54,8 +54,9 @@ enum style
    STYLE_VIRTUAL_ON,       /* slave, master, none */
    STYLE_ROLE,             /* none, master, slave, relay: all others are the same */
    STYLE_LINK_AND_ROLE,    /* whether it is linked, and that */
-   STYLE_ALONE,            /* whether it is alone, whether the master, and the number from 0 on elsewhere */
-   STYLE_ID                /* the number, 1 is the master and can be alone */
+   STYLE_ALONE,            /* whether it is alone, whether the master, and the number from 0 on elsewhere if there is one */
+   STYLE_ID,               /* the number, 1 is the master and can be alone */
+   STYLE_TYPE_AND_ID       /* relay, master, slave, and that number, 0 for the relay */
 };
 
 typedef struct record
@@ -65,7 +66,7 @@ typedef struct record
    const char *start;      /* what it begins with, NULL: the length of what the checksum is of, at 2 */
    uint8_t roles;
    uint8_t style;
-   uint8_t link, number;   /* where the settings are */
+   uint8_t link, number;   /* where the settings are, 0 for none */
    uint8_t checksum;
    uint8_t at;             /* where the checksum is, */
    uint8_t first, end;     /* and what it is of */
@@ -98,8 +99,10 @@ static const record_t records[] =
    { "wingwar",  NULL,    "S32A",     2, STYLE_LINK_AND_ROLE, 0x24, 0x25, CHECKSUM_CRC,       8, 0x0A, 0x42, 0x2746, 0x3C, true, 0xF800 },
    { "wingwar",  NULL,    "S32A",     2, STYLE_LINK_AND_ROLE, 0x24, 0x25, CHECKSUM_CRC,       8, 0x0A, 0x42, 0x2746, 0x3C, false, 0 },
    /* Of the System 32 */
+   { "f1lap",    "Relay", "S32A",     8, STYLE_TYPE_AND_ID,  0x24, 0x25, CHECKSUM_CRC,        8, 0x0A, 0x3B, 0x8E99, 0x3C, false, 0 },
    { "orunners", NULL,    "S32A",     4, STYLE_ALONE,        0x20, 0x22, CHECKSUM_CRC,        8, 0x0A, 0x42, 0x1FC8, 0x3C, false, 0 },
-   { "radr",     NULL,    "SEGA",     4, STYLE_ID,           0x1D, 0x00, CHECKSUM_CRC,        8, 0x0A, 0x3E, 0x0000, 0x40, false, 0 }
+   { "radr",     NULL,    "SEGA",     4, STYLE_ID,           0x1D, 0x00, CHECKSUM_CRC,        8, 0x0A, 0x3E, 0x0000, 0x40, false, 0 },
+   { "scrossa",  NULL,    "S32A",     4, STYLE_ALONE,        0x26, 0x00, CHECKSUM_CRC,        8, 0x0A, 0x42, 0x1F37, 0x3C, false, 0 }
 };
 
 static const record_t *find_record(const char *family)
@@ -189,6 +192,7 @@ static bool can_be_alone(const record_t *record, const uint8_t *data)
       case STYLE_ALONE:
          return link != 0;
       case STYLE_ID:
+      case STYLE_TYPE_AND_ID:
          return link == 1;
       default:
          /* Daytona USA is a master from the factory, and is content with itself */
@@ -241,11 +245,15 @@ static void write_role(const record_t *record, uint8_t *data, unsigned role, uns
       case STYLE_ALONE:
          link[0]              = !role;
          link[1]              = role < 2;
-         if (role)
+         if (role && record->number)
             data[record->number] = (uint8_t)number;
          break;
       case STYLE_ID:
          *link                = (uint8_t)MAX(role, 1);
+         break;
+      case STYLE_TYPE_AND_ID:
+         link[0]              = (uint8_t)(!role ? 1 : type % 3);
+         link[1]              = (uint8_t)(type == 3 ? 0 : MAX(role, 1));
          break;
       default:
          *link                = (uint8_t)(!role ? 2 : role == 1);
@@ -308,6 +316,13 @@ bool nvram_model2_is_set_up(const char *family, const uint16_t *eeprom, const ui
    return record && are_right(record, bytes, backup_ram);
 }
 
+bool nvram_model2_is_finished(const char *family, const uint16_t *eeprom)
+{
+   const record_t *record = find_record(family);
+
+   return !record || !record->start || strcmp(record->start, "S32A") || record->in_backup_ram || eeprom[2];
+}
+
 enum nvram_result nvram_model2_apply(const char *family, const char *role, unsigned cabinets, uint16_t *eeprom,
       uint8_t *backup_ram)
 {
@@ -321,7 +336,7 @@ enum nvram_result nvram_model2_apply(const char *family, const char *role, unsig
       return NVRAM_UNSUPPORTED;
    number                   = watches ? record->roles + 1u : (unsigned)atoi(role);
    get_bytes(eeprom, bytes);
-   if (!are_right(record, bytes, backup_ram))
+   if (!are_right(record, bytes, backup_ram) || !nvram_model2_is_finished(family, eeprom))
       return NVRAM_INVALID;
    for (; record; record = next_record(record))
       if (apply(record, number, cabinets, record->in_backup_ram ? &backup_ram[record->place] : bytes) == NVRAM_CHANGED)

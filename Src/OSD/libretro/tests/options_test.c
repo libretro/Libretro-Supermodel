@@ -431,7 +431,14 @@ static void test_system32_roles(void)
       { "radr", "3", 4, 0x3CEB, 14, 46, 0x0300, 0, 32,
          { 0x4553, 0x4147, 0x0003, 0x0001, 0xB137, 0x0000, 0x0000, 0x0000, 0x01FF, 0x0101, 0x0100, 0x0001, 0x0001, 0x0000, 0x0200,
            0x0000, 0x7507, 0x0707, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
-           0x0003, 0x0000 } }
+           0x0003, 0x0000 } },
+      { "scrossa", "2", 4, 0x6138, 19, 49, 0x0000, 4, 30,
+         { 0x3353, 0x4132, 0x59C4, 0x0000, 0x745E, 0x0002, 0x0000, 0x0403, 0x0001, 0x0100, 0x0101, 0x0000, 0x0000, 0x40C0, 0x00FF,
+           0x40C0, 0x00FF, 0x00FF, 0x00FF, 0x0100 } },
+      { "f1lap", "8", 4, 0xFB66, 18, 48, 0x0802, 4, 30,
+         { 0x3353, 0x4132, 0xDA5E, 0x0000, 0x7E75, 0x0001, 0x0000, 0x0000, 0x01FF, 0x0101, 0x0000, 0x0001, 0x0001, 0x0000, 0x0000,
+           0x0000, 0x4507, 0x0000, 0x0202, 0x8218, 0x0001, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+           0x0000, 0x0000, 0xFFFF, 0xFFFF } }
    };
    uint16_t eeprom[NVRAM_EEPROM_WORDS];
    unsigned i;
@@ -453,7 +460,16 @@ static void test_system32_roles(void)
       CHECK(nvram_model2_apply(family, samples[i].role, 4, eeprom, NULL) == NVRAM_UNCHANGED);
       CHECK(nvram_model2_apply(family, NVRAM_ROLE_ALONE, 1, eeprom, NULL) == NVRAM_CHANGED);
       CHECK(nvram_model2_apply(family, NVRAM_ROLE_ALONE, 1, eeprom, NULL) == NVRAM_UNCHANGED);
-      CHECK(nvram_model2_apply(family, "5", 5, eeprom, NULL) == NVRAM_UNSUPPORTED);
+      CHECK(nvram_model2_apply(family, "9", 9, eeprom, NULL) == NVRAM_UNSUPPORTED);
+      if (!strcmp(family, "f1lap"))
+      {
+         CHECK(nvram_model2_apply(family, NVRAM_ROLE_RELAY, 3, eeprom, NULL) == NVRAM_CHANGED);
+         CHECK(eeprom[4] == 0x6FD3 && !eeprom[18] && nvram_model2_is_finished(family, eeprom));
+         eeprom[2] = 0;
+         CHECK(nvram_model2_is_set_up(family, eeprom, NULL) && !nvram_model2_is_finished(family, eeprom));
+         CHECK(nvram_model2_apply(family, "2", 2, eeprom, NULL) == NVRAM_INVALID);
+         eeprom[2] = 0xDA5E;
+      }
       eeprom[samples[i].setting] ^= 0x0400;
       CHECK(nvram_model2_apply(family, "2", 2, eeprom, NULL) == NVRAM_INVALID);
    }

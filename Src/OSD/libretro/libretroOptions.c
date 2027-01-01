@@ -119,7 +119,7 @@ static const option_link_t option_links[] =
    { "vr",         8 },
    { "wingwar",    2 },
    /* Of the System 32 */
-   { "f1lap",      8 },
+   { "f1lap",      9 },
    { "orunners",   4 },
    { "radr",       4 },
    { "scrossa",    4 },

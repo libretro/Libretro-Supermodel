@@ -237,6 +237,8 @@ void system32_load_state(system32_t *m, blockfile_t *file);
 void system32_save_nvram(system32_t *m, blockfile_t *file);
 void system32_load_nvram(system32_t *m, blockfile_t *file);
 void system32_clear_nvram(system32_t *m);
+/* As after it was switched off: some games keep their settings there, too */
+void system32_clear_ram(system32_t *m);
 
 #ifdef __cplusplus
 }

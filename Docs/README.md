@@ -351,11 +351,11 @@ So can games of the System 32, in the same way:
 | --- | --- |
 | OutRunners, Rad Rally | 2 to 4 |
 | Stadium Cross (World, linkable) | 2 to 4 |
-| F1 Super Lap | 2 to 8 |
+| F1 Super Lap | 2 to 8, and one that only watches |
 
-OutRunners, with two players at every cabinet, and Rad Rally have been tested with two cabinets. Stadium Cross and F1
-Super Lap are not tested, and have to be set up in their Test menu. The World version of Stadium Cross without "linkable" in
-its name never looks for other cabinets.
+There are two players at every cabinet of OutRunners and Stadium Cross. All have been tested with as many cabinets as they
+take. F1 Super Lap starts three times with a new NVRAM, as it only keeps its settings from the second time on. The versions of
+Stadium Cross without "linkable" in their name never look for other cabinets.
 
 Games of the Namco boards can be linked too:
 

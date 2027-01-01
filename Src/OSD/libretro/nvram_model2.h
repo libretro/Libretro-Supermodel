@@ -51,6 +51,9 @@ const char *nvram_model2_relay(const char *family);
 /* Whether it has settings that are right. The other arguments are as below. */
 bool nvram_model2_is_set_up(const char *family, const uint16_t *eeprom, const uint8_t *backup_ram);
 
+/* F1 Super Lap only says what version the settings are of when it is started the next time, and sets them up again then */
+bool nvram_model2_is_finished(const char *family, const uint16_t *eeprom);
+
 /* @role: one of the two above, "1" for the master or "2" and up for the others, of
  * @cabinets. NVRAM_INVALID: it is not set up yet, or not by a game that is known.
  * @eeprom: NVRAM_EEPROM_WORDS. @backup_ram: 16 KB, or 64 of the Model 1. The System 32 has none. */

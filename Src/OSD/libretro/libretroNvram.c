@@ -63,6 +63,7 @@ static struct
    unsigned cabinets;
    bool due;                     /* the game has not set up its NVRAM yet */
    unsigned settled;             /* it has, and that was seen so often */
+   bool restarted;               /* for it to end that */
 } link_settings;
 
 bool g_star_wars_invert_x = false;
@@ -293,6 +294,7 @@ static bool set_up_model2(bool always)
    uint8_t *backup_ram     = model1 ? (uint8_t *)model1->backup_ram : m ? (uint8_t *)m->backup_ram : NULL;
    uint16_t eeprom[NVRAM_EEPROM_WORDS];
    enum nvram_result result;
+   bool is_new;
 
    if (!role)
       return false;
@@ -312,19 +314,30 @@ static bool set_up_model2(bool always)
          link_settings.settled++;
       if (link_settings.settled < SETTLED)
          return false;
+      if (!nvram_model2_is_finished(family, eeprom))
+      {
+         const bool restarts     = !link_settings.restarted;
+         link_settings.restarted = true;
+         return restarts;
+      }
    }
+   is_new                  = link_settings.due;
    result                  = nvram_model2_apply(family, role, cabinets, eeprom, backup_ram);
    link_settings.role      = role;
    link_settings.cabinets  = cabinets;
    link_settings.settled   = 0;
    /* A new one has nothing that waits for other cabinets */
    link_settings.due       = result == NVRAM_INVALID && strcmp(role, NVRAM_ROLE_ALONE);
+   /* One that has just been set up has looked for the others before they had their roles */
    if (result != NVRAM_CHANGED)
-      return false;
+      return is_new && result == NVRAM_UNCHANGED;
    if (model1)
       model1_set_eeprom(model1, eeprom);
    else if (s32_eeprom)
+   {
       memcpy(s32_eeprom->regs, eeprom, sizeof(eeprom));
+      system32_clear_ram(machine->system32);
+   }
    else
    {
       model2_set_eeprom(m, eeprom);
