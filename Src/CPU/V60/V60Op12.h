@@ -559,6 +559,7 @@ static UINT32 opDIVB(void)
 {
    UINT8 appb;
    F12DecodeOperands(ReadAM, 0,ReadAMAddress, 0);
+   EXEC_CLOCKS(19);
 
    F12LOADOP2BYTE();
 
@@ -577,6 +578,7 @@ static UINT32 opDIVH(void)
 {
    UINT16 apph;
    F12DecodeOperands(ReadAM, 1,ReadAMAddress, 1);
+   EXEC_CLOCKS(27);
 
    F12LOADOP2HALF();
 
@@ -595,6 +597,7 @@ static UINT32 opDIVW(void)
 {
    UINT32 appw;
    F12DecodeOperands(ReadAM, 2,ReadAMAddress, 2);
+   EXEC_CLOCKS(43);
 
    F12LOADOP2WORD();
 
@@ -614,6 +617,7 @@ static UINT32 opDIVX(void)
    INT64 dv;
 
    F12DecodeOperands(ReadAM, 2,ReadAMAddress, 3);
+   EXEC_CLOCKS(43);
 
    if (v60.flag2)
       dv = ((UINT64)v60.reg[(v60.op2 & 0x1F) + 1] << 32) | v60.reg[v60.op2 & 0x1F];
@@ -667,6 +671,7 @@ static UINT32 opDIVUX(void)
    UINT64 dv;
 
    F12DecodeOperands(ReadAM, 2,ReadAMAddress, 3);
+   EXEC_CLOCKS(43);
 
    if (v60.flag2)
       dv = ((UINT64)v60.reg[(v60.op2 & 0x1F) + 1] << 32) | v60.reg[v60.op2 & 0x1F];
@@ -705,6 +710,7 @@ static UINT32 opDIVUB(void)
 {
    UINT8 appb;
    F12DecodeOperands(ReadAM, 0,ReadAMAddress, 0);
+   EXEC_CLOCKS(19);
 
    F12LOADOP2BYTE();
 
@@ -722,6 +728,7 @@ static UINT32 opDIVUH(void)
 {
    UINT16 apph;
    F12DecodeOperands(ReadAM, 1,ReadAMAddress, 1);
+   EXEC_CLOCKS(27);
 
    F12LOADOP2HALF();
 
@@ -739,6 +746,7 @@ static UINT32 opDIVUW(void)
 {
    UINT32 appw;
    F12DecodeOperands(ReadAM, 2,ReadAMAddress, 2);
+   EXEC_CLOCKS(43);
 
    F12LOADOP2WORD();
 
@@ -1043,6 +1051,7 @@ static UINT32 opMULB(void)
    UINT8 appb;
    UINT32 tmp;
    F12DecodeOperands(ReadAM, 0,ReadAMAddress, 0);
+   EXEC_CLOCKS(11);
 
    F12LOADOP2BYTE();
 
@@ -1061,6 +1070,7 @@ static UINT32 opMULH(void)
    UINT16 apph;
    UINT32 tmp;
    F12DecodeOperands(ReadAM, 1,ReadAMAddress, 1);
+   EXEC_CLOCKS(15);
 
    F12LOADOP2HALF();
 
@@ -1079,6 +1089,7 @@ static UINT32 opMULW(void)
    UINT32 appw;
    UINT64 tmp;
    F12DecodeOperands(ReadAM, 2,ReadAMAddress, 2);
+   EXEC_CLOCKS(23);
 
    F12LOADOP2WORD();
 
@@ -1097,6 +1108,7 @@ static UINT32 opMULUB(void)
    UINT8 appb;
    UINT32 tmp;
    F12DecodeOperands(ReadAM, 0,ReadAMAddress, 0);
+   EXEC_CLOCKS(11);
 
    F12LOADOP2BYTE();
 
@@ -1115,6 +1127,7 @@ static UINT32 opMULUH(void)
    UINT16 apph;
    UINT32 tmp;
    F12DecodeOperands(ReadAM, 1,ReadAMAddress, 1);
+   EXEC_CLOCKS(15);
 
    F12LOADOP2HALF();
 
@@ -1133,6 +1146,7 @@ static UINT32 opMULUW(void)
    UINT32 appw;
    UINT64 tmp;
    F12DecodeOperands(ReadAM, 2,ReadAMAddress, 2);
+   EXEC_CLOCKS(23);
 
    F12LOADOP2WORD();
 
@@ -1917,6 +1931,7 @@ static UINT32 opSHAW(void)
    INT8 count;
 
    F12DecodeOperands(ReadAM, 0,ReadAMAddress, 2);
+   EXEC_CLOCKS(17);
 
    F12LOADOP2WORD();
 
@@ -2374,6 +2389,7 @@ static UINT32 opMULX(void)
    INT64 res;
 
    F12DecodeOperands(ReadAM, 2,ReadAMAddress, 3);
+   EXEC_CLOCKS(23);
 
    if (v60.flag2)
    {
@@ -2409,6 +2425,7 @@ static UINT32 opMULUX(void)
    UINT64 res;
 
    F12DecodeOperands(ReadAM, 2,ReadAMAddress, 3);
+   EXEC_CLOCKS(23);
 
    if (v60.flag2)
    {

@@ -21,13 +21,14 @@
 /*
  * V60.h
  *
- * NEC V60 (uPD70615), the main processor of the Sega Model 1.
+ * NEC V60 (uPD70615), the main processor of the Sega Model 1 and System 32.
  *
  * Based on original work by Farfetch'd and R. Belmont in MAME, by way of
  * Supermodel's port of it. Portions Copyright (c) Farfetch'd and R. Belmont,
  * used under the BSD 3-Clause License: see Docs/THIRD_PARTY_NOTICES.txt.
  *
- * There is one of them. An instruction takes 8 cycles, whichever it is. The bus
+ * There is one of them, and others take its place for a while (v60_exchange). An instruction takes 8 cycles, whichever it
+ * is, unless it is told how many the bus takes. The bus
  * has 24 bits for addresses and 16 for data: only its 8 and 16-bit handlers are
  * called, the latter with even addresses. What is wider or not aligned is done
  * in parts, the lowest address first.
@@ -35,6 +36,8 @@
 
 #ifndef INCLUDED_V60_H
 #define INCLUDED_V60_H
+
+#include <stddef.h>
 
 #include <boolean.h>
 
@@ -53,6 +56,17 @@ typedef int (*v60_irq_ack_t)(void *object);
 void   v60_init(const bus_t *memory, const bus_t *io, v60_irq_ack_t irq_ack, void *object);
 /* PSW, PC and some others get what they start with. The other registers and the lines stay. */
 void   v60_reset(void);
+
+/* It is a V70 (uPD70632). To a program that is another number in a register. After v60_init(). */
+void   v60_set_v70(void);
+/* From now on instructions take as long as they do with a bus that has cycles of so many clocks, for each of the 16
+ * megabytes that there are. It can be changed by a handler of the bus. */
+void   v60_set_bus_clocks(const UINT8 *clocks);
+
+/* For boards that have two: what is in @other, of v60_get_size() bytes, is the one that all of these are for, and the one
+ * that was is there. Before its v60_init() it has to be 0. Not while it runs. */
+size_t v60_get_size(void);
+void   v60_exchange(void *other);
 
 /* Instructions that are wholly in there are read from @data and not from the bus. Another one
  * with the same start takes its place, and none does with a size of 0. They are not over each other. */

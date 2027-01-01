@@ -492,6 +492,7 @@ static UINT32 opPOPM(void)
 
    /* Read the bit register list */
    v60.amlength1 = ReadAM();
+   EXEC_CLOCKS(20 + 5 * count_bits(v60.amout));
 
    for (i = 0;i < 31;i++)
       if (v60.amout & (1 << i))
@@ -518,6 +519,7 @@ static UINT32 opPUSHM(void)
 
    /* Read the bit register list */
    v60.amlength1 = ReadAM();
+   EXEC_CLOCKS(14 + 4 * count_bits(v60.amout));
 
    if (v60.amout & (1 << 31))
    {

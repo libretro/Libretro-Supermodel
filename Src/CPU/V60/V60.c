@@ -56,12 +56,27 @@ typedef struct
 /* A loop that waits for something that only comes from outside is not found by its instructions, but by what a pass
  * does. If the registers are as they were a pass before, and nothing was done that can make the next one another, all of
  * them are the same up to the end of the run: they are only counted. */
+/* What the time of an instruction comes from, if it is not the same for all: its work, the cycles of the bus, and what of
+ * it was read ahead. That takes the bus while it is not used, and a jump makes it useless. */
+typedef struct
+{
+   UINT8 table[16];                 /* clocks of a cycle of the bus, for each megabyte */
+   INT32 bus;                       /* of this instruction */
+   INT32 work;                      /* of it, 0 if it takes as much as most */
+   UINT32 end;                      /* of its bytes */
+   UINT32 instructions;
+   INT32 queue;                     /* bytes, -1 if the first half of a word is not needed */
+   INT32 idle;                      /* clocks of the bus */
+   bool on;
+} timing_t;
+
 typedef struct
 {
    UINT32 reg[NUM_REGISTERS];
    UINT8 flags[4];
    UINT32 start;                    /* of the loop that is looked at */
    int icount;
+   UINT32 instructions;
    UINT32 wait;                     /* the passes until it is */
    int tries;                       /* in which it was not idle, one after the other */
    bool watched;                    /* there is a pass to compare with, of this run */
@@ -79,6 +94,7 @@ static struct
    void *object;
    bool (*steady)(void *object, UINT32 addr);
    idle_t idle;
+   timing_t timing;
 
    bool runs;
    bool crashed;
@@ -125,6 +141,9 @@ static jmp_buf v60_way_out;
  * Memory
  */
 
+#define CYCLE(a)        (v60.timing.bus += v60.timing.table[(a) >> 20 & 15])
+#define EXEC_CLOCKS(n)  (v60.timing.work = (INT32)(n))
+
 /* What a wait can't be in */
 static INLINE void check_read(const space_t *space, UINT32 a)
 {
@@ -144,6 +163,7 @@ static UINT64 read_n(const space_t *space, UINT32 a, unsigned size)
       return size >= 8 ? ~(UINT64)0 : ((UINT64)1 << (size * 8)) - 1;
    if (a & 1)
    {
+      CYCLE(a);
       data  = bus_read8(bus, a & ADDRESS_MASK);
       shift = 8;
       a++;
@@ -151,12 +171,16 @@ static UINT64 read_n(const space_t *space, UINT32 a, unsigned size)
    }
    for (; size >= 2; size -= 2)
    {
+      CYCLE(a);
       data  |= (UINT64)bus_read16(bus, a & ADDRESS_MASK) << shift;
       shift += 16;
       a     += 2;
    }
    if (size)
+   {
+      CYCLE(a);
       data |= (UINT64)bus_read8(bus, a & ADDRESS_MASK) << shift;
+   }
    return data;
 }
 
@@ -169,6 +193,7 @@ static void write_n(const space_t *space, UINT32 a, unsigned size, UINT64 data)
       return;
    if (a & 1)
    {
+      CYCLE(a);
       bus_write8(bus, a & ADDRESS_MASK, (UINT8)data);
       data >>= 8;
       a++;
@@ -176,17 +201,22 @@ static void write_n(const space_t *space, UINT32 a, unsigned size, UINT64 data)
    }
    for (; size >= 2; size -= 2)
    {
+      CYCLE(a);
       bus_write16(bus, a & ADDRESS_MASK, (UINT16)data);
       data >>= 16;
       a     += 2;
    }
    if (size)
+   {
+      CYCLE(a);
       bus_write8(bus, a & ADDRESS_MASK, (UINT8)data);
+   }
 }
 
 static UINT8 read_byte(const space_t *space, UINT32 a)
 {
    check_read(space, a);
+   CYCLE(a);
    return space->bus ? bus_read8(space->bus, a & ADDRESS_MASK) : 0xFF;
 }
 
@@ -195,6 +225,7 @@ static UINT16 read_word_unaligned(const space_t *space, UINT32 a)
    if (space->bus && !(a & 1))
    {
       check_read(space, a);
+      CYCLE(a);
       return bus_read16(space->bus, a & ADDRESS_MASK);
    }
    return (UINT16)read_n(space, a, 2);
@@ -204,9 +235,13 @@ static UINT32 read_dword_unaligned(const space_t *space, UINT32 a)
 {
    if (space->bus && !(a & 1))
    {
-      const UINT32 low = bus_read16(space->bus, a & ADDRESS_MASK);
+      UINT32 low;
+
+      CYCLE(a);
+      low = bus_read16(space->bus, a & ADDRESS_MASK);
       check_read(space, a);
       check_read(space, a + 2);
+      CYCLE(a + 2);
       return low | (UINT32)bus_read16(space->bus, (a + 2) & ADDRESS_MASK) << 16;
    }
    return (UINT32)read_n(space, a, 4);
@@ -220,8 +255,10 @@ static UINT64 read_qword_unaligned(const space_t *space, UINT32 a)
 static void write_byte(const space_t *space, UINT32 a, UINT8 data)
 {
    v60.idle.spoiled = true;
-   if (space->bus)
-      bus_write8(space->bus, a & ADDRESS_MASK, data);
+   if (!space->bus)
+      return;
+   CYCLE(a);
+   bus_write8(space->bus, a & ADDRESS_MASK, data);
 }
 
 static void write_word_unaligned(const space_t *space, UINT32 a, UINT16 data)
@@ -268,23 +305,41 @@ static INLINE const UINT8 *find_program(UINT32 a, unsigned size)
    return at < v60.current.size ? v60.current.data + at : find_region(a & ADDRESS_MASK, size);
 }
 
+/* The cycles of the bus are those of reading ahead, and not of data */
+static UINT32 read_program(UINT32 a, unsigned size)
+{
+   const INT32 bus   = v60.timing.bus;
+   const UINT32 data = size == 1 ? read_byte(&v60.program, a) : size == 2 ? read_word_unaligned(&v60.program, a)
+      : read_dword_unaligned(&v60.program, a);
+
+   v60.timing.bus    = bus;
+   return data;
+}
+
+/* An instruction ends with the last of its bytes that is read */
+#define FETCHED(a, size) \
+   if ((a) + (size) - v60.last_pc > v60.timing.end - v60.last_pc) \
+      v60.timing.end = (a) + (size)
+
 static INLINE UINT8 OpRead8(UINT32 a)
 {
    const UINT8 *p = find_program(a, 1);
-   return p ? p[0] : read_byte(&v60.program, a);
+   FETCHED(a, 1);
+   return p ? p[0] : (UINT8)read_program(a, 1);
 }
 
 static INLINE UINT16 OpRead16(UINT32 a)
 {
    const UINT8 *p = find_program(a, 2);
-   return p ? (UINT16)(p[0] | (p[1] << 8)) : read_word_unaligned(&v60.program, a);
+   FETCHED(a, 2);
+   return p ? (UINT16)(p[0] | (p[1] << 8)) : (UINT16)read_program(a, 2);
 }
 
 static INLINE UINT32 OpRead32(UINT32 a)
 {
    const UINT8 *p = find_program(a, 4);
-   return p ? (UINT32)p[0] | ((UINT32)p[1] << 8) | ((UINT32)p[2] << 16) | ((UINT32)p[3] << 24)
-      : read_dword_unaligned(&v60.program, a);
+   FETCHED(a, 4);
+   return p ? (UINT32)p[0] | ((UINT32)p[1] << 8) | ((UINT32)p[2] << 16) | ((UINT32)p[3] << 24) : read_program(a, 4);
 }
 
 /*
@@ -333,6 +388,15 @@ static UINT32 divu_64x32_rem(UINT64 a, UINT32 b, UINT32 *remainder)
    const UINT32 result = (UINT32)(a / b);
    *remainder          = (UINT32)(a - (UINT64)b * result);
    return result;
+}
+
+static UINT32 count_bits(UINT32 data)
+{
+   UINT32 count = 0;
+
+   for (; data; data &= data - 1)
+      count++;
+   return count;
 }
 
 static UINT8 reverse_bits(UINT8 data)
@@ -1042,6 +1106,90 @@ static void take_irq(void)
    PC      = GETINTVECT(vector);
 }
 
+/*
+ * The time of an instruction is that of
+ * - its bytes that it has to wait for. 16 of them can be read ahead, a word at a time, while the processor works.
+ * - its work: what NEC gives for a V70 (Komoto, Saito and Mine, "Overview of 32-bit V-Series Microprocessor", Journal
+ *   of Information Processing 13(2), 1990) without the bus, and 4 clocks for the others. A V60 of 16 MHz does 3.5
+ *   million of them a second, which are 4.6 with the bus.
+ * - its cycles of the bus, when nothing is read ahead.
+ * An interrupt takes 155 clocks.
+ */
+#define WORK_OF_MOST     4
+#define WORK_OF_IRQ      155
+#define LONGEST          24
+#define QUEUE_SIZE       16
+
+static void add_time(INT32 length, INT32 work, bool jumped)
+{
+   timing_t *t       = &v60.timing;
+   const INT32 cycle = t->table[v60.last_pc >> 20 & 15];
+
+   v60.icount       -= work + t->bus;
+   t->queue         -= length;
+   if (t->queue < 0)
+   {
+      const INT32 words = (1 - t->queue) >> 1;
+
+      v60.icount       -= words * cycle;
+      t->queue         += words * 2;
+   }
+   if (jumped)
+   {
+      t->queue       = -(INT32)(PC & 1);
+      t->idle        = 0;
+      return;
+   }
+   t->idle          += work;
+   if (cycle > 0)
+   {
+      INT32 words    = t->idle / cycle;
+
+      words          = MIN(words, (QUEUE_SIZE - t->queue) >> 1);
+      t->queue      += words * 2;
+      t->idle       -= words * cycle;
+   }
+   if (t->queue >= QUEUE_SIZE - 1)
+      t->idle        = 0;
+}
+
+static void take_timed_irq(void)
+{
+   const UINT32 pc = PC;
+
+   v60.timing.bus  = 0;
+   take_irq();
+   if (PC != pc)
+      add_time(0, WORK_OF_IRQ, true);
+}
+
+static INLINE void run_timed_instruction(void)
+{
+   timing_t *t = &v60.timing;
+   INT32 length;
+
+   v60.last_pc = PC;
+   t->bus      = 0;
+   t->work     = 0;
+   t->end      = PC;
+   t->instructions++;
+   PC         += OpCodeTable[OpRead8(PC)]();
+   length      = (INT32)(t->end - v60.last_pc);
+   length      = MAX(1, MIN(length, LONGEST));
+   add_time(length, t->work ? t->work : WORK_OF_MOST, PC != v60.last_pc + (UINT32)length);
+   if (v60.irq_line)
+      take_timed_irq();
+}
+
+static INLINE void run_instruction(void)
+{
+   v60.last_pc = PC;
+   v60.icount -= 8;
+   PC         += OpCodeTable[OpRead8(PC)]();
+   if (v60.irq_line)
+      take_irq();
+}
+
 /* The register that the loop which ends with this instruction only counts down, or -1: the instructions before do not
  * have it. Any that they name is in the lower 5 bits of a byte, or one of the last. */
 static int find_counter(UINT32 start, UINT32 end)
@@ -1058,15 +1206,14 @@ static int find_counter(UINT32 start, UINT32 end)
 }
 
 /* Does a pass of a loop of so many instructions. False if it is not one after the other. */
-static bool follow_pass(UINT32 start, UINT32 end, int instructions)
+static bool follow_pass(UINT32 start, UINT32 end, UINT32 instructions)
 {
    while (v60.icount > 0)
    {
-      v60.last_pc = PC;
-      v60.icount -= 8;
-      PC         += OpCodeTable[OpRead8(PC)]();
-      if (v60.irq_line)
-         take_irq();
+      if (v60.timing.on)
+         run_timed_instruction();
+      else
+         run_instruction();
       if (!--instructions)
          return v60.last_pc == end && PC == start;
       if (PC <= v60.last_pc || PC > end)
@@ -1082,12 +1229,13 @@ static bool skip_counted(void)
    const UINT32 end = v60.last_pc;
    const int length = idle->icount - v60.icount;
    const int reg    = find_counter(PC, end);
+   const UINT32 count = v60.timing.on ? v60.timing.instructions - idle->instructions : (UINT32)length / 8;
    UINT32 passes;
 
    if (reg < 0)
       return false;
    idle->reg[reg]--;
-   if (memcmp(idle->reg, v60.reg, sizeof(idle->reg)) || !follow_pass(PC, end, length / 8) || idle->spoiled)
+   if (memcmp(idle->reg, v60.reg, sizeof(idle->reg)) || !follow_pass(PC, end, count) || idle->spoiled)
       return false;
    idle->reg[reg]--;
    if (memcmp(idle->reg, v60.reg, sizeof(idle->reg)) || memcmp(idle->flags, &v60.flags, sizeof(idle->flags)))
@@ -1152,6 +1300,7 @@ static void check_idle(void)
    idle->watched = true;
    idle->spoiled = false;
    idle->icount  = v60.icount;
+   idle->instructions = v60.timing.instructions;
    memcpy(idle->flags, &v60.flags, sizeof(idle->flags));
    memcpy(idle->reg, v60.reg, sizeof(idle->reg));
 }
@@ -1165,14 +1314,22 @@ static void run_instructions(void)
    if (v60.idle.found)
       v60.idle.tries = 0;
 
+   if (v60.timing.on)
+   {
+      if (v60.irq_line)
+         take_timed_irq();
+      while (v60.icount > 0)
+      {
+         run_timed_instruction();
+         if (v60.last_pc - PC < LONGEST_LOOP && v60.steady)
+            check_idle();
+      }
+      return;
+   }
    take_irq();
    while (v60.icount > 0)
    {
-      v60.last_pc = PC;
-      v60.icount -= 8;
-      PC         += OpCodeTable[OpRead8(PC)]();
-      if (v60.irq_line)
-         take_irq();
+      run_instruction();
       if (v60.last_pc - PC < LONGEST_LOOP && v60.steady)
          check_idle();
    }
@@ -1256,6 +1413,42 @@ void v60_init(const bus_t *memory, const bus_t *io, v60_irq_ack_t irq_ack, void 
    v60.reg[45]     = 0x6000;        /* which processor it is */
 }
 
+void v60_set_v70(void)
+{
+   v60.reg[45]     = 0x7000;
+}
+
+void v60_set_bus_clocks(const UINT8 *clocks)
+{
+   memcpy(v60.timing.table, clocks, sizeof(v60.timing.table));
+   v60.timing.on   = true;
+}
+
+size_t v60_get_size(void)
+{
+   return sizeof(v60);
+}
+
+void v60_exchange(void *other)
+{
+   UINT8 *mine      = (UINT8 *)&v60;
+   UINT8 *theirs    = (UINT8 *)other;
+   size_t left      = sizeof(v60);
+
+   while (left)
+   {
+      UINT8 part[256];
+      const size_t size = MIN(left, sizeof(part));
+
+      memcpy(part, mine, size);
+      memcpy(mine, theirs, size);
+      memcpy(theirs, part, size);
+      mine         += size;
+      theirs       += size;
+      left         -= size;
+   }
+}
+
 void v60_skip_idle(bool (*steady)(void *object, UINT32 addr))
 {
    v60.steady = steady;
@@ -1320,6 +1513,11 @@ void v60_save_state(blockfile_t *file, const char *name)
    blockfile_write(file, &v60.last_pc, sizeof(v60.last_pc));
    blockfile_write(file, &v60.flags, sizeof(v60.flags));
    blockfile_write(file, &stall, sizeof(stall));
+   if (v60.timing.on)
+   {
+      blockfile_write(file, &v60.timing.queue, sizeof(v60.timing.queue));
+      blockfile_write(file, &v60.timing.idle, sizeof(v60.timing.idle));
+   }
 }
 
 void v60_load_state(blockfile_t *file, const char *name)
@@ -1336,6 +1534,11 @@ void v60_load_state(blockfile_t *file, const char *name)
          || !blockfile_read(file, &v60.last_pc, sizeof(v60.last_pc))
          || !blockfile_read(file, &v60.flags, sizeof(v60.flags)) || !blockfile_read(file, &stall, sizeof(stall)))
       return;
+   if (v60.timing.on && (!blockfile_read(file, &v60.timing.queue, sizeof(v60.timing.queue))
+         || !blockfile_read(file, &v60.timing.idle, sizeof(v60.timing.idle))))
+      v60.timing.queue = v60.timing.idle = 0;
+   v60.timing.queue = MAX(-1, MIN(v60.timing.queue, QUEUE_SIZE));
+   v60.timing.idle  = MAX(0, MIN(v60.timing.idle, 0x100));
    v60.irq_line = lines[0] != 0;
    v60.stall_io = stall;
    v60.crashed  = false;
