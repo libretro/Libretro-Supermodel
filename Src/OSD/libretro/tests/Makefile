@@ -27,7 +27,7 @@ PPC_SOURCES := ppc_jit_test.c $(ROOT)/Src/CPU/PowerPC/ppc.c $(ROOT)/Src/CPU/Powe
 PPC_HEADERS := $(ROOT)/Src/CPU/PowerPC/ppc.h $(ROOT)/Src/CPU/PowerPC/ppc_regs.h $(ROOT)/Src/CPU/PowerPC/Jit/Jit.h \
                $(ROOT)/Src/CPU/PowerPC/Jit/JitBlocks.h
 
-all: board_thread_test$(EXE) blockfile_test$(EXE) net_board_test$(EXE) scsp_test$(EXE) dsb_test$(EXE) ppc_jit_test$(EXE) real3d_test$(EXE) new3d_test$(EXE) inputs_test$(EXE) game_loader_test$(EXE) options_test$(EXE) tilegen_test$(EXE) sound_board_test$(EXE) devices_test$(EXE) state_test$(EXE) model2_cpu_test$(EXE) model2_video_test$(EXE) model2_comm_test$(EXE) model1_link_test$(EXE) namco22_link_test$(EXE) sound_chips_test$(EXE) model1_test$(EXE) namco21_test$(EXE) namco22_test$(EXE) namco23_test$(EXE) m68k_test$(EXE)
+all: board_thread_test$(EXE) blockfile_test$(EXE) net_board_test$(EXE) scsp_test$(EXE) dsb_test$(EXE) ppc_jit_test$(EXE) real3d_test$(EXE) new3d_test$(EXE) inputs_test$(EXE) game_loader_test$(EXE) options_test$(EXE) tilegen_test$(EXE) sound_board_test$(EXE) devices_test$(EXE) state_test$(EXE) model2_cpu_test$(EXE) model2_video_test$(EXE) model2_comm_test$(EXE) model1_link_test$(EXE) namco22_link_test$(EXE) sound_chips_test$(EXE) model1_test$(EXE) namco21_test$(EXE) namco22_test$(EXE) namco23_test$(EXE) system32_test$(EXE) m68k_test$(EXE)
 
 board_thread_test$(EXE): $(SOURCES) $(BANDS_HEADERS)
 	$(CC) $(CFLAGS) $(SOURCES) $(LDFLAGS) $(LIBS) -o $@
@@ -175,6 +175,15 @@ NAMCO23_SOURCES := namco23_test.c no_network.c $(BANDS_SOURCES) $(ROOT)/Src/Netw
 namco23_test$(EXE): $(NAMCO23_SOURCES) $(BANDS_HEADERS) $(ROOT)/Src/Namco23/Namco23.c $(wildcard $(ROOT)/Src/Namco23/*.h) $(wildcard $(ROOT)/Src/CPU/F2MC16/*.h) $(wildcard $(ROOT)/Src/CPU/H8/*.h) $(ROOT)/Src/CPU/MIPS3/R4650.h
 	$(CC) $(CFLAGS) -std=gnu99 -w -DHAVE_BOARD_THREAD $(NAMCO23_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
 
+# The test includes System32.c
+SYSTEM32_SOURCES := system32_test.c no_network.c $(BANDS_SOURCES) $(ROOT)/Src/Network/net_ring.c $(ROOT)/Src/System32/System32Comm.c $(ROOT)/Src/System32/System32Video.c \
+                    $(ROOT)/Src/CPU/V60/V60.c $(ROOT)/Src/CPU/V25/V25.c $(ROOT)/Src/CPU/Z80/Z80.c $(ROOT)/Src/Model3/93C46.c $(ROOT)/Src/Sound/RF5C68.c $(ROOT)/Src/Sound/MultiPCM.c \
+                    $(ROOT)/Src/Sound/YM3438.c $(ROOT)/Src/Sound/YMOperator.c $(ROOT)/Src/Sound/Resampler.c $(ROOT)/Src/Util/Config.c $(ROOT)/Src/OSD/Logger.c \
+                    $(COMMON)/string/rstrtod.c $(ROOT)/Src/CPU/Bus.c $(ROOT)/Src/BlockFile.c $(COMMON)/features/features_cpu.c $(COMMON)/compat/compat_strl.c $(COMMON)/time/rtime.c
+
+system32_test$(EXE): $(SYSTEM32_SOURCES) $(BANDS_HEADERS) $(ROOT)/Src/System32/System32.c $(wildcard $(ROOT)/Src/System32/*.h) $(wildcard $(ROOT)/Src/CPU/V60/*.h) $(ROOT)/Src/CPU/V25/V25.h
+	$(CC) $(CFLAGS) -std=gnu99 -w -DHAVE_BOARD_THREAD $(SYSTEM32_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
+
 SOUND_CHIPS_SOURCES := sound_chips_test.c $(ROOT)/Src/Sound/Resampler.c $(ROOT)/Src/Sound/YM3438.c $(ROOT)/Src/Sound/YMOperator.c $(ROOT)/Src/Sound/MultiPCM.c $(ROOT)/Src/BlockFile.c
 
 sound_chips_test$(EXE): $(SOUND_CHIPS_SOURCES) $(ROOT)/Src/Sound/YM3438.h $(ROOT)/Src/Sound/MultiPCM.h
@@ -230,8 +239,9 @@ check: all
 	./namco21_test$(EXE)
 	./namco22_test$(EXE)
 	./namco23_test$(EXE)
+	./system32_test$(EXE)
 
 clean:
-	rm -f board_thread_test board_thread_test.exe blockfile_test blockfile_test.exe net_board_test net_board_test.exe scsp_test scsp_test.exe dsb_test dsb_test.exe ppc_jit_test ppc_jit_test.exe real3d_test real3d_test.exe new3d_test new3d_test.exe inputs_test inputs_test.exe game_loader_test game_loader_test.exe options_test options_test.exe tilegen_test tilegen_test.exe sound_board_test sound_board_test.exe devices_test devices_test.exe state_test state_test.exe model2_cpu_test model2_cpu_test.exe model2_video_test model2_video_test.exe model2_comm_test model2_comm_test.exe model1_link_test model1_link_test.exe namco22_link_test namco22_link_test.exe sound_chips_test sound_chips_test.exe model1_test model1_test.exe namco21_test namco21_test.exe namco22_test namco22_test.exe namco23_test namco23_test.exe m68k_test m68k_test.exe
+	rm -f board_thread_test board_thread_test.exe blockfile_test blockfile_test.exe net_board_test net_board_test.exe scsp_test scsp_test.exe dsb_test dsb_test.exe ppc_jit_test ppc_jit_test.exe real3d_test real3d_test.exe new3d_test new3d_test.exe inputs_test inputs_test.exe game_loader_test game_loader_test.exe options_test options_test.exe tilegen_test tilegen_test.exe sound_board_test sound_board_test.exe devices_test devices_test.exe state_test state_test.exe model2_cpu_test model2_cpu_test.exe model2_video_test model2_video_test.exe model2_comm_test model2_comm_test.exe model1_link_test model1_link_test.exe namco22_link_test namco22_link_test.exe sound_chips_test sound_chips_test.exe model1_test model1_test.exe namco21_test namco21_test.exe namco22_test namco22_test.exe namco23_test namco23_test.exe system32_test system32_test.exe m68k_test m68k_test.exe
 
 .PHONY: all check clean

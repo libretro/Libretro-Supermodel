@@ -37,7 +37,9 @@ machine_t *machine_create(const config_t *config, const game_t *game)
    if (!machine)
       return NULL;
    machine->game      = game;
-   if (namco23_is_for(game))
+   if (system32_is_for(game))
+      machine->system32 = system32_create(config, game);
+   else if (namco23_is_for(game))
       machine->namco23 = namco23_create(config);
    else if (namco22_is_for(game))
       machine->namco22 = namco22_create(config);
@@ -49,7 +51,7 @@ machine_t *machine_create(const config_t *config, const game_t *game)
       machine->model2 = model2_create(config);
    else
       machine->model3 = model3_create(config);
-   if (machine->namco23 || machine->namco22 || machine->namco21 || machine->model1 || machine->model2 || machine->model3)
+   if (machine->system32 || machine->namco23 || machine->namco22 || machine->namco21 || machine->model1 || machine->model2 || machine->model3)
       return machine;
    free(machine);
    return NULL;
@@ -59,6 +61,7 @@ void machine_free(machine_t *machine)
 {
    if (!machine)
       return;
+   system32_free(machine->system32);
    namco23_free(machine->namco23);
    namco22_free(machine->namco22);
    namco21_free(machine->namco21);
@@ -70,7 +73,14 @@ void machine_free(machine_t *machine)
 
 bool machine_start(machine_t *machine, rom_set_t *roms, inputs_t *inputs, outputs_t *outputs)
 {
-   if (machine->namco23)
+   if (machine->system32)
+   {
+      if (!system32_load(machine->system32, roms))
+         return false;
+      machine->system32->inputs  = inputs;
+      machine->system32->outputs = outputs;
+   }
+   else if (machine->namco23)
    {
       if (!namco23_load(machine->namco23, machine->game, roms))
          return false;
@@ -118,7 +128,9 @@ bool machine_start(machine_t *machine, rom_set_t *roms, inputs_t *inputs, output
 
 void machine_reset(machine_t *machine)
 {
-   if (machine->namco23)
+   if (machine->system32)
+      system32_reset(machine->system32);
+   else if (machine->namco23)
       namco23_reset(machine->namco23);
    else if (machine->namco22)
       namco22_reset(machine->namco22);
@@ -149,6 +161,8 @@ void machine_wait(machine_t *machine)
 
 void machine_attach_renderers(machine_t *machine, render2d_t *render2d, render3d_t *render3d, super_aa_t *super_aa)
 {
+   if (machine->system32)                /* it draws without them */
+      return;
    if (machine->namco23)
       namco23_attach_renderers(machine->namco23, render3d->real3d.object, super_aa);
    else if (machine->namco22)
@@ -165,6 +179,8 @@ void machine_attach_renderers(machine_t *machine, render2d_t *render2d, render3d
 
 void machine_detach_renderers(machine_t *machine)
 {
+   if (machine->system32)                /* it draws without them */
+      return;
    if (machine->namco23)
       namco23_attach_renderers(machine->namco23, NULL, NULL);
    else if (machine->namco22)
@@ -181,6 +197,8 @@ void machine_detach_renderers(machine_t *machine)
 
 unsigned machine_frame_rate(const machine_t *machine)
 {
+   if (machine->system32)
+      return SYSTEM32_FRAME_RATE;
    if (machine->namco21)
       return namco21_frame_rate(machine->namco21);
    return machine->namco23 ? NAMCO23_FRAME_RATE : machine->namco22 ? NAMCO22_FRAME_RATE : FRAME_RATE_NATIVE;
@@ -190,9 +208,20 @@ bool machine_picture_size(const machine_t *machine, unsigned *width, unsigned *h
 {
    const bool namco = machine->namco23 || machine->namco22;             /* the same */
 
+   if (machine->system32)
+   {
+      *width  = machine->system32->width * system32_screens(machine->system32);
+      *height = SYSTEM32_HEIGHT;
+      return true;
+   }
    *width  = namco ? NAMCO22_WIDTH : 496;
    *height = namco ? NAMCO22_HEIGHT : machine->namco21 ? NAMCO21_HEIGHT : 384;
    return (machine->namco21 && !machine->namco21->uses_gpu) || (machine->namco23 && !machine->namco23->uses_gpu) || (machine->namco22 && !machine->namco22->uses_gpu);
+}
+
+unsigned machine_screens(const machine_t *machine)
+{
+   return machine->system32 ? system32_screens(machine->system32) : 1;
 }
 
 void machine_use_gpu(machine_t *machine)
@@ -207,7 +236,9 @@ void machine_use_gpu(machine_t *machine)
 
 void machine_set_picture(machine_t *machine, void *pixels, size_t pitch)
 {
-   if (machine->namco23)
+   if (machine->system32)
+      system32_set_picture(machine->system32, pixels, pitch);
+   else if (machine->namco23)
       namco23_set_picture(machine->namco23, pixels, pitch);
    else if (machine->namco22)
       namco22_set_picture(machine->namco22, pixels, pitch);
@@ -219,7 +250,9 @@ void machine_audio_rate(const machine_t *machine, unsigned frame_rate, unsigned 
 {
    *rate    = 44100;                  /* the SCSP's */
    *part    = 1;
-   if (machine->namco23)
+   if (machine->system32)
+      system32_audio_rate(machine->system32, frame_rate, rate, part);
+   else if (machine->namco23)
       namco23_audio_rate(frame_rate, rate, part);
    else if (machine->namco22)
       namco22_audio_rate(frame_rate, rate, part);
@@ -233,7 +266,9 @@ void machine_audio_rate(const machine_t *machine, unsigned frame_rate, unsigned 
 
 void machine_run_frame(machine_t *machine, bool skip_render, INT16 *audio, unsigned audio_frames)
 {
-   if (machine->namco23)
+   if (machine->system32)
+      system32_run_frame(machine->system32, audio, audio_frames);
+   else if (machine->namco23)
       namco23_run_frame(machine->namco23, skip_render, audio, audio_frames);
    else if (machine->namco22)
       namco22_run_frame(machine->namco22, skip_render, audio, audio_frames);
@@ -249,6 +284,8 @@ void machine_run_frame(machine_t *machine, bool skip_render, INT16 *audio, unsig
 
 void machine_render_frame(machine_t *machine)
 {
+   if (machine->system32)                /* it draws without them */
+      return;
    if (machine->namco23)
       namco23_render_frame(machine->namco23);
    else if (machine->namco22)
@@ -265,6 +302,8 @@ void machine_render_frame(machine_t *machine)
 
 const frame_timings_t *machine_timings(const machine_t *machine)
 {
+   if (machine->system32)
+      return &machine->system32->timings;
    if (machine->namco23)
       return &machine->namco23->timings;
    if (machine->namco22)
@@ -276,7 +315,9 @@ const frame_timings_t *machine_timings(const machine_t *machine)
 
 void machine_save_state(machine_t *machine, blockfile_t *file)
 {
-   if (machine->namco23)
+   if (machine->system32)
+      system32_save_state(machine->system32, file);
+   else if (machine->namco23)
       namco23_save_state(machine->namco23, file);
    else if (machine->namco22)
       namco22_save_state(machine->namco22, file);
@@ -292,7 +333,9 @@ void machine_save_state(machine_t *machine, blockfile_t *file)
 
 void machine_load_state(machine_t *machine, blockfile_t *file)
 {
-   if (machine->namco23)
+   if (machine->system32)
+      system32_load_state(machine->system32, file);
+   else if (machine->namco23)
       namco23_load_state(machine->namco23, file);
    else if (machine->namco22)
       namco22_load_state(machine->namco22, file);
@@ -308,7 +351,9 @@ void machine_load_state(machine_t *machine, blockfile_t *file)
 
 void machine_save_nvram(machine_t *machine, blockfile_t *file)
 {
-   if (machine->namco23)
+   if (machine->system32)
+      system32_save_nvram(machine->system32, file);
+   else if (machine->namco23)
       namco23_save_nvram(machine->namco23, file);
    else if (machine->namco22)
       namco22_save_nvram(machine->namco22, file);
@@ -324,7 +369,9 @@ void machine_save_nvram(machine_t *machine, blockfile_t *file)
 
 void machine_load_nvram(machine_t *machine, blockfile_t *file)
 {
-   if (machine->namco23)
+   if (machine->system32)
+      system32_load_nvram(machine->system32, file);
+   else if (machine->namco23)
       namco23_load_nvram(machine->namco23, file);
    else if (machine->namco22)
       namco22_load_nvram(machine->namco22, file);
@@ -340,7 +387,9 @@ void machine_load_nvram(machine_t *machine, blockfile_t *file)
 
 void machine_clear_nvram(machine_t *machine)
 {
-   if (machine->namco23)
+   if (machine->system32)
+      system32_clear_nvram(machine->system32);
+   else if (machine->namco23)
       namco23_clear_nvram(machine->namco23);
    else if (machine->namco22)
       namco22_clear_nvram(machine->namco22);

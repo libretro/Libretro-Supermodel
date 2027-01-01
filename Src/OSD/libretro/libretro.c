@@ -213,6 +213,8 @@ static void get_geometry(struct retro_game_geometry *geometry)
       geometry->max_width = MAX(view_width, wide_width(view_height));
    geometry->aspect_ratio = g_options.aspect_ratio == ASPECT_RATIO_16_9 || (g_options.widescreen && has_renderers())
       ? 16.0f / 9.0f : 4.0f / 3.0f;
+   if (session.machine)
+      geometry->aspect_ratio *= (float)machine_screens(session.machine);
 }
 
 /* The guns of The Lost World, the Time Crisis games and Crisis Zone can't do without one. L.A. Machineguns and The Ocean Hunter
@@ -843,7 +845,14 @@ static bool update_geometry(void)
    get_geometry(&geometry);
    if (width != output_width || height != output_height)
    {
-      if (has_renderers() && !session_resize(view_width, view_height, width, height))
+      if (!has_renderers())
+      {
+         session.view_width  = view_width;
+         session.view_height = view_height;
+         session.width       = width;
+         session.height      = height;
+      }
+      else if (!session_resize(view_width, view_height, width, height))
          return false;
    }
    else if (geometry.aspect_ratio == output_aspect)

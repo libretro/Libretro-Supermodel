@@ -96,6 +96,7 @@ SOURCES_C := $(CORE_DIR)/Src/CPU/68K/Musashi/m68kcpu.c \
              $(CORE_DIR)/Src/Network/net_board.c \
              $(CORE_DIR)/Src/Network/net_ring.c \
              $(CORE_DIR)/Src/Sound/MultiPCM.c \
+             $(CORE_DIR)/Src/Sound/RF5C68.c \
              $(CORE_DIR)/Src/Sound/Resampler.c \
              $(CORE_DIR)/Src/Sound/SCSP.c \
              $(CORE_DIR)/Src/Sound/C140.c \
@@ -150,6 +151,9 @@ SOURCES_C := $(CORE_DIR)/Src/CPU/68K/Musashi/m68kcpu.c \
              $(CORE_DIR)/Src/CPU/M740/M740.c \
              $(CORE_DIR)/Src/CPU/MIPS3/R4650.c \
              $(CORE_DIR)/Src/CPU/TMS32025/TMS32025.c \
+             $(CORE_DIR)/Src/System32/System32.c \
+             $(CORE_DIR)/Src/System32/System32Comm.c \
+             $(CORE_DIR)/Src/System32/System32Video.c \
              $(CORE_DIR)/Src/Namco21/Namco21.c \
              $(CORE_DIR)/Src/Namco21/Namco21Render.c \
              $(CORE_DIR)/Src/Namco21/Namco21Video.c \
@@ -169,6 +173,7 @@ SOURCES_C := $(CORE_DIR)/Src/CPU/68K/Musashi/m68kcpu.c \
              $(CORE_DIR)/Src/Namco23/Namco23Picture.c \
              $(CORE_DIR)/Src/Namco23/Namco23Render.c \
              $(CORE_DIR)/Src/Sound/C352.c \
+             $(CORE_DIR)/Src/CPU/V25/V25.c \
              $(CORE_DIR)/Src/CPU/V60/V60.c \
              $(CORE_DIR)/Src/Model2/Model2Comm.c \
              $(CORE_DIR)/Src/Model2/Model2Drive.c \

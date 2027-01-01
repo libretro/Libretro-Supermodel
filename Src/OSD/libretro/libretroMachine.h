@@ -44,6 +44,7 @@
 #include "Namco22/Namco22.h"
 #include "Namco23/Namco23.h"
 #include "OSD/Outputs.h"
+#include "System32/System32.h"
 #include "Util/Config.h"
 #include "Util/FrameTimings.h"
 
@@ -58,6 +59,7 @@ typedef struct machine
    namco21_t *namco21;
    namco22_t *namco22;
    namco23_t *namco23;
+   system32_t *system32;
 } machine_t;
 
 /* The one for a game, which has to stay there as do the settings. It has no ROMs yet.
@@ -90,6 +92,8 @@ unsigned machine_frame_rate(const machine_t *machine);
 bool machine_picture_size(const machine_t *machine, unsigned *width, unsigned *height);
 /* until this one is told to have a GPU do it. Before it starts. */
 void machine_use_gpu(machine_t *machine);
+/* Screens that are next to each other in it, each of them 4:3 */
+unsigned machine_screens(const machine_t *machine);
 /* Where that goes, in pixels of 0xXXRRGGBB and rows of @pitch bytes. NULL if a frame is not to be seen. */
 void machine_set_picture(machine_t *machine, void *pixels, size_t pitch);
 
