@@ -386,10 +386,10 @@ static void read_joypad(input_devices_t *d, unsigned port)
    stick[2] = dpad[2] || axes[INPUT_AXIS_X] < -STICK_THRESHOLD;
    stick[3] = dpad[3] || axes[INPUT_AXIS_X] > STICK_THRESHOLD;
 
-   /* Player 2's shoulders are always controls of the game. A stick is easily pressed by
+   /* The shoulders of the other players are always controls of the game. A stick is easily pressed by
     * accident, and Test ends the game: it is R3 while L3 is held. Which of the two it is
     * stays until R3 is let go. */
-   if (d->service_on_sticks || port == 1)
+   if (d->service_on_sticks || port)
    {
       if (!PRESSED(R3))
          service[0] = service[1] = 0;
@@ -657,8 +657,9 @@ bool input_devices_poll(input_devices_t *d, unsigned x, unsigned y,
    {
       read_mouse(d, i);
       read_lightgun(d, i);
-      read_joypad(d, i);
    }
+   for (i = 0; i < d->joypads; i++)
+      read_joypad(d, i);
    d->lightgun_known = true;
    read_gears(d);
    find_second_pointers(d);

@@ -416,6 +416,8 @@ static const struct name_value input_types[] = {
    { "joystick1",       GAME_INPUT_JOYSTICK1 },
    { "joystick2",       GAME_INPUT_JOYSTICK2 },
    { "fighting",        GAME_INPUT_FIGHTING },
+   { "four_players",    GAME_INPUT_PLAYERS4 },
+   { "six_players",     GAME_INPUT_PLAYERS4 | GAME_INPUT_PLAYERS6 },
    { "vr4",             GAME_INPUT_VR4 },
    { "viewchange",      GAME_INPUT_VIEWCHANGE },
    { "shift4",          GAME_INPUT_SHIFT4 },

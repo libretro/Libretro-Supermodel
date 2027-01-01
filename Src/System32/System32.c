@@ -1215,8 +1215,28 @@ static void read_balls(system32_board_t *b, const inputs_t *in, unsigned *button
    s->balls_known      = 1;
 }
 
+/* Players 3 and 4, or 3 to 6 of Hard Dunk: the first three are at one screen, and the others at the other */
+static unsigned read_more_stick(const inputs_t *in, int player)
+{
+   const int i = player - 3;
+
+   return BUTTON(in->more_buttons[i][0], 0) | BUTTON(in->more_buttons[i][1], 1) | BUTTON(in->more_buttons[i][2], 2)
+        | BUTTON(in->more_buttons[i][3], 3) | BUTTON(in->more_down[i], 4) | BUTTON(in->more_up[i], 5)
+        | BUTTON(in->more_right[i], 6) | BUTTON(in->more_left[i], 7);
+}
+
+static void read_more_sticks(system32_board_t *b, const inputs_t *in)
+{
+   const int last   = b->machine->kind == HARD_DUNK ? 6 : 4;
+
+   b->more_ports[0] = (UINT8)~read_more_stick(in, 3);
+   b->more_ports[1] = (UINT8)~read_more_stick(in, last);
+   b->more_ports[2] = (UINT8)~(BUTTON(in->more_start[0], 0) | BUTTON(in->more_start[last - 3], 1));
+}
+
 static void read_sticks(system32_board_t *b, const inputs_t *in, unsigned *buttons)
 {
+   const game_t *m    = &b->machine->game;
    const int kind     = b->machine->kind;
    int i;
 
@@ -1231,7 +1251,9 @@ static void read_sticks(system32_board_t *b, const inputs_t *in, unsigned *butto
       else
          buttons[i]  |= first | second | (kind == SPIDER_MAN ? 0 : BUTTON(in->guard[i], 2)) | (kind == HARD_DUNK ? BUTTON(in->escape[i], 3) : 0);
    }
-   if (kind == DARK_EDGE)
+   if (m->inputs & GAME_INPUT_PLAYERS4)
+      read_more_sticks(b, in);
+   else if (kind == DARK_EDGE)
       b->more_ports[1] = (UINT8)~(BUTTON(in->guard[0], 5) | BUTTON(in->escape[0], 4) | BUTTON(in->guard[1], 0) | BUTTON(in->escape[1], 1));
    else if (kind == BURNING_RIVAL)
       b->more_ports[1] = (UINT8)~(BUTTON(in->escape[0], 5) | BUTTON(in->escape[1], 0));
@@ -1255,8 +1277,15 @@ static unsigned read_multi32(system32_board_t *b, const inputs_t *in, unsigned c
    }
    else if (m->kind == HARD_DUNK)
    {
+      /* Each screen has its coins */
+      const unsigned first = BUTTON(in->coin[0], 2) | BUTTON(in->coin[1], 2) | BUTTON(in->more_coin[0], 2);
+
       read_sticks(b, in, buttons);
-      second          &= 15;
+      b->ports[1][0]   = (UINT8)~read_more_stick(in, 4);
+      b->ports[1][1]   = (UINT8)~read_more_stick(in, 5);
+      second           = BUTTON(in->more_coin[1], 2) | BUTTON(in->more_coin[2], 2) | BUTTON(in->more_coin[3], 2)
+                       | BUTTON(in->more_start[1], 4) | BUTTON(in->more_start[2], 5);
+      coins           |= first;
    }
    else if (m->kind == STADIUM_CROSS)
    {
@@ -1322,11 +1351,14 @@ static void read_controls(system32_board_t *b)
    }
    else
       read_sticks(b, in, buttons);
+   /* Players 3 and 4 have their own in the US, and share those of the others elsewhere */
    if (m->has_us_coins)
    {
-      b->more_ports[2] = (UINT8)~(BUTTON(in->coin[0], 3) | BUTTON(in->coin[1], 2));
-      coins           &= ~12u;
+      b->more_ports[2] = (UINT8)((b->more_ports[2] & ~12) | (~(BUTTON(in->coin[0], 3) | BUTTON(in->coin[1], 2)) & 12));
+      coins            = (coins & ~12u) | BUTTON(in->more_coin[0], 3) | BUTTON(in->more_coin[1], 2);
    }
+   else if (!m->multi32 && (m->game.inputs & GAME_INPUT_PLAYERS4))
+      coins           |= BUTTON(in->more_coin[0], 2) | BUTTON(in->more_coin[1], 3);
    b->ports[0][0]      = (UINT8)~buttons[0];
    b->ports[0][1]      = (UINT8)~buttons[1];
    b->ports[0][4]      = (UINT8)~coins;

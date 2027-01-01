@@ -60,6 +60,15 @@ typedef struct inputs
    input_t guard[2];
    input_t escape[2];
 
+   /* All of players 3 to 6, with the four buttons that the first two have */
+   input_t more_start[4];
+   input_t more_coin[4];
+   input_t more_up[4];
+   input_t more_down[4];
+   input_t more_left[4];
+   input_t more_right[4];
+   input_t more_buttons[4][4];
+
    /* Spikeout */
    input_t shift;
    input_t beat;
@@ -262,6 +271,7 @@ bool inputs_poll(inputs_t *inputs, uint32_t game_inputs, unsigned x, unsigned y,
 /* These came later */
 #define INPUTS_WHEEL2_BLOCK "Libretro Inputs, Wheel 2"
 #define INPUTS_LEVER2_BLOCK "Libretro Inputs, Lever 2"
+#define INPUTS_PLAYERS_BLOCK "Libretro Inputs, Players 3 to 6"
 void inputs_save_state(const inputs_t *inputs, blockfile_t *file);
 void inputs_load_state(inputs_t *inputs, blockfile_t *file);
 

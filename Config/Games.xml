@@ -13939,6 +13939,7 @@
         <input type="joystick1" />
         <input type="joystick2" />
         <input type="fighting" />
+        <input type="four_players" />
       </inputs>
     </hardware>
     <roms>
@@ -14012,6 +14013,7 @@
         <input type="joystick1" />
         <input type="joystick2" />
         <input type="fighting" />
+        <input type="four_players" />
       </inputs>
     </hardware>
     <roms>
@@ -14047,6 +14049,7 @@
         <input type="joystick1" />
         <input type="joystick2" />
         <input type="fighting" />
+        <input type="four_players" />
       </inputs>
     </hardware>
     <roms>
@@ -14312,6 +14315,7 @@
         <input type="joystick1" />
         <input type="joystick2" />
         <input type="fighting" />
+        <input type="four_players" />
       </inputs>
     </hardware>
     <roms>
@@ -14377,6 +14381,7 @@
         <input type="joystick1" />
         <input type="joystick2" />
         <input type="fighting" />
+        <input type="four_players" />
       </inputs>
     </hardware>
     <roms>
@@ -14406,6 +14411,7 @@
         <input type="joystick1" />
         <input type="joystick2" />
         <input type="fighting" />
+        <input type="four_players" />
       </inputs>
     </hardware>
     <roms>
@@ -15202,6 +15208,7 @@
         <input type="joystick1" />
         <input type="joystick2" />
         <input type="fighting" />
+        <input type="six_players" />
       </inputs>
     </hardware>
     <roms>
@@ -15248,6 +15255,7 @@
         <input type="joystick1" />
         <input type="joystick2" />
         <input type="fighting" />
+        <input type="six_players" />
       </inputs>
     </hardware>
     <roms>
@@ -15271,6 +15279,7 @@
         <input type="joystick1" />
         <input type="joystick2" />
         <input type="fighting" />
+        <input type="four_players" />
       </inputs>
     </hardware>
     <roms>
@@ -15338,6 +15347,7 @@
         <input type="joystick1" />
         <input type="joystick2" />
         <input type="fighting" />
+        <input type="four_players" />
       </inputs>
     </hardware>
     <roms>
@@ -15367,6 +15377,7 @@
         <input type="joystick1" />
         <input type="joystick2" />
         <input type="fighting" />
+        <input type="four_players" />
       </inputs>
     </hardware>
     <roms>

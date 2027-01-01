@@ -9,14 +9,14 @@
 RETRO_BEGIN_DECLS
 
 /*
- * The devices inputs are mapped to: joypads JOY1 and JOY2, and seven mice.
+ * The devices inputs are mapped to: joypads JOY1 to JOY6, and seven mice.
  *
  *   MOUSE1, MOUSE2: the mice of the ports
  *   MOUSE3, MOUSE4: their light guns
  *   MOUSE5, MOUSE6: the gun cursors of the players, from what Gun Input Mode says
  *   MOUSE7:         the yoke of Star Wars Trilogy, from light gun, mouse or stick
  */
-#define INPUT_NUM_JOYS     2
+#define INPUT_NUM_JOYS     6
 #define INPUT_NUM_MICE     7
 #define INPUT_JOY_AXES     6    /* left stick, L2; right stick, R2 */
 #define INPUT_JOY_BUTTONS  32
@@ -102,6 +102,7 @@ typedef struct input_devices
    uint16_t vibration[INPUT_NUM_JOYS];
 
    /* Set from outside */
+   unsigned joypads;                /* that the game has players for, no others are read */
    bool     effects_enabled;
    bool     service_on_sticks;      /* L3 with R3 is test and R3 service, not L and R */
    bool     gun_reloads_offscreen;  /* The Lost World: the second button of a gun is a

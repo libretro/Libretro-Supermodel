@@ -72,7 +72,7 @@ retro_log_printf_t         log_cb;
 
 struct retro_hw_render_callback hw_render;
 
-bool g_joypad_enabled[2] = { true, true };
+bool g_joypad_enabled[INPUT_NUM_JOYS] = { true, true, true, true, true, true };
 
 static char save_directory[PATH_MAX_LENGTH];
 static char system_directory[PATH_MAX_LENGTH];
@@ -526,11 +526,38 @@ static void set_input_descriptors(void)
       { 1, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, RETRO_DEVICE_ID_ANALOG_Y, "P2 Height" },
       { 0, 0, 0, 0, NULL }
    };
-   unsigned i;
+   /* Of each of players 3 to 6, where there are any */
+   static const struct { unsigned id; const char *name; } more[10] =
+   {
+      { RETRO_DEVICE_ID_JOYPAD_LEFT,  "D-Pad Left" },  { RETRO_DEVICE_ID_JOYPAD_UP,     "D-Pad Up" },
+      { RETRO_DEVICE_ID_JOYPAD_RIGHT, "D-Pad Right" }, { RETRO_DEVICE_ID_JOYPAD_DOWN,   "D-Pad Down" },
+      { RETRO_DEVICE_ID_JOYPAD_B,     "Punch" },       { RETRO_DEVICE_ID_JOYPAD_A,      "Kick" },
+      { RETRO_DEVICE_ID_JOYPAD_Y,     "Guard" },       { RETRO_DEVICE_ID_JOYPAD_X,      "Escape" },
+      { RETRO_DEVICE_ID_JOYPAD_START, "Start" },       { RETRO_DEVICE_ID_JOYPAD_SELECT, "Coin" }
+   };
+   static struct retro_input_descriptor all[ARRAY_SIZE(descriptors) + (INPUT_NUM_JOYS - 2) * ARRAY_SIZE(more)];
+   static char names[(INPUT_NUM_JOYS - 2) * ARRAY_SIZE(more)][16];
+   const unsigned players = session.game.inputs & GAME_INPUT_PLAYERS6 ? 6 : session.game.inputs & GAME_INPUT_PLAYERS4 ? 4 : 2;
+   unsigned count         = ARRAY_SIZE(descriptors) - 1;
+   unsigned port, i;
 
    for (i = 0; i < ARRAY_SIZE(button_labels[0]); i++)
       descriptors[i].description = button_labels[g_options.service_on_sticks][i];
-   environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, descriptors);
+   memcpy(all, descriptors, count * sizeof(*all));
+   for (port = 2; port < players; port++)
+      for (i = 0; i < ARRAY_SIZE(more); i++, count++)
+      {
+         char *name             = names[(port - 2) * ARRAY_SIZE(more) + i];
+
+         snprintf(name, sizeof(names[0]), "P%u %s", port + 1, more[i].name);
+         all[count].port        = port;
+         all[count].device      = RETRO_DEVICE_JOYPAD;
+         all[count].index       = 0;
+         all[count].id          = more[i].id;
+         all[count].description = name;
+      }
+   memset(&all[count], 0, sizeof(all[count]));
+   environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, all);
 }
 
 static uint16_t scale_pedal(uint16_t value, int range)
@@ -1080,6 +1107,7 @@ bool retro_load_game(const struct retro_game_info *info)
    set_up_network();
    open_link();
    options_update_visibility();
+   set_input_descriptors();       /* there can be more players */
    devices                        = &session.inputs->devices;
    devices->gun_reloads_offscreen = options_game_is("lostwsga");
    devices->effects_enabled       = g_options.force_feedback;
@@ -1286,7 +1314,7 @@ unsigned retro_get_region(void)
 void retro_set_controller_port_device(unsigned port, unsigned device)
 {
    log_cb(RETRO_LOG_INFO, "Plugging device %u into port %u\n", device, port);
-   if (port < 2 && (device == RETRO_DEVICE_NONE || (device & RETRO_DEVICE_MASK) == RETRO_DEVICE_JOYPAD))
+   if (port < INPUT_NUM_JOYS && (device == RETRO_DEVICE_NONE || (device & RETRO_DEVICE_MASK) == RETRO_DEVICE_JOYPAD))
       g_joypad_enabled[port] = device != RETRO_DEVICE_NONE;
 }
 

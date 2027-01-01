@@ -54,7 +54,9 @@ enum game_inputs
    GAME_INPUT_TWO_STICKS      = 0x04000000, /* both analog joysticks are of one player */
    GAME_INPUT_VEHICLE2        = 0x08000000, /* the wheel of a second player */
    GAME_INPUT_THROTTLE2       = 0x10000000, /* and a lever */
-   GAME_INPUT_ALL             = 0x1FFFFFFF
+   GAME_INPUT_PLAYERS4        = 0x20000000, /* players 3 and 4 */
+   GAME_INPUT_PLAYERS6        = 0x40000000, /* and 5 and 6 */
+   GAME_INPUT_ALL             = 0x7FFFFFFF
 };
 
 /* What Games.xml says of a game. No game has all of it zero. */

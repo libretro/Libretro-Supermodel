@@ -45,8 +45,10 @@ Raspberry Pi and other ARM64 Linux systems.
   which stay sharp. It is the same with every video driver. The two screens of a Multi 32, of Exhaust Note and of Air Rescue
   are next to each other, and a second player has the other wheel of OutRunners, Stadium Cross and Exhaust Note with the
   second pad, as well as the other helicopter of Air Rescue. Cabinets of OutRunners, Rad Rally, F1 Super Lap and the linkable version of Stadium Cross
-  [can be linked](#linked-cabinet-networking). Air Rescue, Alien 3, Exhaust Note, Golden Axe, Jurassic Park, OutRunners, Rad
-  Mobile, Rad Rally, SegaSonic, Stadium Cross and Super Lap are tested.
+  [can be linked](#linked-cabinet-networking). Air Rescue, Alien 3, Exhaust Note, Golden Axe, Hard Dunk, Jurassic Park,
+  OutRunners, Rad Mobile, Rad Rally, SegaSonic, Spider-Man, Stadium Cross and Super Lap are tested. Spider-Man, Arabian Fight and
+  Golden Axe take four pads and Hard Dunk six, three for each of its screens. Golden Axe has to be told so in the Game Assignments of its
+  Test menu (Cabinet Type: 4P), but for the US version.
 - **Games of the Namco System 21:** Starblade, Solvalou, Air Combat, Cyber Sled and Driver's Eyes, with its screens to
   the left and right as [linked cabinets](#linked-cabinet-networking); and Winning Run, Winning Run: Suzuka GP and Winning Run '91, which have an older board. The picture is drawn as that of a System 22: by the CPU, or above the 496x480 pixels of the board by
   the GPU.

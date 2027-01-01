@@ -200,6 +200,47 @@ static const struct input_definition definitions[] = {
    SWITCH("Guard2", FIGHTING, guard[1]),
    SWITCH("Escape2", FIGHTING, escape[1]),
 
+   SWITCH("Start3", PLAYERS4, more_start[0]),
+   SWITCH("Coin3", PLAYERS4, more_coin[0]),
+   SWITCH("JoyUp3", PLAYERS4, more_up[0]),
+   SWITCH("JoyDown3", PLAYERS4, more_down[0]),
+   SWITCH("JoyLeft3", PLAYERS4, more_left[0]),
+   SWITCH("JoyRight3", PLAYERS4, more_right[0]),
+   SWITCH("Punch3", PLAYERS4, more_buttons[0][0]),
+   SWITCH("Kick3", PLAYERS4, more_buttons[0][1]),
+   SWITCH("Guard3", PLAYERS4, more_buttons[0][2]),
+   SWITCH("Escape3", PLAYERS4, more_buttons[0][3]),
+   SWITCH("Start4", PLAYERS4, more_start[1]),
+   SWITCH("Coin4", PLAYERS4, more_coin[1]),
+   SWITCH("JoyUp4", PLAYERS4, more_up[1]),
+   SWITCH("JoyDown4", PLAYERS4, more_down[1]),
+   SWITCH("JoyLeft4", PLAYERS4, more_left[1]),
+   SWITCH("JoyRight4", PLAYERS4, more_right[1]),
+   SWITCH("Punch4", PLAYERS4, more_buttons[1][0]),
+   SWITCH("Kick4", PLAYERS4, more_buttons[1][1]),
+   SWITCH("Guard4", PLAYERS4, more_buttons[1][2]),
+   SWITCH("Escape4", PLAYERS4, more_buttons[1][3]),
+   SWITCH("Start5", PLAYERS6, more_start[2]),
+   SWITCH("Coin5", PLAYERS6, more_coin[2]),
+   SWITCH("JoyUp5", PLAYERS6, more_up[2]),
+   SWITCH("JoyDown5", PLAYERS6, more_down[2]),
+   SWITCH("JoyLeft5", PLAYERS6, more_left[2]),
+   SWITCH("JoyRight5", PLAYERS6, more_right[2]),
+   SWITCH("Punch5", PLAYERS6, more_buttons[2][0]),
+   SWITCH("Kick5", PLAYERS6, more_buttons[2][1]),
+   SWITCH("Guard5", PLAYERS6, more_buttons[2][2]),
+   SWITCH("Escape5", PLAYERS6, more_buttons[2][3]),
+   SWITCH("Start6", PLAYERS6, more_start[3]),
+   SWITCH("Coin6", PLAYERS6, more_coin[3]),
+   SWITCH("JoyUp6", PLAYERS6, more_up[3]),
+   SWITCH("JoyDown6", PLAYERS6, more_down[3]),
+   SWITCH("JoyLeft6", PLAYERS6, more_left[3]),
+   SWITCH("JoyRight6", PLAYERS6, more_right[3]),
+   SWITCH("Punch6", PLAYERS6, more_buttons[3][0]),
+   SWITCH("Kick6", PLAYERS6, more_buttons[3][1]),
+   SWITCH("Guard6", PLAYERS6, more_buttons[3][2]),
+   SWITCH("Escape6", PLAYERS6, more_buttons[3][3]),
+
    SWITCH("Shift", SPIKEOUT, shift),
    SWITCH("Beat", SPIKEOUT, beat),
    SWITCH("Charge", SPIKEOUT, charge),
@@ -750,6 +791,7 @@ bool inputs_poll(inputs_t *inputs, uint32_t game_inputs, unsigned x, unsigned y,
 {
    size_t i;
 
+   inputs->devices.joypads = game_inputs & GAME_INPUT_PLAYERS6 ? 6 : game_inputs & GAME_INPUT_PLAYERS4 ? 4 : 2;
    if (!input_devices_poll(&inputs->devices, x, y, width, height))
       return false;
 
@@ -825,12 +867,14 @@ static void transfer_devices(input_devices_t *d, blockfile_t *file)
 }
 
 /* Inputs that have a block of their own, for states from before there were any to be loaded */
-#define LATER_INPUTS (GAME_INPUT_VEHICLE2 | GAME_INPUT_THROTTLE2)
+#define MORE_PLAYERS (GAME_INPUT_PLAYERS4 | GAME_INPUT_PLAYERS6)
+#define LATER_INPUTS (GAME_INPUT_VEHICLE2 | GAME_INPUT_THROTTLE2 | MORE_PLAYERS)
 
 static const struct { const char *name; uint32_t games; } later_blocks[] =
 {
-   { INPUTS_WHEEL2_BLOCK, GAME_INPUT_VEHICLE2 },
-   { INPUTS_LEVER2_BLOCK, GAME_INPUT_THROTTLE2 }
+   { INPUTS_WHEEL2_BLOCK,  GAME_INPUT_VEHICLE2 },
+   { INPUTS_LEVER2_BLOCK,  GAME_INPUT_THROTTLE2 },
+   { INPUTS_PLAYERS_BLOCK, MORE_PLAYERS }
 };
 
 void inputs_save_state(const inputs_t *inputs, blockfile_t *file)
@@ -869,7 +913,7 @@ void inputs_save_state(const inputs_t *inputs, blockfile_t *file)
       for (i = 0; i < NUM_DEFINITIONS; i++)
       {
          input_t input = *INPUT_AT((inputs_t *)inputs, definitions[i].index);
-         if (definitions[i].games == later_blocks[k].games)
+         if (definitions[i].games != GAME_INPUT_UI && (definitions[i].games & later_blocks[k].games))
             transfer_input(&input, file);
       }
    }
@@ -886,7 +930,7 @@ void inputs_load_state(inputs_t *inputs, blockfile_t *file)
    for (k = 0; k < ARRAY_SIZE(later_blocks); k++)
       if (blockfile_find_block(file, later_blocks[k].name))
          for (i = 0; i < NUM_DEFINITIONS; i++)
-            if (definitions[i].games == later_blocks[k].games)
+            if (definitions[i].games != GAME_INPUT_UI && (definitions[i].games & later_blocks[k].games))
                transfer_input(INPUT_AT(inputs, definitions[i].index), file);
    if (!blockfile_find_block(file, INPUTS_STATE_BLOCK))
       return;
