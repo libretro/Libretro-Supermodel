@@ -1145,6 +1145,21 @@ static unsigned read_air_rescue(system32_board_t *b, const inputs_t *in, unsigne
    return (n ? 0 : BUTTON(in->service[0], 0) | BUTTON(in->test[0], 1)) | BUTTON(in->coin[n], 2);
 }
 
+/* Each gun of Jurassic Park is at a side of the seat. What aims where, from the left or from the top, with the settings
+ * that the game comes with: only the middle half is used, and the other side of the screen is less of a turn away. */
+static UINT8 aim_across(int player, int place)
+{
+   const int x     = (player ? 255 - place : place) * 320 / 255;
+   const int angle = x <= 120 ? 0x40 + x * 2 / 3 : 0x90 + (x - 120) * 0x30 / 200;
+
+   return (UINT8)(player ? 0x100 - angle : angle);
+}
+
+static UINT8 aim_down(int place)
+{
+   return (UINT8)(0x40 + place * 0x80 / 255);
+}
+
 static unsigned read_guns(system32_board_t *b, const inputs_t *in, unsigned coins, unsigned *buttons)
 {
    const bool alien   = b->machine->kind == ALIEN_3;
@@ -1158,7 +1173,12 @@ static unsigned read_guns(system32_board_t *b, const inputs_t *in, unsigned coin
       buttons[i]            = alien ? first | second << 1 : first | second;
       b->analog[i * 2]      = axis(&in->analog_gun_x[i]);
       b->analog[i * 2 + 1]  = (UINT8)(0xFF - axis(&in->analog_gun_y[i]));   /* 0 is the top */
-      if (alien && !b->analog[i * 2 + 1])
+      if (!alien)
+      {
+         b->analog[i * 2]     = aim_across(i, b->analog[i * 2]);
+         b->analog[i * 2 + 1] = aim_down(b->analog[i * 2 + 1]);
+      }
+      else if (!b->analog[i * 2 + 1])
          b->analog[i * 2 + 1] = 1;
    }
    /* The coins are the other way around there, and nobody has to start */

@@ -13736,6 +13736,12 @@
       </inputs>
     </hardware>
     <roms>
+      <patches>
+        <patch region="maincpu" bits="8" offset="0xC15A8" value="0x70" />
+        <patch region="maincpu" bits="8" offset="0xC15A9" value="0xCD" />
+        <patch region="maincpu" bits="8" offset="0xC15AA" value="0xCD" />
+        <patch region="maincpu" bits="8" offset="0xC15AB" value="0xD8" />
+      </patches>
       <region name="maincpu" stride="1" chunk_size="1">
         <file offset="0x000000" name="epr-16400a.ic8" crc32="0x1E03DBFE" size="0x80000" />
         <file offset="0x080000" name="epr-16400a.ic8" crc32="0x1E03DBFE" size="0x80000" />
@@ -13758,6 +13764,12 @@
       </inputs>
     </hardware>
     <roms>
+      <patches>
+        <patch region="maincpu" bits="8" offset="0xC15A8" value="0x70" />
+        <patch region="maincpu" bits="8" offset="0xC15A9" value="0xCD" />
+        <patch region="maincpu" bits="8" offset="0xC15AA" value="0xCD" />
+        <patch region="maincpu" bits="8" offset="0xC15AB" value="0xD8" />
+      </patches>
       <region name="maincpu" stride="1" chunk_size="1">
         <file offset="0x000000" name="epr-16400.ic8" crc32="0x321C3411" size="0x80000" />
         <file offset="0x080000" name="epr-16400.ic8" crc32="0x321C3411" size="0x80000" />
@@ -13780,6 +13792,12 @@
       </inputs>
     </hardware>
     <roms>
+      <patches>
+        <patch region="maincpu" bits="8" offset="0xC15A8" value="0x70" />
+        <patch region="maincpu" bits="8" offset="0xC15A9" value="0xCD" />
+        <patch region="maincpu" bits="8" offset="0xC15AA" value="0xCD" />
+        <patch region="maincpu" bits="8" offset="0xC15AB" value="0xD8" />
+      </patches>
       <region name="maincpu" stride="1" chunk_size="1">
         <file offset="0x000000" name="epr-16400a.ic8" crc32="0x1E03DBFE" size="0x80000" />
         <file offset="0x080000" name="epr-16400a.ic8" crc32="0x1E03DBFE" size="0x80000" />
