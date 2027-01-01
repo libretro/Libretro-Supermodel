@@ -1141,11 +1141,13 @@ static void add_time(INT32 length, INT32 work, bool jumped)
       return;
    }
    t->idle          += work;
-   if (cycle > 0)
+   if (cycle > 0 && t->idle >= cycle)
    {
-      INT32 words    = t->idle / cycle;
+      /* Mostly there is time for all that is missing, and nothing to divide */
+      INT32 words    = (QUEUE_SIZE - t->queue) >> 1;
 
-      words          = MIN(words, (QUEUE_SIZE - t->queue) >> 1);
+      if (t->idle < words * cycle)
+         words       = t->idle / cycle;
       t->queue      += words * 2;
       t->idle       -= words * cycle;
    }
