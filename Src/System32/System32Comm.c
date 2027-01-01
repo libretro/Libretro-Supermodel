@@ -347,6 +347,9 @@ void system32_comm_write(system32_comm_t *comm, unsigned reg, UINT8 data)
          s->side           = data & 1;
       return;
    }
+   /* Nothing comes of it to turn it on twice */
+   if (s->enabled == (data & 1))
+      return;
    s->enabled             = data & 1;
    if (!s->enabled)
       return;
@@ -363,7 +366,8 @@ void system32_comm_write(system32_comm_t *comm, unsigned reg, UINT8 data)
 
 static const struct { const char *name; int program; } families[] =
 {
-   { "radr", RAD_RALLY }, { "scross", OUTRUNNERS }, { "orunners", OUTRUNNERS }, { "f1lap", SUPER_LAP }
+   /* The other versions of Stadium Cross never look for others */
+   { "radr", RAD_RALLY }, { "scrossa", OUTRUNNERS }, { "orunners", OUTRUNNERS }, { "f1lap", SUPER_LAP }
 };
 
 const char *system32_comm_family(const char *name, const char *parent)

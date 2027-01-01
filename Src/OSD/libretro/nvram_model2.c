@@ -22,7 +22,7 @@
 /*
  * nvram_model2.c
  *
- * The link settings of games of the Sega Model 1 and 2: see nvram_model2.h.
+ * The link settings of games of the Sega Model 1, Model 2 and System 32: see nvram_model2.h.
  *
  * A record has a checksum of 16 bits, the lower half first, and most have a second copy
  * behind it. All was found by changing the settings in the Service Menus.
@@ -53,7 +53,9 @@ enum style
    STYLE_FLAGS,            /* the number of cabinets, whether it is alone, whether the master, the number from 0 on */
    STYLE_VIRTUAL_ON,       /* slave, master, none */
    STYLE_ROLE,             /* none, master, slave, relay: all others are the same */
-   STYLE_LINK_AND_ROLE     /* whether it is linked, and that */
+   STYLE_LINK_AND_ROLE,    /* whether it is linked, and that */
+   STYLE_ALONE,            /* whether it is alone, whether the master, and the number from 0 on elsewhere */
+   STYLE_ID                /* the number, 1 is the master and can be alone */
 };
 
 typedef struct record
@@ -94,7 +96,10 @@ static const record_t records[] =
    { "vr",       "Live",  "SEGA",     8, STYLE_ROLE,         0x0C, 0x00, CHECKSUM_CRC,        8, 0x0A, 0x80, 0x0000, 0x00, true, 0xDC80 },
    { "vr",       "Live",  "SEGA",     8, STYLE_ROLE,         0x0C, 0x00, CHECKSUM_CRC,        8, 0x0A, 0x80, 0x0000, 0x00, false, 0 },
    { "wingwar",  NULL,    "S32A",     2, STYLE_LINK_AND_ROLE, 0x24, 0x25, CHECKSUM_CRC,       8, 0x0A, 0x42, 0x2746, 0x3C, true, 0xF800 },
-   { "wingwar",  NULL,    "S32A",     2, STYLE_LINK_AND_ROLE, 0x24, 0x25, CHECKSUM_CRC,       8, 0x0A, 0x42, 0x2746, 0x3C, false, 0 }
+   { "wingwar",  NULL,    "S32A",     2, STYLE_LINK_AND_ROLE, 0x24, 0x25, CHECKSUM_CRC,       8, 0x0A, 0x42, 0x2746, 0x3C, false, 0 },
+   /* Of the System 32 */
+   { "orunners", NULL,    "S32A",     4, STYLE_ALONE,        0x20, 0x22, CHECKSUM_CRC,        8, 0x0A, 0x42, 0x1FC8, 0x3C, false, 0 },
+   { "radr",     NULL,    "SEGA",     4, STYLE_ID,           0x1D, 0x00, CHECKSUM_CRC,        8, 0x0A, 0x3E, 0x0000, 0x40, false, 0 }
 };
 
 static const record_t *find_record(const char *family)
@@ -181,6 +186,10 @@ static bool can_be_alone(const record_t *record, const uint8_t *data)
          return data[record->link + 1] != 0;
       case STYLE_VIRTUAL_ON:
          return link == 2;
+      case STYLE_ALONE:
+         return link != 0;
+      case STYLE_ID:
+         return link == 1;
       default:
          /* Daytona USA is a master from the factory, and is content with itself */
          return !link || (link == 1 && !strcmp(record->family, "daytona"));
@@ -228,6 +237,15 @@ static void write_role(const record_t *record, uint8_t *data, unsigned role, uns
          *link                = type != 0;
          if (role)
             data[record->number] = (uint8_t)type;
+         break;
+      case STYLE_ALONE:
+         link[0]              = !role;
+         link[1]              = role < 2;
+         if (role)
+            data[record->number] = (uint8_t)number;
+         break;
+      case STYLE_ID:
+         *link                = (uint8_t)MAX(role, 1);
          break;
       default:
          *link                = (uint8_t)(!role ? 2 : role == 1);

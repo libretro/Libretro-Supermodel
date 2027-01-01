@@ -40,6 +40,11 @@ const char *model2_comm_family(const char *name, const char *parent)
    return !strcmp(name, "daytona") || !strcmp(parent, "daytona") ? "daytona" : NULL;
 }
 
+const char *system32_comm_family(const char *name, const char *parent)
+{
+   return !strcmp(name, "radr") || !strcmp(parent, "radr") ? "radr" : NULL;
+}
+
 const char *namco22_link_family(const char *name, const char *parent)
 {
    return !strcmp(name, "raverace") || !strcmp(parent, "raverace") ? "raverace" : NULL;
@@ -405,6 +410,55 @@ static void test_model2_roles(void)
    options_set_game(NULL);
 }
 
+/* The settings of the System 32 as the games have set them up */
+static void test_system32_roles(void)
+{
+   static const struct
+   {
+      const char *family, *role;
+      unsigned at;
+      uint16_t checksum;              /* what the game gives it with that role */
+      unsigned setting, copy;         /* where it is, */
+      uint16_t value;
+      unsigned first, distance;       /* and how far the copy is from the words that have one */
+      uint16_t words[34];
+   } samples[] =
+   {
+      { "orunners", "1", 4, 0x3D3D, 17, 47, 0x0000, 4, 30,
+         { 0x3353, 0x4132, 0x87F3, 0x0000, 0x647B, 0x0001, 0x0000, 0x0000, 0x0101, 0x0001, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+           0x0000, 0x0100, 0x0001, 0x0001, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0003, 0x0000, 0x0000, 0x0000, 0xFF00, 0xFF00,
+           0xFF00, 0xFF00, 0xFF00, 0xFF00 } },
+      { "radr", "3", 4, 0x3CEB, 14, 46, 0x0300, 0, 32,
+         { 0x4553, 0x4147, 0x0003, 0x0001, 0xB137, 0x0000, 0x0000, 0x0000, 0x01FF, 0x0101, 0x0100, 0x0001, 0x0001, 0x0000, 0x0200,
+           0x0000, 0x7507, 0x0707, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000, 0x0000,
+           0x0003, 0x0000 } }
+   };
+   uint16_t eeprom[NVRAM_EEPROM_WORDS];
+   unsigned i;
+
+   for (i = 0; i < ARRAY_SIZE(samples); i++)
+   {
+      const char *family      = samples[i].family;
+      const unsigned first    = samples[i].first;
+      const unsigned distance = samples[i].distance;
+
+      memset(eeprom, 0xFF, sizeof(eeprom));
+      memcpy(&eeprom[0], samples[i].words, (first + distance) * sizeof(eeprom[0]));
+      memcpy(&eeprom[first + distance], &eeprom[first], distance * sizeof(eeprom[0]));
+      CHECK(nvram_model2_is_set_up(family, eeprom, NULL));
+      CHECK(nvram_model2_apply(family, samples[i].role, 4, eeprom, NULL) == NVRAM_CHANGED);
+      CHECK(eeprom[samples[i].setting] == samples[i].value && eeprom[samples[i].copy] == samples[i].value);
+      CHECK(eeprom[samples[i].at] == samples[i].checksum);
+      CHECK(nvram_model2_is_set_up(family, eeprom, NULL));
+      CHECK(nvram_model2_apply(family, samples[i].role, 4, eeprom, NULL) == NVRAM_UNCHANGED);
+      CHECK(nvram_model2_apply(family, NVRAM_ROLE_ALONE, 1, eeprom, NULL) == NVRAM_CHANGED);
+      CHECK(nvram_model2_apply(family, NVRAM_ROLE_ALONE, 1, eeprom, NULL) == NVRAM_UNCHANGED);
+      CHECK(nvram_model2_apply(family, "5", 5, eeprom, NULL) == NVRAM_UNSUPPORTED);
+      eeprom[samples[i].setting] ^= 0x0400;
+      CHECK(nvram_model2_apply(family, "2", 2, eeprom, NULL) == NVRAM_INVALID);
+   }
+}
+
 /* The settings of the Model 1 as the games have set them up: in the EEPROM of the I/O board, and as a copy of that in the
  * backup RAM */
 static void test_model1_roles(void)
@@ -505,6 +559,7 @@ int main(void)
    test_nvram();
    test_model2_roles();
    test_model1_roles();
+   test_system32_roles();
    test_namco22_numbers();
    if (failures)
    {

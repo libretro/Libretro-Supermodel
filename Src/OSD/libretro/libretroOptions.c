@@ -38,6 +38,7 @@
 
 #include "Graphics/RHI/rhi.h"
 #include "Model1/Model1Comm.h"
+#include "System32/System32Comm.h"
 #include "Model2/Model2Comm.h"
 #include "Namco22/Namco22Link.h"
 #include "Network/net_board.h"
@@ -117,6 +118,11 @@ static const option_link_t option_links[] =
    { "vformula",   8 },
    { "vr",         8 },
    { "wingwar",    2 },
+   /* Of the System 32 */
+   { "f1lap",      8 },
+   { "orunners",   4 },
+   { "radr",       4 },
+   { "scrossa",    4 },
    /* Of the Namco boards */
    { "acedrive",   8 },
    { "cybrcomm",   8 },
@@ -152,7 +158,7 @@ static void *legacy_options;
 static const game_t *loaded_game;
 static bool visibility_changed;
 
-/* What games of the Model 1, the Model 2 and the Namco boards are called that can be linked with the one that is loaded, or
+/* What games of the Model 1, the Model 2, the System 32 and the Namco boards are called that can be linked with the one that is loaded, or
  * NULL */
 static const char *link_family(void)
 {
@@ -160,6 +166,8 @@ static const char *link_family(void)
 
    if (!family && loaded_game)
       family          = model1_comm_family(loaded_game->name, loaded_game->parent);
+   if (!family && loaded_game)
+      family          = system32_comm_family(loaded_game->name, loaded_game->parent);
    if (!family && loaded_game)
       family          = namco22_link_family(loaded_game->name, loaded_game->parent);
    return family;
@@ -347,7 +355,7 @@ static void add_role_values(struct retro_core_option_v2_definition *d, const gam
             : !strcmp(game->name, "srally2") ? "Relay" : "Satellite");
 }
 
-/* Of the Model 2 */
+/* Of the Model 1, the Model 2 and the System 32 */
 static void add_cabinet_values(struct retro_core_option_v2_definition *d, const char *family, unsigned roles)
 {
    const char *relay = nvram_model2_relay(family);

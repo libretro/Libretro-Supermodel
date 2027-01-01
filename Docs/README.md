@@ -343,6 +343,18 @@ would wait for the others. If one leaves during play, the others stop and have t
 restarted. Power Sled and Virtua Formula are not tested, and have to be set up in their
 Service Menu. Virtua Racing has been tested with up to four cabinets and Wing War with two.
 
+So can games of the System 32, in the same way:
+
+| Game | Cabinets |
+| --- | --- |
+| OutRunners, Rad Rally | 2 to 4 |
+| Stadium Cross (World, linkable) | 2 to 4 |
+| F1 Super Lap | 2 to 8 |
+
+OutRunners, with two players at every cabinet, and Rad Rally have been tested with two cabinets. Stadium Cross and F1
+Super Lap are not tested, and have to be set up in their Test menu. The World version of Stadium Cross without "linkable" in
+its name never looks for other cabinets.
+
 Games of the Namco boards can be linked too:
 
 | Game | Cabinets |
