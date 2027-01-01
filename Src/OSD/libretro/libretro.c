@@ -219,14 +219,14 @@ static void get_geometry(struct retro_game_geometry *geometry)
       geometry->aspect_ratio *= (float)machine_screens(session.machine);
 }
 
-/* The guns of The Lost World, the Time Crisis games and Crisis Zone can't do without one. L.A. Machineguns and The Ocean Hunter
- * have their own. */
+/* The guns of The Lost World, the Time Crisis games, Crisis Zone and Alien 3 can't do without one. L.A. Machineguns and
+ * The Ocean Hunter have their own. */
 static unsigned get_crosshairs(void)
 {
    if (g_options.crosshairs != CROSSHAIRS_AUTOMATIC)
       return g_options.crosshairs & 3;
    return options_game_is("lostwsga") || options_game_is("timecris") || options_game_is("timecrs2") || options_game_is("timecrs2v2b")
-      || options_game_is("crszone") ? 1 : 0;
+      || options_game_is("crszone") || options_game_is("alien3") ? 1 : 0;
 }
 
 /******************************************************************************

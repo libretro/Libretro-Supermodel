@@ -342,7 +342,7 @@ static const struct retro_core_option_v2_definition option_defs[] = {
       "supermodel_crosshairs",
       "Show Crosshairs",
       NULL,
-      "Select which native Supermodel crosshair is displayed in light gun games. Automatic shows player 1's in The Lost World, Time Crisis, Time Crisis II and Crisis Zone, whose guns need an aim marker, and none in L.A. Machineguns and The Ocean Hunter, which draw their own.",
+      "Select which native Supermodel crosshair is displayed in light gun games. Automatic shows player 1's in The Lost World, Time Crisis, Time Crisis II, Crisis Zone and Alien 3: The Gun, whose guns need an aim marker, and none in L.A. Machineguns and The Ocean Hunter, which draw their own.",
       NULL,
       "video",
       {

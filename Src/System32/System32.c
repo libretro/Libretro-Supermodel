@@ -1157,7 +1157,7 @@ static unsigned read_guns(system32_board_t *b, const inputs_t *in, unsigned coin
 
       buttons[i]            = alien ? first | second << 1 : first | second;
       b->analog[i * 2]      = axis(&in->analog_gun_x[i]);
-      b->analog[i * 2 + 1]  = axis(&in->analog_gun_y[i]);
+      b->analog[i * 2 + 1]  = (UINT8)(0xFF - axis(&in->analog_gun_y[i]));   /* 0 is the top */
       if (alien && !b->analog[i * 2 + 1])
          b->analog[i * 2 + 1] = 1;
    }

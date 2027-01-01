@@ -671,16 +671,32 @@ bool session_is_paused(void)
 /* The cross of a gun in a picture that no renderer has made */
 static void draw_cross(uint32_t *pixels, size_t pitch, unsigned player)
 {
-   const int x         = ((int)inputs.gun_x[player].value - 150) * (int)session.width / (651 - 150);
-   const int y         = ((int)inputs.gun_y[player].value - 80) * (int)session.height / (465 - 80);
+   static const uint32_t lightgun[2] = { GAME_INPUT_GUN1, GAME_INPUT_GUN2 };
+   static const uint32_t analog[2]   = { GAME_INPUT_ANALOG_GUN1, GAME_INPUT_ANALOG_GUN2 };
    const uint32_t rgb  = player ? 0x00FF00 : 0xFF0000;
-   int i, k;
+   const int breadth   = (int)session.width / 640;
+   const int length    = MAX(12 * (int)session.width / 640, 6);
+   int x, y, i, k;
 
-   for (i = -12; i <= 12; i++)
-      for (k = -1; k <= 1; k++)
+   if (!(crosshairs & (1u << player)))
+      return;
+   if (session.game.inputs & lightgun[player])
+   {
+      x                = ((int)inputs.gun_x[player].value - 150) * (int)session.width / (651 - 150);
+      y                = ((int)inputs.gun_y[player].value - 80) * (int)session.height / (465 - 80);
+   }
+   else if (session.game.inputs & analog[player])
+   {
+      x                = (int)inputs.analog_gun_x[player].value * (int)session.width / 255;
+      y                = (255 - (int)inputs.analog_gun_y[player].value) * (int)session.height / 255;
+   }
+   else
+      return;
+   for (i = -length; i <= length; i++)
+      for (k = -breadth; k <= breadth; k++)
       {
          const bool rows = y + k >= 0 && y + k < (int)session.height;
-         if (i > -4 && i < 4)
+         if (abs(i) * 3 <= length - 1)
             continue;
          if (rows && x + i >= 0 && x + i < (int)session.width)
             ((uint32_t *)((uint8_t *)pixels + (size_t)(y + k) * pitch))[x + i] = rgb;
@@ -696,10 +712,8 @@ void session_run_picture(void *pixels, size_t pitch)
    machine_set_picture(session.machine, NULL, 0);
    if (!pixels)
       return;
-   if ((crosshairs & 1) && (session.game.inputs & GAME_INPUT_GUN1))
-      draw_cross((uint32_t *)pixels, pitch, 0);
-   if ((crosshairs & 2) && (session.game.inputs & GAME_INPUT_GUN2))
-      draw_cross((uint32_t *)pixels, pitch, 1);
+   draw_cross((uint32_t *)pixels, pitch, 0);
+   draw_cross((uint32_t *)pixels, pitch, 1);
 }
 
 /* The CPU's picture, over all of the game's area. While the game is paused it stays what it was. */
