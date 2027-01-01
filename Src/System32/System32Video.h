@@ -80,9 +80,16 @@ struct system32_fine_job;
 typedef struct system32_lines
 {
    UINT16 layers[8][SYSTEM32_MAX_WIDTH];
+   UINT32 empty;                         /* a bit for each layer with nothing in its line */
    UINT16 *fine[2];                      /* of the tilemaps that are zoomed, at the scale */
-   UINT32 *keep, *value;                 /* a row of a sprite, there as well: what stays of the pixels, and what comes to that */
+   UINT32 *values;                       /* a row of a sprite, there as well */
 } system32_lines_t;
+
+/* The columns of a line, of the board, outside of which there are no sprites */
+typedef struct system32_extent
+{
+   INT16 from, to;
+} system32_extent_t;
 
 enum { SYSTEM32_LIST_DONE = 0, SYSTEM32_LIST_WAITS, SYSTEM32_LIST_DRAWS };
 
@@ -117,6 +124,7 @@ typedef struct system32_video
    int scale;
    UINT32 *fine;                         /* a pixel, and 16 whether it is blended */
    UINT32 *fine_slots[2][SYSTEM32_FINE_SLOTS];
+   system32_extent_t extents[2][SYSTEM32_FINE_SLOTS][SYSTEM32_HEIGHT];
    UINT64 fine_hashes[SYSTEM32_FINE_SLOTS];
    UINT32 fine_ages[SYSTEM32_FINE_SLOTS];
    UINT32 fine_age;

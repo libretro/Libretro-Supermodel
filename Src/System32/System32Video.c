@@ -110,6 +110,12 @@ static void cut_line(const system32_video_t *v, UINT16 *line, int scale, int y, 
       if (x1 <= x2)
          memset(&seen[x1], !inside, (size_t)(x2 - x1 + 1));
    }
+   if (scale == 1)
+   {
+      for (x = 0; x < width; x++)
+         line[x] = (UINT16)(line[x] & (0 - (unsigned)seen[x]));
+      return;
+   }
    for (x = 0; x < width; x++)
       if (!seen[x])
          memset(&line[x * scale], 0, (size_t)scale * sizeof(*line));
@@ -152,46 +158,111 @@ static INLINE UINT16 get_pixel(const system32_video_t *v, const tilemap_t *t, UI
    return t->has_opaque && BIT(tile, 13) ? (tile & 0x1FF0) | SOLID_PEN_0 : 0;
 }
 
+/* A line whose pixels are as large as the board's, a tile after the other: @column is that of its first pixel. Gives whether
+ * there is anything in it. */
+static bool draw_tiles(const system32_video_t *v, const tilemap_t *t, unsigned column, unsigned row, int width, UINT16 *line)
+{
+   static const UINT8 nothing[16] = { 0 };
+   const UINT16 *const *pages     = &t->pages[row & 0x100 ? 2 : 0];
+   const unsigned names           = (row >> 4 & 15) << 5;
+   const unsigned turned          = t->flip_x ? 15 : 0;
+   bool is_there                  = false;
+   int x                          = 0;
+
+   while (x < width)
+   {
+      const UINT16 tile   = pages[column >> 9 & 1][names | (column >> 4 & 31)];
+      const UINT8 *pens   = &v->memory.tiles[((t->bank | (tile & 0x1FFF)) & v->memory.tile_mask) << 8
+                                             | (BIT(tile, 15) ? ~row & 15 : row & 15) << 4];
+      const UINT16 colour = tile & 0x1FF0;
+      const UINT16 hole   = t->has_opaque && BIT(tile, 13) ? colour | SOLID_PEN_0 : 0;
+      unsigned from       = (column ^ turned) & 15;      /* 0 is where the line gets to the tile */
+      const int count     = MIN(16 - (int)from, width - x);
+      const unsigned flip = (BIT(tile, 14) ? 15 : 0) ^ turned;
+
+      if (!hole && !memcmp(pens, nothing, sizeof(nothing)))
+         memset(&line[x], 0, (size_t)count * sizeof(*line));
+      else
+      {
+         const int end    = x + count;
+         UINT16 *to       = &line[x];
+
+         is_there         = true;
+         if (count == 16)
+         {
+            UINT8 row_pens[16];
+            int i;
+
+            for (i = 0; i < 16; i++)
+               row_pens[i] = pens[(unsigned)i ^ flip];
+            for (i = 0; i < 16; i++)
+               to[i]       = row_pens[i] ? (UINT16)(colour | row_pens[i]) : hole;
+         }
+         else
+            for (; to < &line[end]; from++)
+            {
+               const UINT8 pen = pens[from ^ flip];
+               *to++           = pen ? (UINT16)(colour | pen) : hole;
+            }
+      }
+      x                  += count;
+      column             += (unsigned)(turned ? -count : count);
+   }
+   return is_there;
+}
+
 static bool is_zoomed(const system32_video_t *v, int n)
 {
    return (REG(v, 0x50 + n * 4) & 0xFFF) != 0x200 || (BIT(REG(v, 0), 14) && (REG(v, 0x52 + n * 4) & 0xFFF) != 0x200);
 }
 
-/* @scale: pixels of the line for each of the board's. It is the @part of as many lines for one. */
-static void draw_zoomed(const system32_video_t *v, int n, int scale, int y, int part, int width, UINT8 bank, UINT16 *line)
+/* The row of a zoomed tilemap that is seen in a line of the picture, which is the @part of @scale lines for one of the board */
+static unsigned find_zoomed_row(const system32_video_t *v, int n, int scale, int y, int part)
+{
+   const UINT16 control = REG(v, 0);
+   const int step_x     = MAX(REG(v, 0x50 + n * 4) & 0xFFF, 0x80);
+   const int step_y     = BIT(control, 14) ? MAX(REG(v, 0x52 + n * 4) & 0xFFF, 0x80) : step_x;
+   const bool flip_y    = BIT(control, 9) != (BIT(control, n) && !BIT(control, 8));
+   /* with 20 bits of a fraction */
+   UINT32 by            = ((UINT32)0x200 << 20) / (UINT32)step_y;
+   UINT32 at            = (UINT32)(REG(v, 0x16 + n * 8) & 0x1FF) << 20 | (UINT32)(REG(v, 0x14 + n * 8) & 0xFE00) << 4;
+
+   at                  -= (UINT32)extend(REG(v, 0x32 + n * 4), step_y != 0x200 ? 10 : 9) * by;
+   if (flip_y)
+   {
+      at               += LAST_LINE * by;
+      by                = 0 - by;
+   }
+   /* The first part is where the board looks, and the last one if the picture is turned around */
+   at                  += (UINT32)y * by;
+   at                  += flip_y ? (0 - by) * (UINT32)(scale - 1 - part) / (UINT32)scale : by * (UINT32)part / (UINT32)scale;
+   return at >> 20 & 0x1FF;
+}
+
+/* @scale: pixels of the line for each of the board's. @row: of the tilemap. */
+static bool draw_zoomed(const system32_video_t *v, int n, int scale, unsigned row, int width, UINT8 bank, UINT16 *line)
 {
    const int step_x = MAX(REG(v, 0x50 + n * 4) & 0xFFF, 0x80);
-   const int step_y = BIT(REG(v, 0), 14) ? MAX(REG(v, 0x52 + n * 4) & 0xFFF, 0x80) : step_x;
    /* with 20 bits of a fraction */
    UINT32 by_x      = ((UINT32)0x200 << 20) / (UINT32)step_x;
-   UINT32 by_y      = ((UINT32)0x200 << 20) / (UINT32)step_y;
    UINT32 at_x      = (UINT32)(REG(v, 0x12 + n * 8) & 0x3FF) << 20 | (UINT32)(REG(v, 0x10 + n * 8) & 0xFF00) << 4;
-   UINT32 at_y      = (UINT32)(REG(v, 0x16 + n * 8) & 0x1FF) << 20 | (UINT32)(REG(v, 0x14 + n * 8) & 0xFE00) << 4;
    const UINT16 *const *pages;
    tilemap_t t;
    UINT32 parts[SYSTEM32_MAX_SCALE];
-   unsigned row;
    int x, i;
 
    get_tilemap(v, n, bank, &t);
    at_x    -= (UINT32)extend(REG(v, 0x30 + n * 4), step_x != 0x200 ? 10 : 9) * by_x;
-   at_y    -= (UINT32)extend(REG(v, 0x32 + n * 4), step_y != 0x200 ? 10 : 9) * by_y;
-   if (t.flip_y)
-   {
-      at_y += LAST_LINE * by_y;
-      by_y  = 0 - by_y;
-   }
    if (t.flip_x)
    {
       at_x += (UINT32)(width - 1) * by_x;
       by_x  = 0 - by_x;
    }
-   /* The first part is where the board looks, and the last one if the picture is turned around */
-   at_y    += (UINT32)y * by_y;
-   at_y    += t.flip_y ? (0 - by_y) * (UINT32)(scale - 1 - part) / (UINT32)scale : by_y * (UINT32)part / (UINT32)scale;
+   /* As with the rows */
    for (i = 0; i < scale; i++)
       parts[i] = t.flip_x ? (0 - by_x) * (UINT32)(scale - 1 - i) / (UINT32)scale : by_x * (UINT32)i / (UINT32)scale;
-   row      = at_y >> 20 & 0x1FF;
+   if (scale == 1 && step_x == 0x200)
+      return draw_tiles(v, &t, at_x >> 20, row, width, line);
    pages    = &t.pages[row >> 8 ? 2 : 0];
    row     &= 0xFF;
    for (x = 0; x < width; x++, at_x += by_x)
@@ -200,38 +271,31 @@ static void draw_zoomed(const system32_video_t *v, int n, int scale, int y, int 
          const unsigned column = (at_x + parts[i]) >> 20 & 0x3FF;
          *line++ = get_pixel(v, &t, pages[column >> 9][(row >> 4) << 5 | (column >> 4 & 31)], column, row);
       }
+   return true;
 }
 
-static void draw_scrolled(const system32_video_t *v, int n, int y, int width, UINT8 bank, UINT16 *line)
+static bool draw_scrolled(const system32_video_t *v, int n, int y, int width, UINT8 bank, UINT16 *line)
 {
    const UINT16 control = REG(v, 4);
    const UINT16 *table  = &v->memory.video_ram[(control >> 10) * 0x400 + (n - 2) * 0x100];
    const bool has_table = !BIT(control, n + 2);
-   const UINT16 *const *pages;
    unsigned column      = (REG(v, 0x12 + n * 8) & 0x3FFu) - (REG(v, 0x30 + n * 4) & 0x1FFu);
    unsigned row         = REG(v, 0x16 + n * 8) & 0x1FF;
-   unsigned by          = 1;
    tilemap_t t;
-   int x, from;
+   int from;
 
    get_tilemap(v, n, bank, &t);
    from      = t.flip_y ? LAST_LINE - y : y;
    if (t.flip_x)
-   {
       column += (unsigned)width - 1;
-      by      = ~0u;
-   }
    if (has_table && BIT(control, n - 2))
       column += table[from];
    row       += has_table && BIT(control, n) ? table[0x200 + from] : (unsigned)from;
-   pages      = &t.pages[row & 0x100 ? 2 : 0];
-   row       &= 0xFF;
-   for (x = 0; x < width; x++, column += by)
-      line[x] = get_pixel(v, &t, pages[column >> 9 & 1][(row >> 4) << 5 | (column >> 4 & 31)], column, row);
+   return draw_tiles(v, &t, column, row, width, line);
 }
 
 /* Tiles of 8 x 8, which are in the video RAM too */
-static void draw_text(const system32_video_t *v, int y, int width, UINT16 *line)
+static bool draw_text(const system32_video_t *v, int y, int width, UINT16 *line)
 {
    const UINT16 *ram     = v->memory.video_ram;
    const UINT16 control  = REG(v, 0x5C);
@@ -239,21 +303,33 @@ static void draw_text(const system32_video_t *v, int y, int width, UINT16 *line)
    const unsigned row    = (unsigned)(flip ? LAST_LINE - y : y);
    const UINT16 *names   = &ram[(control >> 4 & 31) << 11 | row >> 3 << 6];
    const unsigned first  = (control & 7u) << 9;
-   int x;
+   bool is_there         = false;
+   int x, i;
 
-   for (x = 0; x < width; x++)
+   /* The width is one of whole tiles */
+   for (x = 0; x < width; x += 8)
    {
-      const unsigned column = (unsigned)(flip ? width - 1 - x : x);
-      const UINT16 name     = names[column >> 3 & 63];
+      const UINT16 name     = names[x >> 3];
       const UINT16 *pixels  = &ram[(first | (name & 0x1FF)) << 4 | (row & 7) << 1];
-      /* the first of two is the upper half of a byte, and the first byte is the lower one */
-      const unsigned pen    = pixels[column >> 2 & 1] >> ((column & 3) ^ 1) * 4 & 15;
+      const UINT16 colour   = (UINT16)(name >> 9 << 4);
+      UINT16 *to            = &line[flip ? width - 1 - x : x];
+      UINT32 both           = pixels[0] | (UINT32)pixels[1] << 16;
 
-      line[x] = pen ? (UINT16)(name >> 9 << 4 | pen) : 0;
+      if (!both)
+      {
+         memset(&line[flip ? width - 8 - x : x], 0, 8 * sizeof(*line));
+         continue;
+      }
+      is_there              = true;
+      /* the first of two is the upper half of a byte, and the first byte is the lower one */
+      both                  = (both >> 4 & 0x0F0F0F0F) | (both & 0x0F0F0F0F) << 4;
+      for (i = 0; i < 8; i++, both >>= 4, to += flip ? -1 : 1)
+         *to                = both & 15 ? (UINT16)(colour | (both & 15)) : 0;
    }
+   return is_there;
 }
 
-static void draw_bitmap(const system32_video_t *v, int y, int width, UINT16 *line)
+static bool draw_bitmap(const system32_video_t *v, int y, int width, UINT16 *line)
 {
    const UINT16 *ram     = v->memory.video_ram;
    const bool is_wide    = BIT(REG(v, 0), 11);
@@ -261,16 +337,29 @@ static void draw_bitmap(const system32_video_t *v, int y, int width, UINT16 *lin
    const unsigned colour = (UINT32)REG(v, 0x8C) << 4 & 0x1FF0 & ~mask;
    const unsigned row    = (unsigned)y + (REG(v, 0x8A) & 0x1FF);
    const unsigned left   = REG(v, 0x88) & 0x1FF;
+   UINT32 any            = 0;
    int x;
 
    ram += is_wide ? (row & 0xFF) << 8 : (row & 0x1FF) << 7;
-   for (x = 0; x < width; x++)
-   {
-      const unsigned column = ((unsigned)x + left) & 0x1FF;
-      const unsigned pen    = is_wide ? ram[column >> 1] >> (column & 1) * 8 & 0xFF : ram[column >> 2] >> (column & 3) * 4 & 15;
+   if (is_wide)
+      for (x = 0; x < width; x++)
+      {
+         const unsigned column = ((unsigned)x + left) & 0x1FF;
+         const unsigned pen    = ram[column >> 1] >> (column & 1) * 8 & 0xFF;
 
-      line[x] = pen ? (UINT16)(colour | pen) : 0;
-   }
+         line[x]               = pen ? (UINT16)(colour | pen) : 0;
+         any                  |= pen;
+      }
+   else
+      for (x = 0; x < width; x++)
+      {
+         const unsigned column = ((unsigned)x + left) & 0x1FF;
+         const unsigned pen    = ram[column >> 2] >> (column & 3) * 4 & 15;
+
+         line[x]               = pen ? (UINT16)(colour | pen) : 0;
+         any                  |= pen;
+      }
+   return any != 0;
 }
 
 static UINT16 get_background(const system32_video_t *v, int y)
@@ -311,7 +400,7 @@ static int find_start(UINT32 how, int at, int size)
 typedef struct sprite
 {
    UINT16 colours[256];                  /* what a pen gives */
-   UINT8 kinds[256];                     /* 0 nothing, 1 a colour, 2 a shadow */
+   UINT8 kinds[2][256];                  /* 0 nothing, 1 a colour, 2 a shadow: in the middle of a word, and at both of its ends */
    int clip_in[2], clip_out[2];
    int clip_out_rows[2];
    UINT32 by;                            /* pixels of it to one of the screen, with 16 bits of a fraction */
@@ -320,31 +409,59 @@ typedef struct sprite
    int end;                              /* the pen that ends a row, or 0 */
    UINT32 bank;
    bool in_ram, is_wide, blends;
+   bool is_shadow;                       /* if it is anything */
+   bool is_empty;                        /* pen 0 is nothing anywhere */
 } sprite_t;
 
 static void draw_row(const system32_video_t *v, const sprite_t *s, UINT32 at, int x, int end, bool has_hole, UINT16 *pixels,
       UINT8 *blended)
 {
    const int bits      = s->is_wide ? 8 : 4;
-   const int last      = s->is_wide ? 3 : 7;
+   const int shift     = s->is_wide ? 2 : 3;
+   const unsigned last = s->is_wide ? 3 : 7;
+   const unsigned ends = s->is_wide ? 0x09 : 0x81;
    const UINT32 mask   = s->is_wide ? 0xFF : 15;
-   UINT32 passed       = 0;
+   const int step      = s->step;
+   /* What can be seen is from pixel @i on, and before @count */
+   const int first     = MAX(step > 0 ? s->clip_in[0] - x : x - s->clip_in[1], 0);
+   int count           = step > 0 ? MIN(end, s->clip_in[1] + 1) - x : x - MAX(end, s->clip_in[0] - 1);
+   int i               = 0;
+   UINT32 number       = 0;              /* of the word */
+   UINT32 passed       = 0;              /* where the pixel is in the row, which is the same for all those that are left out */
 
-   while (x != end)
+   if (first >= count)
+      return;
+   i                   = first;
+   passed              = (UINT32)first * s->by;
+   x                  += first * step;
+   for (;;)
    {
-      const UINT32 word = get_pixels(v, s->in_ram, s->bank, at++);
-      int i;
+      const UINT32 wanted = passed >> (16 + shift);
+      UINT32 word         = get_pixels(v, s->in_ram, s->bank, at + number);
+      UINT32 limit;
 
-      for (i = 0; i <= last; i++)
+      /* One that ends the row can be before the first that is wanted */
+      while (number < wanted)
       {
-         const unsigned pen = word >> (last - i) * bits & mask;
-         /* At both ends of a word that is a hole which ends a row, if there is one, and pen 0 within it */
-         const int hole     = s->end && (i == 0 || i == last) ? s->end : 0;
-         const int kind     = (int)pen == hole ? 0 : s->kinds[pen];
-
-         for (; passed < 0x10000 && x != end; x += s->step, passed += s->by)
+         if (s->end && (int)(word & mask) == s->end)
+            return;
+         word             = get_pixels(v, s->in_ram, s->bank, at + ++number);
+      }
+      limit               = (number + 1) << (16 + shift);
+      if (!word && s->is_empty)
+         for (; passed < limit && i < count; i++)
          {
-            if (!kind || x < s->clip_in[0] || x > s->clip_in[1] || (has_hole && x >= s->clip_out[0] && x <= s->clip_out[1]))
+            passed       += s->by;
+            x            += step;
+         }
+      else
+         for (; passed < limit && i < count; i++, passed += s->by, x += step)
+         {
+            const unsigned place = passed >> 16 & last;
+            const unsigned pen   = word >> (last - place) * bits & mask;
+            const int kind       = s->kinds[ends >> place & 1][pen];
+
+            if (!kind || (has_hole && x >= s->clip_out[0] && x <= s->clip_out[1]))
                continue;
             if (kind == 2)
                pixels[x] &= 0x7FFF;
@@ -354,90 +471,166 @@ static void draw_row(const system32_video_t *v, const sprite_t *s, UINT32 at, in
                blended[x] = s->blends;
             }
          }
-         passed -= 0x10000;
-      }
-      if (s->end && (int)(word & mask) == s->end)
-         break;
+      if (i >= count || (s->end && (int)(word & mask) == s->end))
+         return;
+      number++;
    }
+}
+
+/* Pixels of a row that are next to each other and there */
+typedef struct span
+{
+   INT16 from, to;
+} span_t;
+
+/* A row has at most 63 words, of 8 pixels */
+#define MOST_SPANS 512
+
+static INLINE int add_span(span_t *spans, int count, int step, int from, int to)
+{
+   if (count && step > 0 && spans[count - 1].to + 1 == from)
+      spans[count - 1].to   = (INT16)to;
+   else if (count && step < 0 && spans[count - 1].from - 1 == to)
+      spans[count - 1].from = (INT16)from;
+   else
+   {
+      spans[count].from     = (INT16)from;
+      spans[count].to       = (INT16)to;
+      return count + 1;
+   }
+   return count;
 }
 
 /* A row as draw_row() has it, with the pixels at @scale: @x and @end as well. It is the same for several rows of the picture.
- * What of it can be seen is from @from to @to. */
-static void find_row(const system32_video_t *v, const sprite_t *s, UINT32 at, int scale, int x, int end, const system32_lines_t *lines,
-      int *from, int *to)
+ * Gives how many @spans of it can be seen. What goes there is in @values, unless it is a shadow. */
+static int find_row(const system32_video_t *v, const sprite_t *s, UINT32 at, int scale, int x, int end, UINT32 *values, span_t *spans)
 {
    const int bits      = s->is_wide ? 8 : 4;
+   const int shift     = s->is_wide ? 2 : 3;
    const int last      = s->is_wide ? 3 : 7;
+   const unsigned ends = s->is_wide ? 0x09 : 0x81;
    const UINT32 mask   = s->is_wide ? 0xFF : 15;
    const UINT32 whole  = (UINT32)0x10000 * (UINT32)scale;
+   const int step      = s->step;
    const int least     = s->clip_in[0] * scale;
    const int most      = s->clip_in[1] * scale + scale - 1;
+   const int first     = MAX(step > 0 ? least - x : x - most, 0);
    const int each      = (int)(whole / s->by);
    const UINT32 rest   = whole % s->by;
-   int left            = s->step > 0 ? end - x : x - end;
-   int number          = 0;              /* of the pixel */
-   UINT32 passed       = 0;
+   const UINT32 blends = (UINT32)s->blends << 16;
+   int left            = (step > 0 ? MIN(end, most + 1) - x : x - MAX(end, least - 1)) - first;
+   int count           = 0;
+   int word_number     = 0;
+   int number;                           /* of the sprite's pixel */
+   UINT32 passed, word;
 
-   *from               = SYSTEM32_MAX_WIDTH * SYSTEM32_MAX_SCALE;
-   *to                 = -1;
-   while (left > 0)
+   if (left <= 0)
+      return 0;
+   x                  += first * step;
    {
-      const UINT32 word = get_pixels(v, s->in_ram, s->bank, at++);
-      int i;
+      const UINT64 before = (UINT64)(unsigned)first * s->by;
 
-      for (i = 0; i <= last && left > 0; i++, number++)
+      number              = (int)(before / whole);
+      passed              = (UINT32)(before % whole);
+   }
+   word                = get_pixels(v, s->in_ram, s->bank, at);
+   if (s->by >= whole)
+   {
+      /* Each pixel of the picture is another one of the sprite */
+      const int more    = (int)(s->by / whole);
+      const UINT32 over = s->by % whole;
+
+      for (; left > 0; left--, x += step)
       {
-         const unsigned pen = word >> (last - i) * bits & mask;
-         const int hole     = s->end && (i == 0 || i == last) ? s->end : 0;
-         const int kind     = (int)pen == hole ? 0 : s->kinds[pen];
-         const UINT32 keep  = kind == 0 ? 0xFFFFFFFF : kind == 2 ? ~(UINT32)0x8000 : 0;
-         const UINT32 value = kind == 1 ? (UINT32)s->colours[pen] | (UINT32)s->blends << 16 : 0;
-         int wide           = 0;
-         int first, final;
+         const int here = MIN(number, s->last);
+         unsigned pen;
 
-         /* As many steps as there are until all of the pixel has passed */
-         if (passed >= whole && number != s->last)
+         while (word_number < here >> shift)
          {
-            passed         -= whole;
-            continue;
+            if (s->end && (int)(word & mask) == s->end)
+               return count;
+            word        = get_pixels(v, s->in_ram, s->bank, at + (UINT32)++word_number);
          }
-         if (passed < s->by)
+         pen            = word >> (last - (here & last)) * bits & mask;
+         if (s->kinds[ends >> (here & last) & 1][pen])
          {
-            wide            = each + (passed < rest);
-            passed          = passed < rest ? passed + s->by - rest : passed - rest;
+            values[x]   = s->colours[pen] | blends;
+            count       = add_span(spans, count, step, x, x);
          }
-         else
+         number        += more;
+         passed        += over;
+         if (passed >= whole)
          {
-            wide            = passed < whole ? (int)((whole - passed + s->by - 1) / s->by) : 0;
-            passed         += (UINT32)wide * s->by - whole;
-         }
-         wide               = number == s->last ? left : MIN(wide, left);
-         left              -= wide;
-         first              = MAX(s->step > 0 ? x : x - wide + 1, least);
-         final              = MIN(s->step > 0 ? x + wide - 1 : x, most);
-         x                 += s->step * wide;
-         if (first > final)
-            continue;
-         *from              = MIN(*from, first);
-         *to                = MAX(*to, final);
-         for (; first <= final; first++)
-         {
-            lines->keep[first]  = keep;
-            lines->value[first] = value;
+            passed     -= whole;
+            number++;
          }
       }
-      if (s->end && (int)(word & mask) == s->end)
-         break;
+      return count;
    }
+   if (number >= s->last)
+   {
+      number            = s->last;
+      passed            = 0;
+   }
+   for (; left > 0; number++)
+   {
+      const int place   = number & last;
+      unsigned pen;
+      int wide;
+
+      while (word_number < number >> shift)
+      {
+         if (s->end && (int)(word & mask) == s->end)
+            return count;
+         word           = get_pixels(v, s->in_ram, s->bank, at + (UINT32)++word_number);
+      }
+      /* As many steps as there are until all of the pixel has passed */
+      if (number == s->last)
+         wide           = left;
+      else if (passed < s->by)
+      {
+         wide           = each + (passed < rest);
+         passed         = passed < rest ? passed + s->by - rest : passed - rest;
+      }
+      else
+      {
+         wide           = (int)((whole - passed + s->by - 1) / s->by);
+         passed        += (UINT32)wide * s->by - whole;
+      }
+      wide              = MIN(wide, left);
+      left             -= wide;
+      pen               = word >> (last - place) * bits & mask;
+      if (s->kinds[ends >> place & 1][pen])
+      {
+         const UINT32 value = s->colours[pen] | blends;
+         const int from     = step > 0 ? x : x - wide + 1;
+         UINT32 *to         = &values[from];
+         int i;
+
+         for (i = 0; i < wide; i++)
+            to[i]           = value;
+         count              = add_span(spans, count, step, from, from + wide - 1);
+      }
+      x                += step * wide;
+   }
+   return count;
 }
 
-static INLINE void put_row(UINT32 *pixels, const system32_lines_t *lines, int from, int to)
+/* What of a row is from @least to @most */
+static INLINE void put_row(UINT32 *pixels, const UINT32 *values, const span_t *spans, int count, int least, int most, bool is_shadow)
 {
-   const UINT32 *keep  = lines->keep;
-   const UINT32 *value = lines->value;
+   for (; count > 0; count--, spans++)
+   {
+      const int to = MIN(spans->to, most);
+      int x        = MAX(spans->from, least);
 
-   for (; from <= to; from++)
-      pixels[from] = (pixels[from] & keep[from]) | value[from];
+      if (is_shadow)
+         for (; x <= to; x++)
+            pixels[x] &= ~(UINT32)0x8000;
+      else
+         for (; x <= to; x++)
+            pixels[x]  = values[x];
+   }
 }
 
 /* All of a sprite: its rows from @y on, each from @x to @end, in pixels of the board. The scale comes when it is drawn. */
@@ -472,8 +665,8 @@ static void draw_fine(const system32_video_t *v, const fine_job_t *job, const sy
    int y              = job->by > 0 ? job->y * scale : job->y * scale + scale - 1;
    int number;                           /* of the sprite's row */
    bool is_known      = false;
-   int from           = 0;               /* of a row, and its end */
-   int until          = -1;
+   int count          = 0;
+   span_t spans[MOST_SPANS];
    UINT64 passed;
    int i, to;
 
@@ -494,15 +687,15 @@ static void draw_fine(const system32_video_t *v, const fine_job_t *job, const sy
       UINT32 *row     = &job->pixels[y * pitch];
 
       if (!is_known)
-         find_row(v, s, job->at + (UINT32)(job->words * number), scale, x, end, lines, &from, &until);
+         count        = find_row(v, s, job->at + (UINT32)(job->words * number), scale, x, end, lines->values, spans);
       is_known        = true;
       if (hole)
       {
-         put_row(row, lines, from, MIN(until, left - 1));
-         put_row(row, lines, MAX(from, right + 1), until);
+         put_row(row, lines->values, spans, count, 0, left - 1, s->is_shadow);
+         put_row(row, lines->values, spans, count, right + 1, pitch - 1, s->is_shadow);
       }
       else
-         put_row(row, lines, from, until);
+         put_row(row, lines->values, spans, count, 0, pitch - 1, s->is_shadow);
       passed         += job->row_step;
       if (passed >= whole)
       {
@@ -547,6 +740,7 @@ static void get_colours(const system32_video_t *v, const UINT16 *entry, bool sep
 
    if (BIT(entry[0], 13))
       table = BIT(entry[0], 12) ? &entry[8] : &v->memory.sprite_ram[8 * (entry[7] & 0x1FFF)];
+   s->is_shadow = kind == 2;
    if (s->is_wide)
       hole  &= 0xFFF0;
    colour   |= separate ? 0x8000 : entry[7] & 0x8000;
@@ -554,8 +748,8 @@ static void get_colours(const system32_video_t *v, const UINT16 *entry, bool sep
    {
       if (!table)
       {
-         s->colours[i] = (UINT16)(colour | i);
-         s->kinds[i]   = (UINT8)(i ? kind : 0);
+         s->colours[i]  = (UINT16)(colour | i);
+         s->kinds[1][i] = (UINT8)(i ? kind : 0);
       }
       else
       {
@@ -563,8 +757,23 @@ static void get_colours(const system32_video_t *v, const UINT16 *entry, bool sep
 
          value         |= BIT(control[5], 0) ? 0x8000 : 0;
          s->colours[i]  = (UINT16)value;
-         s->kinds[i]    = (UINT8)((value & hole) != hole ? kind : 0);
+         s->kinds[1][i] = (UINT8)((value & hole) != hole ? kind : 0);
       }
+   }
+}
+
+/* Something is drawn there, in the buffer at the scale */
+static void mark_lines(system32_video_t *v, int screen, int top, int bottom, int from, int to)
+{
+   system32_extent_t *lines = v->extents[screen][v->fine_of[v->state.front ^ 1]];
+   int y;
+
+   top     = MAX(top, v->state.clip_in[2]);
+   bottom  = MIN(bottom, v->state.clip_in[3]);
+   for (y = top; from <= to && y <= bottom; y++)
+   {
+      lines[y].from = (INT16)MIN(lines[y].from, from);
+      lines[y].to   = (INT16)MAX(lines[y].to, to);
    }
 }
 
@@ -629,6 +838,11 @@ static UINT32 draw_sprite(system32_video_t *v, const UINT16 *entry)
       s->clip_out_rows[i]  = clip_out[i + 2];
    }
    get_colours(v, entry, mode != 0, s);
+   s->is_empty            = !s->kinds[1][0];
+   /* At both ends of a word there can be a hole that ends a row, and pen 0 is one within it */
+   memcpy(s->kinds[0], s->kinds[1], is_wide ? 256 : 16);
+   s->kinds[0][0]         = 0;
+   s->kinds[1][s->end]    = 0;
    row_step               = ((UINT32)rows << 16) / (UINT32)height;
    if (v->scale > 1)
    {
@@ -647,6 +861,8 @@ static UINT32 draw_sprite(system32_video_t *v, const UINT16 *entry)
       job->bottom         = clip_in[3];
       job->last           = (int)(((UINT32)height - 1) * row_step >> 16);
       v->job_count++;
+      mark_lines(v, screen, by > 0 ? y : y - height + 1, by > 0 ? y + height - 1 : y,
+            MAX(s->step > 0 ? x : end + 1, clip_in[0]), MIN(s->step > 0 ? end - 1 : x, clip_in[1]));
    }
    for (i = 0; i < height; i++, y += by)
    {
@@ -666,8 +882,8 @@ static UINT32 draw_sprite(system32_video_t *v, const UINT16 *entry)
 ******************************************************************************/
 
 #define FINE_PIXELS(v) ((size_t)SYSTEM32_MAX_WIDTH * SYSTEM32_HEIGHT * (size_t)(v)->scale * (size_t)(v)->scale)
-/* Two of zoomed tilemaps, and two of sprites */
-#define LINE_BYTES(v)  ((size_t)SYSTEM32_MAX_WIDTH * (size_t)(v)->scale * 2 * (sizeof(UINT16) + sizeof(UINT32)))
+/* Two of zoomed tilemaps, and one of sprites */
+#define LINE_BYTES(v)  ((size_t)SYSTEM32_MAX_WIDTH * (size_t)(v)->scale * (2 * sizeof(UINT16) + sizeof(UINT32)))
 #define SCREENS(v)     ((v)->memory.multi32 ? 2 : 1)
 
 /* Of what the board has for a buffer. Only this process has to know it again. */
@@ -727,11 +943,47 @@ static void change_buffer(system32_video_t *v, int buffer, bool is_erased)
       return;
    take_slot(v, buffer);
    for (i = 0; !is_erased && i < SCREENS(v); i++)
+   {
       memcpy(v->fine_slots[i][v->fine_of[buffer]], v->fine_slots[i][old], FINE_PIXELS(v) * sizeof(UINT32));
+      memcpy(v->extents[i][v->fine_of[buffer]], v->extents[i][old], sizeof(v->extents[i][old]));
+   }
+}
+
+typedef struct erase
+{
+   system32_video_t *v;
+   int slot;
+} erase_t;
+
+/* Only where there is something */
+static void erase_band(void *data, int band, int thread)
+{
+   const erase_t *e    = (const erase_t *)data;
+   system32_video_t *v = e->v;
+   const int scale     = v->scale;
+   const int pitch     = SYSTEM32_MAX_WIDTH * scale;
+   int i, y, k, x;
+
+   (void)thread;
+   for (i = 0; i < SCREENS(v); i++)
+      for (y = band * BAND_LINES; y < (band + 1) * BAND_LINES; y++)
+      {
+         system32_extent_t *line = &v->extents[i][e->slot][y];
+         const int from          = line->from * scale;
+         const int to            = line->to * scale + scale;
+         UINT32 *row             = &v->fine_slots[i][e->slot][y * scale * pitch];
+
+         for (k = 0; k < scale; k++, row += pitch)
+            for (x = from; x < to; x++)
+               row[x]            = NO_SPRITE;
+         line->from              = SYSTEM32_MAX_WIDTH;
+         line->to                = -1;
+      }
 }
 
 static void erase_buffer(system32_video_t *v, int buffer)
 {
+   erase_t e;
    int i;
 
    for (i = 0; i < SCREENS(v); i++)
@@ -742,13 +994,20 @@ static void erase_buffer(system32_video_t *v, int buffer)
    if (v->scale == 1)
       return;
    change_buffer(v, buffer, true);
-   for (i = 0; i < SCREENS(v); i++)
-   {
-      UINT32 *pixels = v->fine_slots[i][v->fine_of[buffer]];
-      size_t left    = FINE_PIXELS(v);
+   e.v    = v;
+   e.slot = v->fine_of[buffer];
+   board_bands_run(v->bands, erase_band, &e, BANDS);
+}
 
-      while (left--)
-         *pixels++   = NO_SPRITE;
+/* What is in a slot is not known, or anywhere */
+static void fill_extents(system32_extent_t *lines)
+{
+   int y;
+
+   for (y = 0; y < SYSTEM32_HEIGHT; y++)
+   {
+      lines[y].from = 0;
+      lines[y].to   = SYSTEM32_MAX_WIDTH - 1;
    }
 }
 
@@ -763,6 +1022,7 @@ static void enlarge_buffer(system32_video_t *v, int buffer)
    {
       UINT32 *to = v->fine_slots[i][v->fine_of[buffer]];
 
+      fill_extents(v->extents[i][v->fine_of[buffer]]);
       for (y = 0; y < SYSTEM32_HEIGHT; y++)
       {
          UINT32 *first = to;
@@ -850,14 +1110,16 @@ bool system32_video_set_scale(system32_video_t *v, int scale)
    }
    for (i = 0; i < SCREENS(v); i++)
       for (k = 0; k < SYSTEM32_FINE_SLOTS; k++)
+      {
          v->fine_slots[i][k] = v->fine + pixels * (size_t)(i * SYSTEM32_FINE_SLOTS + k);
+         fill_extents(v->extents[i][k]);
+      }
    v->jobs         = (fine_job_t *)(v->fine + pixels * SYSTEM32_FINE_SLOTS * (size_t)SCREENS(v));
    v->job_count    = 0;
    for (i = 0; i < BOARD_BANDS_THREADS; i++)
    {
-      v->lines[i].keep     = (UINT32 *)(void *)((UINT8 *)(v->jobs + MOST_JOBS) + LINE_BYTES(v) * (size_t)i);
-      v->lines[i].value    = v->lines[i].keep + SYSTEM32_MAX_WIDTH * v->scale;
-      v->lines[i].fine[0]  = (UINT16 *)(v->lines[i].value + SYSTEM32_MAX_WIDTH * v->scale);
+      v->lines[i].values   = (UINT32 *)(void *)((UINT8 *)(v->jobs + MOST_JOBS) + LINE_BYTES(v) * (size_t)i);
+      v->lines[i].fine[0]  = (UINT16 *)(v->lines[i].values + SYSTEM32_MAX_WIDTH * v->scale);
       v->lines[i].fine[1]  = v->lines[i].fine[0] + SYSTEM32_MAX_WIDTH * v->scale;
    }
    memset(v->fine_kept, 0, sizeof(v->fine_kept));
@@ -1039,6 +1301,13 @@ typedef struct place
 typedef struct mixer
 {
    place_t orders[16][NUM_LAYERS + 1];   /* from the front to the background, for each group of sprites */
+   place_t places[NUM_LAYERS];           /* and the same without sprites */
+   int count;                            /* of these */
+   int slots[16];                        /* where the sprites are in an order, for each group */
+   UINT32 channels[3][3][32];            /* what a colour gives in the picture, with each of the offsets */
+   UINT32 blend_offsets[3][3];           /* of two that are blended, as blend_pixels() adds them */
+   UINT8 levels[96];                     /* what comes out of that */
+   bool has_blends;                      /* of layers with what is below them */
    const UINT16 *palette;
    int offsets[3][3];
    int group_shift;
@@ -1080,7 +1349,7 @@ static void set_up_mixer(const system32_video_t *v, int screen, unsigned enabled
    const UINT16 *regs            = v->memory.mixer[screen];
    const unsigned mode           = regs[0x4C / 2] & 15;
    const bool blends             = BIT(regs[0x4E / 2], 11);
-   place_t places[NUM_LAYERS];
+   place_t *places               = m->places;
    int count                     = 0;
    int group, i, k;
 
@@ -1098,6 +1367,21 @@ static void set_up_mixer(const system32_video_t *v, int screen, unsigned enabled
       m->offsets[1][i] = extend(regs[0x46 / 2 + i], 6);
       m->offsets[2][i] = 0;
    }
+   for (i = 0; i < 3; i++)
+      for (k = 0; k < 3; k++)
+      {
+         const int factor = m->factor;
+         int value;
+
+         for (value = 0; value < 32; value++)
+            m->channels[i][k][value] = (UINT32)clamp(value + m->offsets[i][k], 0, 31) << (19 - k * 8);
+         m->blend_offsets[i][k] = 0;
+         for (value = 0; value < 3; value++)
+            m->blend_offsets[i][k] |= (UINT32)(m->offsets[i][value] * (7 - factor) + m->offsets[k][value] * (factor + 1) + 256)
+                                      << value * 10;
+      }
+   for (i = 0; i < 96; i++)
+      m->levels[i]   = (UINT8)clamp(i - 32, 0, 31);
 
    for (i = LETTERS; i <= PIXELS; i++)
    {
@@ -1140,6 +1424,10 @@ static void set_up_mixer(const system32_video_t *v, int screen, unsigned enabled
       places[k]           = places[k - 1];
       places[k - 1]       = other;
    }
+   m->count               = count;
+   m->has_blends          = false;
+   for (i = 0; i < count; i++)
+      m->has_blends      |= places[i].blends != 0;
 
    for (group = 0; group <= m->group_mask; group++)
    {
@@ -1150,6 +1438,7 @@ static void set_up_mixer(const system32_video_t *v, int screen, unsigned enabled
       for (i = 0; i < count && (priority << 3 | 7) <= places[i].order; i++)
          *to++ = places[i];
       sprites = to++;
+      m->slots[group]   = i;
       for (; i < count; i++)
          *to++ = places[i];
       memset(sprites, 0, sizeof(*sprites));
@@ -1257,7 +1546,125 @@ static INLINE UINT32 mix_pixel(const mixer_t *m, int x, int fine_x, int sprite, 
    return (UINT32)r << 19 | (UINT32)g << 11 | (UINT32)b << 3;
 }
 
-static void mix_line(const system32_video_t *v, int screen, const mixer_t *m, int y, int width, UINT32 *out)
+#define TOP_PLACE 13
+
+typedef struct tops
+{
+   UINT16 first[SYSTEM32_MAX_WIDTH * SYSTEM32_MAX_SCALE];
+   UINT16 second[SYSTEM32_MAX_WIDTH * SYSTEM32_MAX_SCALE];  /* only if there is one that blends */
+} tops_t;
+
+/* The first layer that is there in each column, if there were no sprites, and the one below it: a pixel, and above that its
+ * number in the order. With a @scale above 1 the columns are those of the scale. */
+static void find_tops(const mixer_t *m, const system32_lines_t *lines, int width, int scale, tops_t *tops)
+{
+   const int last       = m->count - 1;
+   const int all        = width * scale;
+   const UINT16 back    = (UINT16)((m->places[last].line[0] & 0x1FFF) | last << TOP_PLACE);
+   UINT16 *first        = tops->first;
+   UINT16 *second       = tops->second;
+   int i, k, x;
+
+   for (x = 0; x < all; x++)
+      first[x]          = back;
+   if (m->has_blends)
+      for (x = 0; x < all; x++)
+         second[x]      = back;
+   for (i = last - 1; i >= 0; i--)
+   {
+      const place_t *p   = &m->places[i];
+      const UINT16 *line = p->line;
+      const UINT16 bits  = (UINT16)(i << TOP_PLACE);
+
+      if (BIT(lines->empty, p->layer))
+         continue;
+      if (scale > 1 && !p->is_fine)
+      {
+         for (x = 0; x < width; x++)
+            if (line[x])
+               for (k = x * scale; k < (x + 1) * scale; k++)
+               {
+                  second[k] = first[k];
+                  first[k]  = (UINT16)((line[x] & 0x1FFF) | bits);
+               }
+         continue;
+      }
+      if (m->has_blends)
+         for (x = 0; x < all; x++)
+            second[x]   = line[x] ? first[x] : second[x];
+      for (x = 0; x < all; x++)
+         first[x]       = line[x] ? (UINT16)((line[x] & 0x1FFF) | bits) : first[x];
+   }
+}
+
+static INLINE UINT32 show_pixel(const mixer_t *m, const place_t *p, int pixel)
+{
+   const UINT32 colour           = get_colour(m, p, pixel);
+   const UINT32 (*channels)[32]  = m->channels[p->offsets];
+
+   return channels[0][colour & 31] | channels[1][colour >> 5 & 31] | channels[2][colour >> 10 & 31];
+}
+
+/* The channels at 10 bits each */
+static INLINE UINT32 spread(UINT32 colour)
+{
+   return (colour & 31) | (colour & 0x3E0) << 5 | (colour & 0x7C00) << 10;
+}
+
+/* The same as mix_pixel() has for two, but for all channels at once: with their offsets and 256 they are 0 to 752 */
+static INLINE UINT32 blend_pixels(const mixer_t *m, const place_t *p, int pixel, const place_t *below, int other)
+{
+   const UINT32 sum    = spread(get_colour(m, p, pixel)) * (UINT32)(7 - m->factor)
+                       + spread(get_colour(m, below, other)) * (UINT32)(m->factor + 1) + m->blend_offsets[p->offsets][below->offsets];
+   const UINT8 *levels = m->levels;
+
+   return (UINT32)levels[sum >> 3 & 127] << 19 | (UINT32)levels[sum >> 13 & 127] << 11 | (UINT32)levels[sum >> 23 & 127] << 3;
+}
+
+/* What mix_pixel() gives. Nothing has to be looked for, except where there are shadows. */
+static INLINE UINT32 mix_top(const mixer_t *m, int x, int fine_x, int sprite, int is_blended, const tops_t *tops, int at)
+{
+   const int top         = tops->first[at];
+   const place_t *p      = &m->places[top >> TOP_PLACE];
+   const int group       = sprite >> m->group_shift & m->group_mask;
+   const int slot        = m->slots[group];
+   const bool has_sprite = (sprite & 0x7FFF) != 0x7FFF && !(~sprite & m->shadow_mask) && (sprite & m->pixel_mask & 0x7FFE) != m->shadow;
+   const int pixel       = sprite & m->pixel_mask;
+
+   if (sprite == NO_SPRITE || slot > top >> TOP_PLACE)
+   {
+      int second;
+      const place_t *below;
+
+      if (!p->blends)
+         return show_pixel(m, p, top & 0x1FFF);
+      second             = tops->second[at];
+      below              = &m->places[second >> TOP_PLACE];
+      if (sprite == NO_SPRITE || slot > second >> TOP_PLACE)
+      {
+         if (BIT(p->blends, below->layer))
+            return blend_pixels(m, p, top & 0x1FFF, below, second & 0x1FFF);
+         return show_pixel(m, p, top & 0x1FFF);
+      }
+      if (has_sprite)
+      {
+         if (BIT(p->blends, SPRITES) && BIT(p->blends_sprites, group))
+            return blend_pixels(m, p, top & 0x1FFF, &m->orders[group][slot], pixel);
+         return show_pixel(m, p, top & 0x1FFF);
+      }
+   }
+   else if (has_sprite && !m->upper_pens)
+   {
+      const place_t *s   = &m->orders[group][slot];
+
+      if (is_blended && p->blends_above && BIT(p->blends_sprites, s->priority))
+         return blend_pixels(m, s, pixel, p, top & 0x1FFF);
+      return show_pixel(m, s, pixel);
+   }
+   return mix_pixel(m, x, fine_x, sprite, is_blended);
+}
+
+static void mix_line(const system32_video_t *v, int screen, const mixer_t *m, const tops_t *tops, int y, int width, UINT32 *out)
 {
    const UINT8 flips     = v->state.latched[2];
    const int row         = BIT(flips, 1) ? LAST_LINE - y : y;
@@ -1268,26 +1675,26 @@ static void mix_line(const system32_video_t *v, int screen, const mixer_t *m, in
    int x;
 
    for (x = 0; x < width; x++, from += by)
-      out[x]             = mix_pixel(m, x, x, sprites[from], blended[from]);
+      out[x]             = mix_top(m, x, x, sprites[from], blended[from], tops, x);
 }
 
-/* The @part of a line at a scale. What @values and @colours have is that of the parts before it, for each pixel of the board. */
-static void mix_fine_line(const system32_video_t *v, int screen, const mixer_t *m, int y, int part, int width, bool has_fine,
-      UINT32 *values, UINT32 *colours, UINT32 *out)
+/* The row @line of the picture at a scale, from the column @first of the board to the one before @end. What @values and
+ * @colours have is that of the rows before it, for each pixel of the board. */
+static void mix_fine_line(const system32_video_t *v, int screen, const mixer_t *m, const tops_t *tops, int line, int width, int first,
+      int end, bool has_fine, UINT32 *values, UINT32 *colours, UINT32 *out)
 {
    const int scale       = v->scale;
    const int pitch       = SYSTEM32_MAX_WIDTH * scale;
    const UINT8 flips     = v->state.latched[2];
-   const int line        = y * scale + part;
    const int row         = BIT(flips, 1) ? SYSTEM32_HEIGHT * scale - 1 - line : line;
    const UINT32 *sprites = &v->fine_slots[screen][v->fine_of[v->state.front]][row * pitch];
    const int by          = BIT(flips, 0) ? -1 : 1;
-   int fine_x            = 0;
+   int fine_x            = first * scale;
    int x, i;
 
-   if (by < 0)
-      sprites           += width * scale - 1;
-   for (x = 0; x < width; x++)
+   sprites              += by < 0 ? width * scale - 1 - fine_x : fine_x;
+   out                  += fine_x;
+   for (x = first; x < end; x++)
    {
       UINT32 value       = values[x];
       UINT32 colour      = colours[x];
@@ -1297,13 +1704,32 @@ static void mix_fine_line(const system32_video_t *v, int screen, const mixer_t *
          if (*sprites != value || has_fine)
          {
             value        = *sprites;
-            colour       = mix_pixel(m, x, fine_x, (int)(value & 0xFFFF), (int)(value >> 16));
+            colour       = mix_top(m, x, fine_x, (int)(value & 0xFFFF), (int)(value >> 16), tops, has_fine ? fine_x : x);
          }
          *out++          = colour;
       }
       values[x]          = value;
       colours[x]         = colour;
    }
+}
+
+/* The same where no sprites are */
+static void fill_fine_line(const mixer_t *m, const tops_t *tops, int scale, int first, int end, bool has_fine, UINT32 *out)
+{
+   int x, i;
+
+   out                   += first * scale;
+   if (has_fine)
+      for (x = first * scale; x < end * scale; x++)
+         *out++           = mix_top(m, x / scale, x, NO_SPRITE, 0, tops, x);
+   else
+      for (x = first; x < end; x++)
+      {
+         const UINT32 colour = mix_top(m, x, x, NO_SPRITE, 0, tops, x);
+
+         for (i = 0; i < scale; i++)
+            *out++        = colour;
+      }
 }
 
 unsigned system32_video_width(const system32_video_t *v)
@@ -1316,27 +1742,35 @@ static void draw_layers(const system32_video_t *v, system32_lines_t *lines, unsi
 {
    const UINT16 off        = REG(v, 2);
    const UINT16 background = get_background(v, y);
-   int x, i;
+   bool is_there;
+   int i;
 
-   if (BIT(enabled, LETTERS))
-      draw_text(v, y, width, lines->layers[LETTERS]);
+   lines->empty            = 0;
+   if (BIT(enabled, LETTERS) && !draw_text(v, y, width, lines->layers[LETTERS]))
+      lines->empty        |= 1u << LETTERS;
    for (i = 0; i < 4; i++)
    {
       if (!BIT(enabled, NBG0 + i) || BIT(fine, i))
          continue;
       if (i < 2)
-         draw_zoomed(v, i, 1, y, 0, width, bank, lines->layers[NBG0 + i]);
+         is_there          = draw_zoomed(v, i, 1, find_zoomed_row(v, i, 1, y, 0), width, bank, lines->layers[NBG0 + i]);
       else
-         draw_scrolled(v, i, y, width, bank, lines->layers[NBG0 + i]);
-      cut_line(v, lines->layers[NBG0 + i], 1, y, width, BIT(off, 11 + i), BIT(off, 6 + i), REG(v, 6) >> i * 4 & 15u);
+         is_there          = draw_scrolled(v, i, y, width, bank, lines->layers[NBG0 + i]);
+      if (!is_there)
+         lines->empty     |= 1u << (NBG0 + i);
+      else
+         cut_line(v, lines->layers[NBG0 + i], 1, y, width, BIT(off, 11 + i), BIT(off, 6 + i), REG(v, 6) >> i * 4 & 15u);
    }
    if (BIT(enabled, PIXELS))
    {
-      draw_bitmap(v, y, width, lines->layers[PIXELS]);
-      cut_line(v, lines->layers[PIXELS], 1, y, width, BIT(off, 15), BIT(off, 10), 0x10);
+      if (!draw_bitmap(v, y, width, lines->layers[PIXELS]))
+         lines->empty     |= 1u << PIXELS;
+      else
+         cut_line(v, lines->layers[PIXELS], 1, y, width, BIT(off, 15), BIT(off, 10), 0x10);
    }
-   for (x = 0; x < width; x++)
-      lines->layers[BACKDROP][x] = background;
+   if (lines->layers[BACKDROP][0] != background)
+      for (i = 0; i < SYSTEM32_MAX_WIDTH; i++)
+         lines->layers[BACKDROP][i] = background;
 }
 
 static unsigned find_layers(const system32_video_t *v)
@@ -1377,12 +1811,12 @@ static void draw_picture_band(void *data, int band, int thread)
    const int scale         = v->scale;
    const int width         = (int)system32_video_width(v);
    const int seen          = MIN(width, f->wanted);
-   const UINT32 *last      = NULL;       /* the sprites of the part before */
    const bool is_flipped   = BIT(v->state.latched[2], 1);
    const UINT32 *sprites   = v->fine_slots[f->screen][v->fine_of[v->state.front]];
    UINT8 *out              = f->pixels + f->pitch * (size_t)(band * BAND_LINES * scale);
    unsigned fine           = 0;
    UINT32 values[SYSTEM32_MAX_WIDTH], colours[SYSTEM32_MAX_WIDTH];
+   tops_t tops;
    mixer_t mixer;
    int y, part, i, k;
 
@@ -1390,6 +1824,16 @@ static void draw_picture_band(void *data, int band, int thread)
       if (BIT(f->enabled, NBG0 + i) && is_zoomed(v, i))
          fine             |= 1u << i;
    set_up_mixer(v, f->screen, f->enabled, lines, &mixer);
+   for (i = 0; i < mixer.count; i++)
+   {
+      place_t *p           = &mixer.places[i];
+
+      if ((p->layer == NBG0 || p->layer == NBG1) && BIT(fine, p->layer - NBG0))
+      {
+         p->line           = lines->fine[p->layer - NBG0];
+         p->is_fine        = 1;
+      }
+   }
    for (i = 0; i <= mixer.group_mask; i++)
       for (k = 0; mixer.orders[i][k].layer != BACKDROP; k++)
       {
@@ -1403,28 +1847,58 @@ static void draw_picture_band(void *data, int band, int thread)
       }
    for (y = band * BAND_LINES; y < (band + 1) * BAND_LINES; y++)
    {
+      const system32_extent_t extent = v->extents[f->screen][v->fine_of[v->state.front]][is_flipped ? LAST_LINE - y : y];
+      /* Columns of the sprites' picture with something in them, and where they are in this one */
+      const int first                = MIN(extent.from, width);
+      const int until                = MAX(MIN(extent.to + 1, width), first);
+      const int from                 = MIN(BIT(v->state.latched[2], 0) ? width - until : first, seen);
+      const int end                  = MIN(BIT(v->state.latched[2], 0) ? width - first : until, seen);
+      unsigned rows[2];
+
       draw_layers(v, lines, f->enabled, y, width, f->bank, fine);
       memset(values, 0xFF, sizeof(values));
       for (part = 0; part < scale; part++, out += f->pitch)
       {
          const int line    = y * scale + part;
-         const UINT32 *row = &sprites[(is_flipped ? SYSTEM32_HEIGHT * scale - 1 - line : line) * SYSTEM32_MAX_WIDTH * scale];
+         const int row     = is_flipped ? SYSTEM32_HEIGHT * scale - 1 - line : line;
+         const UINT32 *now = &sprites[(row * SYSTEM32_MAX_WIDTH + first) * scale];
+         const int before  = (is_flipped ? 1 : -1) * SYSTEM32_MAX_WIDTH * scale;
+         bool is_same      = part > 0;   /* as the line before it, but for the sprites */
 
          for (i = 0; i < 2; i++)
             if (BIT(fine, i))
             {
-               draw_zoomed(v, i, scale, y, part, width, f->bank, lines->fine[i]);
+               const unsigned wanted = find_zoomed_row(v, i, scale, y, part);
+
+               if (part && wanted == rows[i])
+                  continue;
+               rows[i]     = wanted;
+               is_same     = false;
+               draw_zoomed(v, i, scale, wanted, width, f->bank, lines->fine[i]);
                cut_line(v, lines->fine[i], scale, y, width, BIT(off, 11 + i), BIT(off, 6 + i), REG(v, 6) >> i * 4 & 15u);
             }
-         if (part && !fine && !memcmp(row, last, (size_t)(width * scale) * sizeof(*row)))
+         if (!is_same)
+            find_tops(&mixer, lines, seen, fine ? scale : 1, &tops);
+         else if (from >= end || !memcmp(now, now + before, (size_t)((until - first) * scale) * sizeof(*now)))
+         {
             memcpy(out, out - f->pitch, (size_t)(f->wanted * scale) * sizeof(UINT32));
+            continue;
+         }
+         mix_fine_line(v, f->screen, &mixer, &tops, line, width, from, end, fine != 0, values, colours, (UINT32 *)out);
+         if (is_same)
+         {
+            const UINT32 *last = (const UINT32 *)(out - f->pitch);
+
+            memcpy(out, last, (size_t)(from * scale) * sizeof(*last));
+            memcpy((UINT32 *)out + end * scale, last + end * scale, (size_t)((seen - end) * scale) * sizeof(*last));
+         }
          else
          {
-            mix_fine_line(v, f->screen, &mixer, y, part, seen, fine != 0, values, colours, (UINT32 *)out);
-            if (seen < f->wanted)
-               memset((UINT32 *)out + seen * scale, 0, (size_t)((f->wanted - seen) * scale) * sizeof(UINT32));
+            fill_fine_line(&mixer, &tops, scale, 0, from, fine != 0, (UINT32 *)out);
+            fill_fine_line(&mixer, &tops, scale, end, seen, fine != 0, (UINT32 *)out);
          }
-         last              = row;
+         if (seen < f->wanted)
+            memset((UINT32 *)out + seen * scale, 0, (size_t)((f->wanted - seen) * scale) * sizeof(UINT32));
       }
    }
 }
@@ -1433,6 +1907,7 @@ void system32_video_draw(system32_video_t *v, int screen, UINT32 *picture, size_
 {
    const int width   = (int)system32_video_width(v);
    const int seen    = MIN(width, (int)wanted);
+   tops_t tops;
    unsigned enabled;
    mixer_t mixer;
    int y;
@@ -1462,7 +1937,8 @@ void system32_video_draw(system32_video_t *v, int screen, UINT32 *picture, size_
    for (y = 0; y < SYSTEM32_HEIGHT; y++, picture = (UINT32 *)((UINT8 *)picture + pitch))
    {
       draw_layers(v, &v->lines[0], enabled, y, width, bank, 0);
-      mix_line(v, screen, &mixer, y, seen, picture);
+      find_tops(&mixer, &v->lines[0], seen, 1, &tops);
+      mix_line(v, screen, &mixer, &tops, y, seen, picture);
       if ((unsigned)seen < wanted)
          memset(&picture[seen], 0, (wanted - (unsigned)seen) * sizeof(*picture));
    }
