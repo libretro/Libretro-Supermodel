@@ -51,8 +51,12 @@ enum drive_board_type
    DRIVE_BOARD_TYPE_WHEEL,
    DRIVE_BOARD_TYPE_JOYSTICK,
    DRIVE_BOARD_TYPE_SKI,
-   DRIVE_BOARD_TYPE_BILLBOARD
+   DRIVE_BOARD_TYPE_BILLBOARD,
+   DRIVE_BOARD_TYPE_DIRECT_WHEEL   /* a wheel with the motor of Indy 500's instead of a servo board: Le Mans 24 */
 };
+
+/* The CRC of the program for that, EPR-18261, all of 64 KB */
+#define DRIVE_BOARD_DIRECT_CRC 0x0C7FAC58
 
 /* The wheel and the ski poles have the first axis only */
 enum { DRIVE_AXIS_X = 0, DRIVE_AXIS_Y };
@@ -162,6 +166,10 @@ void  drive_board_reset(drive_board_t *board);
 /* The main board's side */
 UINT8 drive_board_read(drive_board_t *board);
 void  drive_board_write(drive_board_t *board, UINT8 data);
+
+/* The power of a motor without a servo board, 0 to DRIVE_BOARD_FULL_POWER, from what is written to its port */
+#define DRIVE_BOARD_FULL_POWER 63
+int   drive_board_motor_power(UINT8 port);
 
 void  drive_board_run_frame(drive_board_t *board);
 

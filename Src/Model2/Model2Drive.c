@@ -40,7 +40,6 @@
 #define CTC_CYCLES        139072
 
 #define TIMED_FULL_POWER  63
-#define CTC_FULL_POWER    63
 
 #define WHEEL_UNIT        64
 #define WHEEL_CENTRE      0x80
@@ -89,19 +88,6 @@ static int timed_power(const model2_drive_state_t *s)
    if (!(s->motor[0] & 0x80))
       return -power;
    return s->motor[0] & 0x40 ? 0 : power;
-}
-
-/* In the upper 6 bits, inverted and the wrong way round. What Indy 500 asks for goes from 6 to 34, and the DIP switches
- * add up to 7. */
-static int ctc_power(UINT8 port)
-{
-   int power = 0;
-   int i;
-
-   for (i = 0; i < 6; i++)
-      if (!(port & 0x80 >> i))
-         power |= 1 << i;
-   return power;
 }
 
 /*
@@ -324,11 +310,11 @@ static void run_ctc(model2_drive_t *drive)
       {
          z80_trigger_nmi(&drive->z80);
          s->timer = ctc_interval(&s->ctc);
-         power   += ctc_power(s->motor[1]) - ctc_power(s->motor[0]);
+         power   += drive_board_motor_power(s->motor[1]) - drive_board_motor_power(s->motor[0]);
          count++;
       }
    }
-   change_force(drive, power, count, CTC_FULL_POWER);
+   change_force(drive, power, count, DRIVE_BOARD_FULL_POWER);
 }
 
 void model2_drive_run_frame(model2_drive_t *drive)

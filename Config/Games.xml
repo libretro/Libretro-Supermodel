@@ -1081,7 +1081,7 @@
         <file offset="0x400000" name="mpr-19870.24" crc32="0x49C70296" />
       </region>
       <!-- Spindizzi notes : original Driveboard from model2 hardware -->
-      <!-- Not working ATM - Commands don't correspond -->
+      <!-- Indy 500's board, cabinet type TWIN-NORMAL. -->
       <region name="driveboard_program" stride="1" chunk_size="1" required="false">
         <file offset="0" name="epr-18261.ic9" crc32="0x0C7FAC58" />
       <!-- Driveboard program from scud - Can be a replacement from original model2 z80 program -->

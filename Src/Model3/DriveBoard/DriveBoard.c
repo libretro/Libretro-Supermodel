@@ -56,7 +56,8 @@
 #define RAM_SIZE 0x2000  /* Z80 RAM */
 
 #define is_disabled(board)   (!((board)->attached && !(board)->disabled))
-#define is_wheel(board)      ((board)->type == DRIVE_BOARD_TYPE_WHEEL)
+#define is_direct(board)     ((board)->type == DRIVE_BOARD_TYPE_DIRECT_WHEEL)
+#define is_wheel(board)      ((board)->type == DRIVE_BOARD_TYPE_WHEEL || is_direct(board))
 #define is_joystick(board)   ((board)->type == DRIVE_BOARD_TYPE_JOYSTICK)
 
 /*
@@ -95,7 +96,7 @@ static void send_constant_force(drive_board_t *board, INT8 val)
 {
    if (val == board->last_const_force)
       return;
-   send(board, DRIVE_AXIS_X, DRIVE_EFFECT_CONSTANT_FORCE, (float)val / (val >= 0 ? 127.0f : 128.0f));
+   send(board, DRIVE_AXIS_X, DRIVE_EFFECT_CONSTANT_FORCE, (float)val / (val >= 0 || is_direct(board) ? 127.0f : 128.0f));
    board->last_const_force = val;
 }
 
@@ -139,6 +140,7 @@ static void disable(drive_board_t *board)
    switch (board->type)
    {
       case DRIVE_BOARD_TYPE_WHEEL:
+      case DRIVE_BOARD_TYPE_DIRECT_WHEEL:
       case DRIVE_BOARD_TYPE_JOYSTICK:
          send_stop_all(board);
          break;
@@ -155,13 +157,19 @@ unsigned drive_board_force_feedback_strength(const drive_board_t *board)
 {
    if (board->type == DRIVE_BOARD_TYPE_SKI || board->type == DRIVE_BOARD_TYPE_BILLBOARD)
       return 0;
-   return ((~(board->dip1 >> 2)) & 7) + 1;
+   return ((~(board->dip1 >> (is_direct(board) ? 5 : 2))) & 7) + 1;
 }
 
 void drive_board_set_force_feedback_strength(drive_board_t *board, unsigned strength)
 {
    if (board->type == DRIVE_BOARD_TYPE_SKI || board->type == DRIVE_BOARD_TYPE_BILLBOARD)
       return;
+   if (is_direct(board))
+   {
+      strength    = strength < 1 ? 1 : strength > 8 ? 8 : strength;
+      board->dip1 = (UINT8)(0x1F | (8 - strength) << 5);
+      return;
+   }
    board->dip1 = (UINT8)((board->dip1 & 0xE3) | (((~(strength - 1)) & 7) << 2));
 }
 
@@ -439,6 +447,8 @@ static void drive_write8(void *object, UINT32 addr, UINT8 data)
 
 static UINT8 read_adc(const drive_board_t *board, UINT32 port)
 {
+   if (is_direct(board))
+      return board->wheel_center;
    switch (port)
    {
       case 0x24:  /* Y analog axis for joystick */
@@ -568,6 +578,10 @@ static void drive_io_write8(void *object, UINT32 port, UINT8 data)
       case 0x27:
          board->adc_port_read = (UINT16)port;
          board->adc_port_bit  = 8;
+         /* What is read is from here on: the wheel, and nothing is connected to the others. It is kept in a place that
+          * only a simulated board would need, and that states have already. */
+         if (is_direct(board))
+            board->wheel_center = port == 0x24 ? position(board, DRIVE_AXIS_X) : 0x80;
          break;
       case 0x29:  /* Reply for PPC */
          board->data_received = data;
@@ -576,6 +590,8 @@ static void drive_io_write8(void *object, UINT32 port, UINT8 data)
          break;
       case 0x2a:  /* Encoder motor data (x axis) */
          board->port42_out = data;
+         if (is_direct(board))   /* the power to the right, and port 2Eh is that to the left */
+            break;
          if (is_wheel(board))
             wheel_encoder_command(board);
          else
@@ -619,6 +635,7 @@ void drive_board_write(drive_board_t *board, UINT8 data)
             simulate_write(board, data);
          return;
       case DRIVE_BOARD_TYPE_WHEEL:
+      case DRIVE_BOARD_TYPE_DIRECT_WHEEL:
       case DRIVE_BOARD_TYPE_JOYSTICK:
          if (is_disabled(board))
             return;
@@ -644,12 +661,27 @@ void drive_board_write(drive_board_t *board, UINT8 data)
       board->initialized = false;
 }
 
+/* In the upper 6 bits, inverted and the wrong way round. What Indy 500 asks for goes from 6 to 34, and the DIP switches
+ * add up to 7. */
+int drive_board_motor_power(UINT8 port)
+{
+   int power = 0;
+   int i;
+
+   for (i = 0; i < 6; i++)
+      if (!(port & 0x80 >> i))
+         power |= 1 << i;
+   return power;
+}
+
 /* The Z80 for a frame of the Model 3 */
 static void run_z80(drive_board_t *board)
 {
    const unsigned frequency = (unsigned)(board->z80_clock * 1000000.0f);
    const unsigned written   = (unsigned)retro_atomic_load_acquire_int(&board->commands_written);
    int frame_cycles         = (int)((float)(int)frequency / 57.524160f);
+   int power                = 0;         /* of a direct motor: the sum for all NMIs */
+   int count                = 0;
 
    if (is_disabled(board))
       return;
@@ -683,10 +715,15 @@ static void run_z80(drive_board_t *board)
          const unsigned rate = z80ctc_frequency(&board->ctc, 1, frequency);
          z80_trigger_nmi(&board->z80);
          board->nmi_timer = (int)(frequency / (rate ? rate : 1));
+         power           += drive_board_motor_power(board->port42_out) - drive_board_motor_power(board->port46_out);
+         count++;
       }
       if (board->allow_interrupts)
          z80_set_int(&board->z80, true);
    }
+   /* What the program switches on and off within a frame is felt as the average */
+   if (is_direct(board) && count)
+      send_constant_force(board, (INT8)(power * 127 / (DRIVE_BOARD_FULL_POWER * count)));
 }
 
 void drive_board_run_frame(drive_board_t *board)
@@ -698,6 +735,7 @@ void drive_board_run_frame(drive_board_t *board)
             board->init_state++;
          break;
       case DRIVE_BOARD_TYPE_WHEEL:
+      case DRIVE_BOARD_TYPE_DIRECT_WHEEL:
          if (is_disabled(board))
             break;
          if (board->simulated)
@@ -707,6 +745,8 @@ void drive_board_run_frame(drive_board_t *board)
             break;
          }
          run_z80(board);
+         if (is_direct(board))
+            break;
          /* Torque and vibration, each times the gain */
          send_constant_force(board, (INT8)(board->const_force * board->servo_gain / 0x7F));
          send_vibrate(board, (UINT8)(board->vibrate * board->servo_gain / 0x7F));
@@ -948,6 +988,7 @@ void drive_board_save_state(drive_board_t *board, blockfile_t *file)
    switch (board->type)
    {
       case DRIVE_BOARD_TYPE_WHEEL:
+      case DRIVE_BOARD_TYPE_DIRECT_WHEEL:
          save_motor(board, file, "WheelBoard", "Src/Model3/DriveBoard/WheelBoard.cpp");
          if (!board->simulated)
          {
@@ -976,12 +1017,16 @@ void drive_board_load_state(drive_board_t *board, blockfile_t *file)
    switch (board->type)
    {
       case DRIVE_BOARD_TYPE_WHEEL:
+      case DRIVE_BOARD_TYPE_DIRECT_WHEEL:
          if (!load_motor(board, file, "WheelBoard", "wheel"))
             return;
          if (blockfile_find_block(file, "WheelBoardServo"))
             blockfile_read(file, &board->servo_gain, 1);
          else
             board->servo_gain = 0x7F;
+         /* A state can be from when this was taken for a board with a servo, which has other switches */
+         if (is_direct(board))
+            drive_board_set_force_feedback_strength(board, board->strength);
          break;
       case DRIVE_BOARD_TYPE_JOYSTICK:
          if (!load_motor(board, file, "JoystickBoard", "joystick"))
@@ -1038,6 +1083,7 @@ void drive_board_reset(drive_board_t *board)
    switch (board->type)
    {
       case DRIVE_BOARD_TYPE_WHEEL:
+      case DRIVE_BOARD_TYPE_DIRECT_WHEEL:
       case DRIVE_BOARD_TYPE_JOYSTICK:
          board->seg1_digit1   = 0xFF;
          board->seg1_digit2   = 0xFF;
@@ -1058,6 +1104,11 @@ void drive_board_reset(drive_board_t *board)
             board->servo_gain  = 0x7F;
             board->const_force = 0;
             board->vibrate     = 0;
+         }
+         if (is_direct(board))
+         {
+            board->port42_out  = 0xFF;   /* no power */
+            board->port46_out  = 0xFF;
          }
          board->last_const_force   = 0;
          board->last_const_force_y = 0;
@@ -1096,6 +1147,7 @@ bool drive_board_init(drive_board_t *board, int type, const UINT8 *rom, const dr
    switch (type)
    {
       case DRIVE_BOARD_TYPE_WHEEL:
+      case DRIVE_BOARD_TYPE_DIRECT_WHEEL:
       case DRIVE_BOARD_TYPE_JOYSTICK:
          board->dip1 = 0xCF;
          board->dip2 = 0xFF;

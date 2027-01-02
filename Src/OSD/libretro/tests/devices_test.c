@@ -359,6 +359,36 @@ static const UINT8 ctc_program[] =
    0x18, 0xF8              /* JR 000Bh */
 };
 
+/* Without a servo board the two ports are the power to each side: the same programs as of the Model 2 */
+static void test_direct_wheel(void)
+{
+   static cabinet_t cabinet, other;
+   size_t size;
+   unsigned i;
+
+   memset(rom, 0, sizeof(rom));
+   memcpy(rom, ctc_program, sizeof(ctc_program));
+   start(&cabinet, DRIVE_BOARD_TYPE_DIRECT_WHEEL, true);
+   start(&other, DRIVE_BOARD_TYPE_DIRECT_WHEEL, true);
+   CHECK(drive_board_attached(&cabinet.board) && drive_board_force_feedback_strength(&cabinet.board) == 5);
+   CHECK(cabinet.board.dip1 == 0x7F);
+   drive_board_write(&cabinet.board, 0x37);
+   for (i = 0; i < 3; i++)
+      drive_board_run_frame(&cabinet.board);
+   CHECK(cabinet.forces[DRIVE_EFFECT_CONSTANT_FORCE] == 38.0f / 127.0f && drive_board_read(&cabinet.board) == 0x37);
+   CHECK(cabinet.forces[DRIVE_EFFECT_VIBRATE] == 0.0f && cabinet.forces[DRIVE_EFFECT_SELF_CENTER] == 0.0f);
+
+   size = save(&cabinet, state);
+   drive_board_set_force_feedback_strength(&other.board, 1);
+   load(&other, state);
+   CHECK(other.forces[DRIVE_EFFECT_CONSTANT_FORCE] == cabinet.forces[DRIVE_EFFECT_CONSTANT_FORCE]);
+   CHECK(other.board.dip1 == 0x7F);
+   CHECK(save(&other, off_state) == size && !memcmp(state, off_state, size));
+   CHECK(is_same(&cabinet, &other));
+   drive_board_free(&cabinet.board);
+   drive_board_free(&other.board);
+}
+
 static void run_motor(motor_wheel_t *wheel, UINT8 command, unsigned frames)
 {
    model2_drive_write(&wheel->drive, command);
@@ -676,6 +706,7 @@ int main(void)
    test_crypto();
    test_decompressor();
    test_wheel();
+   test_direct_wheel();
    test_ski();
    test_no_forces();
    test_z80_cycles();

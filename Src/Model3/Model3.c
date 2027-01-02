@@ -216,6 +216,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <encodings/crc32.h>
 #include <features/features_cpu.h>
 #include <formats/rbmp.h>
 #include <retro_endianness.h>
@@ -2314,6 +2315,7 @@ static const input_t *drive_axis(const model3_t *m, unsigned axis)
    switch (m->drive_board.type)
    {
       case DRIVE_BOARD_TYPE_WHEEL:
+      case DRIVE_BOARD_TYPE_DIRECT_WHEEL:
          return &m->inputs->steering;
       case DRIVE_BOARD_TYPE_JOYSTICK:
          return axis == DRIVE_AXIS_Y ? &m->inputs->analog_joy_y : &m->inputs->analog_joy_x;
@@ -2569,6 +2571,7 @@ static bool init_boards(model3_t *m, const rom_set_t *roms)
 {
    const game_t *game = &m->game;
    drive_board_host_t host;
+   int drive_board;
 
    if (rom_set_region_size(roms, "mpeg_program"))
    {
@@ -2601,9 +2604,11 @@ static bool init_boards(model3_t *m, const rom_set_t *roms)
    host.position = drive_position;
    host.effect   = drive_effect;
    host.digit    = drive_digit;
-   if (!drive_board_init(&m->drive_board,
-            game->drive_board == DRIVE_BOARD_TYPE_SKI || rom_set_region_size(roms, "driveboard_program")
-            ? game->drive_board : DRIVE_BOARD_TYPE_NONE, m->drive_rom, &host))
+   drive_board   = game->drive_board == DRIVE_BOARD_TYPE_SKI || rom_set_region_size(roms, "driveboard_program")
+         ? game->drive_board : DRIVE_BOARD_TYPE_NONE;
+   if (drive_board == DRIVE_BOARD_TYPE_WHEEL && encoding_crc32(0, m->drive_rom, DRIVE_ROM_SIZE) == DRIVE_BOARD_DIRECT_CRC)
+      drive_board = DRIVE_BOARD_TYPE_DIRECT_WHEEL;
+   if (!drive_board_init(&m->drive_board, drive_board, m->drive_rom, &host))
       return false;
 
    crypto_init(&m->crypto, game->encryption_key, m, read_security_ram);
