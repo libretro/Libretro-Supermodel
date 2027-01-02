@@ -185,26 +185,15 @@ static void interrupt(h8_t *c, int vector)
  Flags
 ******************************************************************************/
 
-static bool condition(const h8_t *c, int code)
+/* For each condition the values of N, Z, V and C that meet it, a bit for each: always and never, and then BHI, BLS, BCC,
+ * BCS, BNE, BEQ, BVC, BVS, BPL, BMI, BGE, BLT, BGT and BLE */
+static const UINT16 conditions[16] =
 {
-   const bool cf = (c->ccr & H8_FLAG_C) != 0;
-   const bool v  = (c->ccr & H8_FLAG_V) != 0;
-   const bool z  = (c->ccr & H8_FLAG_Z) != 0;
-   const bool n  = (c->ccr & H8_FLAG_N) != 0;
-   bool met      = true;
+   0xFFFF, 0x0000, 0x0505, 0xFAFA, 0x5555, 0xAAAA, 0x0F0F, 0xF0F0,
+   0x3333, 0xCCCC, 0x00FF, 0xFF00, 0xCC33, 0x33CC, 0x0C03, 0xF3FC
+};
 
-   switch (code >> 1)
-   {
-      case 1: met = !(cf || z);        break;
-      case 2: met = !cf;               break;
-      case 3: met = !z;                break;
-      case 4: met = !v;                break;
-      case 5: met = !n;                break;
-      case 6: met = n == v;            break;
-      case 7: met = !z && n == v;      break;
-   }
-   return met == !(code & 1);
-}
+#define condition(c, code) ((conditions[code] >> ((c)->ccr & 15)) & 1)
 
 /* After a branch back */
 static void check_idle(h8_t *c)
@@ -212,12 +201,13 @@ static void check_idle(h8_t *c)
    h8_idle_t *idle  = &c->idle;
    const UINT32 now = c->time + (UINT32)c->states;
 
-   if (     idle->known && !idle->spoiled && idle->pc == c->pc && idle->ccr == c->ccr
+   if (     idle->known && !idle->spoiled && idle->pc == c->pc && idle->ccr == c->ccr && idle->written == idle->written_before
          && !memcmp(idle->er, c->er, sizeof(c->er)))
    {
       const int length = (int)(now - idle->time);
 
-      idle->time = now;
+      idle->time    = now;
+      idle->written = 0;
       if (!c->check_irq && c->states < c->wanted)
       {
          /* The last pass can't be the one that the run ends in */
@@ -233,6 +223,8 @@ static void check_idle(h8_t *c)
    idle->time    = now;
    idle->known   = true;
    idle->spoiled = false;
+   idle->written_before = idle->written;
+   idle->written        = 0;
 }
 
 /* @type of @bits, whose highest is @msb */
@@ -472,6 +464,18 @@ static void execute_7c7f(h8_t *c, UINT16 op)
    v = read8(c, a);
    if (bit_op(c, kind, bit, &v) && (hi & 1))
       write8(c, a, v);
+}
+
+static void execute_bit(h8_t *c, UINT8 hi, UINT8 lo)
+{
+   int kind, bit;
+
+   if (decode_bit(hi, lo, get8(c, lo >> 4), &kind, &bit))
+   {
+      UINT8 v = get8(c, lo & 15);
+      if (bit_op(c, kind, bit, &v))
+         set8(c, lo & 15, v);
+   }
 }
 
 static void execute_01(h8_t *c, UINT16 op)
@@ -821,16 +825,8 @@ static void execute(h8_t *c, UINT16 op)
    case 0x5F: { const UINT32 t = c->wide ? (read32(c, lo) & 0xFFFFFF) : read16(c, lo); push_pc(c, c->pc); c->pc = t; return; }
    case 0x60: case 0x61: case 0x62: case 0x63: case 0x67:
    case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75: case 0x76: case 0x77:
-   {
-      int kind, bit;
-      if (decode_bit(hi, lo, get8(c, rs), &kind, &bit))
-      {
-         UINT8 v = get8(c, rd);
-         if (bit_op(c, kind, bit, &v))
-            set8(c, rd, v);
-      }
+      execute_bit(c, hi, lo);
       return;
-   }
    case 0x64: { const UINT16 v = get16(c, rd) | get16(c, rs); nzv16(c, v); set16(c, rd, v); return; }
    case 0x65: { const UINT16 v = get16(c, rd) ^ get16(c, rs); nzv16(c, v); set16(c, rd, v); return; }
    case 0x66: { const UINT16 v = get16(c, rd) & get16(c, rs); nzv16(c, v); set16(c, rd, v); return; }
@@ -969,8 +965,9 @@ int h8_run(h8_t *c, int states)
 {
    c->states = 0;
    c->wanted = states;
-   while (c->states < states)
+   while (c->states < c->wanted)
    {
+      c->before = c->states;
       if (c->check_irq)
       {
          const int vector = c->bus.take_irq(c->bus.object, c->ccr);
@@ -984,7 +981,8 @@ int h8_run(h8_t *c, int states)
       }
       if (c->sleeping)
       {
-         c->states = states;
+         c->states = c->wanted;
+         c->before = c->states - 1;
          break;
       }
       execute(c, fetch(c));

@@ -190,6 +190,17 @@ void h8_sci_advance(h8_sci_t *s, unsigned channel, const h8_pins_t *pins, int st
    }
 }
 
+int h8_sci_next(const h8_sci_t *s)
+{
+   int next = H8_NEVER;
+
+   if (s->tx_busy)
+      next  = MAX(s->tx_left, 1);
+   if (s->rx_busy && s->rx_left < next)
+      next  = MAX(s->rx_left, 1);
+   return next;
+}
+
 unsigned h8_sci_requests(const h8_sci_t *s)
 {
    unsigned requests = 0;
@@ -290,6 +301,25 @@ void h8_timer16_advance(h8_timer16_t *t, int states)
    }
 }
 
+int h8_timer16_next(const h8_timer16_t *t, unsigned flags)
+{
+   const unsigned wanted = flags & ~(unsigned)t->tsr & 7u;            /* one that is set already is nothing new */
+   const int clear       = (t->tcr >> 5) & 3;
+   const UINT32 top      = clear == 1 ? t->gr[0] : clear == 2 ? t->gr[1] : 0xFFFF;
+   const UINT32 now      = t->tcnt;
+   UINT32 distance;
+
+   if (!wanted || (t->tcr & 4))
+      return H8_NEVER;
+   /* It starts again at the top at the latest, and what is there is looked at then */
+   distance    = now <= top ? top - now + 1 : 0x10000 - now;
+   if ((wanted & 1) && t->gr[0] > now && t->gr[0] - now < distance)
+      distance = t->gr[0] - now;
+   if ((wanted & 2) && t->gr[1] > now && t->gr[1] - now < distance)
+      distance = t->gr[1] - now;
+   return (int)((distance << (t->tcr & 3)) - t->prescale);
+}
+
 /******************************************************************************
  8-bit Timers
 ******************************************************************************/
@@ -370,6 +400,19 @@ void h8_timer8_advance(h8_timer8_t *t, const UINT16 dividers[6], int states)
       if (!++t->tcnt)
          t->tcsr |= 0x20;
    }
+}
+
+int h8_timer8_next(const h8_timer8_t *t, const UINT16 dividers[6], unsigned flags)
+{
+   const int clock       = t->tcr & 7;
+   const unsigned wanted = flags & ~(unsigned)t->tcsr & 0xE0u;
+   UINT32 ticks          = 0x100u - t->tcnt;
+
+   if (!wanted || clock < 1 || clock > 3)
+      return H8_NEVER;
+   ticks = MIN(ticks, (UINT32)(UINT8)(t->tcor[0] - t->tcnt) + 1);
+   ticks = MIN(ticks, (UINT32)(UINT8)(t->tcor[1] - t->tcnt) + 1);
+   return (int)(ticks * dividers[(clock - 1) * 2 + t->extra] - t->prescale);
 }
 
 unsigned h8_timer8_requests(const h8_timer8_t *t)

@@ -438,11 +438,14 @@ static h83334_t h83334;
 static UINT8 h8_ram[0x20000];
 static UINT8 h8_rom[0x10000];
 static UINT32 h8_events;
+static bool h8_quiet;           /* how often something is read or written is only told where it does something */
+
+static bool h8_is_memory(void *object, UINT32 addr) { (void)object; return (addr >> 12 & 1) != 0; }
 
 static UINT8 h8_read8(void *object, UINT32 addr)
 {
-   (void)object;
-   add_to_hash(addr);
+   if (!h8_quiet || !h8_is_memory(object, addr))
+      add_to_hash(addr);
    return h8_ram[addr & 0x1FFFF];
 }
 
@@ -453,9 +456,11 @@ static UINT16 h8_read16(void *object, UINT32 addr)
 
 static void h8_write8(void *object, UINT32 addr, UINT8 data)
 {
-   (void)object;
-   add_to_hash(addr);
-   add_to_hash(data);
+   if (!h8_quiet || !h8_is_memory(object, addr))
+   {
+      add_to_hash(addr);
+      add_to_hash(data);
+   }
    h8_ram[addr & 0x1FFFF] = data;
 }
 
@@ -471,7 +476,7 @@ static UINT8 h8_event(UINT32 what)
    return (UINT8)(++h8_events * 2654435761u >> 11);
 }
 
-static UINT8 h8_read_port(void *object, unsigned port) { (void)object; return h8_event(port); }
+static UINT8 h8_read_port(void *object, unsigned port) { (void)object; return h8_quiet ? (UINT8)(port * 0x35) : h8_event(port); }
 static void h8_write_port(void *object, unsigned port, UINT8 data) { (void)object; add_to_hash(port << 8 | data); }
 static UINT16 h8_read_analog(void *object, unsigned channel) { (void)object; return (UINT16)(h8_event(channel) << 2); }
 static void h8_serial_out(void *object, unsigned channel, UINT8 data) { (void)object; add_to_hash(channel << 9 | data); }
@@ -495,7 +500,7 @@ static void make_h8_program(bool wide)
       else if (kind < 600)                             /* branches */
       {
          h8_ram[i]     = (UINT8)(0x40 | (r & 0x0F));
-         h8_ram[i + 1] = (UINT8)((r >> 8 & 62) - 40);
+         h8_ram[i + 1] = (UINT8)((r >> 8 & 62) - (h8_quiet ? 52 : 40));
       }
       else if (kind < 700)                             /* and interrupts */
       {
@@ -522,7 +527,7 @@ static void make_h8_program(bool wide)
    memcpy(h8_rom, h8_ram, sizeof(h8_rom));
 }
 
-static UINT32 run_h8(bool wide, bool saves)
+static UINT32 run_h8(bool wide, bool saves, bool skips)
 {
    static UINT8 saved[0x4000];
    const h8_t *cpu = wide ? &h83002.cpu : &h83334.cpu;
@@ -551,11 +556,13 @@ static UINT32 run_h8(bool wide, bool saves)
       if (wide)
       {
          h83002_init(&h83002, &bus, &pins, h8_rom, sizeof(h8_rom), SERIAL_BIT, 0);
+         h83002_skip_idle(&h83002, skips ? h8_is_memory : NULL);
          h83002_reset(&h83002);
       }
       else
       {
          h83334_init(&h83334, &bus, &pins, h8_rom, 0x8000);
+         h83334_skip_idle(&h83334, skips ? h8_is_memory : NULL);
          h83334_reset(&h83334);
       }
       for (i = 0; i < 60; i++)
@@ -592,8 +599,21 @@ static UINT32 run_h8(bool wide, bool saves)
       }
       for (i = 0; i < 8; i++)
          add_to_hash(cpu->er[i]);
+      for (i = 0; h8_quiet && i < (int)sizeof(h8_ram); i++)
+         add_to_hash(h8_ram[i]);
    }
    return hash;
+}
+
+/* Loops that wait are skipped with the same result: short ones, that read memory and the devices and write to memory */
+static void test_h8_skips(void)
+{
+   int i;
+
+   h8_quiet = true;
+   for (i = 0; i < 2; i++)
+      check_hash(i ? "H8/3002 skips" : "H8/3334 skips", run_h8(i != 0, false, true), run_h8(i != 0, false, false));
+   h8_quiet = false;
 }
 
 static bool h8_steady(void *object, UINT32 addr) { (void)object; return addr >= 0x80000 && addr < 0x90000; }
@@ -1659,14 +1679,15 @@ int main(void)
    check_hash("R4650 recompiler", run_mips(false, true), 0x049E4BE0);
    check_hash("R4650 with states", run_mips(true, false), 0x049E4BE0);
    check_hash("R4650 recompiler with states", run_mips(true, true), 0x049E4BE0);
-   check_hash("H8/3002", run_h8(true, false), 0x422EDDFD);
-   check_hash("H8/3002 with states", run_h8(true, true), 0x422EDDFD);
+   check_hash("H8/3002", run_h8(true, false, false), 0xE1F50551);
+   check_hash("H8/3002 with states", run_h8(true, true, false), 0xE1F50551);
    test_mips_jit();
    test_mips_seeds();
    test_mips_flush();
    test_h8_wait();
-   check_hash("H8/3334", run_h8(false, false), 0x44047246);
-   check_hash("H8/3334 with states", run_h8(false, true), 0x44047246);
+   test_h8_skips();
+   check_hash("H8/3334", run_h8(false, false, false), 0xA8D6F3E2);
+   check_hash("H8/3334 with states", run_h8(false, true, false), 0xA8D6F3E2);
    test_geometry();
    check_hash("polygons", run_polygons(), 0x192A9A05);
    test_machine();

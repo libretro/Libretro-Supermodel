@@ -125,6 +125,55 @@ void h83002_set_irq(h83002_t *c, unsigned line, bool low)
 }
 
 /******************************************************************************
+ Time
+
+ The CPU runs up to where something happens in the other parts of the chip. They only follow then, or if it
+ looks at one of them.
+******************************************************************************/
+
+/* They are where the CPU is at the start of the instruction, or @states of its run */
+static void advance(h83002_t *c, int states)
+{
+   const int used = states - c->synced;
+   int i;
+
+   if (!used)
+      return;
+   c->synced = states;
+   for (i = 0; i < 2; i++)
+      if (c->sci[i].tx_busy || c->sci[i].rx_busy)
+         h8_sci_advance(&c->sci[i], (unsigned)i, c->pins, used, c->serial_bit[i]);
+   for (i = 0; i < 5; i++)
+      if ((c->tstr >> i) & 1)
+         h8_timer16_advance(&c->timer[i], used);
+   h8_adc_advance(&c->adc, c->pins, used);
+}
+
+/* The end of the CPU's run */
+static void find_next(h83002_t *c)
+{
+   int next = h8_adc_next(&c->adc);
+   int i;
+
+   for (i = 0; i < 2; i++)
+      next = MIN(next, h8_sci_next(&c->sci[i]));
+   for (i = 0; i < 5; i++)
+      if ((c->tstr >> i) & 1)
+         next = MIN(next, h8_timer16_next(&c->timer[i], c->timer[i].tier));
+   c->cpu.wanted = next < c->wanted - c->elapsed - c->synced ? c->synced + next : c->wanted - c->elapsed;
+}
+
+/* A register is read that stays as it is up to then, from now on. A loop that waits for it can be skipped up to there. */
+static void wait_for(h83002_t *c, int next)
+{
+   if (c->cpu.skips && next < c->cpu.wanted - c->synced)
+      c->cpu.wanted = c->synced + next;
+}
+
+/* Registers of a part that has a time */
+#define HAS_TIME(reg) (((reg) >= 0x60 && (reg) <= 0xBD) || ((reg) >= 0xE0 && (reg) <= 0xE9))
+
+/******************************************************************************
  Registers
 ******************************************************************************/
 
@@ -195,6 +244,8 @@ static UINT8 read_register(h83002_t *c, UINT32 reg)
    unsigned offset;
    UINT8 ones;
 
+   if (HAS_TIME(reg))
+      advance(c, c->cpu.before);
    port = find_port(c, reg, &direction);
    if (port)
       return direction ? 0xFF : h8_port_read(port, c->pins, port_numbers[port - c->port]);
@@ -203,16 +254,31 @@ static UINT8 read_register(h83002_t *c, UINT32 reg)
    {
       UINT16 word;
       if (offset < 4)
+      {
+         if (offset == 3 && (c->tstr >> (timer - c->timer) & 1))
+            wait_for(c, h8_timer16_next(timer, 7));
          return h8_timer16_read8(timer, offset);
+      }
+      if (offset < 6)
+         c->cpu.idle.spoiled = true;
       word = *h8_timer16_word(timer, (offset - 4) >> 1);
       return (UINT8)(offset & 1 ? word : word >> 8);
    }
    if (reg >= 0xB0 && reg <= 0xB5)
+   {
+      wait_for(c, h8_sci_next(&c->sci[0]));
       return h8_sci_read(&c->sci[0], reg - 0xB0);
+   }
    if (reg >= 0xB8 && reg <= 0xBD)
+   {
+      wait_for(c, h8_sci_next(&c->sci[1]));
       return h8_sci_read(&c->sci[1], reg - 0xB8);
+   }
    if (reg >= 0xE0 && reg <= 0xE9)
+   {
+      wait_for(c, h8_adc_next(&c->adc));
       return h8_adc_read(&c->adc, reg - 0xE0);
+   }
    if (reg == 0xF6)
    {
       c->isr_read = c->isr;
@@ -221,7 +287,7 @@ static UINT8 read_register(h83002_t *c, UINT32 reg)
    return *find_plain(c, reg, &ones);
 }
 
-static void write_register(h83002_t *c, UINT32 reg, UINT8 data)
+static void write_plain(h83002_t *c, UINT32 reg, UINT8 data)
 {
    h8_timer16_t *timer;
    h8_port_t *port;
@@ -229,7 +295,6 @@ static void write_register(h83002_t *c, UINT32 reg, UINT8 data)
    unsigned offset;
    UINT8 ones, *plain;
 
-   h8_check_irq(&c->cpu);
    port = find_port(c, reg, &direction);
    if (port)
    {
@@ -270,6 +335,19 @@ static void write_register(h83002_t *c, UINT32 reg, UINT8 data)
    }
 }
 
+static void write_register(h83002_t *c, UINT32 reg, UINT8 data)
+{
+   h8_check_irq(&c->cpu);
+   if (HAS_TIME(reg))
+   {
+      advance(c, c->cpu.before);
+      write_plain(c, reg, data);
+      find_next(c);
+   }
+   else
+      write_plain(c, reg, data);
+}
+
 /* Words of the timers are read and written as such */
 static UINT16 *find_timer_word(h83002_t *c, UINT32 reg)
 {
@@ -290,6 +368,12 @@ static UINT16 *find_timer_word(h83002_t *c, UINT32 reg)
    if ((c)->cpu.skips && !(c)->steady((c)->bus->object, addr)) \
       (c)->cpu.idle.spoiled = true
 
+#define WRITE_OUTSIDE(c, addr, data) \
+   if ((c)->cpu.skips && (c)->steady((c)->bus->object, addr)) \
+      h8_wrote(&(c)->cpu, addr, data); \
+   else \
+      (c)->cpu.idle.spoiled = true
+
 static UINT8 read8(void *object, UINT32 addr)
 {
    h83002_t *c = (h83002_t *)object;
@@ -301,7 +385,6 @@ static UINT8 read8(void *object, UINT32 addr)
    }
    if (addr < REGISTERS)
       return c->ram[addr - RAM];
-   c->cpu.idle.spoiled = true;
    return read_register(c, addr & 0xFF);
 }
 
@@ -321,10 +404,13 @@ static UINT16 read16(void *object, UINT32 addr)
       const UINT8 *ram = &c->ram[addr - RAM];
       return (UINT16)((ram[0] << 8) | ram[1]);
    }
-   c->cpu.idle.spoiled = true;
-   word                = find_timer_word(c, addr & 0xFF);
+   word = find_timer_word(c, addr & 0xFF);
    if (word)
+   {
+      c->cpu.idle.spoiled = true;
+      advance(c, c->cpu.before);
       return *word;
+   }
    high = read_register(c, addr & 0xFF);
    return (UINT16)((high << 8) | read_register(c, (addr & 0xFF) + 1));
 }
@@ -333,13 +419,21 @@ static void write8(void *object, UINT32 addr, UINT8 data)
 {
    h83002_t *c = (h83002_t *)object;
 
-   c->cpu.idle.spoiled = true;
    if (addr < RAM)
+   {
+      WRITE_OUTSIDE(c, addr, data);
       bus_write8(c->bus, addr, data);
+   }
    else if (addr < REGISTERS)
+   {
+      h8_wrote(&c->cpu, addr, data);
       c->ram[addr - RAM] = data;
+   }
    else
+   {
+      c->cpu.idle.spoiled = true;
       write_register(c, addr & 0xFF, data);
+   }
 }
 
 static void write16(void *object, UINT32 addr, UINT16 data)
@@ -347,19 +441,21 @@ static void write16(void *object, UINT32 addr, UINT16 data)
    h83002_t *c = (h83002_t *)object;
    UINT16 *word;
 
-   c->cpu.idle.spoiled = true;
    if (addr < RAM)
    {
+      WRITE_OUTSIDE(c, addr, data);
       bus_write16(c->bus, addr, data);
       return;
    }
    if (addr < REGISTERS)
    {
+      h8_wrote(&c->cpu, addr, data);
       c->ram[addr - RAM]     = (UINT8)(data >> 8);
       c->ram[addr - RAM + 1] = (UINT8)data;
       return;
    }
-   addr &= 0xFF;
+   c->cpu.idle.spoiled = true;
+   addr               &= 0xFF;
    if (addr == 0xA8 || addr == 0xAA)                     /* the watchdog's: the high byte says which */
    {
       c->other[addr + (data >> 8 == 0x5A ? 1 : 0)] = (UINT8)data;
@@ -368,7 +464,9 @@ static void write16(void *object, UINT32 addr, UINT16 data)
    word = find_timer_word(c, addr);
    if (word)
    {
+      advance(c, c->cpu.before);
       *word = data;
+      find_next(c);
       return;
    }
    write_register(c, addr, (UINT8)(data >> 8));
@@ -381,26 +479,25 @@ static void write16(void *object, UINT32 addr, UINT16 data)
 
 int h83002_run(h83002_t *c, int states)
 {
-   int done = 0;
-   int i;
-
-   h8_forget_idle(&c->cpu);
-   while (done < states)
+   c->wanted = states;
+   while (c->elapsed < states)
    {
-      const int used = h8_run(&c->cpu, states - done < 64 ? states - done : 64);
+      int used;
 
-      for (i = 0; i < 2; i++)
-         h8_sci_advance(&c->sci[i], (unsigned)i, c->pins, used, c->serial_bit[i]);
-      for (i = 0; i < 5; i++)
-         if ((c->tstr >> i) & 1)
-            h8_timer16_advance(&c->timer[i], used);
-      h8_adc_advance(&c->adc, c->pins, used);
+      /* What a loop waits for can have come */
+      h8_forget_idle(&c->cpu);
+      c->synced = 0;
+      find_next(c);
+      used = h8_run(&c->cpu, c->cpu.wanted);
+      advance(c, used);
       h8_check_irq(&c->cpu);
-      done      += used;
-      c->elapsed = done;
+      c->elapsed   += used;
+      c->cpu.before = 0;
    }
+   states     = c->elapsed;
    c->elapsed = 0;
-   return done;
+   c->synced  = 0;
+   return states;
 }
 
 void h83002_trigger_adc(h83002_t *c)

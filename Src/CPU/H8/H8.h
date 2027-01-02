@@ -65,9 +65,12 @@ typedef struct h8_bus
 
 /* The state at the last branch back. A loop that waits for something that only comes from outside is found by
  * what a pass does: if the registers are as they were a pass before, and nothing was done that can make the next one
- * another, all of them are the same until there is an interrupt or the end of the run, and only counted. */
+ * another, all of them are the same until there is an interrupt or the end of the run, and only counted. A pass can write
+ * to memory, if that is the same as what the one before has written: then it was there already. */
 typedef struct h8_idle
 {
+   UINT64 written;              /* in this pass, as one number, */
+   UINT64 written_before;       /* and in the last one */
    UINT32 er[8];
    UINT32 pc;
    UINT32 time;
@@ -90,13 +93,15 @@ typedef struct h8
    const UINT8 *rom;            /* from address 0, in the order of its bytes */
    UINT32 rom_size;
    UINT32 mask;                 /* of addresses */
-   int states;                  /* of this run */
-   int wanted;
+   int states;                  /* of this run, */
+   int before;                  /* without those of the instruction that is on */
+   int wanted;                  /* Handlers can change it. */
    UINT32 time;                 /* states up to this run */
    bool wide;                   /* 24-bit addresses */
    bool check_irq;
    bool skips;                  /* loops that wait. Then the handlers have to set idle.spoiled where a read could
-                                 * give something else the next time, and for what a write changes. */
+                                 * give something else the next time, and for a write but to memory, for which there is
+                                 * h8_wrote(). Or they let the run end where it does. */
    h8_idle_t idle;
 } h8_t;
 
@@ -109,6 +114,9 @@ int h8_run(h8_t *cpu, int states);
 
 /* To be called when something else could have changed what is read */
 #define h8_forget_idle(cpu) ((cpu)->idle.known = false)
+
+#define h8_wrote(cpu, addr, data) \
+   ((cpu)->idle.written = ((cpu)->idle.written ^ ((UINT64)(addr) << 16 | (data)) ^ ((UINT64)1 << 48)) * ((UINT64)0x9E3779B9 << 32 | 0x7F4A7C15))
 
 /* The bus is to be asked for an interrupt */
 #define h8_check_irq(cpu) ((cpu)->check_irq = true)

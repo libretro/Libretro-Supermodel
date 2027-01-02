@@ -64,7 +64,9 @@ typedef struct h83002
    const h8_pins_t *pins;
    bool (*steady)(void *object, UINT32 addr);
    int serial_bit[2];
-   int elapsed;
+   int elapsed;                                          /* of this run, up to the CPU's last one, */
+   int wanted;                                           /* and of all of it */
+   int synced;                                           /* of the CPU's run: how far the timers and so on are */
 } h83002_t;
 
 /* @bus: what is outside of the chip, asked for 8 bits and for 16 at even addresses. It has to stay, as have
@@ -73,15 +75,16 @@ typedef struct h83002
 void h83002_init(h83002_t *chip, const bus_t *bus, const h8_pins_t *pins, const UINT8 *rom, UINT32 rom_size,
       int serial_bit0, int serial_bit1);
 /* @steady: whether nothing but the chip itself changes what is read from the bus at an address while it runs, and
- * reading does nothing. Then loops that wait for something there or in its own RAM are skipped, with the same result. */
+ * reading does nothing, nor does writing what is there. The pins have to be so, too. Then loops that wait for something there, in
+ * its own RAM or from one of its parts are skipped, with the same result. */
 void h83002_skip_idle(h83002_t *chip, bool (*steady)(void *object, UINT32 addr));
 void h83002_reset(h83002_t *chip);
 
 /* Returns the states used: some more than asked for */
 int h83002_run(h83002_t *chip, int states);
 
-/* Within a handler: the states of this run up to the last 64 */
-#define h83002_elapsed(chip) ((chip)->elapsed)
+/* Within a handler: the states of this run up to the instruction */
+#define h83002_elapsed(chip) ((chip)->elapsed + (chip)->cpu.before)
 
 void h83002_set_irq(h83002_t *chip, unsigned line, bool low);           /* IRQ0 to IRQ5 */
 void h83002_trigger_adc(h83002_t *chip);

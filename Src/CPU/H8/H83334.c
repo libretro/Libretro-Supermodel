@@ -95,6 +95,54 @@ static void advance_frt(h83334_t *c, int states)
 }
 
 /******************************************************************************
+ Time
+
+ As in H83002.c: the other parts follow where something happens or the CPU looks at them.
+******************************************************************************/
+
+static void advance(h83334_t *c, int states)
+{
+   const int used = states - c->synced;
+   int i;
+
+   if (!used)
+      return;
+   c->synced = states;
+   for (i = 0; i < 2; i++)
+   {
+      if (c->sci[i].tx_busy || c->sci[i].rx_busy)
+         h8_sci_advance(&c->sci[i], (unsigned)i, c->pins, used, 0);
+      h8_timer8_advance(&c->timer[i], timer_dividers[i], used);
+   }
+   h8_adc_advance(&c->adc, c->pins, used);
+   advance_frt(c, used);
+}
+
+/* The end of the CPU's run. The 16-bit timer has no interrupts here. */
+static void find_next(h83334_t *c)
+{
+   int next = h8_adc_next(&c->adc);
+   int i;
+
+   for (i = 0; i < 2; i++)
+   {
+      next = MIN(next, h8_sci_next(&c->sci[i]));
+      next = MIN(next, h8_timer8_next(&c->timer[i], timer_dividers[i], c->timer[i].tcr));
+   }
+   c->cpu.wanted = next < c->left - c->synced ? c->synced + next : c->left;
+}
+
+static void wait_for(h83334_t *c, int next)
+{
+   if (c->cpu.skips && next < c->cpu.wanted - c->synced)
+      c->cpu.wanted = c->synced + next;
+}
+
+/* Registers of a part that has a time, and the one with a bit of the timers' clocks */
+#define HAS_TIME(reg) \
+   (((reg) >= 0x88 && (reg) <= 0x97) || (reg) == 0xC3 || ((reg) >= 0xC8 && (reg) <= 0xDD) || ((reg) >= 0xE0 && (reg) <= 0xE9))
+
+/******************************************************************************
  Registers
 ******************************************************************************/
 
@@ -117,18 +165,43 @@ static UINT8 read_register(h83334_t *c, UINT32 reg)
    bool direction;
    const unsigned number = find_port(reg, &direction);
 
+   if (HAS_TIME(reg))
+      advance(c, c->cpu.before);
    if (number)
       return direction ? 0xFF : h8_port_read(&c->port[number - 1], c->pins, number);
    if (reg >= 0x88 && reg <= 0x8D)
+   {
+      wait_for(c, h8_sci_next(&c->sci[1]));
       return h8_sci_read(&c->sci[1], reg - 0x88);
+   }
    if (reg >= 0xD8 && reg <= 0xDD)
+   {
+      wait_for(c, h8_sci_next(&c->sci[0]));
       return h8_sci_read(&c->sci[0], reg - 0xD8);
+   }
    if (reg >= 0xC8 && reg <= 0xCC)
+   {
+      if (reg == 0xCC)
+         c->cpu.idle.spoiled = true;
+      else
+         wait_for(c, h8_timer8_next(&c->timer[0], timer_dividers[0], 0xE0));
       return h8_timer8_read(&c->timer[0], reg - 0xC8);
+   }
    if (reg >= 0xD0 && reg <= 0xD4)
+   {
+      if (reg == 0xD4)
+         c->cpu.idle.spoiled = true;
+      else
+         wait_for(c, h8_timer8_next(&c->timer[1], timer_dividers[1], 0xE0));
       return h8_timer8_read(&c->timer[1], reg - 0xD0);
+   }
    if (reg >= 0xE0 && reg <= 0xE9)
+   {
+      wait_for(c, h8_adc_next(&c->adc));
       return h8_adc_read(&c->adc, reg - 0xE0);
+   }
+   if (reg >= 0x90 && reg <= 0x97)
+      c->cpu.idle.spoiled = true;
    switch (reg)
    {
       case 0x91:
@@ -152,12 +225,11 @@ static UINT8 read_register(h83334_t *c, UINT32 reg)
    return c->other[reg & 0x7F];
 }
 
-static void write_register(h83334_t *c, UINT32 reg, UINT8 data)
+static void write_plain(h83334_t *c, UINT32 reg, UINT8 data)
 {
    bool direction;
    const unsigned number = find_port(reg, &direction);
 
-   h8_check_irq(&c->cpu);
    if (number)
    {
       h8_port_t *port = &c->port[number - 1];
@@ -220,6 +292,19 @@ static void write_register(h83334_t *c, UINT32 reg, UINT8 data)
    }
 }
 
+static void write_register(h83334_t *c, UINT32 reg, UINT8 data)
+{
+   h8_check_irq(&c->cpu);
+   if (HAS_TIME(reg))
+   {
+      advance(c, c->cpu.before);
+      write_plain(c, reg, data);
+      find_next(c);
+   }
+   else
+      write_plain(c, reg, data);
+}
+
 /******************************************************************************
  Memory
 ******************************************************************************/
@@ -229,7 +314,11 @@ static UINT8 read8(void *object, UINT32 addr)
    h83334_t *c = (h83334_t *)object;
 
    if (addr < RAM)
+   {
+      if (c->cpu.skips && !c->steady(c->bus->object, addr))
+         c->cpu.idle.spoiled = true;
       return bus_read8(c->bus, addr);
+   }
    if (addr < REGISTERS)
       return c->ram[addr - RAM];
    return read_register(c, addr & 0xFF);
@@ -246,17 +335,30 @@ static void write8(void *object, UINT32 addr, UINT8 data)
    h83334_t *c = (h83334_t *)object;
 
    if (addr < RAM)
+   {
+      if (c->cpu.skips && c->steady(c->bus->object, addr))
+         h8_wrote(&c->cpu, addr, data);
+      else
+         c->cpu.idle.spoiled = true;
       bus_write8(c->bus, addr, data);
+   }
    else if (addr < REGISTERS)
+   {
+      h8_wrote(&c->cpu, addr, data);
       c->ram[addr - RAM] = data;
+   }
    else
+   {
+      c->cpu.idle.spoiled = true;
       write_register(c, addr & 0xFF, data);
+   }
 }
 
 static void write16(void *object, UINT32 addr, UINT16 data)
 {
    if (addr == 0xFFA8)                                   /* the watchdog's: the high byte says which */
    {
+      ((h83334_t *)object)->cpu.idle.spoiled = true;
       ((h83334_t *)object)->other[0x28 + (data >> 8 == 0x5A ? 1 : 0)] = (UINT8)data;
       return;
    }
@@ -271,21 +373,23 @@ static void write16(void *object, UINT32 addr, UINT16 data)
 int h83334_run(h83334_t *c, int states)
 {
    int done = 0;
-   int i;
 
    while (done < states)
    {
-      const int used = h8_run(&c->cpu, states - done < 64 ? states - done : 64);
+      int used;
 
-      for (i = 0; i < 2; i++)
-         h8_sci_advance(&c->sci[i], (unsigned)i, c->pins, used, 0);
-      for (i = 0; i < 2; i++)
-         h8_timer8_advance(&c->timer[i], timer_dividers[i], used);
-      h8_adc_advance(&c->adc, c->pins, used);
-      advance_frt(c, used);
+      /* What a loop waits for can have come */
+      h8_forget_idle(&c->cpu);
+      c->synced = 0;
+      c->left   = states - done;
+      find_next(c);
+      used = h8_run(&c->cpu, c->cpu.wanted);
+      advance(c, used);
       h8_check_irq(&c->cpu);
       done += used;
    }
+   c->cpu.before = 0;
+   c->synced     = 0;
    return done;
 }
 
@@ -309,6 +413,12 @@ void h83334_init(h83334_t *c, const bus_t *bus, const h8_pins_t *pins, const UIN
    inside.write16  = write16;
    inside.take_irq = take_irq;
    h8_init(&c->cpu, &inside, rom, rom_size < RAM ? rom_size : RAM, false);
+}
+
+void h83334_skip_idle(h83334_t *c, bool (*steady)(void *object, UINT32 addr))
+{
+   c->steady    = steady;
+   c->cpu.skips = steady != NULL;
 }
 
 /* The RAM is not cleared */

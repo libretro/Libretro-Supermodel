@@ -97,6 +97,13 @@ static UINT8 read_asca(namco23_io_t *io, UINT32 addr)
    return 0xFF;
 }
 
+/* The controls are the same for a frame, but for the counters */
+static bool io_steady(void *object, UINT32 addr)
+{
+   const namco23_io_t *io = (const namco23_io_t *)object;
+   return addr >= RAM || io->board == NAMCO23_BOARD_TSSIO || (addr != 0x6006 && addr != 0x6007);
+}
+
 static UINT8 io_read8(void *object, UINT32 addr)
 {
    namco23_io_t *io = (namco23_io_t *)object;
@@ -604,6 +611,7 @@ void namco23_io_init(namco23_io_t *io, enum namco23_board board, const UINT8 *ro
    io->pins.serial_out     = serial_out;
    io->pins.serial_clocked = serial_clocked;
    h83334_init(&io->cpu, &io->bus, &io->pins, rom, NAMCO23_IO_ROM);
+   h83334_skip_idle(&io->cpu, io_steady);
 }
 
 void namco23_io_reset(namco23_io_t *io)

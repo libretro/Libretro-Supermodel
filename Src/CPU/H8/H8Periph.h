@@ -35,12 +35,17 @@
 #define INCLUDED_H8PERIPH_H
 
 #include <boolean.h>
+#include <retro_miscellaneous.h>
 
 #include "Types.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* The states up to where something happens that the CPU can see without looking at a register: an interrupt, or what goes
+ * out of the chip. Registers are up to date if h8_*_advance() is called before they are read or written. */
+#define H8_NEVER 0x7FFFFFFF
 
 /* What the pins are connected to */
 typedef struct h8_pins
@@ -106,6 +111,7 @@ void h8_sci_reset(h8_sci_t *sci);
 UINT8 h8_sci_read(h8_sci_t *sci, unsigned reg);          /* SMR, BRR, SCR, TDR, SSR, RDR */
 void h8_sci_write(h8_sci_t *sci, unsigned reg, UINT8 data, int bit);
 void h8_sci_advance(h8_sci_t *sci, unsigned channel, const h8_pins_t *pins, int states, int bit);
+int h8_sci_next(const h8_sci_t *sci);
 void h8_sci_receive(h8_sci_t *sci, UINT8 data);
 unsigned h8_sci_requests(const h8_sci_t *sci);           /* ERI, RXI, TXI and TEI, from bit 0 up */
 
@@ -115,6 +121,8 @@ void h8_timer16_write8(h8_timer16_t *t, unsigned reg, UINT8 data);
 /* 16 bits: TCNT, GRA, GRB, BRA, BRB */
 #define h8_timer16_word(t, reg) ((reg) ? &(t)->gr[((reg) - 1) & 3] : &(t)->tcnt)
 void h8_timer16_advance(h8_timer16_t *t, int states);
+/* @flags: those of TSR that matter */
+int h8_timer16_next(const h8_timer16_t *t, unsigned flags);
 #define h8_timer16_requests(t) ((unsigned)((t)->tier & (t)->tsr & 7))    /* IMIA, IMIB and OVI */
 
 void h8_timer8_reset(h8_timer8_t *t);
@@ -122,6 +130,7 @@ UINT8 h8_timer8_read(h8_timer8_t *t, unsigned reg);      /* TCR, TCSR, TCORA, TC
 void h8_timer8_write(h8_timer8_t *t, unsigned reg, UINT8 data);
 /* @dividers: for each of the 3 clocks, and the extra bit */
 void h8_timer8_advance(h8_timer8_t *t, const UINT16 dividers[6], int states);
+int h8_timer8_next(const h8_timer8_t *t, const UINT16 dividers[6], unsigned flags);
 unsigned h8_timer8_requests(const h8_timer8_t *t);       /* CMIA, CMIB and OVI */
 
 void h8_adc_reset(h8_adc_t *adc);
@@ -129,6 +138,7 @@ UINT8 h8_adc_read(h8_adc_t *adc, unsigned reg);          /* the results from 0, 
 void h8_adc_write(h8_adc_t *adc, unsigned reg, UINT8 data);
 void h8_adc_trigger(h8_adc_t *adc);                      /* the pin ADTRG */
 void h8_adc_advance(h8_adc_t *adc, const h8_pins_t *pins, int states);
+#define h8_adc_next(adc) ((adc)->busy ? MAX((int)(adc)->left, 1) : H8_NEVER)
 #define h8_adc_requests(adc) (((adc)->adcsr & 0xC0) == 0xC0)
 
 UINT8 h8_port_read(const h8_port_t *port, const h8_pins_t *pins, unsigned number);

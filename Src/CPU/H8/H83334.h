@@ -60,11 +60,16 @@ typedef struct h83334
 
    const bus_t *bus;
    const h8_pins_t *pins;
+   bool (*steady)(void *object, UINT32 addr);
+   int left;                                             /* of this run, at the start of the CPU's last one, */
+   int synced;                                           /* and how far the timers and so on are in that */
 } h83334_t;
 
 /* @bus: what is outside of the chip, asked for 8 bits. It has to stay, as have @pins and @rom, which is read
  * without it. */
 void h83334_init(h83334_t *chip, const bus_t *bus, const h8_pins_t *pins, const UINT8 *rom, UINT32 rom_size);
+/* As h83002_skip_idle() */
+void h83334_skip_idle(h83334_t *chip, bool (*steady)(void *object, UINT32 addr));
 void h83334_reset(h83334_t *chip);
 
 /* Returns the states used: some more than asked for */
