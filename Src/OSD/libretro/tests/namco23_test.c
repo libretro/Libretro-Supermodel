@@ -271,6 +271,9 @@ static void test_mips_jit(void)
          r4650_map(c, 0, sizeof(memory[k]), memory[k], true);
          r4650_reset(c);
          r4650_use_jit(c, k != 0);
+#ifdef R4650_JIT
+         CHECK(!c->jit == !k);
+#endif
          c->cp0[12] = 0x2000FC01 | (program & 2 ? 0x04000000 : 0);
          c->fcr31   = program & 4 ? 0x01000000 | (program >> 3 & 3) : 0;
          c->pc      = 0x1000;

@@ -79,8 +79,6 @@ typedef struct r4650
    UINT8 linked;                        /* LL */
    UINT8 reserved[6];
 
-   UINT32 *read_page[R4650_PAGES];
-   UINT32 *write_page[R4650_PAGES];
    const bus_t *bus;
    bool (*steady)(void *object, UINT32 addr);
    UINT32 mask;                         /* of addresses */
@@ -98,6 +96,9 @@ typedef struct r4650
    struct r4650_jit *jit;               /* the recompiler, if it is on, */
    bool jit_failed;                     /* and that there was no memory for it */
    UINT32 jit_target;                   /* where a jump of one of its blocks goes, until its delay slot is done */
+   /* Last, so that all else is near to the start */
+   UINT32 *read_page[R4650_PAGES];
+   UINT32 *write_page[R4650_PAGES];
 } r4650_t;
 
 /* @bus: aligned addresses of 28 bits, or 29 with @wide, asked for 8, 16 and 32 bits. It has to stay.

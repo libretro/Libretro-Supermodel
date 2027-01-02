@@ -30,9 +30,14 @@
 
 #include "R4650.h"
 
-/* There is one for x86 of 64 bits so far */
-#if !defined(NO_PPC_JIT) && (defined(__x86_64__) || defined(_M_X64)) \
+/* Which one there is, for the same systems as the PowerPC's: see ppc_regs.h */
+#if defined(HAVE_PPC_JIT) && defined(__aarch64__)
+#define R4650_JIT_ARM64
+#elif !defined(NO_PPC_JIT) && (defined(__x86_64__) || defined(_M_X64)) \
    && (defined(_WIN32) || defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__))
+#define R4650_JIT_X86
+#endif
+#if defined(R4650_JIT_X86) || defined(R4650_JIT_ARM64)
 #define R4650_JIT
 #endif
 

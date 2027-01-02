@@ -1849,12 +1849,12 @@ void r4650_reset(r4650_t *c)
 void r4650_save_state(const r4650_t *c, blockfile_t *file, const char *name)
 {
    blockfile_new_block(file, name, "");
-   blockfile_write(file, c, offsetof(r4650_t, read_page));
+   blockfile_write(file, c, offsetof(r4650_t, bus));
 }
 
 void r4650_load_state(r4650_t *c, blockfile_t *file, const char *name)
 {
-   if (!blockfile_find_block(file, name) || !blockfile_read(file, c, offsetof(r4650_t, read_page)))
+   if (!blockfile_find_block(file, name) || !blockfile_read(file, c, offsetof(r4650_t, bus)))
       return;
    c->check_irq = true;
    memset(&c->idle, 0, sizeof(c->idle));

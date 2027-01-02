@@ -1143,6 +1143,8 @@ void retro_unload_game(void)
    net_link_close();
    options_set_game(NULL);
    session_end();
+   /* The Switch has one buffer for code, that the next game's CPU may want */
+   ppc_shutdown();
    reset_state();
    options_update_visibility();
    write_profile();
