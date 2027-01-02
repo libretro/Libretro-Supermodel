@@ -1571,6 +1571,7 @@ static void read_controls(namco21_t *m)
       case STARBLADE:
          m->analog[1] = scale(MAX(x, 1), 0, 0xFF);
          m->analog[2] = scale(y, 0x18, 0xE8);
+         more        |= BUTTON(in->analog_joy_event1, 1) | BUTTON(in->analog_joy_event2, 0);
          break;
       case SOLVALOU:                     /* what would be its start buttons is for the developers */
          m->analog[1] = scale(MAX(x, 1), 0, 0xFF);
