@@ -43,30 +43,9 @@
 
 #include "OSD/Logger.h"
 #include "TMS32025.h"
+#include "TMS32025Jit.h"
 
 #define CLK TMS32025_CLOCKS
-
-/* st0 */
-#define ARP_REG   0xE000            /* which address register is used */
-#define OV_FLAG   0x1000            /* there was an overflow */
-#define OVM_FLAG  0x0800            /* overflows saturate */
-#define ST0_ONES  0x0400
-#define INTM_FLAG 0x0200            /* no interrupts */
-#define DP_REG    0x01FF            /* page of direct addresses */
-
-/* st1 */
-#define ARB_REG   0xE000            /* what ARP was before */
-#define CNF_FLAG  0x1000            /* B0 is program memory */
-#define TC_FLAG   0x0800            /* result of tests */
-#define SXM_FLAG  0x0400            /* operands have a sign */
-#define C_FLAG    0x0200
-#define ST1_ONES  0x0180
-#define HM_FLAG   0x0040
-#define FSM_FLAG  0x0020            /* the serial port waits for frames */
-#define XF_FLAG   0x0010
-#define FO_FLAG   0x0008
-#define TXM_FLAG  0x0004            /* and the chip begins them */
-#define PM_REG    0x0003            /* how products are shifted */
 
 #define OV    (c->st0 & OV_FLAG)
 #define OVM   (c->st0 & OVM_FLAG)
@@ -141,7 +120,10 @@ static void write_program(tms32025_t *c, UINT32 addr, UINT32 value)
    if (addr >= 0xFF00 && CNF)
       c->b0[addr & 0xFF] = (UINT16)value;
    else
+   {
       c->bus->write_program(c->bus->object, addr, value);
+      tms32025_program_written(c, addr);
+   }
    c->changed = 1;
 }
 
@@ -178,7 +160,7 @@ static INLINE UINT32 read_data(tms32025_t *c, UINT32 addr)
          return c->b2[addr & 0x1F];
       return read_chip(c, addr);
    }
-   page = c->bus->data[addr >> TMS32025_PAGE_SHIFT];
+   page = c->read_page[addr >> TMS32025_PAGE_SHIFT];
    if (page)
       return page[addr & TMS32025_PAGE_MASK];
    return c->bus->read_data(c->bus->object, addr);
@@ -256,7 +238,13 @@ static INLINE void write_data(tms32025_t *c, UINT32 addr, UINT32 value)
    }
    page = c->bus->data[addr >> TMS32025_PAGE_SHIFT];
    if (page)
+   {
       write_word(c, &page[addr & TMS32025_PAGE_MASK], value);
+#ifdef TMS32025_JIT
+      if (c->jit)
+         tms32025_jit_data_written(c, addr);
+#endif
+   }
    else
    {
       c->changed = 1;
@@ -1725,7 +1713,7 @@ static bool is_fixed(const tms32025_t *c)
    }
    else
       addr |= DP;
-   return addr < 0x400 ? addr >= 0x60 && addr < 0x80 : c->bus->data[addr >> TMS32025_PAGE_SHIFT] != NULL;
+   return addr < 0x400 ? addr >= 0x60 && addr < 0x80 : c->read_page[addr >> TMS32025_PAGE_SHIFT] != NULL;
 }
 
 /* RPT and RPTK have the next instruction executed several times */
@@ -1774,9 +1762,15 @@ static void check_loop(tms32025_t *c)
 
       if (length > 0 && most >= length)
          run_timer(c, most / length * length);
+      c->loop_misses = 0;
    }
    else if (!c->changed)
    {
+      if (!same)
+         c->loop_misses = 0;
+      else if (c->loop_misses < 10)
+         c->loop_misses++;
+      c->loop_skips = same ? (1u << c->loop_misses) - 1 : 0;
       memcpy(c->loop, c, sizeof(c->loop));
       c->loop_ifr = c->ifr;
    }
@@ -1940,6 +1934,107 @@ branched:
    } while (c->icount > c->limit);
 }
 
+/******************************************************************************
+ For the Recompiler
+******************************************************************************/
+
+#ifdef TMS32025_JIT
+void tms32025_interpret(tms32025_t *c)
+{
+   run_until_limit(c);
+}
+
+void tms32025_step(tms32025_t *c)
+{
+   int cycles = 0;
+
+   if ((c->ifr & c->imr) && !INTM)
+      cycles  = take_interrupt(c);
+   fetch(c);
+   c->cycles  = cycles;
+   execute(c);
+   if (c->repeat == 2)
+      repeat_next(c);
+   if (!c->dead)
+      c->icount -= c->cycles;
+}
+
+void tms32025_operate(tms32025_t *c, UINT32 op)
+{
+   c->opcode = (UINT16)op;
+   if (OP_H == 0xCE)
+      opcodes_ce[OP_L].function(c);
+   else
+      opcodes_main[OP_H].function(c);
+}
+
+UINT32 tms32025_read(tms32025_t *c, UINT32 addr)
+{
+   return read_data(c, addr);
+}
+
+void tms32025_write(tms32025_t *c, UINT32 addr, UINT32 value)
+{
+   write_data(c, addr, LO16(value));
+}
+
+void tms32025_push(tms32025_t *c, UINT32 value)
+{
+   push_stack(c, value);
+}
+
+UINT32 tms32025_pop(tms32025_t *c)
+{
+   return pop_stack(c);
+}
+
+void tms32025_divide(tms32025_t *c, UINT32 value, unsigned count)
+{
+   repeat_subc(c, value, count);
+}
+#endif
+
+static bool jit_enabled = true;
+
+void tms32025_set_jit_enabled(bool on)
+{
+   jit_enabled = on;
+}
+
+bool tms32025_get_jit_enabled(void)
+{
+   return jit_enabled;
+}
+
+void tms32025_use_jit(tms32025_t *c, bool on)
+{
+#ifdef TMS32025_JIT
+   if (on && !c->jit && !c->jit_failed)
+      c->jit_failed = !tms32025_jit_create(c);
+   else if (!on && c->jit)
+      tms32025_jit_free(c);
+#else
+   (void)c;
+   (void)on;
+#endif
+}
+
+void tms32025_free(tms32025_t *c)
+{
+   tms32025_use_jit(c, false);
+}
+
+void tms32025_program_written(tms32025_t *c, UINT32 addr)
+{
+#ifdef TMS32025_JIT
+   if (c->jit)
+      tms32025_jit_written(c, addr);
+#else
+   (void)c;
+   (void)addr;
+#endif
+}
+
 int tms32025_run(tms32025_t *c, int clocks)
 {
    if (c->dead)
@@ -1961,7 +2056,12 @@ int tms32025_run(tms32025_t *c, int clocks)
       int end;
 
       set_limit(c);
-      run_until_limit(c);
+#ifdef TMS32025_JIT
+      if (c->jit)
+         tms32025_jit_run(c);
+      else
+#endif
+         run_until_limit(c);
       if (c->dead)
          return clocks;
       end = c->timed - TIMER_LEFT(c);
@@ -2001,9 +2101,13 @@ void tms32025_interrupt(tms32025_t *c, enum tms32025_irq irq)
 
 void tms32025_init(tms32025_t *c, const tms32025_bus_t *bus, const UINT16 *rom)
 {
+   unsigned i;
+
    memset(c, 0, sizeof(*c));
    c->bus = bus;
    memcpy(c->program, bus->program, sizeof(c->program));
+   for (i = 0; i < TMS32025_PAGES; i++)
+      c->read_page[i] = bus->data[i] ? bus->data[i] : bus->data_read[i];
    if (rom)
       c->program[0] = rom;
    c->st1    = ST1_ONES;
@@ -2041,4 +2145,8 @@ void tms32025_load_state(tms32025_t *c, blockfile_t *file, const char *name)
 {
    if (blockfile_find_block(file, name))
       blockfile_read(file, c, offsetof(tms32025_t, bus));
+#ifdef TMS32025_JIT
+   if (c->jit)                          /* the programs are others, too */
+      tms32025_jit_flush(c);
+#endif
 }

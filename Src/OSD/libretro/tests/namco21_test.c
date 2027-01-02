@@ -119,7 +119,10 @@ static UINT32 run_c68(bool saves)
       for (i = 0; i < 300; i++)
       {
          if (!(next_random() & 7))
-            m740_set_line(&cpu, (enum m740_line)(next_random() % 3), (next_random() & 1) != 0);
+         {
+            const bool on = (next_random() & 1) != 0;  /* first: compilers don't agree on the order of arguments */
+            m740_set_line(&cpu, (enum m740_line)(next_random() % 3), on);
+         }
          add_to_hash((UINT32)m740_run(&cpu, 100));
          add_to_hash((UINT32)cpu.pc << 16 | cpu.sp);
          add_to_hash((UINT32)cpu.a << 24 | (UINT32)cpu.x << 16 | (UINT32)cpu.y << 8 | cpu.p);
@@ -205,7 +208,10 @@ static UINT32 run_6809(bool saves)
       for (i = 0; i < 300; i++)
       {
          if (!(next_random() & 7))
-            m6809_set_line(&cpu, (enum m6809_line)(next_random() % M6809_LINES), (next_random() & 3) == 0);
+         {
+            const bool on = (next_random() & 3) == 0;
+            m6809_set_line(&cpu, (enum m6809_line)(next_random() % M6809_LINES), on);
+         }
          add_to_hash((UINT32)m6809_run(&cpu, 100));
          add_to_hash((UINT32)cpu.x << 16 | cpu.y);
          add_to_hash((UINT32)cpu.u << 16 | cpu.s);
@@ -497,6 +503,140 @@ static void test_loops(void)
       }
    }
    CHECK(skipped > 10000);
+}
+
+/******************************************************************************
+ The Recompiler of a DSP
+******************************************************************************/
+
+static void random_instruction(UINT16 *code, unsigned *at)
+{
+   /* Upper bytes that are more likely than others */
+   static const UINT8 usual[]    = { 0x20, 0x60, 0x3C, 0x3D, 0x3A, 0x10, 0x00, 0x38, 0x68, 0x30, 0x70, 0x40, 0x44, 0x48, 0x7D, 0x7C, 0xC8, 0x90 };
+   static const UINT8 others[]   = { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x14, 0x15, 0x16, 0x18, 0x19, 0x1B, 0x26, 0x27, 0x34, 0xA2 };
+   static const UINT8 branches[] = { 0x5E, 0x5F, 0xF1, 0xF2, 0xF3, 0xF4, 0xF5, 0xF6, 0xF8, 0xF9, 0xFB, 0xFB, 0xFE, 0xFF, 0xFA };
+   const UINT32 random = next_random();
+   const UINT32 low    = random >> 16 & 1 ? 0x80 | (random >> 8 & 0x3F) : random >> 8 & 0x7F;
+
+   switch (random & 7)
+   {
+      case 0:
+         code[*at]     = (UINT16)(branches[next_random() % ARRAY_SIZE(branches)] << 8 | (0x80 | (random >> 8 & 0x2F)));
+         code[*at + 1] = (UINT16)(0x8000 + (next_random() & 3 ? (*at + 0x1000 - next_random() % 24) & 0xFFF : next_random() & 0xFFF));
+         *at          += 2;
+         break;
+      case 1:
+         code[(*at)++] = (UINT16)(0xCE00 | others[next_random() % ARRAY_SIZE(others)]);
+         break;
+      case 2:
+         code[*at]     = (UINT16)(0xD000 | (random >> 8 & 0xF00) | (next_random() % 7));
+         code[*at + 1] = (UINT16)next_random();
+         *at          += 2;
+         break;
+      case 3:                                          /* a division, or another repetition */
+         code[*at]     = (UINT16)(0xCB00 | (random >> 20 & 15));
+         code[*at + 1] = (UINT16)(0x4700 | (random >> 16 & 1 ? 0x80 : low));
+         *at          += 2;
+         break;
+      case 4:                                          /* any */
+         code[(*at)++] = (UINT16)next_random();
+         break;
+      default:
+         code[(*at)++] = (UINT16)((usual[next_random() % ARRAY_SIZE(usual)] | (random >> 24 & 1)) << 8 | low);
+         break;
+   }
+}
+
+/* The interpreter and the recompiler have to leave the same after each run. The program is in the data as well, so that it can
+ * change itself. */
+static void test_recompiler(void)
+{
+   static UINT16 start[0x1000], code[2][0x1000];
+   static test_dsp_t pair[2];
+   unsigned run, i, k, used_it = 0;
+
+   for (run = 1; run <= 1500; run++)
+   {
+      unsigned at = 0;
+
+      seed = run * 2654435761u;
+      for (i = 0; i < ARRAY_SIZE(start); i += 2)
+      {
+         start[i]     = 0xFF80;
+         start[i + 1] = (UINT16)(0x8000 | (next_random() & 0xFFF));
+      }
+      while (at < ARRAY_SIZE(code[0]) - 2)
+         random_instruction(code[0], &at);
+      memcpy(code[1], code[0], sizeof(code[0]));
+      for (k = 0; k < 2; k++)
+      {
+         test_dsp_t *t        = &pair[k];
+         memset(t, 0, sizeof(*t));
+         t->bus.object        = t;
+         t->bus.read_program  = test_read;
+         t->bus.write_program = test_write;
+         t->bus.read_data     = test_read;
+         t->bus.write_data    = test_write;
+         t->bus.read_io       = test_read_io;
+         t->bus.write_io      = test_write;
+         t->bus.bio           = test_bio;
+         t->bus.steady        = run & 1 ? test_steady : NULL;
+         t->bus.program[8]    = code[k];
+         t->bus.data[9]       = code[k];
+         t->bus.data[10]      = t->ram;
+         tms32025_init(&t->dsp, &t->bus, start);
+         tms32025_reset(&t->dsp);
+      }
+      for (i = 0; i < 8; i++)
+         pair[0].dsp.ar[i] = pair[1].dsp.ar[i] = (UINT16)(next_random() & 7 ? 0xA000 | (next_random() & 0xFFF) : 0x200 | (next_random() & 0x1FF));
+      tms32025_use_jit(&pair[1].dsp, true);
+      used_it += pair[1].dsp.jit != NULL;
+      for (i = 0; i < 40; i++)
+      {
+         tms32025_t *a     = &pair[0].dsp;
+         tms32025_t *b     = &pair[1].dsp;
+         const int clocks  = 1 + (int)(next_random() % (i & 1 ? 60 : 3000));
+         const bool irq    = (next_random() & 7) == 0;
+         const UINT32 word = next_random();
+         int used[2];
+
+         for (k = 0; k < 2; k++)
+         {
+            tms32025_t *c = &pair[k].dsp;
+            if (irq)
+               tms32025_interrupt(c, TMS32025_INT0);
+            if (i % 8 == 7)
+            {
+               code[k][word & 0xFFF] = 0x5500;
+               tms32025_program_written(c, 0x8000 | (word & 0xFFF));
+            }
+            used[k] = tms32025_run(c, clocks);
+         }
+         /* What is only for the instruction that is being done */
+         b->old_acc  = a->old_acc;
+         b->alu      = a->alu;
+         b->address  = a->address;
+         b->external = a->external;
+         b->opcode   = a->opcode;
+         b->ppc      = a->ppc;
+         b->pfc      = a->pfc;
+         if (     used[0] != used[1] || pair[0].written != pair[1].written || memcmp(a, b, offsetof(tms32025_t, bus))
+               || memcmp(pair[0].ram, pair[1].ram, sizeof(pair[0].ram)) || memcmp(code[0], code[1], sizeof(code[0])))
+         {
+            printf("The DSP's recompiler is wrong: %u %u, at %X and %X\n", run, i, (unsigned)a->pc, (unsigned)b->pc);
+            failures++;
+            tms32025_free(b);
+            return;
+         }
+         if (a->dead)
+         {
+            a->dead  = b->dead = 0;
+            a->pc    = b->pc   = (UINT16)(0x8000 | (word & 0xFFF));
+         }
+      }
+      tms32025_free(&pair[1].dsp);
+   }
+   printf("The DSP's recompiler was %s.\n", used_it ? "tested" : "not there");
 }
 
 /******************************************************************************
@@ -987,6 +1127,7 @@ int main(void)
    check_hash("YM2151 with states", run_ym2151(true), 0x7A141FD6);
    test_resampler();
    test_loops();
+   test_recompiler();
    test_machine();
    test_transfer();
    test_driver();

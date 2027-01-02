@@ -790,7 +790,10 @@ static bool write_driver(namco21_t *m, UINT32 addr, UINT32 data, UINT32 mask)
          return true;
       case 0x28:                         /* with the last word it starts */
          if (addr < 0x282000)
+         {
             write_half(&m->dsp_program[MASTER][index & 0xFFF], data, mask);
+            tms32025_program_written(&m->dsp[MASTER], index & 0xFFF);
+         }
          if (addr == 0x281FFE)
             s->dsps_run = 1;
          return true;
@@ -1743,6 +1746,10 @@ void namco21_run_frame(namco21_t *m, bool skip_render, INT16 *audio, unsigned au
    running_board      = m;
    m->is_seen         = m->uses_gpu ? !skip_render : m->picture != NULL;
    m->lines_drawn     = 0;
+   if (m->has_dsps || HAS_ONE_DSP(m))
+      tms32025_use_jit(&m->dsp[MASTER], tms32025_get_jit_enabled());
+   if (m->has_dsps && !HAS_ONE_DSP(m))
+      tms32025_use_jit(&m->dsp[SLAVE], tms32025_get_jit_enabled());
    read_controls(m);
    for (i = 0; i < LINES; i++)
    {
@@ -2195,6 +2202,8 @@ static void init_dsps(namco21_t *m)
    if (HAS_ONE_DSP(m))
    {
       bus->program[0]   = m->dsp_program[MASTER];
+      for (i = 0; i < 8; i++)
+         bus->data_read[8 + i] = &m->model_ram[i << TMS32025_PAGE_SHIFT];
       bus->write_program = driver_write_program;
       bus->read_data    = driver_read_data;
       bus->write_data   = driver_write_data;
@@ -2206,6 +2215,8 @@ static void init_dsps(namco21_t *m)
    {
       for (i = 0; i < 4; i++)
          bus->program[8 + i] = &m->dsp_program[MASTER][i << TMS32025_PAGE_SHIFT];
+      for (i = 0; i < 8; i++)
+         bus->data_read[8 + i] = &m->dsp_ram[i << TMS32025_PAGE_SHIFT];
       bus->write_program = master_write_program;
       bus->read_data    = master_read_data;
       bus->write_data   = master_write_data;
@@ -2338,6 +2349,8 @@ void namco21_free(namco21_t *m)
    net_ring_disconnect();
    if (running_board == m)
       running_board = NULL;
+   tms32025_free(&m->dsp[MASTER]);
+   tms32025_free(&m->dsp[SLAVE]);
    free(m->video);
    free(m->memory);
    free(m);

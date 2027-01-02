@@ -623,7 +623,10 @@ static void write_upload(namco22_t *m, UINT32 data)
       s->upload         = UPLOAD_WORDS;
    }
    else if (s->upload == UPLOAD_WORDS)
+   {
+      tms32025_program_written(&m->slave, 0x8000 + (s->upload_address & 0x1FFFu));
       m->slave_ram[s->upload_address++ & 0x1FFF] = (UINT16)data;
+   }
    else if (data == 0x00)
       set_slave(m, false);
    else if (data == 0x01)
@@ -700,7 +703,10 @@ static void slave_write_data(void *object, UINT32 addr, UINT32 data)
 {
    namco22_t *m = (namco22_t *)object;
    if (addr >= 0x8000 && addr < 0xA000)
+   {
       m->slave_ram[addr - 0x8000] = (UINT16)data;
+      tms32025_program_written(&m->slave, addr);
+   }
 }
 
 static UINT16 slave_read_io(void *object, UINT32 port)
@@ -2127,6 +2133,8 @@ void namco22_run_frame(namco22_t *m, bool skip, INT16 *audio, unsigned audio_fra
    unsigned i, k;
 
    m->skips = skip;
+   tms32025_use_jit(&m->master, tms32025_get_jit_enabled());
+   tms32025_use_jit(&m->slave, tms32025_get_jit_enabled());
    if (s->motor_frames > 0 && !--s->motor_frames)
       s->motor = s->motor_next;
    read_controls(m);
@@ -2587,6 +2595,8 @@ void namco22_free(namco22_t *m)
       return;
    net_ring_disconnect();
    board_bands_stop(&m->bands);
+   tms32025_free(&m->master);
+   tms32025_free(&m->slave);
    namco22_polygons_free(m->polygons);
    namco22_video_free(&m->video);
    free(m->memory);

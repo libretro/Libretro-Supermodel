@@ -68,7 +68,7 @@ m68k_test$(EXE): $(M68K_SOURCES) $(ROOT)/Src/CPU/68K/68K.h $(ROOT)/Src/CPU/68K/6
 # JIT_ABI=win64 has the x86-64 recompiler use the Windows calling convention elsewhere
 # For the ones of other processors, with qemu:
 #   make ppc_jit_test CC="aarch64-linux-gnu-gcc -static -DHAVE_PPC_JIT" && qemu-aarch64 ppc_jit_test 1
-#   make namco23_test CC="aarch64-linux-gnu-gcc -static -DHAVE_PPC_JIT" && qemu-aarch64 namco23_test
+#   make namco23_test CC="aarch64-linux-gnu-gcc -static -DHAVE_PPC_JIT" && qemu-aarch64 namco23_test, and so for namco21_test
 #   make namco23_test CC="arm-linux-gnueabihf-gcc -static -marm" && qemu-arm namco23_test
 #   make ppc_jit_test CC="arm-linux-gnueabihf-gcc -static -marm" && qemu-arm ppc_jit_test 1
 ppc_jit_test$(EXE): $(PPC_SOURCES) $(PPC_HEADERS)
@@ -152,18 +152,18 @@ model1_test$(EXE): $(MODEL1_SOURCES) $(ROOT)/Src/Model1/Model1.c $(ROOT)/Src/Mod
 # The test includes Namco21.c
 NAMCO21_SOURCES := namco21_test.c no_network.c $(ROOT)/Src/Network/net_ring.c $(ROOT)/Src/Namco21/Namco21Video.c $(ROOT)/Src/Namco22/Namco22Link.c $(ROOT)/Src/CPU/M740/M740.c \
                    $(ROOT)/Src/CPU/HD63705/HD63705.c \
-                   $(ROOT)/Src/CPU/M6809/M6809.c $(ROOT)/Src/CPU/TMS32025/TMS32025.c $(ROOT)/Src/Sound/C140.c $(ROOT)/Src/Sound/YM2151.c \
+                   $(ROOT)/Src/CPU/M6809/M6809.c $(wildcard $(ROOT)/Src/CPU/TMS32025/*.c) $(wildcard $(ROOT)/Src/CPU/Jit/*.c) $(ROOT)/Src/Sound/C140.c $(ROOT)/Src/Sound/YM2151.c \
                    $(ROOT)/Src/Sound/YMOperator.c $(ROOT)/Src/Sound/Resampler.c \
                    $(ROOT)/Src/Util/Config.c $(ROOT)/Src/OSD/Logger.c $(COMMON)/string/rstrtod.c $(ROOT)/Src/CPU/68K/68K.c $(ROOT)/Src/CPU/68K/68KLoops.c \
                    $(MUSASHI)/m68kcpu.c $(MUSASHI_OPS) $(ROOT)/Src/CPU/Bus.c $(ROOT)/Src/BlockFile.c \
                    $(COMMON)/features/features_cpu.c $(COMMON)/compat/compat_strl.c $(COMMON)/time/rtime.c
 
 namco21_test$(EXE): $(NAMCO21_SOURCES) $(ROOT)/Src/Namco21/Namco21.c $(wildcard $(ROOT)/Src/Namco21/*.h) $(ROOT)/Src/CPU/M740/M740.h $(ROOT)/Src/CPU/HD63705/HD63705.h $(ROOT)/Src/CPU/M6809/M6809.h $(ROOT)/Src/CPU/TMS32025/TMS32025.h
-	$(CC) $(CFLAGS) -std=gnu99 -w -I$(MUSASHI) -I$(MUSASHI)/generated $(NAMCO21_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
+	$(CC) $(CFLAGS) -std=gnu99 -w -I$(MUSASHI) -I$(MUSASHI)/generated $(if $(filter win64,$(JIT_ABI)),-DJIT_TEST_WIN64_ABI) $(NAMCO21_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
 
 # The test includes Namco22.c
 NAMCO22_SOURCES := namco22_test.c no_network.c $(BANDS_SOURCES) $(ROOT)/Src/Network/net_ring.c $(ROOT)/Src/Namco22/Namco22Link.c $(ROOT)/Src/Namco22/Namco22Polygons.c $(ROOT)/Src/Namco22/Namco22Video.c \
-                   $(ROOT)/Src/CPU/M37710/M37710.c $(ROOT)/Src/CPU/TMS32025/TMS32025.c $(ROOT)/Src/Sound/C352.c \
+                   $(ROOT)/Src/CPU/M37710/M37710.c $(wildcard $(ROOT)/Src/CPU/TMS32025/*.c) $(wildcard $(ROOT)/Src/CPU/Jit/*.c) $(ROOT)/Src/Sound/C352.c \
                    $(ROOT)/Src/Util/Config.c $(ROOT)/Src/OSD/Logger.c $(COMMON)/string/rstrtod.c $(ROOT)/Src/CPU/68K/68K.c $(ROOT)/Src/CPU/68K/68KLoops.c \
                    $(MUSASHI)/m68kcpu.c $(MUSASHI_OPS) $(ROOT)/Src/CPU/Bus.c $(ROOT)/Src/BlockFile.c \
                    $(COMMON)/features/features_cpu.c $(COMMON)/compat/compat_strl.c $(COMMON)/time/rtime.c

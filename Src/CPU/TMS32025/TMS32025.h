@@ -70,6 +70,7 @@ typedef struct tms32025_bus
     * in the chip comes first: ROM in program page 0, RAM below 400 in data page 0. */
    const UINT16 *program[TMS32025_PAGES];
    UINT16 *data[TMS32025_PAGES];
+   const UINT16 *data_read[TMS32025_PAGES];                    /* and where only what is written has one */
    UINT16 (*read_program)(void *object, UINT32 addr);
    void (*write_program)(void *object, UINT32 addr, UINT32 value);
    UINT16 (*read_data)(void *object, UINT32 addr);
@@ -121,12 +122,23 @@ typedef struct tms32025
    int left;                        /* clocks that tms32025_stop() took from this run */
    /* A loop that may only wait: whether anything but the registers has changed in it, what those were at its
     * start, and when that was */
-   UINT8 changed;
+   UINT32 changed;
    UINT8 loop_known;
    UINT8 loop_ifr;
+   UINT8 jit_failed;                /* there was no memory for it */
    UINT16 loop_pc;
    int loop_icount;
    UINT32 loop[TMS32025_LOOP_WORDS];
+   /* The recompiler, if it is on. Its blocks come back with loop_ended where check_loop() may have something to skip, but
+    * not for the next loop_skips times: that is for loops that don't wait. */
+   struct tms32025_jit *jit;
+   const UINT8 *jit_entry;          /* where it goes in */
+   UINT32 loop_ended, loop_skips;
+   int loop_misses;
+   const UINT16 *read_page[TMS32025_PAGES];
+   /* Parts of 100 words of the data, with CNF clear and set. NULL is for a handler, or a program that has blocks. */
+   const UINT16 *jit_read[2][0x100];
+   UINT16 *jit_write[2][0x100];
 } tms32025_t;
 
 /* @rom: the 1000 words in the chip, or NULL if program memory is all outside.
@@ -135,9 +147,18 @@ void tms32025_init(tms32025_t *dsp, const tms32025_bus_t *bus, const UINT16 *rom
 /* The RAM stays as it is */
 void tms32025_reset(tms32025_t *dsp);
 
+/* With the recompiler, if there is one for this machine: it gives the same. tms32025_free() is for what it takes. */
+void tms32025_use_jit(tms32025_t *dsp, bool on);
+void tms32025_free(tms32025_t *dsp);
+/* Whether machines are to have it */
+void tms32025_set_jit_enabled(bool on);
+bool tms32025_get_jit_enabled(void);
+/* Something else, or a handler, has written a word of program memory that has a page */
+void tms32025_program_written(tms32025_t *dsp, UINT32 addr);
+
 /* Returns the clocks used: some more than asked for */
 int tms32025_run(tms32025_t *dsp, int clocks);
-/* From a handler: this is the last instruction of the run, and what is left of it does not count as used */
+/* From a handler, but for read_data: this is the last instruction of the run, and what is left of it does not count as used */
 void tms32025_stop(tms32025_t *dsp);
 /* Not from a handler */
 void tms32025_interrupt(tms32025_t *dsp, enum tms32025_irq irq);
