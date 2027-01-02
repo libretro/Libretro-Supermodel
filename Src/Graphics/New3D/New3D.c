@@ -238,6 +238,9 @@ typedef struct rom_model
    const new3d_mesh_t *meshes;
    unsigned num_meshes;
    UINT32 address;               /* 0 is an empty slot */
+   int num_vertices;
+   UINT32 drawn;                 /* the frame that it was seen in last */
+   UINT32 missing;               /* there was no room for it: r->room then, or 0 */
 } rom_model_t;
 
 /*
@@ -265,6 +268,7 @@ typedef struct ram_model
    polygon_t last;               /* its last polygon, for the model after it */
 } ram_model_t;
 
+#define ROM_MODELS         0x8000   /* slots to begin with. Few games need more. */
 #define RAM_MODELS         4096     /* slots, */
 #define MAX_RAM_MODELS     3000     /* and how many are used */
 #define MAX_RAM_WORDS      0x400000 /* of copies */
@@ -284,6 +288,8 @@ enum place
 };
 
 /* Static vertices that the GPU does not have yet */
+#define MOST_STAGED 0x10000      /* to keep room for */
+
 typedef struct staging
 {
    rhi_vertex_t *vertices;
@@ -384,10 +390,16 @@ typedef struct new3d
    mesh_pool_t ram_meshes;       /* of this frame */
    rom_model_t *rom_models;      /* a hash table */
    unsigned num_rom_models, rom_models_size;
+   int num_rom_drawn;            /* vertices of those that were seen in this frame, */
+   int num_rom_missing;          /* and of those for which there is no room */
+   UINT32 room;                  /* another number whenever there is more */
+   int num_decoded;              /* vertices of the last model, */
+   bool is_missing;              /* and whether there was no room for it */
 
    ram_model_t *ram_models;      /* another one, RAM_MODELS long */
    unsigned num_ram_models;
-   unsigned num_ram_words;       /* that there is room for in their copies */
+   UINT32 *ram_words;            /* their copies, MAX_RAM_WORDS, */
+   unsigned num_ram_words;       /* and how many are taken */
    mesh_pool_t kept_meshes;
    UINT32 frame;
 
@@ -413,7 +425,6 @@ typedef struct new3d
    bool edges;                   /* anti-aliased */
    bool wide_screen;
    bool no_white_flash;
-   bool rom_overflow;            /* no room for more ROM vertices, start again next frame */
    bool kept_overflow;           /* nor for more that are kept */
    bool no_keeping;              /* the ROM vertices need the room */
 } new3d_t;
@@ -470,6 +481,8 @@ static bool reserve(void **items, unsigned *capacity, unsigned needed, size_t it
    return true;
 }
 
+#define MESH_BLOCK 4096
+
 static new3d_mesh_t *mesh_pool_alloc(mesh_pool_t *pool, unsigned count)
 {
    mesh_block_t *block = pool->current;
@@ -478,7 +491,7 @@ static new3d_mesh_t *mesh_pool_alloc(mesh_pool_t *pool, unsigned count)
       block = block->next;
    if (!block || block->capacity - block->used < count)
    {
-      const unsigned capacity = count > 512 ? count : 512;
+      const unsigned capacity = count > MESH_BLOCK ? count : MESH_BLOCK;
       mesh_block_t *added     = (mesh_block_t *)malloc(sizeof(*added) + (capacity - 1) * sizeof(added->meshes[0]));
 
       if (!added)
@@ -974,6 +987,9 @@ static bool place_vertices(new3d_t *r, enum place place)
       staging_t *staging = place == PLACE_ROM ? &r->rom_staging : &r->kept_staging;
       const int first    = place == PLACE_ROM ? r->num_rom_vertices : FIRST_KEPT + r->num_kept_vertices;
 
+      /* One that does not fit is missing. The others of this frame are not in its way. */
+      if (place == PLACE_ROM && r->num_rom_vertices + (int)(staging->count + total) >= (r->no_keeping ? RHI_ROM_VERTS : FIRST_KEPT))
+         return false;
       if (!reserve((void **)&staging->vertices, &staging->max, staging->count + total, sizeof(*staging->vertices)))
          return false;
       for (i = r->first_material; i >= 0; i = r->materials[i].next)
@@ -1032,6 +1048,8 @@ static void decode_model(new3d_t *r, new3d_model_t *model, const UINT32 *data, c
    unsigned i;
    int m;
 
+   r->num_decoded     = 0;
+   r->is_missing      = false;
    if (!poly_in_bounds(data, end))
       return;
 
@@ -1056,6 +1074,8 @@ static void decode_model(new3d_t *r, new3d_model_t *model, const UINT32 *data, c
    }
    if (!num_polys)
       return;
+   for (i = 0; i < r->num_materials; i++)
+      r->num_decoded += r->materials[i].mesh.num_vertices;
 
    /* That tells where each goes */
    meshes = mesh_pool_alloc(place == PLACE_RAM ? &r->ram_meshes : place == PLACE_ROM ? &r->rom_meshes : &r->kept_meshes,
@@ -1063,6 +1083,7 @@ static void decode_model(new3d_t *r, new3d_model_t *model, const UINT32 *data, c
    if (!meshes || !place_vertices(r, place))
    {
       /* Decode the polygons even so, for the vertices the next model may share */
+      r->is_missing = true;
       for (i = 0; i < r->num_materials; i++)
       {
          r->materials[i].mesh.num_vertices = 0;
@@ -1114,14 +1135,26 @@ static rom_model_t *rom_model_slot(rom_model_t *models, unsigned size, UINT32 ad
    }
 }
 
-/* Keeps a decoded model */
+/* Each only counts once in a frame */
+static void see_rom_model(new3d_t *r, rom_model_t *known)
+{
+   if (known->drawn == r->frame)
+      return;
+   known->drawn           = r->frame;
+   if (known->missing)
+      r->num_rom_missing += known->num_vertices;
+   else
+      r->num_rom_drawn   += known->num_vertices;
+}
+
+/* Keeps a model that has just been decoded, or that it is missing */
 static void add_rom_model(new3d_t *r, UINT32 address, const new3d_model_t *model)
 {
    rom_model_t *slot;
 
    if (r->num_rom_models * 2 >= r->rom_models_size)
    {
-      const unsigned size = r->rom_models_size ? r->rom_models_size * 2 : 1024;
+      const unsigned size = r->rom_models_size ? r->rom_models_size * 2 : ROM_MODELS;
       rom_model_t *models = (rom_model_t *)calloc(size, sizeof(*models));
       unsigned i;
 
@@ -1137,11 +1170,16 @@ static void add_rom_model(new3d_t *r, UINT32 address, const new3d_model_t *model
       r->rom_models_size = size;
    }
 
-   slot             = rom_model_slot(r->rom_models, r->rom_models_size, address);
-   slot->address    = address;
-   slot->meshes     = model->meshes;
-   slot->num_meshes = model->num_meshes;
-   r->num_rom_models++;
+   slot               = rom_model_slot(r->rom_models, r->rom_models_size, address);
+   if (!slot->address)
+      r->num_rom_models++;
+   slot->address      = address;
+   slot->meshes       = model->meshes;
+   slot->num_meshes   = model->num_meshes;
+   slot->num_vertices = r->num_decoded;
+   slot->missing      = r->is_missing ? r->room : 0;
+   slot->drawn        = 0;
+   see_rom_model(r, slot);
 }
 
 /* The slot of a model in RAM, which is an empty one if @key is not in it. NULL if there is none left. */
@@ -1150,7 +1188,7 @@ static ram_model_t *ram_model_slot(new3d_t *r, UINT32 address)
    const UINT32 key = address + 1;
    unsigned slot    = (key * 2654435761u) >> 7;
 
-   if (!r->ram_models && !(r->ram_models = (ram_model_t *)calloc(RAM_MODELS, sizeof(*r->ram_models))))
+   if (!r->ram_models || !r->ram_words)
       return NULL;
    for (;; slot++)
    {
@@ -1166,24 +1204,40 @@ static ram_model_t *ram_model_slot(new3d_t *r, UINT32 address)
 /* Forgets all models in RAM, and that any are kept */
 static void drop_ram_models(new3d_t *r)
 {
-   unsigned i;
-
-   for (i = 0; r->ram_models && i < RAM_MODELS; i++)
-      free(r->ram_models[i].source);
-   free(r->ram_models);
+   if (r->num_ram_models)
+      memset(r->ram_models, 0, RAM_MODELS * sizeof(*r->ram_models));
    mesh_pool_rewind(&r->kept_meshes);
-   r->ram_models        = NULL;
    r->num_ram_models    = 0;
    r->num_ram_words     = 0;
    r->num_kept_vertices = 0;
    r->kept_overflow     = false;
 }
 
+/* Room for the copy of a model: what it has already, or a new place with some more. What it had is lost until all are dropped,
+ * which is as soon as there is no more. */
+static bool reserve_words(new3d_t *r, ram_model_t *known, unsigned needed)
+{
+   unsigned size = known->capacity ? known->capacity : 64;
+
+   if (needed <= known->capacity)
+      return true;
+   while (size < needed)
+      size          *= 2;
+   if (size > MAX_RAM_WORDS - r->num_ram_words)
+   {
+      r->num_ram_words = MAX_RAM_WORDS;
+      return false;
+   }
+   known->source     = r->ram_words + r->num_ram_words;
+   known->capacity   = size;
+   r->num_ram_words += size;
+   return true;
+}
+
 /* What the decoding of a model depends on. False if there is nothing to it, or no memory. */
 static bool study_model(new3d_t *r, ram_model_t *known, const UINT32 *data, const UINT32 *end)
 {
-   const unsigned capacity = known->capacity;
-   const UINT32 *h, *stop  = NULL;
+   const UINT32 *h, *stop = NULL;
    UINT32 *index;
 
    known->num_colours  = 0;
@@ -1208,9 +1262,8 @@ static bool study_model(new3d_t *r, ram_model_t *known, const UINT32 *data, cons
    if (!stop)
       return false;
 
-   if (!reserve((void **)&known->source, &known->capacity, (unsigned)(stop - data) + 2 * known->num_colours, sizeof(UINT32)))
+   if (!reserve_words(r, known, (unsigned)(stop - data) + 2 * known->num_colours))
       return false;
-   r->num_ram_words += known->capacity - capacity;
    known->num_words  = (unsigned)(stop - data);
    memcpy(known->source, data, known->num_words * sizeof(UINT32));
    index = known->source + known->num_words;
@@ -1344,10 +1397,11 @@ static void draw_model(new3d_t *r, UINT32 address)
    {
       if (r->rom_models_size)
       {
-         const rom_model_t *known = rom_model_slot(r->rom_models, r->rom_models_size, address);
+         rom_model_t *known = rom_model_slot(r->rom_models, r->rom_models_size, address);
 
-         if (known->address)
+         if (known->address && (!known->missing || known->missing == r->room))
          {
+            see_rom_model(r, known);
             model->meshes     = known->meshes;
             model->num_meshes = known->num_meshes;
             return;
@@ -2298,16 +2352,20 @@ static void flush_vertices(new3d_t *r)
    r->num_kept_vertices += (int)r->kept_staging.count;
    r->kept_staging.count = 0;
 
-   /* If they do not fit the new ROM models are missing for one frame. The
-    * others are still in it, so all are dropped at the start of the next. */
-   if (r->num_rom_vertices + (int)r->rom_staging.count >= (r->no_keeping ? RHI_ROM_VERTS : FIRST_KEPT))
-   {
-      r->rom_overflow = true;
-      return;
-   }
    upload_static(r, &r->rom_staging, r->num_rom_vertices);
    r->num_rom_vertices += (int)r->rom_staging.count;
    r->rom_staging.count = 0;
+   /* A game can show nearly all that it has at once when it starts. That much is not needed again. */
+   if (r->rom_staging.max > MOST_STAGED)
+   {
+      rhi_vertex_t *smaller = (rhi_vertex_t *)realloc(r->rom_staging.vertices, MOST_STAGED * sizeof(*smaller));
+
+      if (smaller)
+      {
+         r->rom_staging.vertices = smaller;
+         r->rom_staging.max      = MOST_STAGED;
+      }
+   }
 }
 
 static void new3d_render_frame(void *object)
@@ -2323,24 +2381,29 @@ static void new3d_render_frame(void *object)
    r->num_models   = 0;
    r->num_siblings = 0;
    mesh_pool_rewind(&r->ram_meshes);
-   if (r->rom_overflow)
+   /* Some models had no room. All are dropped if they fit without those that are not seen any more, or if these are many. If
+    * the scene is just too large, what there is of it stays. */
+   if (     r->num_rom_missing && r->no_keeping
+         && (r->num_rom_drawn + r->num_rom_missing < RHI_ROM_VERTS || r->num_rom_drawn < r->num_rom_vertices / 8 * 7))
    {
       mesh_pool_rewind(&r->rom_meshes);
       if (r->rom_models)
          memset(r->rom_models, 0, r->rom_models_size * sizeof(*r->rom_models));
       r->num_rom_models    = 0;
-      r->rom_staging.count = 0;
       r->num_rom_vertices  = 0;
-      r->rom_overflow      = false;
+      r->num_rom_missing   = 0;
       r->no_keeping        = false;
    }
 
    /* The room for models that are kept: the ROM needs it, or many in it are not drawn any more */
-   if (!r->no_keeping && r->num_rom_vertices > FIRST_KEPT - KEPT_MARGIN)
+   if (!r->no_keeping && (r->num_rom_missing || r->num_rom_vertices > FIRST_KEPT - KEPT_MARGIN))
    {
       drop_ram_models(r);
       r->no_keeping = true;
+      r->room++;
    }
+   r->num_rom_drawn   = 0;
+   r->num_rom_missing = 0;
    if (     (r->kept_overflow && r->num_kept_drawn < r->num_kept_vertices / 2)
          || r->num_ram_models >= MAX_RAM_MODELS || r->num_ram_words >= MAX_RAM_WORDS)
       drop_ram_models(r);
@@ -2536,8 +2599,9 @@ static void new3d_free(void *object)
       new3d_gl_free(&r->gl);
    mesh_pool_free(&r->rom_meshes);
    mesh_pool_free(&r->ram_meshes);
-   drop_ram_models(r);
    mesh_pool_free(&r->kept_meshes);
+   free(r->ram_models);
+   free(r->ram_words);
    free(r->siblings);
    free(r->nodes);
    free(r->models);
@@ -2567,6 +2631,23 @@ bool new3d_create(render3d_t *render, const new3d_config_t *config)
    for (i = 0; i < 4; i++)
       retro_atomic_int_init(&r->los_visible[i], 0);
    new3d_set_stepping(r, 0x10);
+   r->room           = 1;
+
+   /* As much as games mostly need, so that it is not looked for while they run. It works without, too. */
+   r->ram_models     = (ram_model_t *)calloc(RAM_MODELS, sizeof(*r->ram_models));
+   r->ram_words      = (UINT32 *)malloc(MAX_RAM_WORDS * sizeof(*r->ram_words));
+   r->rom_models     = (rom_model_t *)calloc(ROM_MODELS, sizeof(*r->rom_models));
+   if (r->rom_models)
+      r->rom_models_size = ROM_MODELS;
+   reserve((void **)&r->rom_staging.vertices, &r->rom_staging.max, MOST_STAGED, sizeof(*r->rom_staging.vertices));
+   reserve((void **)&r->kept_staging.vertices, &r->kept_staging.max, 0x4000, sizeof(*r->kept_staging.vertices));
+   reserve((void **)&r->ram_staging, &r->max_ram_staged, 0x4000, sizeof(*r->ram_staging));
+   reserve((void **)&r->models, &r->max_models, 0x2000, sizeof(*r->models));
+   reserve((void **)&r->nodes, &r->max_nodes, 128, sizeof(*r->nodes));
+   reserve((void **)&r->siblings, &r->max_siblings, 1024, sizeof(*r->siblings));
+   reserve((void **)&r->materials, &r->max_materials, 512, sizeof(*r->materials));
+   reserve((void **)&r->buckets, &r->max_buckets, 1109, sizeof(*r->buckets));
+   reserve((void **)&r->poly_materials, &r->max_poly_materials, 0x1000, sizeof(*r->poly_materials));
 
    if (r->rhi)
    {

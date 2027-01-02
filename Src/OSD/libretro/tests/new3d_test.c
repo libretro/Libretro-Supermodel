@@ -400,7 +400,7 @@ static void put_big_model(UINT32 *to, UINT32 seed)
 
 static void test_big_scenes(void)
 {
-   unsigned i, n, sent = 0;
+   unsigned i, n, sent = 0, missing = 0;
 
    CHECK(create(&renderer, false));
    start(0x1000);
@@ -428,6 +428,20 @@ static void test_big_scenes(void)
       }
       CHECK(is_drawn_right(false, &sent));
    }
+   /* And more than that: where there is no more room models are missing in a frame, but not in the next one of the same scene */
+   for (n = 120; n < 260; n++)
+   {
+      for (i = 0; i < 2; i++)
+      {
+         put_big_model(vrom + 0x400000 + (n * 2 + i) * 23000, n * 2 + i);
+         lo[0x1007 + i * 10] = 0x01000000 | (0x400000 + (n * 2 + i) * 23000);
+      }
+      if (is_drawn_right(false, &sent))
+         continue;
+      missing++;
+      CHECK(is_drawn_right(false, &sent));
+   }
+   CHECK(missing > 0 && missing < 10);
    renderer.free(renderer.real3d.object);
 }
 
