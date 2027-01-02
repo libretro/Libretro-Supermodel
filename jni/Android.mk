@@ -109,6 +109,7 @@ SOURCES_C := \
     $(CORE_DIR)/Src/CPU/M6809/M6809.c \
     $(CORE_DIR)/Src/CPU/M740/M740.c \
     $(CORE_DIR)/Src/CPU/MIPS3/R4650.c \
+    $(CORE_DIR)/Src/CPU/MIPS3/R4650Jit.c \
     $(CORE_DIR)/Src/CPU/TMS32025/TMS32025.c \
     $(CORE_DIR)/Src/System32/System32.c \
     $(CORE_DIR)/Src/System32/System32Comm.c \

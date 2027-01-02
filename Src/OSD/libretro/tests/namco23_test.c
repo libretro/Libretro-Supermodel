@@ -110,7 +110,7 @@ static UINT32 mips_instruction(void)
    return 0x42000018;                                  /* ERET */
 }
 
-static UINT32 run_mips(bool saves)
+static UINT32 run_mips(bool saves, bool jit)
 {
    static UINT8 saved[sizeof(mips) + 0x1000];
    blockfile_t file;
@@ -134,6 +134,7 @@ static UINT32 run_mips(bool saves)
       r4650_map(&mips, 0, 0x10000, mips_ram, true);
       r4650_map(&mips, 0x0FC00000, 0x10000, mips_ram, true);
       r4650_reset(&mips);
+      r4650_use_jit(&mips, jit);
       for (i = 1; i < 32; i++)
       {
          mips.r[i]  = (UINT64)next_random() << 32 | next_random();
@@ -165,8 +166,173 @@ static UINT32 run_mips(bool saves)
       }
       for (i = 0; i < 0x4000; i++)
          add_to_hash(mips_ram[i]);
+      r4650_free(&mips);
    }
    return hash;
+}
+
+/*
+ * The recompiler against the interpreter: programs of loops, calls and branches, with the FPU, memory of all kinds and
+ * addresses that are mostly right. They write to themselves now and then. After every run, of any length, all has to be
+ * the same, and the bus has to have been asked for the same.
+ */
+#define BOTH_RAM   0x8000               /* words, of which the first half is the program */
+
+static UINT32 both_program(UINT32 at)
+{
+   static const UINT8 loads[]    = { 0x20, 0x21, 0x23, 0x24, 0x25, 0x27, 0x37, 0x22, 0x26, 0x31, 0x35 };
+   static const UINT8 stores[]   = { 0x28, 0x29, 0x2B, 0x2B, 0x3F, 0x2A, 0x2E, 0x39, 0x3D, 0x2B };
+   static const UINT8 aligns[]   = { 0, 1, 3, 0, 1, 3, 7, 0, 0, 3, 7, 0, 1, 3, 3, 7, 0, 0, 3, 7, 3 };
+   static const UINT8 special[]  = { 0x00, 0x02, 0x03, 0x04, 0x06, 0x07, 0x10, 0x11, 0x12, 0x13, 0x14, 0x16, 0x17, 0x18, 0x19, 0x1A, 0x1B, 0x1C, 0x1D,
+                                     0x1E, 0x1F, 0x20, 0x21, 0x21, 0x21, 0x22, 0x23, 0x23, 0x24, 0x25, 0x25, 0x26, 0x27, 0x2A, 0x2B, 0x2C, 0x2D, 0x2E,
+                                     0x2F, 0x38, 0x3A, 0x3B, 0x3C, 0x3E, 0x3F, 0x34 };
+   static const UINT8 numbers[]  = { 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x20, 0x21, 0x24, 0x25 };
+   const UINT32 r    = next_random();
+   const UINT32 kind = next_random() % 100;
+   const UINT32 rs   = (r & 15) << 21;
+   const UINT32 rt   = (r >> 4 & 15) << 16;
+   const UINT32 rd   = (r >> 8 & 15) << 11;
+   const UINT32 sh   = (r >> 12 & 31) << 6;
+   const UINT32 back = ((r >> 20 & 31) - 20) & 0xFFFF;
+   UINT32 n, kinds;
+
+   if (kind < 30)
+      return rs | rt | rd | sh | special[(r >> 17) % sizeof(special)];
+   if (kind < 42)
+      return (8 + (r >> 20 & 7)) << 26 | rs | rt | (next_random() & 0xFFFF);
+   if (kind < 44)
+      return 0x64000000 | rs | rt | (next_random() & 0xFFFF);
+   if (kind < 46)
+      return 0x70000000 | rs | rt | rd | (r >> 17) % 3;
+   if (kind < 64)                       /* r16 to r18 are of RAM, r19 and r20 of the bus */
+   {
+      n = (r >> 20) % (sizeof(loads) + sizeof(stores));
+      if (r >> 30 == 3)                 /* LUI first, for an address that is known */
+         return 0x3C100000 | (at & 1 ? 0x80000000 >> 16 : 0);
+      kinds = (UINT32)(n < sizeof(loads) ? loads[n] : stores[n - sizeof(loads)]);
+      return kinds << 26 | (16 + (r >> 26) % 5) << 21 | rt | (kinds == 0x31 || kinds == 0x35 ? 8 << 16 : 0)
+           | (next_random() & 0x3FF & ~(UINT32)(next_random() % 200 ? aligns[n] : 0));
+   }
+   if (kind < 82)
+   {
+      /* Two different NaNs may be added in any order, but f6 and f7 are only read and never are one */
+      const UINT32 ft = (6 + (r >> 2 & 1)) << 16, fs = (r >> 8 & 15) << 11, fd = (r >> 12 & 5) << 6;
+
+      switch (next_random() % 8)
+      {
+         case 0:  return 0x44000000 | (next_random() % 7) << 21 | rt | (next_random() % 4 ? (r >> 8 & 5) << 11 : 31 << 11);
+         case 1:  return 0x44000000 | (16 + (r & 1)) << 21 | ft | fs | 0x30 | (r >> 17 & 15);
+         case 2:  return 0x44000000 | (20 + (r & 1)) << 21 | fs | fd | (r & 2 ? 0x20 : 0x21);
+         case 3:  return 0x45000000 | (r & 3) << 16 | back;
+         default: return 0x44000000 | (16 + (r & 1)) << 21 | ft | fs | fd | numbers[(r >> 17) % sizeof(numbers)];
+      }
+   }
+   if (kind < 92)
+      return (4 + (r >> 17 & 3) + (r >> 19 & 1) * 16) << 26 | rs | (r >> 30 ? rt : 0) | back;
+   if (kind < 94)
+      return 0x04000000 | rs | (r >> 17 & 19) << 16 | back;
+   if (kind < 97)
+      return 0x08000000 | (r >> 30 & 1) << 26 | (next_random() % (BOTH_RAM / 32));
+   if (kind < 98)
+      return 0x03E00008 | (r & 1 ? 15 << 11 | 1 : 0);                   /* JR or JALR r31 */
+   if (kind < 99)
+      return 0x40000000 | (r >> 17 & 1) << 23 | rt | (r & 0x40000 ? 9 : 11) << 11;
+   return 0x8E000000 | 15 << 16;
+}
+
+static void test_mips_jit(void)
+{
+   static r4650_t both[2];
+   static UINT32 memory[2][BOTH_RAM];
+   bus_t bus;
+   int program, run, i, k;
+
+   memset(&bus, 0, sizeof(bus));
+   bus.read8   = mips_read8;
+   bus.read16  = mips_read16;
+   bus.read32  = mips_read32;
+   bus.write8  = mips_write8;
+   bus.write16 = mips_write16;
+   bus.write32 = mips_write32;
+   seed        = 4650;
+   for (program = 0; program < 600; program++)
+   {
+      for (i = 0; i < BOTH_RAM; i++)
+         memory[0][i] = i < BOTH_RAM / 2 ? both_program((UINT32)i) : next_random();
+      memory[0][0x180 / 4] = 0x401A7000;                /* an exception goes on behind what has raised it: MFC0 k0, EPC; */
+      memory[0][0x184 / 4] = 0x275A0004;                /* ADDIU k0, k0, 4; MTC0 k0, EPC; MTC0 k1, Status; ERET */
+      memory[0][0x188 / 4] = 0x409A7000;
+      memory[0][0x18C / 4] = 0x42000018;
+      memcpy(memory[1], memory[0], sizeof(memory[0]));
+      for (k = 0; k < 2; k++)
+      {
+         r4650_t *c = &both[k];
+         r4650_init(c, &bus, mips_steady, (program & 1) != 0);
+         r4650_map(c, 0, sizeof(memory[k]), memory[k], true);
+         r4650_reset(c);
+         r4650_use_jit(c, k != 0);
+         c->cp0[12] = 0x2000FC01 | (program & 2 ? 0x04000000 : 0);
+         c->fcr31   = program & 4 ? 0x01000000 | (program >> 3 & 3) : 0;
+         c->pc      = 0x1000;
+         c->next_pc = 0x1004;
+      }
+      for (i = 1; i < 32; i++)
+      {
+         UINT64 v = (UINT64)next_random() << 32 | next_random();
+         v      >>= next_random() & 63;
+         if (next_random() & 1)
+            v     = (UINT64)(INT64)(INT32)v;
+         if (i >= 16 && i < 19)
+            v     = 0xFFFFFFFF80000000ull + 0x10000 + (next_random() & 0xFC00);
+         if (i == 18)
+            v     = 0x800 + (next_random() & 0x3C00);   /* the program */
+         if (i == 19 || i == 20)
+            v     = 0x01000000 + (next_random() & 0xFF00);
+         if (i == 31)
+            v     = 0x1000 + (next_random() & 0x3FFC);
+         both[0].r[i] = both[1].r[i] = v;
+         /* Numbers of which most are of an ordinary size */
+         v            = i == 6 || i == 7 || next_random() & 1 ? (UINT64)(0x3E000000 + (next_random() & 0x83FFFFFF)) << 32 | (0x3E000000 + (next_random() & 0x83FFFFFF))
+                                                         : (UINT64)next_random() << 32 | next_random();
+         both[0].f[i] = both[1].f[i] = v;
+      }
+      for (run = 0; run < 40; run++)
+      {
+         const int length = 1 + (int)(next_random() % (run & 1 ? 30 : 3000));
+         const bool irq   = next_random() % 4 == 0;
+         const UINT32 at  = 0x400 + next_random() % 0x1000;
+         const UINT32 op  = both_program(at);
+         UINT32 hashes[2];
+         int used[2];
+
+         /* It can be switched off and on, and something else writes to the program */
+         if (run == 20 || run == 23)
+            r4650_use_jit(&both[1], run == 23);
+         for (k = 0; k < 2; k++)
+         {
+            hash      = 2166136261u;
+            memory[k][at] = op;
+            r4650_written(&both[k], at * 4);
+            r4650_set_irq(&both[k], 2, irq);
+            used[k]   = r4650_run(&both[k], length);
+            hashes[k] = hash;
+         }
+         if (     used[0] != used[1] || hashes[0] != hashes[1] || memcmp(&both[0], &both[1], offsetof(r4650_t, reserved))
+               || memcmp(memory[0], memory[1], sizeof(memory[0])))
+         {
+            printf("program %d, run %d, of %d: %d %d, bus %08X %08X, pc %08X %08X\n", program, run, length, used[0], used[1],
+                   hashes[0], hashes[1], both[0].pc, both[1].pc);
+            for (i = 0; i < 32; i++)
+               if (both[0].r[i] != both[1].r[i] || both[0].f[i] != both[1].f[i])
+                  printf("   %2d: %016llX %016llX   %016llX %016llX\n", i, (unsigned long long)both[0].r[i], (unsigned long long)both[1].r[i],
+                         (unsigned long long)both[0].f[i], (unsigned long long)both[1].f[i]);
+            CHECK(false);
+            r4650_free(&both[1]);
+            return;
+         }
+      }
+      r4650_free(&both[1]);
+   }
 }
 
 /* A loop that waits and makes random numbers meanwhile is skipped: as it is, and an instruction at a time, which is never skipped */
@@ -1486,10 +1652,13 @@ static void test_amc(void)
 
 int main(void)
 {
-   check_hash("R4650", run_mips(false), 0x049E4BE0);
-   check_hash("R4650 with states", run_mips(true), 0x049E4BE0);
+   check_hash("R4650", run_mips(false, false), 0x049E4BE0);
+   check_hash("R4650 recompiler", run_mips(false, true), 0x049E4BE0);
+   check_hash("R4650 with states", run_mips(true, false), 0x049E4BE0);
+   check_hash("R4650 recompiler with states", run_mips(true, true), 0x049E4BE0);
    check_hash("H8/3002", run_h8(true, false), 0x422EDDFD);
    check_hash("H8/3002 with states", run_h8(true, true), 0x422EDDFD);
+   test_mips_jit();
    test_mips_seeds();
    test_mips_flush();
    test_h8_wait();

@@ -827,6 +827,7 @@ static void sub_write_masked(namco23_t *m, UINT32 addr, UINT16 data, UINT16 mask
       const int shift = addr & 2 ? 0 : 16;
       UINT32 *word    = &m->shared_ram[(addr & 0xFFFF) >> 2];
       *word           = (*word & ~((UINT32)mask << shift)) | (UINT32)(data & mask) << shift;
+      r4650_written(&m->main, 0x04400000 + (m->evolution2 ? 0x10000000 : 0) + (addr & 0xFFFF));
    }
    else if (addr - 0x280000 < 0x8000)
    {
@@ -1407,6 +1408,7 @@ void namco23_run_frame(namco23_t *m, bool skip_render, INT16 *audio, unsigned au
    unsigned i;
 
    m->skips = skip_render;
+   r4650_use_jit(&m->main, r4650_get_jit_enabled());
    read_controls(m);
    for (i = 0; i < LINES; i++)
    {
@@ -1888,6 +1890,7 @@ void namco23_free(namco23_t *m)
       return;
    net_ring_disconnect();
    board_bands_stop(&m->bands);
+   r4650_free(&m->main);
    namco23_geometry_free(m->geometry);
    namco23_picture_free(m->picture);
    free(m->memory);

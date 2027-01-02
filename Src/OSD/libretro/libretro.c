@@ -37,6 +37,7 @@
 #include <retro_miscellaneous.h>
 #include <streams/file_stream.h>
 
+#include "CPU/MIPS3/R4650.h"
 #include "CPU/PowerPC/ppc.h"
 #include "Graphics/RHI/rhi.h"
 #include "Network/net_board.h"
@@ -646,6 +647,7 @@ static void apply_options(void)
    options_read();
    set_up_network();
    ppc_set_jit_enabled(o->jit_enable);
+   r4650_set_jit_enabled(o->jit_enable);
    options_update_visibility();
 
    /* These two are for the machine to see when it starts */
@@ -1094,6 +1096,7 @@ bool retro_load_game(const struct retro_game_info *info)
    if (!environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format))
       return false;
    ppc_set_jit_enabled(g_options.jit_enable);
+   r4650_set_jit_enabled(g_options.jit_enable);
    session_set_paths(system_directory, save_directory);
 
    log_cb(RETRO_LOG_INFO, "[Supermodel] Loading ROM: %s\n", info->path);

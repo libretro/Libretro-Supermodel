@@ -56,8 +56,8 @@ typedef struct r4650_idle
    UINT32 pc;                           /* the branch back of the loop that is looked at */
    UINT32 wait;                         /* the passes until it is */
    int tries;                           /* in which it was not idle, one after the other */
+   UINT32 spoiled;                      /* not 0 if something was done that can make the next pass another */
    bool watched;                        /* there is a pass to compare with, of this run */
-   bool spoiled;                        /* something was done that can make the next pass another */
    bool found;                          /* it was idle the last time */
    bool seeds;                          /* it is the one that skip_seeds() knows */
 } r4650_idle_t;
@@ -95,6 +95,9 @@ typedef struct r4650
     * and nothing was done that can make the next one another, all of them are the same up to the end of the
     * run or the timer's interrupt: they are only counted. */
    r4650_idle_t idle;
+   struct r4650_jit *jit;               /* the recompiler, if it is on, */
+   bool jit_failed;                     /* and that there was no memory for it */
+   UINT32 jit_target;                   /* where a jump of one of its blocks goes, until its delay slot is done */
 } r4650_t;
 
 /* @bus: aligned addresses of 28 bits, or 29 with @wide, asked for 8, 16 and 32 bits. It has to stay.
@@ -106,6 +109,15 @@ void r4650_init(r4650_t *cpu, const bus_t *bus, bool (*steady)(void *object, UIN
 void r4650_map(r4650_t *cpu, UINT32 start, UINT32 size, UINT32 *words, bool writable);
 
 void r4650_reset(r4650_t *cpu);
+
+/* With the recompiler, if there is one for this machine: it gives the same. r4650_free() is for what it takes. */
+void r4650_use_jit(r4650_t *cpu, bool on);
+void r4650_free(r4650_t *cpu);
+/* Whether machines are to have it. They ask at the start of a frame. */
+void r4650_set_jit_enabled(bool on);
+bool r4650_get_jit_enabled(void);
+/* Something else has written a word of memory, where there can be a program */
+void r4650_written(r4650_t *cpu, UINT32 addr);
 
 /* Returns the cycles used: some more than asked for */
 int r4650_run(r4650_t *cpu, int cycles);

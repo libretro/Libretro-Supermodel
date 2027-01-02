@@ -172,13 +172,13 @@ namco22_test$(EXE): $(NAMCO22_SOURCES) $(BANDS_HEADERS) $(ROOT)/Src/Namco22/Namc
 # The test includes Namco23.c
 NAMCO23_SOURCES := namco23_test.c no_network.c $(BANDS_SOURCES) $(ROOT)/Src/Network/net_ring.c $(ROOT)/Src/CPU/F2MC16/F2MC16.c $(ROOT)/Src/CPU/F2MC16/MB90611A.c $(ROOT)/Src/Namco23/Namco23AMC.c $(ROOT)/Src/Namco23/Namco23Camera.c $(ROOT)/Src/Namco23/Namco23Geometry.c $(ROOT)/Src/Namco23/Namco23IO.c $(ROOT)/Src/Namco23/Namco23Wheel.c \
                    $(ROOT)/Src/Namco23/Namco23Picture.c $(ROOT)/Src/Namco22/Namco22Link.c $(ROOT)/Src/Model3/RTC72421.c \
-                   $(ROOT)/Src/CPU/MIPS3/R4650.c $(ROOT)/Src/CPU/H8/H8.c $(ROOT)/Src/CPU/H8/H8Periph.c $(ROOT)/Src/CPU/H8/H83002.c \
+                   $(ROOT)/Src/CPU/MIPS3/R4650.c $(ROOT)/Src/CPU/MIPS3/R4650Jit.c $(ROOT)/Src/CPU/H8/H8.c $(ROOT)/Src/CPU/H8/H8Periph.c $(ROOT)/Src/CPU/H8/H83002.c \
                    $(ROOT)/Src/CPU/H8/H83334.c $(ROOT)/Src/Sound/C352.c $(ROOT)/Src/Util/Config.c \
                    $(ROOT)/Src/OSD/Logger.c $(COMMON)/string/rstrtod.c $(ROOT)/Src/CPU/Bus.c $(ROOT)/Src/BlockFile.c \
                    $(COMMON)/features/features_cpu.c $(COMMON)/compat/compat_strl.c $(COMMON)/time/rtime.c
 
-namco23_test$(EXE): $(NAMCO23_SOURCES) $(BANDS_HEADERS) $(ROOT)/Src/Namco23/Namco23.c $(wildcard $(ROOT)/Src/Namco23/*.h) $(wildcard $(ROOT)/Src/CPU/F2MC16/*.h) $(wildcard $(ROOT)/Src/CPU/H8/*.h) $(ROOT)/Src/CPU/MIPS3/R4650.h
-	$(CC) $(CFLAGS) -std=gnu99 -w -DHAVE_BOARD_THREAD $(NAMCO23_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
+namco23_test$(EXE): $(NAMCO23_SOURCES) $(BANDS_HEADERS) $(ROOT)/Src/Namco23/Namco23.c $(wildcard $(ROOT)/Src/Namco23/*.h) $(wildcard $(ROOT)/Src/CPU/F2MC16/*.h) $(wildcard $(ROOT)/Src/CPU/H8/*.h) $(wildcard $(ROOT)/Src/CPU/MIPS3/*.h)
+	$(CC) $(CFLAGS) -std=gnu99 -w -DHAVE_BOARD_THREAD $(if $(filter win64,$(JIT_ABI)),-DJIT_TEST_WIN64_ABI) $(NAMCO23_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@
 
 # The test includes System32.c
 SYSTEM32_SOURCES := system32_test.c no_network.c $(BANDS_SOURCES) $(ROOT)/Src/Network/net_ring.c $(ROOT)/Src/System32/System32Comm.c $(ROOT)/Src/System32/System32Video.c \

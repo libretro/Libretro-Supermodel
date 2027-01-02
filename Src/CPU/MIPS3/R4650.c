@@ -37,6 +37,7 @@
 
 #include "OSD/Logger.h"
 #include "R4650.h"
+#include "R4650Jit.h"
 
 enum { EXC_INT = 0, EXC_ADEL = 4, EXC_ADES = 5, EXC_SYS = 8, EXC_BP = 9, EXC_RI = 10, EXC_CPU = 11, EXC_OV = 12, EXC_TR = 13 };
 enum { C0_BADVADDR = 8, C0_COUNT = 9, C0_COMPARE = 11, C0_STATUS = 12, C0_CAUSE = 13, C0_EPC = 14, C0_PRID = 15, C0_CONFIG = 16, C0_ERROREPC = 30 };
@@ -58,8 +59,16 @@ enum { C0_BADVADDR = 8, C0_COUNT = 9, C0_COMPARE = 11, C0_STATUS = 12, C0_CAUSE 
 
 #define NOW(c) ((c)->time + (UINT64)(INT64)((c)->requested - (c)->cycles))
 
-/* The loop is left after this instruction, to look at what it goes on with */
-#define LEAVE(c) ((c)->stop = 0x7FFFFFFF)
+#define LEAVE(c) ((c)->stop = R4650_LEAVE)
+
+/* It can have been a program */
+#ifdef R4650_JIT
+#define WRITTEN(c, addr, size) \
+   if ((c)->jit) \
+      r4650_jit_written(c, addr, size)
+#else
+#define WRITTEN(c, addr, size) ((void)0)
+#endif
 
 /******************************************************************************
  Exceptions
@@ -232,6 +241,7 @@ static INLINE void store8(r4650_t *c, UINT32 addr, UINT8 v)
       const UINT32 word    = (WORD(page, addr) & ~((UINT32)0xFF << shift)) | ((UINT32)v << shift);
       c->idle.spoiled     |= word != WORD(page, addr);
       WORD(page, addr)     = word;
+      WRITTEN(c, addr, 1);
    }
    else
    {
@@ -257,6 +267,7 @@ static INLINE void store16(r4650_t *c, UINT32 addr, UINT16 v)
       const UINT32 word    = (WORD(page, addr) & ~((UINT32)0xFFFF << shift)) | ((UINT32)v << shift);
       c->idle.spoiled     |= word != WORD(page, addr);
       WORD(page, addr)     = word;
+      WRITTEN(c, addr, 2);
    }
    else
    {
@@ -280,6 +291,7 @@ static INLINE bool store32(r4650_t *c, UINT32 addr, UINT32 v)
    {
       c->idle.spoiled |= v != WORD(page, addr);
       WORD(page, addr) = v;
+      WRITTEN(c, addr, 4);
    }
    else
    {
@@ -305,6 +317,7 @@ static bool store64(r4650_t *c, UINT32 addr, UINT64 v)
    {
       WORD(page, addr)     = (UINT32)(v >> 32);
       WORD(page, addr + 4) = (UINT32)v;
+      WRITTEN(c, addr, 8);
    }
    else
    {
@@ -323,6 +336,9 @@ void r4650_map(r4650_t *c, UINT32 start, UINT32 size, UINT32 *words, bool writab
       c->read_page[(start + i) >> 16]  = words + i / 4;
       c->write_page[(start + i) >> 16] = writable ? words + i / 4 : NULL;
    }
+#ifdef R4650_JIT
+   r4650_jit_flush(c);
+#endif
 }
 
 /******************************************************************************
@@ -1397,6 +1413,7 @@ static void step(r4650_t *c)
    word             = (WORD(page, addr) & ~(mask)) | (v); \
    c->idle.spoiled |= word != WORD(page, addr); \
    WORD(page, addr) = word; \
+   WRITTEN(c, addr & ~3u, 4); \
    break
 
 #define BRANCH(condition) \
@@ -1629,8 +1646,130 @@ other:
 }
 
 /******************************************************************************
+ For the Recompiler
+******************************************************************************/
+
+#ifdef R4650_JIT
+void r4650_interpret(r4650_t *c)
+{
+   run(c);
+}
+
+void r4650_step(r4650_t *c)
+{
+   step(c);
+   c->r[0] = 0;
+   c->cycles--;
+}
+
+bool r4650_step_in_block(r4650_t *c, UINT32 pc)
+{
+   c->pc       = pc;
+   c->next_pc  = pc + 4;
+   c->in_delay = false;
+   r4650_step(c);
+   return c->pc == pc + 4 && c->next_pc == pc + 8 && c->stop != R4650_LEAVE;
+}
+
+bool r4650_looped(r4650_t *c)
+{
+   check_idle(c);
+   return c->cycles - c->stop >= 2;
+}
+
+void r4650_compute(r4650_t *c, UINT32 op)
+{
+   compute(c, op);
+}
+
+UINT32 r4650_flush32(const r4650_t *c, UINT32 v)
+{
+   if (c->fcr31 & FCR_FS)
+      v = (v & 0x80000000) | flush(c->fcr31, v >> 31 != 0, 0x00800000);
+   return v;
+}
+
+UINT64 r4650_flush64(const r4650_t *c, UINT64 v)
+{
+   const UINT32 high = (UINT32)(v >> 32);
+
+   if (c->fcr31 & FCR_FS)
+      v = (UINT64)((high & 0x80000000) | flush(c->fcr31, high >> 31 != 0, 0x00100000)) << 32;
+   return v;
+}
+
+UINT64 r4650_load(r4650_t *c, UINT32 addr, UINT32 op)
+{
+   UINT64 v64 = 0;
+   UINT32 v   = 0;
+   UINT16 v16 = 0;
+
+   switch (op >> 26)
+   {
+      case 0x20: return (UINT64)(INT64)(INT8)load8(c, addr);       /* LB */
+      case 0x24: return load8(c, addr);                            /* LBU */
+      case 0x21: load16(c, addr, &v16); return (UINT64)(INT64)(INT16)v16;
+      case 0x25: load16(c, addr, &v16); return v16;
+      case 0x23: load32(c, addr, &v);   return SX(v);
+      case 0x35: case 0x37:                                        /* LDC1, LD */
+         load64(c, addr, &v64);
+         return v64;
+      default:   load32(c, addr, &v);   return v;                  /* LWU, LWC1 */
+   }
+}
+
+void r4650_store(r4650_t *c, UINT32 addr, UINT64 value, UINT32 op)
+{
+   switch (op >> 26)
+   {
+      case 0x28: store8(c, addr, (UINT8)value);   break;
+      case 0x29: store16(c, addr, (UINT16)value); break;
+      case 0x3D: case 0x3F:                                        /* SDC1, SD */
+         store64(c, addr, value);
+         break;
+      default:   store32(c, addr, (UINT32)value); break;           /* SW, SWC1 */
+   }
+}
+#endif
+
+/******************************************************************************
  Interface
 ******************************************************************************/
+
+static bool jit_enabled = true;
+
+void r4650_set_jit_enabled(bool on)
+{
+   jit_enabled = on;
+}
+
+bool r4650_get_jit_enabled(void)
+{
+   return jit_enabled;
+}
+
+void r4650_use_jit(r4650_t *c, bool on)
+{
+#ifdef R4650_JIT
+   if (on && !c->jit && !c->jit_failed)
+      c->jit_failed = !r4650_jit_create(c);
+   else if (!on && c->jit)
+      r4650_jit_free(c);
+#else
+   (void)c;
+   (void)on;
+#endif
+}
+
+void r4650_written(r4650_t *c, UINT32 addr)
+{
+   WRITTEN(c, addr & ~3u, 4);
+}
+
+void r4650_free(r4650_t *c)
+{
+   r4650_use_jit(c, false);
+}
 
 int r4650_run(r4650_t *c, int cycles)
 {
@@ -1657,6 +1796,13 @@ int r4650_run(r4650_t *c, int cycles)
          c->stop = c->cycles - 1;
       else
          c->stop = c->compare_time - now < (UINT64)c->cycles ? c->cycles - (int)(c->compare_time - now) : 0;
+#ifdef R4650_JIT
+      if (c->jit)
+      {
+         r4650_jit_run(c);
+         continue;
+      }
+#endif
       run(c);
    }
    cycles      -= c->cycles;
@@ -1695,6 +1841,9 @@ void r4650_reset(r4650_t *c)
    c->check_irq       = false;
    c->count_base      = NOW(c);
    update_compare(c);
+#ifdef R4650_JIT
+   r4650_jit_flush(c);
+#endif
 }
 
 void r4650_save_state(const r4650_t *c, blockfile_t *file, const char *name)
@@ -1709,4 +1858,8 @@ void r4650_load_state(r4650_t *c, blockfile_t *file, const char *name)
       return;
    c->check_irq = true;
    memset(&c->idle, 0, sizeof(c->idle));
+#ifdef R4650_JIT
+   /* The memory is another one, too */
+   r4650_jit_flush(c);
+#endif
 }
