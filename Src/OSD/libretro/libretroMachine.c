@@ -247,10 +247,13 @@ void machine_use_gpu(machine_t *machine)
       namco21_use_gpu(machine->namco21);
 }
 
-void machine_set_picture(machine_t *machine, void *pixels, size_t pitch)
+void machine_set_picture(machine_t *machine, void *pixels, size_t pitch, bool is_slow)
 {
    if (machine->system32)
+   {
       system32_set_picture(machine->system32, pixels, pitch);
+      system32_set_slow_picture(machine->system32, is_slow);
+   }
    else if (machine->namco23)
       namco23_set_picture(machine->namco23, pixels, pitch);
    else if (machine->namco22)

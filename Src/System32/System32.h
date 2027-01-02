@@ -232,6 +232,8 @@ void system32_run_frame(system32_t *m, INT16 *audio, unsigned audio_frames);
 /* Where the next frames are drawn to: pixels of 0xXXRRGGBB, rows of @pitch bytes, all screens and as large as the scale
  * has them */
 void system32_set_picture(system32_t *m, void *pixels, size_t pitch);
+/* Whether it is in memory that is slow to read, such as that of a GPU. Then it is only written. */
+void system32_set_slow_picture(system32_t *m, bool is_slow);
 
 void system32_save_state(system32_t *m, blockfile_t *file);
 void system32_load_state(system32_t *m, blockfile_t *file);

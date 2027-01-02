@@ -978,8 +978,8 @@ static UINT32 draw_sprite(system32_video_t *v, const UINT16 *entry)
 ******************************************************************************/
 
 #define FINE_PIXELS(v) ((size_t)SYSTEM32_MAX_WIDTH * SYSTEM32_HEIGHT * (size_t)(v)->scale * (size_t)(v)->scale)
-/* Two of zoomed tilemaps, one of sprites, and twice a bit for each pixel of a band */
-#define LINE_BYTES(v)  ((size_t)SYSTEM32_MAX_WIDTH * (size_t)(v)->scale * (2 * sizeof(UINT16) + sizeof(UINT32)) \
+/* Two of zoomed tilemaps, one of sprites and one of the picture, and twice a bit for each pixel of a band */
+#define LINE_BYTES(v)  ((size_t)SYSTEM32_MAX_WIDTH * (size_t)(v)->scale * (2 * sizeof(UINT16) + 2 * sizeof(UINT32)) \
                         + (size_t)ROW_WORDS((v)->scale) * BAND_LINES * (size_t)(v)->scale * 2 * sizeof(UINT32))
 #define SCREENS(v)     ((v)->memory.multi32 ? 2 : 1)
 
@@ -1216,7 +1216,8 @@ bool system32_video_set_scale(system32_video_t *v, int scale)
    for (i = 0; i < BOARD_BANDS_THREADS; i++)
    {
       v->lines[i].values   = (UINT32 *)(void *)((UINT8 *)(v->jobs + MOST_JOBS) + LINE_BYTES(v) * (size_t)i);
-      v->lines[i].cover    = v->lines[i].values + SYSTEM32_MAX_WIDTH * v->scale;
+      v->lines[i].picture  = v->lines[i].values + SYSTEM32_MAX_WIDTH * v->scale;
+      v->lines[i].cover    = v->lines[i].picture + SYSTEM32_MAX_WIDTH * v->scale;
       v->lines[i].fine[0]  = (UINT16 *)(v->lines[i].cover + ROW_WORDS(v->scale) * BAND_LINES * v->scale * 2);
       v->lines[i].fine[1]  = v->lines[i].fine[0] + SYSTEM32_MAX_WIDTH * v->scale;
    }
@@ -1983,6 +1984,9 @@ static void draw_picture_band(void *data, int band, int thread)
    const int seen          = MIN(width, f->wanted);
    const bool is_flipped   = BIT(v->state.latched[2], 1);
    const UINT32 *sprites   = v->fine_slots[f->screen][v->fine_of[v->state.front]];
+   /* Most rows have something of the one before. That is not read from memory of the frontend that is slow to read: there
+    * each row is made here, and only written to it. */
+   UINT32 *made            = v->is_slow_to_read ? lines->picture : NULL;
    UINT8 *out              = f->pixels + f->pitch * (size_t)(band * BAND_LINES * scale);
    unsigned fine           = 0;
    UINT32 values[SYSTEM32_MAX_WIDTH], colours[SYSTEM32_MAX_WIDTH];
@@ -2033,7 +2037,9 @@ static void draw_picture_band(void *data, int band, int thread)
          const int row     = is_flipped ? SYSTEM32_HEIGHT * scale - 1 - line : line;
          const UINT32 *now = &sprites[(row * SYSTEM32_MAX_WIDTH + first) * scale];
          const int before  = (is_flipped ? 1 : -1) * SYSTEM32_MAX_WIDTH * scale;
-         bool is_same      = part > 0;   /* as the line before it, but for the sprites */
+         UINT32 *to         = made ? made : (UINT32 *)out;
+         const UINT32 *last = made ? made : (const UINT32 *)(out - f->pitch);
+         bool is_same       = part > 0;  /* as the line before it, but for the sprites */
 
          for (i = 0; i < 2; i++)
             if (BIT(fine, i))
@@ -2051,24 +2057,24 @@ static void draw_picture_band(void *data, int band, int thread)
             find_tops(&mixer, lines, seen, fine ? scale : 1, &tops);
          else if (from >= end || !memcmp(now, now + before, (size_t)((until - first) * scale) * sizeof(*now)))
          {
-            memcpy(out, out - f->pitch, (size_t)(f->wanted * scale) * sizeof(UINT32));
+            memcpy(out, last, (size_t)(f->wanted * scale) * sizeof(*last));
             continue;
          }
-         mix_fine_line(v, f->screen, &mixer, &tops, line, width, from, end, fine != 0, values, colours, (UINT32 *)out);
-         if (is_same)
+         mix_fine_line(v, f->screen, &mixer, &tops, line, width, from, end, fine != 0, values, colours, to);
+         if (!is_same)
          {
-            const UINT32 *last = (const UINT32 *)(out - f->pitch);
-
-            memcpy(out, last, (size_t)(from * scale) * sizeof(*last));
-            memcpy((UINT32 *)out + end * scale, last + end * scale, (size_t)((seen - end) * scale) * sizeof(*last));
+            fill_fine_line(&mixer, &tops, scale, 0, from, fine != 0, to);
+            fill_fine_line(&mixer, &tops, scale, end, seen, fine != 0, to);
          }
-         else
+         else if (!made)
          {
-            fill_fine_line(&mixer, &tops, scale, 0, from, fine != 0, (UINT32 *)out);
-            fill_fine_line(&mixer, &tops, scale, end, seen, fine != 0, (UINT32 *)out);
+            memcpy(to, last, (size_t)(from * scale) * sizeof(*last));
+            memcpy(to + end * scale, last + end * scale, (size_t)((seen - end) * scale) * sizeof(*last));
          }
          if (seen < f->wanted)
-            memset((UINT32 *)out + seen * scale, 0, (size_t)((f->wanted - seen) * scale) * sizeof(UINT32));
+            memset(to + seen * scale, 0, (size_t)((f->wanted - seen) * scale) * sizeof(*to));
+         if (made)
+            memcpy(out, made, (size_t)(f->wanted * scale) * sizeof(*made));
       }
    }
 }

@@ -878,6 +878,7 @@ static void run_picture(bool skip, uint64_t start)
    struct retro_framebuffer lent;
    void *pixels = picture;
    size_t pitch = session.width * sizeof(*picture);
+   bool is_slow = false;                 /* to read */
    uint64_t end;
 
    memset(&lent, 0, sizeof(lent));
@@ -888,12 +889,13 @@ static void run_picture(bool skip, uint64_t start)
    if (     !skip && environ_cb(RETRO_ENVIRONMENT_GET_CURRENT_SOFTWARE_FRAMEBUFFER, &lent)
          && lent.data && lent.format == RETRO_PIXEL_FORMAT_XRGB8888)
    {
-      pixels = lent.data;
-      pitch  = lent.pitch;
+      pixels  = lent.data;
+      pitch   = lent.pitch;
+      is_slow = !(lent.memory_flags & RETRO_MEMORY_TYPE_CACHED);
    }
    if (skip)
       pixels = NULL;
-   session_run_picture(pixels, pitch);
+   session_run_picture(pixels, pitch, is_slow);
    end = timing_now();
    video_cb(pixels, session.width, session.height, pitch);
    if (g_options.timing_overlay)

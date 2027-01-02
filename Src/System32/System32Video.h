@@ -82,7 +82,8 @@ typedef struct system32_lines
    UINT16 layers[8][SYSTEM32_MAX_WIDTH];
    UINT32 empty;                         /* a bit for each layer with nothing in its line */
    UINT16 *fine[2];                      /* of the tilemaps that are zoomed, at the scale */
-   UINT32 *values;                       /* a row of a sprite, there as well */
+   UINT32 *values;                       /* a row of a sprite, there as well, */
+   UINT32 *picture;                      /* and one of the picture, if that is slow to read */
    UINT32 *cover;                        /* and which pixels of a band have one */
 } system32_lines_t;
 
@@ -127,6 +128,7 @@ typedef struct system32_video
    UINT32 *fine_slots[2][SYSTEM32_FINE_SLOTS];
    UINT32 colours[3][SYSTEM32_COLOURS];  /* of the picture that is drawn: see show_palette() */
    const UINT32 *shown[3];
+   bool is_slow_to_read;                 /* the memory that it is drawn to, which then is only written */
    system32_extent_t extents[2][SYSTEM32_FINE_SLOTS][SYSTEM32_HEIGHT];
    UINT64 fine_hashes[SYSTEM32_FINE_SLOTS];
    UINT32 fine_ages[SYSTEM32_FINE_SLOTS];

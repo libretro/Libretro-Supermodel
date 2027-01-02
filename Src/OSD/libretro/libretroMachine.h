@@ -99,7 +99,7 @@ void machine_set_scale(machine_t *machine, int scale);
 /* Screens that are next to each other in it, each of them 4:3 */
 unsigned machine_screens(const machine_t *machine);
 /* Where that goes, in pixels of 0xXXRRGGBB and rows of @pitch bytes. NULL if a frame is not to be seen. */
-void machine_set_picture(machine_t *machine, void *pixels, size_t pitch);
+void machine_set_picture(machine_t *machine, void *pixels, size_t pitch, bool is_slow);
 
 /* The rate of the audio is @rate / @part, in Hz: that of the chips of the game, for the
  * frontend to resample. Known once it has started, for so many frames a second. */

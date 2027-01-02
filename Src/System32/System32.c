@@ -1531,6 +1531,15 @@ void system32_set_picture(system32_t *m, void *pixels, size_t pitch)
    m->pitch   = pitch;
 }
 
+void system32_set_slow_picture(system32_t *m, bool is_slow)
+{
+   int i;
+
+   for (i = 0; i < 2; i++)
+      if (m->boards[i])
+         m->boards[i]->video.is_slow_to_read = is_slow;
+}
+
 void system32_set_scale(system32_t *m, int scale)
 {
    int i;

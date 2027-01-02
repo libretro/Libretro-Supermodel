@@ -705,11 +705,11 @@ static void draw_cross(uint32_t *pixels, size_t pitch, unsigned player)
       }
 }
 
-void session_run_picture(void *pixels, size_t pitch)
+void session_run_picture(void *pixels, size_t pitch, bool is_slow)
 {
-   machine_set_picture(session.machine, pixels, pitch);
+   machine_set_picture(session.machine, pixels, pitch, is_slow);
    session_run(!pixels);
-   machine_set_picture(session.machine, NULL, 0);
+   machine_set_picture(session.machine, NULL, 0, false);
    if (!pixels)
       return;
    draw_cross((uint32_t *)pixels, pitch, 0);
@@ -774,7 +774,7 @@ void session_run(bool skip_render)
    {
       unsigned width, height;
       machine_picture_size(session.machine, &width, &height);
-      machine_set_picture(session.machine, board_picture, width * sizeof(*board_picture));
+      machine_set_picture(session.machine, board_picture, width * sizeof(*board_picture), false);
    }
    /* The sound board writes the audio to where the frontend takes it from */
    if (paused)
@@ -787,7 +787,7 @@ void session_run(bool skip_render)
       machine_run_frame(session.machine, skip_render, audio_frames, frames);
    if (board_picture && !skip_render)
    {
-      machine_set_picture(session.machine, NULL, 0);
+      machine_set_picture(session.machine, NULL, 0, false);
       show_board_picture();
    }
    audio                = timing_now();
