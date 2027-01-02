@@ -83,6 +83,7 @@ typedef struct system32_lines
    UINT32 empty;                         /* a bit for each layer with nothing in its line */
    UINT16 *fine[2];                      /* of the tilemaps that are zoomed, at the scale */
    UINT32 *values;                       /* a row of a sprite, there as well */
+   UINT32 *cover;                        /* and which pixels of a band have one */
 } system32_lines_t;
 
 /* The columns of a line, of the board, outside of which there are no sprites */

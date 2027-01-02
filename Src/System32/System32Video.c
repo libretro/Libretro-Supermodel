@@ -616,20 +616,70 @@ static int find_row(const system32_video_t *v, const sprite_t *s, UINT32 at, int
    return count;
 }
 
-/* What of a row is from @least to @most */
-static INLINE void put_row(UINT32 *pixels, const UINT32 *values, const span_t *spans, int count, int least, int most, bool is_shadow)
+/* The sprites of a list are drawn from the last one to the first, as most of their pixels are under others: a bit for each
+ * pixel of a row says that there is one already. Another says that one is in a shadow, whatever it will be. */
+#define ROW_WORDS(scale) (SYSTEM32_MAX_WIDTH / 32 * (scale))
+
+/* The bits of a word for the pixels @from to @to, of which there are some in it */
+static INLINE UINT32 get_bits(int word, int from, int to)
+{
+   const int first = MAX(from - word * 32, 0);
+   const int last  = MIN(to - word * 32, 31);
+
+   return (UINT32)0xFFFFFFFF << first & (UINT32)0xFFFFFFFF >> (31 - last);
+}
+
+static bool is_covered(const UINT32 *cover, int from, int to)
+{
+   int word;
+
+   for (word = from >> 5; word <= to >> 5; word++)
+      if (get_bits(word, from, to) & ~cover[word])
+         return false;
+   return true;
+}
+
+/* What of a row is from @least to @most. @shade is NULL if there are no shadows. */
+static INLINE void put_row(UINT32 *pixels, const UINT32 *values, const span_t *spans, int count, int least, int most,
+      UINT32 *cover, UINT32 *shade, bool is_shadow)
 {
    for (; count > 0; count--, spans++)
    {
-      const int to = MIN(spans->to, most);
-      int x        = MAX(spans->from, least);
+      const int from = MAX(spans->from, least);
+      const int to   = MIN(spans->to, most);
+      int word;
 
-      if (is_shadow)
-         for (; x <= to; x++)
-            pixels[x] &= ~(UINT32)0x8000;
-      else
-         for (; x <= to; x++)
-            pixels[x]  = values[x];
+      if (from > to)
+         continue;
+      for (word = from >> 5; word <= to >> 5; word++)
+      {
+         const UINT32 bits = get_bits(word, from, to);
+         const UINT32 left = bits & ~cover[word];
+         const int end     = MIN(to, word * 32 + 31);
+         int x             = MAX(from, word * 32);
+
+         if (!left)
+            continue;
+         if (is_shadow)
+         {
+            shade[word]   |= left;
+            continue;
+         }
+         cover[word]      |= bits;
+         if (shade && (shade[word] & left))
+         {
+            for (; x <= end; x++)
+               if (left >> (x & 31) & 1)
+                  pixels[x] = shade[word] >> (x & 31) & 1 ? values[x] & ~(UINT32)0x8000 : values[x];
+         }
+         else if (left == bits)
+            for (; x <= end; x++)
+               pixels[x]  = values[x];
+         else
+            for (; x <= end; x++)
+               if (left >> (x & 31) & 1)
+                  pixels[x] = values[x];
+      }
    }
 }
 
@@ -652,7 +702,8 @@ typedef struct system32_fine_job
 #define BANDS      (SYSTEM32_HEIGHT / BAND_LINES)
 
 /* What of it is in the rows @first to @last of the picture with the scale */
-static void draw_fine(const system32_video_t *v, const fine_job_t *job, const system32_lines_t *lines, int first, int last)
+static void draw_fine(const system32_video_t *v, const fine_job_t *job, const system32_lines_t *lines, UINT32 *shade, int first,
+      int last)
 {
    const sprite_t *s  = &job->sprite;
    const int scale    = v->scale;
@@ -662,6 +713,11 @@ static void draw_fine(const system32_video_t *v, const fine_job_t *job, const sy
    const int end      = s->step > 0 ? job->end * scale : job->end * scale + scale - 1;
    const int left     = s->clip_out[0] * scale;
    const int right    = s->clip_out[1] * scale + scale - 1;
+   /* Its first and last columns that can be seen */
+   const int least    = MAX(s->step > 0 ? x : end + 1, s->clip_in[0] * scale);
+   const int most     = MIN(s->step > 0 ? end - 1 : x, s->clip_in[1] * scale + scale - 1);
+   const int words    = ROW_WORDS(scale);
+   const int start    = first;
    int y              = job->by > 0 ? job->y * scale : job->y * scale + scale - 1;
    int number;                           /* of the sprite's row */
    bool is_known      = false;
@@ -674,7 +730,7 @@ static void draw_fine(const system32_video_t *v, const fine_job_t *job, const sy
    last               = MIN(last, job->bottom * scale + scale - 1);
    i                  = MAX(job->by > 0 ? first - y : y - last, 0);
    to                 = MIN(job->by > 0 ? last - y : y - first, job->height * scale - 1);
-   if (i > to)
+   if (i > to || least > most)
       return;
    y                 += i * job->by;
    passed             = (UINT64)(unsigned)i * job->row_step;
@@ -682,24 +738,26 @@ static void draw_fine(const system32_video_t *v, const fine_job_t *job, const sy
    passed            %= whole;
    for (; i <= to; i++, y += job->by)
    {
-      const int line  = y / scale;
-      const bool hole = line >= s->clip_out_rows[0] && line <= s->clip_out_rows[1] && left <= right;
-      UINT32 *row     = &job->pixels[y * pitch];
+      UINT32 *cover   = &lines->cover[(y - start) * words];
+      UINT32 *shaded  = shade ? &shade[(y - start) * words] : NULL;
 
-      if (!is_known)
-         count        = find_row(v, s, job->at + (UINT32)(job->words * number), scale, x, end, lines->values, spans);
-      is_known        = true;
-      if (hole)
+      if (!is_covered(cover, least, most))
       {
-         put_row(row, lines->values, spans, count, 0, left - 1, s->is_shadow);
-         put_row(row, lines->values, spans, count, right + 1, pitch - 1, s->is_shadow);
+         const int line  = y / scale;
+         const bool hole = line >= s->clip_out_rows[0] && line <= s->clip_out_rows[1] && left <= right;
+         UINT32 *row     = &job->pixels[y * pitch];
+
+         if (!is_known)
+            count        = find_row(v, s, job->at + (UINT32)(job->words * number), scale, x, end, lines->values, spans);
+         is_known        = true;
+         put_row(row, lines->values, spans, count, 0, hole ? left - 1 : pitch - 1, cover, shaded, s->is_shadow);
+         if (hole)
+            put_row(row, lines->values, spans, count, right + 1, pitch - 1, cover, shaded, s->is_shadow);
       }
-      else
-         put_row(row, lines->values, spans, count, 0, pitch - 1, s->is_shadow);
       passed         += job->row_step;
       if (passed >= whole)
       {
-         is_known     = number >= job->last;
+         is_known     = is_known && number >= job->last;
          number       = MIN(number + (int)((UINT32)passed / whole), job->last);
          passed       = (UINT32)passed % whole;
       }
@@ -708,12 +766,50 @@ static void draw_fine(const system32_video_t *v, const fine_job_t *job, const sy
 
 static void draw_job_band(void *data, int band, int thread)
 {
-   const system32_video_t *v = (const system32_video_t *)data;
-   const int lines           = BAND_LINES * v->scale;
-   int i;
+   const system32_video_t *v     = (const system32_video_t *)data;
+   const system32_lines_t *lines = &v->lines[thread];
+   const int scale               = v->scale;
+   const int pitch               = SYSTEM32_MAX_WIDTH * scale;
+   const int rows                = BAND_LINES * scale;
+   const int words               = ROW_WORDS(scale) * rows;
+   const int first               = band * rows;
+   UINT32 *shade                 = lines->cover + words;
+   UINT32 *pixels                = v->jobs[v->job_count - 1].pixels;
+   UINT32 *other                 = NULL;   /* those of the other screen */
+   int i, x;
 
-   for (i = 0; i < v->job_count; i++)
-      draw_fine(v, &v->jobs[i], &v->lines[thread], band * lines, band * lines + lines - 1);
+   for (; pixels; pixels = other, other = NULL)
+   {
+      bool has_shadows           = false;
+
+      for (i = 0; i < v->job_count; i++)
+         if (v->jobs[i].pixels == pixels)
+            has_shadows         |= v->jobs[i].sprite.is_shadow;
+      memset(lines->cover, 0, (size_t)(has_shadows ? words * 2 : words) * sizeof(UINT32));
+      for (i = v->job_count - 1; i >= 0; i--)
+         if (v->jobs[i].pixels == pixels)
+            draw_fine(v, &v->jobs[i], lines, has_shadows ? shade : NULL, first, first + rows - 1);
+      if (has_shadows)
+         for (i = 0; i < words; i++)
+         {
+            /* On what was there before */
+            const UINT32 left    = shade[i] & ~lines->cover[i];
+
+            if (left)
+            {
+               UINT32 *row       = &pixels[(first + i / ROW_WORDS(scale)) * pitch + i % ROW_WORDS(scale) * 32];
+
+               for (x = 0; x < 32; x++)
+                  if (left >> x & 1)
+                     row[x]     &= ~(UINT32)0x8000;
+            }
+         }
+      /* The other screen comes in a second round */
+      if (pixels == v->jobs[v->job_count - 1].pixels)
+         for (i = 0; i < v->job_count && !other; i++)
+            if (v->jobs[i].pixels != pixels)
+               other = v->jobs[i].pixels;
+   }
 }
 
 /* While their pixels in the sprite RAM are still the same */
@@ -882,8 +978,9 @@ static UINT32 draw_sprite(system32_video_t *v, const UINT16 *entry)
 ******************************************************************************/
 
 #define FINE_PIXELS(v) ((size_t)SYSTEM32_MAX_WIDTH * SYSTEM32_HEIGHT * (size_t)(v)->scale * (size_t)(v)->scale)
-/* Two of zoomed tilemaps, and one of sprites */
-#define LINE_BYTES(v)  ((size_t)SYSTEM32_MAX_WIDTH * (size_t)(v)->scale * (2 * sizeof(UINT16) + sizeof(UINT32)))
+/* Two of zoomed tilemaps, one of sprites, and twice a bit for each pixel of a band */
+#define LINE_BYTES(v)  ((size_t)SYSTEM32_MAX_WIDTH * (size_t)(v)->scale * (2 * sizeof(UINT16) + sizeof(UINT32)) \
+                        + (size_t)ROW_WORDS((v)->scale) * BAND_LINES * (size_t)(v)->scale * 2 * sizeof(UINT32))
 #define SCREENS(v)     ((v)->memory.multi32 ? 2 : 1)
 
 /* Of what the board has for a buffer. Only this process has to know it again. */
@@ -1119,7 +1216,8 @@ bool system32_video_set_scale(system32_video_t *v, int scale)
    for (i = 0; i < BOARD_BANDS_THREADS; i++)
    {
       v->lines[i].values   = (UINT32 *)(void *)((UINT8 *)(v->jobs + MOST_JOBS) + LINE_BYTES(v) * (size_t)i);
-      v->lines[i].fine[0]  = (UINT16 *)(v->lines[i].values + SYSTEM32_MAX_WIDTH * v->scale);
+      v->lines[i].cover    = v->lines[i].values + SYSTEM32_MAX_WIDTH * v->scale;
+      v->lines[i].fine[0]  = (UINT16 *)(v->lines[i].cover + ROW_WORDS(v->scale) * BAND_LINES * v->scale * 2);
       v->lines[i].fine[1]  = v->lines[i].fine[0] + SYSTEM32_MAX_WIDTH * v->scale;
    }
    memset(v->fine_kept, 0, sizeof(v->fine_kept));
