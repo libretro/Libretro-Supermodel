@@ -1304,7 +1304,7 @@ typedef struct mixer
    place_t places[NUM_LAYERS];           /* and the same without sprites */
    int count;                            /* of these */
    int slots[16];                        /* where the sprites are in an order, for each group */
-   UINT32 channels[3][3][32];            /* what a colour gives in the picture, with each of the offsets */
+   const UINT32 *shown[3];               /* the palette as it is in the picture, with each of the offsets */
    UINT32 blend_offsets[3][3];           /* of two that are blended, as blend_pixels() adds them */
    UINT8 levels[96];                     /* what comes out of that */
    bool has_blends;                      /* of layers with what is below them */
@@ -1343,6 +1343,59 @@ static UINT32 choose_sprites(unsigned how)
    }
 }
 
+/* The palette with the offsets that the mixer adds to a colour. This is done once for a picture, and only once for those that
+ * are the same. */
+static void show_palette(system32_video_t *v, int screen)
+{
+   const UINT16 *regs    = v->memory.mixer[screen];
+   const UINT16 *palette = v->memory.palette[screen];
+   int offsets[3][3];
+   int n, i;
+
+   for (i = 0; i < 3; i++)
+   {
+      offsets[0][i]      = extend(regs[0x40 / 2 + i], 6);
+      offsets[1][i]      = extend(regs[0x46 / 2 + i], 6);
+      offsets[2][i]      = 0;
+   }
+   for (n = 2; n >= 0; n--)
+   {
+      const int red      = offsets[n][0];
+      const int green    = offsets[n][1];
+      const int blue     = offsets[n][2];
+      UINT32 *to         = v->colours[n];
+
+      for (i = 2; i > n && memcmp(offsets[i], offsets[n], sizeof(offsets[n])); i--)
+         ;
+      v->shown[n]        = v->colours[i];
+      if (i > n)
+         continue;
+      if (!red && !green && !blue)
+         for (i = 0; i < SYSTEM32_COLOURS; i++)
+         {
+            const UINT32 colour = palette[i];
+
+            to[i]        = (colour & 31) << 19 | (colour & 0x3E0) << 6 | (colour & 0x7C00) >> 7;
+         }
+      else
+         for (i = 0; i < SYSTEM32_COLOURS; i++)
+         {
+            const int colour = palette[i];
+            int r        = (colour & 31) + red;
+            int g        = (colour >> 5 & 31) + green;
+            int b        = (colour >> 10 & 31) + blue;
+
+            r            = r < 0 ? 0 : r;
+            g            = g < 0 ? 0 : g;
+            b            = b < 0 ? 0 : b;
+            r            = r > 31 ? 31 : r;
+            g            = g > 31 ? 31 : g;
+            b            = b > 31 ? 31 : b;
+            to[i]        = (UINT32)(r << 19 | g << 11 | b << 3);
+         }
+   }
+}
+
 static void set_up_mixer(const system32_video_t *v, int screen, unsigned enabled, const system32_lines_t *lines, mixer_t *m)
 {
    static const UINT8 shifts[16] = { 15, 14, 13, 12, 14, 13, 12, 11, 14, 13, 12, 11, 13, 12, 11, 10 };
@@ -1354,6 +1407,7 @@ static void set_up_mixer(const system32_video_t *v, int screen, unsigned enabled
    int group, i, k;
 
    m->palette     = v->memory.palette[screen];
+   memcpy(m->shown, v->shown, sizeof(m->shown));
    m->factor      = regs[0x4E / 2] >> 8 & 7;
    m->upper_pens  = BIT(regs[0x4E / 2], 12);
    m->group_shift = shifts[mode];
@@ -1373,8 +1427,6 @@ static void set_up_mixer(const system32_video_t *v, int screen, unsigned enabled
          const int factor = m->factor;
          int value;
 
-         for (value = 0; value < 32; value++)
-            m->channels[i][k][value] = (UINT32)clamp(value + m->offsets[i][k], 0, 31) << (19 - k * 8);
          m->blend_offsets[i][k] = 0;
          for (value = 0; value < 3; value++)
             m->blend_offsets[i][k] |= (UINT32)(m->offsets[i][value] * (7 - factor) + m->offsets[k][value] * (factor + 1) + 256)
@@ -1599,10 +1651,7 @@ static void find_tops(const mixer_t *m, const system32_lines_t *lines, int width
 
 static INLINE UINT32 show_pixel(const mixer_t *m, const place_t *p, int pixel)
 {
-   const UINT32 colour           = get_colour(m, p, pixel);
-   const UINT32 (*channels)[32]  = m->channels[p->offsets];
-
-   return channels[0][colour & 31] | channels[1][colour >> 5 & 31] | channels[2][colour >> 10 & 31];
+   return m->shown[p->offsets][(p->palette + ((UINT32)pixel >> p->shift & 0xFFF0) + (pixel & 15)) & (SYSTEM32_COLOURS - 1)];
 }
 
 /* The channels at 10 bits each */
@@ -1666,6 +1715,7 @@ static INLINE UINT32 mix_top(const mixer_t *m, int x, int fine_x, int sprite, in
 
 static void mix_line(const system32_video_t *v, int screen, const mixer_t *m, const tops_t *tops, int y, int width, UINT32 *out)
 {
+   static const UINT16 no_sprites[8] = { NO_SPRITE, NO_SPRITE, NO_SPRITE, NO_SPRITE, NO_SPRITE, NO_SPRITE, NO_SPRITE, NO_SPRITE };
    const UINT8 flips     = v->state.latched[2];
    const int row         = BIT(flips, 1) ? LAST_LINE - y : y;
    const UINT16 *sprites = v->pixels[screen][v->state.front][row];
@@ -1674,7 +1724,21 @@ static void mix_line(const system32_video_t *v, int screen, const mixer_t *m, co
    const int by          = BIT(flips, 0) ? -1 : 1;
    int x;
 
-   for (x = 0; x < width; x++, from += by)
+   /* Eight at a time, as mostly there are no sprites in all of them */
+   for (x = 0; x + 8 <= width; x += 8)
+   {
+      const UINT16 *eight = &sprites[by > 0 ? from : from - 7];
+      int i;
+
+      if (!m->has_blends && !memcmp(eight, no_sprites, sizeof(no_sprites)))
+         for (i = 0; i < 8; i++)
+            out[x + i]    = show_pixel(m, &m->places[tops->first[x + i] >> TOP_PLACE], tops->first[x + i] & 0x1FFF);
+      else
+         for (i = 0; i < 8; i++)
+            out[x + i]    = mix_top(m, x + i, x + i, sprites[from + i * by], blended[from + i * by], tops, x + i);
+      from               += 8 * by;
+   }
+   for (; x < width; x++, from += by)
       out[x]             = mix_top(m, x, x, sprites[from], blended[from], tops, x);
 }
 
@@ -1694,19 +1758,27 @@ static void mix_fine_line(const system32_video_t *v, int screen, const mixer_t *
 
    sprites              += by < 0 ? width * scale - 1 - fine_x : fine_x;
    out                  += fine_x;
+   if (has_fine)
+   {
+      for (; fine_x < end * scale; fine_x++, sprites += by)
+         *out++          = mix_top(m, fine_x / scale, fine_x, (int)(*sprites & 0xFFFF), (int)(*sprites >> 16), tops, fine_x);
+      return;
+   }
    for (x = first; x < end; x++)
    {
       UINT32 value       = values[x];
       UINT32 colour      = colours[x];
 
-      for (i = 0; i < scale; i++, fine_x++, sprites += by)
+      /* Mostly it is the same as before, also for all of them */
+      for (i = 0; i < scale;)
       {
-         if (*sprites != value || has_fine)
+         for (; i < scale && *sprites == value; i++, sprites += by)
+            *out++       = colour;
+         if (i < scale)
          {
             value        = *sprites;
-            colour       = mix_top(m, x, fine_x, (int)(value & 0xFFFF), (int)(value >> 16), tops, has_fine ? fine_x : x);
+            colour       = mix_top(m, x, x, (int)(value & 0xFFFF), (int)(value >> 16), tops, x);
          }
-         *out++          = colour;
       }
       values[x]          = value;
       colours[x]         = colour;
@@ -1918,6 +1990,7 @@ void system32_video_draw(system32_video_t *v, int screen, UINT32 *picture, size_
          memset(picture, 0, wanted * (size_t)v->scale * sizeof(*picture));
       return;
    }
+   show_palette(v, screen);
    if (v->scale > 1)
    {
       fine_picture_t f;

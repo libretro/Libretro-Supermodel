@@ -124,6 +124,8 @@ typedef struct system32_video
    int scale;
    UINT32 *fine;                         /* a pixel, and 16 whether it is blended */
    UINT32 *fine_slots[2][SYSTEM32_FINE_SLOTS];
+   UINT32 colours[3][SYSTEM32_COLOURS];  /* of the picture that is drawn: see show_palette() */
+   const UINT32 *shown[3];
    system32_extent_t extents[2][SYSTEM32_FINE_SLOTS][SYSTEM32_HEIGHT];
    UINT64 fine_hashes[SYSTEM32_FINE_SLOTS];
    UINT32 fine_ages[SYSTEM32_FINE_SLOTS];
