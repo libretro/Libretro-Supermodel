@@ -361,6 +361,7 @@ static void write_io_control(system32_board_t *b, int chip, UINT8 data)
    if (s->sound_held && BIT(data, 2))
    {
       z80_reset(&b->z80);
+      z80_wait_end(&b->z80_wait);
       update_sound_interrupt(b);         /* the line stays as it is */
    }
    s->sound_held          = !BIT(data, 2);
@@ -732,6 +733,7 @@ static void write_word(system32_board_t *b, UINT32 addr, UINT32 data, UINT32 mas
          break;
       case 0x7:
          put_word(&b->shared_ram[addr & (SHARED_SIZE - 2)], data, mask);
+         z80_wait_end(&b->z80_wait);
          break;
       case 0x8:
          addr &= 0xFFFFE;
@@ -926,15 +928,34 @@ static void sound_write(void *object, UINT32 addr, UINT8 data)
 
    addr &= 0xFFFF;
    if (addr >= 0xE000)
-      b->shared_ram[addr & (SHARED_SIZE - 1)] = data;
+   {
+      UINT8 *to = &b->shared_ram[addr & (SHARED_SIZE - 1)];
+
+      if (*to != data)
+         z80_wait_end(&b->z80_wait);
+      *to       = data;
+   }
    else if (addr >= 0xC000)
    {
+      z80_wait_end(&b->z80_wait);
       update_pcm(b);
       if (!b->machine->multi32)
          rf5c68_write(&b->rf5c68, addr & 0x1FFF, data);
       else if (addr < 0xC003)
          multipcm_write(&b->multipcm, addr & 3, data);
    }
+}
+
+/* For how long the status of a chip is what it is now: until a timer ends, or what was written to it has arrived */
+static UINT64 ym_stays(const system32_board_t *b, unsigned chip)
+{
+   const UINT64 now  = sound_now(b);
+   const UINT64 busy = b->ym[chip].state.busy_end;
+   UINT64 end        = MIN(ym3438_next_timer(&b->ym[0]), ym3438_next_timer(&b->ym[1]));
+
+   if (busy > now)
+      end            = MIN(end, busy);
+   return end > now ? end - now : 0;
 }
 
 static UINT8 sound_read_port(void *object, UINT32 addr)
@@ -950,6 +971,7 @@ static UINT8 sound_read_port(void *object, UINT32 addr)
       b->at_port = true;
       run_ym_timers(b);
       data       = ym3438_read(&b->ym[chip], addr & 3, sound_now(b));
+      z80_wait_port(&b->z80_wait, &b->z80, ym_stays(b, chip));
       b->at_port = false;
       return data;
    }
@@ -1010,6 +1032,7 @@ static void sound_write_port(void *object, UINT32 addr, UINT8 data)
 {
    system32_board_t *b = (system32_board_t *)object;
 
+   z80_wait_end(&b->z80_wait);
    b->at_port = true;
    write_port(b, addr, data);
    b->at_port = false;
@@ -1418,7 +1441,7 @@ static void run_slice(system32_board_t *b)
    if (!s->sound_held)
    {
       /* An instruction can go on for longer */
-      const int ran    = MAX(z80_run(&b->z80, clocks), clocks);
+      const int ran    = MAX(z80_wait_run(&b->z80_wait, &b->z80, clocks), clocks);
 
       s->sound_credit -= (INT64)(ran - clocks) * SLICES_A_SECOND;
       clocks           = ran;
@@ -1621,6 +1644,7 @@ static void load_board(system32_board_t *b, blockfile_t *file)
       set_bus_code(b, 0, s->bus_codes[0]);
    v60_load_state(file, BLOCK(b, "V60"));
    z80_load_state(&b->z80, file, BLOCK(b, "Z80"));
+   z80_wait_end(&b->z80_wait);
    ym3438_load_state(&b->ym[0], file, BLOCK(b, "YM3438 1"));
    if (m->multi32)
    {
@@ -1741,6 +1765,7 @@ static void reset_board(system32_board_t *b)
       set_bus_code(b, i, bus_codes[i]);
    v60_reset();
    z80_reset(&b->z80);
+   z80_wait_end(&b->z80_wait);
    z80_set_int(&b->z80, false);
    if (m->has_v25)
       v25_reset(&b->v25);

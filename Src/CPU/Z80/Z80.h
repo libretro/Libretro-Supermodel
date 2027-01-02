@@ -88,6 +88,8 @@ typedef struct z80
    int regs_sel;                /* active register set */
    int af_sel;                  /* active AF */
    int ran;                     /* cycles of z80_run() before the access to a port */
+   int before;                  /* and what has to be counted with them: 0, but for z80_wait_run() */
+   bool halted;                 /* a HALT has ended the run */
    bool nmi_trigger;
    bool int_line;
 } z80_t;
@@ -97,6 +99,41 @@ void z80_reset(z80_t *z80);
 
 /* Runs for at least @cycles, unless the CPU halts. Returns how many it were. */
 int z80_run(z80_t *z80, int cycles);
+
+/*
+ * A CPU that mostly waits for something from outside, in a loop: see z80_wait_run(). This is not part of a state.
+ */
+#define Z80_WAIT_MOST 64        /* instructions of a loop */
+
+typedef struct z80_registers
+{
+   UINT16 main[2][3], af[2], ir, ix, iy, sp, pc;
+   UINT8 iff, im, regs_sel, af_sel;
+} z80_registers_t;
+
+typedef struct z80_wait
+{
+   UINT64 clock;                /* cycles that it has run */
+   UINT64 until;                /* when what the loop has read from a port can be another */
+   bool is_waiting;             /* the loop is known */
+   bool is_watched;             /* or it is looked for, */
+   bool has_changed;            /* and something was done that ends it */
+   bool is_enabled;             /* interrupts are, somewhere in the loop */
+   int count;                   /* of its instructions, */
+   int at;                      /* and the next one */
+   int pause, tries;            /* runs without looking for one, and how often there was none */
+   int ends[Z80_WAIT_MOST + 1]; /* cycles of the loop before each */
+   z80_registers_t registers[Z80_WAIT_MOST + 1];
+} z80_wait_t;
+
+/* The same as z80_run(), but a loop that does nothing, as often as it is run, is not run again until something happens. For
+ * that the handlers of the bus have to tell about all that is not reading memory that stays as it is, or writing what is
+ * there already: with z80_wait_end(), or for a port that has the same for some cycles with z80_wait_port(). So has anything
+ * else that changes the memory, or the CPU, except for its interrupts. */
+int z80_wait_run(z80_wait_t *wait, z80_t *z80, int cycles);
+void z80_wait_end(z80_wait_t *wait);
+/* @cycles: from now on, in which the port that is read gives the same */
+void z80_wait_port(z80_wait_t *wait, const z80_t *z80, UINT64 cycles);
 
 #define z80_trigger_nmi(z80)    ((z80)->nmi_trigger = true)
 #define z80_set_int(z80, state) ((z80)->int_line = (state))

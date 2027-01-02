@@ -444,6 +444,125 @@ static void test_z80_waits(void)
       }
 }
 
+/* The same over several runs, with memory that another CPU writes, a port that is another one after some time, and interrupts */
+typedef struct waiting
+{
+   z80_t z80;
+   z80_wait_t wait;
+   bus_t bus;
+   UINT64 time, changes;
+   unsigned written;
+   UINT8 memory[0x10000];
+} waiting_t;
+
+static UINT8 read_waiting(void *object, UINT32 addr)
+{
+   return ((const waiting_t *)object)->memory[addr & 0xFFFF];
+}
+
+static void write_waiting(void *object, UINT32 addr, UINT8 data)
+{
+   waiting_t *w = (waiting_t *)object;
+
+   if (w->memory[addr & 0xFFFF] != data)
+      z80_wait_end(&w->wait);
+   w->memory[addr & 0xFFFF] = data;
+}
+
+static UINT8 read_waiting_port(void *object, UINT32 addr)
+{
+   waiting_t *w     = (waiting_t *)object;
+   const UINT64 now = w->time + (UINT64)w->z80.ran;
+
+   (void)addr;
+   z80_wait_port(&w->wait, &w->z80, now < w->changes ? w->changes - now : ~(UINT64)0);
+   return now < w->changes ? 0 : 0x80;
+}
+
+/* What is written has to come at the same time: the number has it, and how many there were */
+static void write_waiting_port(void *object, UINT32 addr, UINT8 data)
+{
+   waiting_t *w = (waiting_t *)object;
+
+   z80_wait_end(&w->wait);
+   w->written   = w->written * 31 + (unsigned)(w->time + (UINT64)w->z80.ran) + data;
+   if (addr & 1)
+      w->changes = w->time + (UINT64)w->z80.ran + 1500;
+}
+
+static int acknowledge_waiting(z80_t *z80)
+{
+   z80->int_line = false;
+   return Z80_INT_RST_38;
+}
+
+static void test_z80_waits_over_runs(void)
+{
+   static const UINT8 programs[][32] =
+   {
+      /* IN A,(0); RLCA; JR NC; OUT (1),A; JR */
+      { 0x31, 0x00, 0xF0, 0xDB, 0x00, 0x07, 0x30, 0xFB, 0xD3, 0x01, 0x18, 0xF7 },
+      /* EI; CALL 18h, where it is LD A,(E201); OR A; RET; then JR Z; OUT (1),A; JR */
+      { 0x31, 0x00, 0xF0, 0xFB, 0xCD, 0x18, 0x00, 0x28, 0xFB, 0xD3, 0x01, 0xCD, 0x18, 0x00, 0x18, 0xF4, 0, 0, 0, 0, 0, 0, 0, 0,
+        0x3A, 0x01, 0xE2, 0xB7, 0xC9 },
+      /* Both, with interrupts disabled */
+      { 0x31, 0x00, 0xF0, 0xF3, 0xDB, 0x00, 0x07, 0xD2, 0x0D, 0x00, 0xD3, 0x01, 0xC9, 0x3A, 0x01, 0xE2, 0xB7, 0x28, 0xF1, 0xD3, 0x02,
+        0x18, 0xED },
+      /* EI; INC (HL) of E300; JR, with nothing to wait for; and EI; HALT; JR */
+      { 0x31, 0x00, 0xF0, 0xFB, 0x21, 0x00, 0xE3, 0x34, 0x18, 0xFD },
+      { 0x31, 0x00, 0xF0, 0xFB, 0x76, 0x18, 0xFD }
+   };
+   static waiting_t both[2];
+   UINT32 seed = 1;
+   unsigned i;
+   int n, k, waited;
+
+   for (i = 0; i < sizeof(programs) / sizeof(programs[0]); i++)
+   {
+      waited = 0;
+      for (k = 0; k < 2; k++)
+      {
+         waiting_t *w   = &both[k];
+
+         memset(w, 0, sizeof(*w));
+         bus_init(&w->bus, w);
+         w->bus.read8     = read_waiting;
+         w->bus.write8    = write_waiting;
+         w->bus.io_read8  = read_waiting_port;
+         w->bus.io_write8 = write_waiting_port;
+         memcpy(w->memory, programs[i], sizeof(programs[i]));
+         /* PUSH AF; OUT (2),A; POP AF; EI; RET */
+         memcpy(&w->memory[0x38], "\xF5\xD3\x02\xF1\xFB\xC9", 6);
+         w->changes       = 3000;
+         z80_init(&w->z80, &w->bus, acknowledge_waiting);
+      }
+      for (n = 0; n < 20000; n++)
+      {
+         int length, ran[2];
+
+         seed   = seed * 1103515245 + 12345;
+         length = 1 + (int)(seed >> 16 & 0xFF);
+         for (k = 0; k < 2; k++)
+         {
+            waiting_t *w = &both[k];
+
+            if ((seed >> 8 & 0x3F) == 0)
+               write_waiting(w, 0xE201, (UINT8)(seed >> 24 & 1));
+            if ((seed >> 8 & 0x7F) == 5)
+               z80_set_int(&w->z80, true);
+            ran[k]       = k ? z80_run(&w->z80, length) : z80_wait_run(&w->wait, &w->z80, length);
+            w->time     += (UINT64)ran[k];
+         }
+         waited += both[0].wait.is_waiting;
+         CHECK(ran[0] == ran[1] && both[0].written == both[1].written && both[0].z80.pc == both[1].z80.pc);
+         CHECK(both[0].z80.af[0] == both[1].z80.af[0] && both[0].z80.sp == both[1].z80.sp && both[0].z80.iff == both[1].z80.iff);
+         CHECK(both[0].z80.int_line == both[1].z80.int_line);
+      }
+      CHECK(!memcmp(both[0].memory, both[1].memory, sizeof(both[0].memory)));
+      CHECK(i < 3 ? waited > 5000 : !waited);
+   }
+}
+
 static void test_motors(void)
 {
    static motor_wheel_t wheel, other;
@@ -561,6 +680,7 @@ int main(void)
    test_no_forces();
    test_z80_cycles();
    test_z80_waits();
+   test_z80_waits_over_runs();
    test_motors();
    printf(failures ? "devices_test: %u failed\n" : "devices_test: ok\n", failures);
    return failures != 0;

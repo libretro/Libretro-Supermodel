@@ -33,6 +33,7 @@
 #include <string.h>
 
 #include <retro_inline.h>
+#include <retro_miscellaneous.h>
 
 #include "Z80.h"
 #include "OSD/Logger.h"
@@ -71,8 +72,8 @@ static INLINE UINT8 read_byte(const bus_t *bus, UINT32 addr)
     PutBYTE((a)+1,((v)>>8));  \
   } while (0)
 
-#define OUTPUT(a,v)   (acts = true, z80->ran = numCycles - cycles, bus_io_write8(bus, (a)&0xFF,v))
-#define INPUT(a)    ( acts = true, z80->ran = numCycles - cycles, bus_io_read8(bus, (a)&0xFF) )
+#define OUTPUT(a,v)   (acts = true, z80->ran = z80->before + numCycles - cycles, bus_io_write8(bus, (a)&0xFF,v))
+#define INPUT(a)    ( acts = true, z80->ran = z80->before + numCycles - cycles, bus_io_read8(bus, (a)&0xFF) )
 
 /* Flags */
 #define FLAG_C  1
@@ -958,6 +959,7 @@ int z80_run(z80_t *z80, int numCycles)
   case 0x76:      /* HALT */
     cycles -= cycleTables[0][0x76];
 /* ErrorLog("Z80 encountered an unemulated instruction at 0x%04X", (pc-1)&0xFFFF); */
+    z80->halted = true;
     goto HALTExit;
   case 0x77:      /* LD (HL),A */
     cycles -= cycleTables[0][0x77];
@@ -3857,6 +3859,171 @@ HALTExit:
     return numCycles - cycles;
 }
 
+/*
+ * A CPU that waits
+ */
+
+static void get_registers(const z80_t *z80, z80_registers_t *r)
+{
+  int i;
+
+  for (i = 0; i < 2; i++)
+  {
+    r->main[i][0] = z80->regs[i].bc;
+    r->main[i][1] = z80->regs[i].de;
+    r->main[i][2] = z80->regs[i].hl;
+    r->af[i]      = z80->af[i];
+  }
+  r->ir       = z80->ir;
+  r->ix       = z80->ix;
+  r->iy       = z80->iy;
+  r->sp       = z80->sp;
+  r->pc       = z80->pc;
+  r->iff      = z80->iff;
+  r->im       = z80->im;
+  r->regs_sel = (UINT8)z80->regs_sel;
+  r->af_sel   = (UINT8)z80->af_sel;
+}
+
+static void set_registers(z80_t *z80, const z80_registers_t *r)
+{
+  int i;
+
+  for (i = 0; i < 2; i++)
+  {
+    z80->regs[i].bc = r->main[i][0];
+    z80->regs[i].de = r->main[i][1];
+    z80->regs[i].hl = r->main[i][2];
+    z80->af[i]      = r->af[i];
+  }
+  z80->ir       = r->ir;
+  z80->ix       = r->ix;
+  z80->iy       = r->iy;
+  z80->sp       = r->sp;
+  z80->pc       = r->pc;
+  z80->iff      = r->iff;
+  z80->im       = r->im;
+  z80->regs_sel = r->regs_sel;
+  z80->af_sel   = r->af_sel;
+}
+
+void z80_wait_end(z80_wait_t *wait)
+{
+  wait->is_waiting  = false;
+  wait->has_changed = true;
+}
+
+void z80_wait_port(z80_wait_t *wait, const z80_t *z80, UINT64 cycles)
+{
+  /* One that is never another can have the largest number */
+  const UINT64 end = wait->clock + (UINT64)z80->ran + MIN(cycles, (UINT64)1 << 40);
+
+  wait->until = MIN(wait->until, end);
+}
+
+/* Where the loop is after so many cycles, from @from in this run on. Gives how many it were, or 0 if it does not go on for as long. */
+static int skip_loop(z80_wait_t *wait, z80_t *z80, int from, int cycles)
+{
+  const int cost   = wait->ends[wait->count];
+  const int target = wait->ends[wait->at] + cycles;
+  const int rest   = target % cost;
+  int at           = 0;
+  int ran;
+
+  while (wait->ends[at] < rest)
+    at++;
+  ran = target - rest + wait->ends[at] - wait->ends[wait->at];
+  if (wait->clock + (UINT64)(from + ran) >= wait->until)
+    return 0;
+  wait->at = at == wait->count ? 0 : at;
+  set_registers(z80, &wait->registers[wait->at]);
+  return ran;
+}
+
+/* An interrupt comes. The line can also be on for long without one, if they are disabled in all of the loop. */
+static bool is_interrupted(const z80_wait_t *wait, const z80_t *z80)
+{
+  return z80->nmi_trigger || (z80->int_line && wait->is_enabled);
+}
+
+/* There is no loop to be seen. That is looked at again, but less and less often. */
+static void stop_watching(z80_wait_t *wait)
+{
+  wait->is_watched = false;
+  wait->pause      = 1 << wait->tries;
+  wait->tries      = MIN(wait->tries + 1, 6);
+}
+
+int z80_wait_run(z80_wait_t *wait, z80_t *z80, int cycles)
+{
+  int ran = 0;
+
+  z80->halted = false;
+  if (wait->is_waiting && is_interrupted(wait, z80))
+    wait->is_waiting = false;
+  if (wait->is_waiting)
+  {
+    ran = skip_loop(wait, z80, 0, cycles);
+    if (!ran)
+      wait->is_waiting = false;
+  }
+  else if (wait->pause)
+    wait->pause--;
+  else
+    while (ran < cycles && !z80->halted)
+    {
+      if (wait->is_watched && (wait->has_changed || is_interrupted(wait, z80) || wait->count == Z80_WAIT_MOST))
+      {
+        stop_watching(wait);
+        break;
+      }
+      if (!wait->is_watched)
+      {
+        wait->is_watched  = true;
+        wait->has_changed = false;
+        wait->count       = 0;
+        wait->until       = ~(UINT64)0;
+        wait->is_enabled  = (z80->iff & 1) != 0;
+        get_registers(z80, &wait->registers[0]);
+        if (is_interrupted(wait, z80))
+          continue;
+      }
+      z80->before = ran;
+      ran        += z80_run(z80, 1);
+      wait->is_enabled |= (z80->iff & 1) != 0;
+      wait->count++;
+      wait->ends[wait->count] = wait->ends[wait->count - 1] + (ran - z80->before);
+      get_registers(z80, &wait->registers[wait->count]);
+      if (  !wait->has_changed && !z80->halted && !is_interrupted(wait, z80)
+         && !memcmp(&wait->registers[wait->count], &wait->registers[0], sizeof(wait->registers[0])))
+      {
+        /* All is as it was: it will do the same from here on */
+        wait->is_watched = false;
+        wait->is_waiting = true;
+        wait->at         = 0;
+        wait->tries      = 0;
+        if (ran < cycles)
+        {
+          const int more   = skip_loop(wait, z80, ran, cycles - ran);
+
+          wait->is_waiting = more != 0;
+          ran             += more;
+        }
+        break;
+      }
+    }
+  if (ran < cycles && !z80->halted)
+  {
+    z80->before = ran;
+    ran        += z80_run(z80, cycles - ran);
+  }
+  if (z80->halted)
+    z80_wait_end(wait);
+  z80->before  = 0;
+  wait->clock += (UINT64)ran;
+  return ran;
+}
+
 void z80_reset(z80_t *z80)
 {
   z80->pc          = 0x0000;
@@ -3884,6 +4051,7 @@ void z80_init(z80_t *z80, const bus_t *bus, z80_int_t int_callback)
 {
   z80->bus          = bus;
   z80->int_callback = int_callback;
+  z80->before       = 0;
   z80_reset(z80);
 }
 

@@ -141,6 +141,7 @@ typedef struct system32_board
 
    bus_t bus, sound_bus, protection_bus;
    z80_t z80;
+   z80_wait_t z80_wait;
    v25_t v25;
    ym3438_t ym[2];
    rf5c68_t rf5c68;                      /* this, */
