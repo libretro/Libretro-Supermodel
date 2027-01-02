@@ -169,7 +169,15 @@ static INLINE UINT32 read_data(tms32025_t *c, UINT32 addr)
 
    addr &= 0xFFFF;
    if (addr < 0x400)
-      return addr >= 0x300 ? c->b1[addr & 0xFF] : read_chip(c, addr);
+   {
+      if (addr >= 0x300)
+         return c->b1[addr & 0xFF];
+      if (addr >= 0x200 && !CNF)
+         return c->b0[addr & 0xFF];
+      if (addr - 0x60 < 0x20)
+         return c->b2[addr & 0x1F];
+      return read_chip(c, addr);
+   }
    page = c->bus->data[addr >> TMS32025_PAGE_SHIFT];
    if (page)
       return page[addr & TMS32025_PAGE_MASK];
@@ -238,6 +246,10 @@ static INLINE void write_data(tms32025_t *c, UINT32 addr, UINT32 value)
    {
       if (addr >= 0x300)
          write_word(c, &c->b1[addr & 0xFF], value);
+      else if (addr >= 0x200 && !CNF)
+         write_word(c, &c->b0[addr & 0xFF], value);
+      else if (addr - 0x60 < 0x20)
+         write_word(c, &c->b2[addr & 0x1F], value);
       else
          write_chip(c, addr, value);
       return;
@@ -1677,6 +1689,45 @@ static void execute(tms32025_t *c)
    op->function(c);
 }
 
+/* SUBC is a step of a division, which is made of 16 of them. This does @count with the same operand. */
+static void repeat_subc(tms32025_t *c, UINT32 value, unsigned count)
+{
+   UINT32 acc  = c->acc;
+   UINT32 old  = c->old_acc;
+   UINT32 rest = c->alu;
+   bool over   = false;
+
+   for (; count; count--)
+   {
+      old   = acc;
+      rest  = old - value;
+      over |= ((old ^ value) & (old ^ rest)) >> 31 != 0;
+      acc   = old >= value ? rest << 1 | 1 : old << 1;
+   }
+   c->acc     = acc;
+   c->old_acc = old;
+   c->alu     = rest;
+   c->st1     = (UINT16)((c->st1 & ~C_FLAG) | (old < rest ? 0 : C_FLAG) | ST1_ONES);
+   if (over)
+      set0(c, OV_FLAG);
+}
+
+/* Whether an operand is the same each time that it is read: memory, at an address that stays */
+static bool is_fixed(const tms32025_t *c)
+{
+   UINT32 addr = c->opcode & 0x7F;
+
+   if (c->opcode & 0x80)
+   {
+      if (c->opcode & 0x78)
+         return false;
+      addr = c->ar[ARP];
+   }
+   else
+      addr |= DP;
+   return addr < 0x400 ? addr >= 0x60 && addr < 0x80 : c->bus->data[addr >> TMS32025_PAGE_SHIFT] != NULL;
+}
+
 /* RPT and RPTK have the next instruction executed several times */
 static void repeat_next(tms32025_t *c)
 {
@@ -1686,7 +1737,16 @@ static void repeat_next(tms32025_t *c)
    c->cycles += CLK;
    c->repeat  = 1;
    op         = OP_H == 0xCE ? &opcodes_ce[OP_L] : &opcodes_main[OP_H];
-   do
+   if (OP_H == 0x47 && c->rptc && is_fixed(c))
+   {
+      const unsigned count = c->rptc;
+
+      read_operand(c, 15, SXM, true);
+      repeat_subc(c, c->alu, count + 1);
+      c->cycles += (int)(count + 1) * CLK;
+      c->rptc    = 0xFF;
+   }
+   else do
    {
       c->cycles += CLK;
       op->function(c);
@@ -1745,6 +1805,8 @@ static void run_until_limit(tms32025_t *c)
 {
    const bool loops = c->bus->steady != NULL;
    UINT32 pc        = c->pc;
+   const UINT16 *code = NULL;
+   UINT32 code_page = ~(UINT32)0;       /* that it is */
 
    do
    {
@@ -1756,7 +1818,13 @@ static void run_until_limit(tms32025_t *c)
          cycles += take_interrupt(c);
          pc      = c->pc;
       }
-      op        = (UINT16)read_program(c, pc);
+      if (pc >> TMS32025_PAGE_SHIFT != code_page)
+      {
+         code_page = pc >> TMS32025_PAGE_SHIFT;
+         /* The last one can have B0 */
+         code      = code_page == TMS32025_PAGES - 1 && CNF ? NULL : c->program[code_page];
+      }
+      op        = code ? code[pc & TMS32025_PAGE_MASK] : (UINT16)read_program(c, pc);
       c->ppc    = (UINT16)pc;
       pc        = (pc + 1) & 0xFFFF;
       c->pc     = (UINT16)pc;
@@ -1820,7 +1888,37 @@ static void run_until_limit(tms32025_t *c)
          case 0xFB:     BRANCH(op_banz);
          case 0xFE:     BRANCH(op_call);
          case 0xFF:     BRANCH(op_br);
+         CASES16(0xD0):
+            switch (op & 0xFF)
+            {
+               case 0: DO2(op_lrlk);
+               case 1: DO2(op_lalk);
+               case 2: DO2(op_adlk);
+               case 3: DO2(op_sblk);
+               case 4: DO2(op_andk);
+               case 5: DO2(op_ork);
+               default: goto other;
+            }
+            pc = c->pc;
+            break;
+         case 0xCE:
+            switch (op & 0xFF)
+            {
+               case 0x06: DO(op_rsxm);
+               case 0x07: DO(op_ssxm);
+               case 0x14: DO(op_pac);
+               case 0x15: DO(op_apac);
+               case 0x16: DO(op_spac);
+               case 0x18: DO(op_sfl);
+               case 0x19: DO(op_sfr);
+               case 0x1B: DO(op_abst);
+               case 0x23: DO(op_neg);
+               case 0x27: DO(op_cmpl);
+               default: goto other;
+            }
+            break;
          default:
+other:
             c->cycles = cycles - CLK;
             execute(c);
             if (c->repeat == 2)
@@ -1828,6 +1926,7 @@ static void run_until_limit(tms32025_t *c)
             if (c->dead)
                return;
             cycles    = c->cycles;
+            code_page = ~(UINT32)0;
             goto branched;
       }
       c->icount -= cycles;
