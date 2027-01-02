@@ -59,6 +59,7 @@ typedef struct r4650_idle
    bool watched;                        /* there is a pass to compare with, of this run */
    bool spoiled;                        /* something was done that can make the next pass another */
    bool found;                          /* it was idle the last time */
+   bool seeds;                          /* it is the one that skip_seeds() knows */
 } r4650_idle_t;
 
 typedef struct r4650

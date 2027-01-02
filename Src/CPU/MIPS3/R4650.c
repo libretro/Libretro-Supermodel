@@ -33,6 +33,7 @@
 #include <string.h>
 
 #include <retro_inline.h>
+#include <retro_miscellaneous.h>
 
 #include "OSD/Logger.h"
 #include "R4650.h"
@@ -476,6 +477,37 @@ static INLINE void set_double(r4650_t *c, unsigned n, double v)
    F64(n) = b.u;
 }
 
+/* A result. With FS set one that is too small to be a normal number is 0, or the smallest of these if it is rounded that
+ * way. Games have it set, and count on it: a value that fades out is soon 0, and not slow for the host all the time. */
+#define FCR_FS 0x01000000
+
+static INLINE UINT32 flush(UINT32 fcr31, bool is_negative, UINT32 smallest)
+{
+   return (fcr31 & 3) == (is_negative ? 3u : 2u) ? smallest : 0;
+}
+
+static INLINE void put_single(r4650_t *c, unsigned n, float v)
+{
+   bits32_t b;
+
+   b.f    = v;
+   if (!(b.u & 0x7F800000) && (b.u & 0x7FFFFF) && (c->fcr31 & FCR_FS))
+      b.u = (b.u & 0x80000000) | flush(c->fcr31, b.u >> 31 != 0, 0x00800000);
+   set_f32(c, n, b.u);
+}
+
+static INLINE void put_double(r4650_t *c, unsigned n, double v)
+{
+   bits64_t b;
+   UINT32 high;
+
+   b.f    = v;
+   high   = (UINT32)(b.u >> 32);
+   if (!(high & 0x7FF00000) && (b.u << 1) && (c->fcr31 & FCR_FS))
+      b.u = (UINT64)((high & 0x80000000) | flush(c->fcr31, high >> 31 != 0, 0x00100000)) << 32;
+   F64(n) = b.u;
+}
+
 /* @mode: to the nearest, and the even one of two, towards 0, up and down. What does not fit is as x86 has it. */
 static INT64 to_integer(double v, unsigned mode)
 {
@@ -507,7 +539,8 @@ static bool fpu_usable(r4650_t *c)
 
 static void branch(r4650_t *c, UINT32 op, bool taken, bool likely);
 
-static void execute_cop1(r4650_t *c, UINT32 op)
+/* All but the branches, if the FPU can be used. False for what is not an instruction. */
+static bool compute(r4650_t *c, UINT32 op)
 {
    const unsigned ft       = RT;
    const unsigned fs       = RD;
@@ -516,35 +549,30 @@ static void execute_cop1(r4650_t *c, UINT32 op)
    const unsigned function = op & 0x3F;
 
    c->idle.spoiled = true;
-   if (!fpu_usable(c))
-      return;
    switch (format)
    {
       case 0x00:                        /* MFC1 */
          if (ft)
             c->r[ft] = SX(get_f32(c, fs));
-         return;
+         return true;
       case 0x01:                        /* DMFC1 */
          if (ft)
             c->r[ft] = F64(fs);
-         return;
+         return true;
       case 0x02:                        /* CFC1 */
          if (ft)
             c->r[ft] = SX(fs == 31 ? c->fcr31 : fs == 0 ? 0x2200 : 0);
-         return;
+         return true;
       case 0x04:                        /* MTC1 */
          set_f32(c, fs, (UINT32)c->r[ft]);
-         return;
+         return true;
       case 0x05:                        /* DMTC1 */
          F64(fs) = c->r[ft];
-         return;
+         return true;
       case 0x06:                        /* CTC1 */
          if (fs == 31)
             c->fcr31 = (UINT32)c->r[ft];
-         return;
-      case 0x08:                        /* BC1F, BC1T, BC1FL, BC1TL */
-         branch(c, op, ((c->fcr31 >> 23) & 1) == (ft & 1), (ft & 2) != 0);
-         return;
+         return true;
    }
 
    if (function >= 0x30 && (format == 0x10 || format == 0x11))         /* C.cond */
@@ -557,7 +585,7 @@ static void execute_cop1(r4650_t *c, UINT32 op)
          c->fcr31 |= 0x800000;
       else
          c->fcr31 &= ~0x800000u;
-      return;
+      return true;
    }
    if (format == 0x10)
    {
@@ -566,23 +594,23 @@ static void execute_cop1(r4650_t *c, UINT32 op)
 
       switch (function)
       {
-         case 0x00: set_single(c, fd, a + b);                      return;
-         case 0x01: set_single(c, fd, a - b);                      return;
-         case 0x02: set_single(c, fd, a * b);                      return;
-         case 0x03: set_single(c, fd, a / b);                      return;
-         case 0x04: set_single(c, fd, (float)sqrt(a));             return;
-         case 0x05: set_single(c, fd, (float)fabs(a));             return;
-         case 0x06: set_f32(c, fd, get_f32(c, fs));                return;
-         case 0x07: set_single(c, fd, -a);                         return;
+         case 0x00: put_single(c, fd, a + b);                      return true;
+         case 0x01: put_single(c, fd, a - b);                      return true;
+         case 0x02: put_single(c, fd, a * b);                      return true;
+         case 0x03: put_single(c, fd, a / b);                      return true;
+         case 0x04: set_single(c, fd, (float)sqrt(a));             return true;
+         case 0x05: set_single(c, fd, (float)fabs(a));             return true;
+         case 0x06: set_f32(c, fd, get_f32(c, fs));                return true;
+         case 0x07: set_single(c, fd, -a);                         return true;
          case 0x08: case 0x09: case 0x0A: case 0x0B:
             F64(fd) = (UINT64)to_integer(a, function & 3);
-            return;
+            return true;
          case 0x0C: case 0x0D: case 0x0E: case 0x0F:
             set_f32(c, fd, (UINT32)to_integer(a, function & 3));
-            return;
-         case 0x21: set_double(c, fd, a);                          return;
-         case 0x24: set_f32(c, fd, (UINT32)to_integer(a, c->fcr31 & 3)); return;
-         case 0x25: F64(fd) = (UINT64)to_integer(a, c->fcr31 & 3); return;
+            return true;
+         case 0x21: set_double(c, fd, a);                          return true;
+         case 0x24: set_f32(c, fd, (UINT32)to_integer(a, c->fcr31 & 3)); return true;
+         case 0x25: F64(fd) = (UINT64)to_integer(a, c->fcr31 & 3); return true;
       }
    }
    else if (format == 0x11)
@@ -592,51 +620,160 @@ static void execute_cop1(r4650_t *c, UINT32 op)
 
       switch (function)
       {
-         case 0x00: set_double(c, fd, a + b);                      return;
-         case 0x01: set_double(c, fd, a - b);                      return;
-         case 0x02: set_double(c, fd, a * b);                      return;
-         case 0x03: set_double(c, fd, a / b);                      return;
-         case 0x04: set_double(c, fd, sqrt(a));                    return;
-         case 0x05: set_double(c, fd, fabs(a));                    return;
-         case 0x06: F64(fd) = F64(fs);                             return;
-         case 0x07: set_double(c, fd, -a);                         return;
+         case 0x00: put_double(c, fd, a + b);                      return true;
+         case 0x01: put_double(c, fd, a - b);                      return true;
+         case 0x02: put_double(c, fd, a * b);                      return true;
+         case 0x03: put_double(c, fd, a / b);                      return true;
+         case 0x04: set_double(c, fd, sqrt(a));                    return true;
+         case 0x05: set_double(c, fd, fabs(a));                    return true;
+         case 0x06: F64(fd) = F64(fs);                             return true;
+         case 0x07: set_double(c, fd, -a);                         return true;
          case 0x08: case 0x09: case 0x0A: case 0x0B:
             F64(fd) = (UINT64)to_integer(a, function & 3);
-            return;
+            return true;
          case 0x0C: case 0x0D: case 0x0E: case 0x0F:
             set_f32(c, fd, (UINT32)to_integer(a, function & 3));
-            return;
-         case 0x20: set_single(c, fd, (float)a);                   return;
-         case 0x24: set_f32(c, fd, (UINT32)to_integer(a, c->fcr31 & 3)); return;
-         case 0x25: F64(fd) = (UINT64)to_integer(a, c->fcr31 & 3); return;
+            return true;
+         case 0x20: put_single(c, fd, (float)a);                   return true;
+         case 0x24: set_f32(c, fd, (UINT32)to_integer(a, c->fcr31 & 3)); return true;
+         case 0x25: F64(fd) = (UINT64)to_integer(a, c->fcr31 & 3); return true;
       }
    }
    else if (format == 0x14 && function == 0x20)
    {
       set_single(c, fd, (float)(INT32)get_f32(c, fs));
-      return;
+      return true;
    }
    else if (format == 0x14 && function == 0x21)
    {
       set_double(c, fd, (INT32)get_f32(c, fs));
-      return;
+      return true;
    }
    else if (format == 0x15 && function == 0x20)
    {
       set_single(c, fd, (float)(INT64)F64(fs));
-      return;
+      return true;
    }
    else if (format == 0x15 && function == 0x21)
    {
       set_double(c, fd, (double)(INT64)F64(fs));
-      return;
+      return true;
    }
-   take_exception(c, EXC_RI, 0);
+   return false;
+}
+
+static void execute_cop1(r4650_t *c, UINT32 op)
+{
+   c->idle.spoiled = true;
+   if (!fpu_usable(c))
+      return;
+   if (RS == 0x08)                      /* BC1F, BC1T, BC1FL, BC1TL */
+      branch(c, op, ((c->fcr31 >> 23) & 1) == (RT & 1), (RT & 2) != 0);
+   else if (!compute(c, op))
+      take_exception(c, EXC_RI, 0);
 }
 
 /******************************************************************************
  Branches
 ******************************************************************************/
+
+/* How many cycles there are to skip at a branch back, whose own is still to be counted */
+static UINT64 cycles_left(const r4650_t *c)
+{
+   const UINT64 now  = NOW(c);
+   const UINT64 left = c->cycles > 1 ? (UINT64)(c->cycles - 1) : 0;
+
+   if (c->compare_time <= now)
+      return 0;
+   return MIN(left, c->compare_time - now - 1);
+}
+
+static UINT32 *find_word(r4650_t *c, UINT32 **pages, UINT32 addr)
+{
+   UINT32 *page = pages[(addr & c->mask) >> 16];
+
+   return page && !(addr & 3) ? &WORD(page, addr) : NULL;
+}
+
+/*
+ * Final Furlong waits for the picture in a loop that calls a function for each pass:
+ *
+ *    while (!flag)
+ *       seed = seed * 5 + 1;
+ *
+ * What the seed is after so many passes can be told without them. It is the same as if they had been run, in
+ * the registers as well.
+ */
+#define SEED_CYCLES 15                  /* of a pass */
+
+static bool skip_seeds(r4650_t *c)
+{
+   static const UINT32 loop[6][2] =     /* instructions, and which bits of them have to be so */
+   {
+      { 0x0C000000, 0xFC000000 },       /* JAL   next_seed */
+      { 0x00000000, 0xFFFFFFFF },       /* NOP */
+      { 0x3C020000, 0xFFFF0000 },       /* LUI   v0, flag */
+      { 0x8C420000, 0xFFFF0000 },       /* LW    v0, flag(v0) */
+      { 0x1040FFFB, 0xFFFFFFFF },       /* BEQ   v0, zero, loop */
+      { 0x00000000, 0xFFFFFFFF }        /* NOP */
+   };
+   static const UINT32 next_seed[9][2] =
+   {
+      { 0x3C030000, 0xFFFF0000 },       /* LUI   v1, seed */
+      { 0x8C630000, 0xFFFF0000 },       /* LW    v1, seed(v1) */
+      { 0x00031080, 0xFFFFFFFF },       /* SLL   v0, v1, 2 */
+      { 0x00431021, 0xFFFFFFFF },       /* ADDU  v0, v0, v1 */
+      { 0x24420001, 0xFFFFFFFF },       /* ADDIU v0, v0, 1 */
+      { 0x3C010000, 0xFFFF0000 },       /* LUI   at, seed */
+      { 0xAC220000, 0xFFFF0000 },       /* SW    v0, seed(at) */
+      { 0x03E00008, 0xFFFFFFFF },       /* JR    ra */
+      { 0x00000000, 0xFFFFFFFF }        /* NOP */
+   };
+   const UINT32 *words, *function, *flag;
+   UINT32 *from, *to;
+   const UINT32 start = c->this_pc - 16;
+   UINT32 factor      = 5;              /* of so many passes, as a power of two: seed * factor + added */
+   UINT32 added       = 1;
+   UINT32 seed, target;
+   UINT64 left;
+   int i;
+
+   if ((start & 0xFFFF) > 0x10000 - sizeof(loop) / 2 || !(words = find_word(c, c->read_page, start)))
+      return false;
+   for (i = 0; i < 6; i++)
+      if ((words[i] & loop[i][1]) != loop[i][0])
+         return false;
+   target = (start & 0xF0000000) | ((words[0] & 0x03FFFFFF) << 2);
+   if ((target & 0xFFFF) > 0x10000 - sizeof(next_seed) / 2 || !(function = find_word(c, c->read_page, target)))
+      return false;
+   for (i = 0; i < 9; i++)
+      if ((function[i] & next_seed[i][1]) != next_seed[i][0])
+         return false;
+   from = find_word(c, c->read_page, (function[0] << 16) + (UINT32)(INT32)(INT16)function[1]);
+   to   = find_word(c, c->write_page, (function[5] << 16) + (UINT32)(INT32)(INT16)function[6]);
+   flag = find_word(c, c->read_page, (words[2] << 16) + (UINT32)(INT32)(INT16)words[3]);
+   if (!from || from != to || !flag || from == flag)
+      return false;
+
+   /* The flag can have been set since this pass has read it */
+   left = *flag ? 0 : cycles_left(c) / SEED_CYCLES;
+   if (!left)
+      return true;
+   c->cycles -= (int)left * SEED_CYCLES;
+   /* The last pass leaves the seed before it in a register */
+   seed = *from;
+   for (left--; left; left >>= 1)
+   {
+      if (left & 1)
+         seed  = seed * factor + added;
+      added    = added * factor + added;
+      factor  *= factor;
+   }
+   c->r[3]         = SX(seed);
+   *to             = seed * 5 + 1;
+   c->idle.spoiled = true;
+   return true;
+}
 
 /* At a branch back. A loop that is not idle is looked at less and less. */
 static void check_idle(r4650_t *c)
@@ -650,6 +787,12 @@ static void check_idle(r4650_t *c)
       idle->tries   = 0;
       idle->watched = false;
       idle->found   = false;
+      idle->seeds   = false;
+      return;
+   }
+   if (idle->seeds)
+   {
+      idle->seeds   = skip_seeds(c);
       return;
    }
    if (idle->wait)
@@ -662,15 +805,9 @@ static void check_idle(r4650_t *c)
       if (     !idle->spoiled && !c->check_irq && idle->hi == c->hi && idle->lo == c->lo
             && !memcmp(idle->r, c->r, sizeof(c->r)))
       {
-         /* (the cycle of this branch is still to be counted) */
-         const UINT64 now    = NOW(c);
-         const UINT64 length = now - idle->time;
-         UINT64 left         = c->cycles > 1 ? (UINT64)(c->cycles - 1) : 0;
+         const UINT64 length = NOW(c) - idle->time;
+         const UINT64 left   = cycles_left(c);
 
-         if (c->compare_time <= now)
-            left = 0;
-         else if (c->compare_time - now - 1 < left)
-            left = c->compare_time - now - 1;
          idle->found = true;
          idle->tries = 0;
          c->cycles  -= (int)(left / length * length);
@@ -680,6 +817,9 @@ static void check_idle(r4650_t *c)
          idle->found   = false;
          idle->watched = false;
          idle->wait    = 1u << (2 * idle->tries < 24 ? 2 * idle->tries : 24);
+         idle->seeds   = skip_seeds(c);
+         if (idle->seeds)
+            idle->wait = 0;
          return;
       }
    }
@@ -1230,12 +1370,28 @@ static void step(r4650_t *c)
 
 #define SPECIAL(function) (0x40 | (function))
 
-/* The memory at an address, if it is there without the bus. If not, or if the address isn't aligned, step() has to do it. */
-#define FIND(pages, align) \
+/* The memory at an address, if it is there without the bus. If the address isn't aligned step() has to do it. */
+#define FIND(pages, align, without) \
    addr = ((UINT32)c->r[RS] + SIMM) & c->mask; \
+   if (addr & (align)) \
+      goto other; \
    page = c->pages[addr >> 16]; \
-   if (!page || (addr & (align))) \
-      goto other
+   if (!page) \
+      goto without
+
+/* What the bus does can take the time, and have the loop left for an interrupt */
+#define READ_BUS(read) \
+   c->cycles = cycles; \
+   v         = read(c->bus, addr); \
+   READ_OUTSIDE(addr); \
+   stop      = c->stop
+
+#define WRITE_BUS(write, v) \
+   c->cycles       = cycles; \
+   write(c->bus, addr, v); \
+   c->idle.spoiled = true; \
+   stop            = c->stop; \
+   break
 
 #define PUT(mask, v) \
    word             = (WORD(page, addr) & ~(mask)) | (v); \
@@ -1276,7 +1432,7 @@ static void run(r4650_t *c)
 
    do
    {
-      UINT32 op, addr, word, target;
+      UINT32 op, addr, word, target, v;
       UINT32 *page;
 
       if ((pc & 0xFFFF0003) != code_at)
@@ -1347,34 +1503,82 @@ static void run(r4650_t *c)
          case 0x16: BRANCH_LIKELY((INT64)c->r[RS] <= 0);
          case 0x17: BRANCH_LIKELY((INT64)c->r[RS] > 0);
          case 0x20:                                                                   /* LB */
-            FIND(read_page, 0);
+            FIND(read_page, 0, read_bus);
             SET(RT, (UINT64)(INT64)(INT8)(WORD(page, addr) >> ((~addr & 3) * 8)));
          case 0x21:                                                                   /* LH */
-            FIND(read_page, 1);
+            FIND(read_page, 1, read_bus);
             SET(RT, (UINT64)(INT64)(INT16)(WORD(page, addr) >> ((~addr & 2) * 8)));
          case 0x23:                                                                   /* LW */
-            FIND(read_page, 3);
+            FIND(read_page, 3, read_bus);
             SET32(RT, WORD(page, addr));
          case 0x24:                                                                   /* LBU */
-            FIND(read_page, 0);
+            FIND(read_page, 0, read_bus);
             SET(RT, (UINT8)(WORD(page, addr) >> ((~addr & 3) * 8)));
          case 0x25:                                                                   /* LHU */
-            FIND(read_page, 1);
+            FIND(read_page, 1, read_bus);
             SET(RT, (UINT16)(WORD(page, addr) >> ((~addr & 2) * 8)));
          case 0x27:                                                                   /* LWU */
-            FIND(read_page, 3);
+            FIND(read_page, 3, read_bus);
             SET(RT, WORD(page, addr));
          case 0x28:                                                                   /* SB */
-            FIND(write_page, 0);
+            FIND(write_page, 0, write_bus);
             PUT((UINT32)0xFF << ((~addr & 3) * 8), (UINT32)(UINT8)c->r[RT] << ((~addr & 3) * 8));
          case 0x29:                                                                   /* SH */
-            FIND(write_page, 1);
+            FIND(write_page, 1, write_bus);
             PUT((UINT32)0xFFFF << ((~addr & 2) * 8), (UINT32)(UINT16)c->r[RT] << ((~addr & 2) * 8));
          case 0x2B:                                                                   /* SW */
-            FIND(write_page, 3);
+            FIND(write_page, 3, write_bus);
             PUT(~(UINT32)0, (UINT32)c->r[RT]);
+         case 0x11:                                                                   /* the FPU */
+            if (!(c->cp0[C0_STATUS] & SR_CU1))
+               goto other;
+            if (RS == 0x08)                                                           /* BC1F, BC1T, BC1FL, BC1TL */
+            {
+               c->idle.spoiled = true;
+               if (RT & 2)
+               {
+                  BRANCH_LIKELY(((c->fcr31 >> 23) & 1) == (RT & 1));
+               }
+               BRANCH(((c->fcr31 >> 23) & 1) == (RT & 1));
+            }
+            if (!compute(c, op))
+               goto other;
+            break;
+         case 0x31:                                                                   /* LWC1 */
+            if (!(c->cp0[C0_STATUS] & SR_CU1))
+               goto other;
+            FIND(read_page, 3, other);
+            set_f32(c, RT, WORD(page, addr));
+            break;
+         case 0x39:                                                                   /* SWC1 */
+            if (!(c->cp0[C0_STATUS] & SR_CU1))
+               goto other;
+            FIND(write_page, 3, write_bus);
+            PUT(~(UINT32)0, get_f32(c, RT));
          default:
             goto other;
+
+read_bus:
+            switch (op >> 26)
+            {
+               case 0x20: READ_BUS(bus_read8);  SET(RT, (UINT64)(INT64)(INT8)v);      /* LB, LH, LW, LBU, LHU, LWU */
+               case 0x21: READ_BUS(bus_read16); SET(RT, (UINT64)(INT64)(INT16)v);
+               case 0x23: READ_BUS(bus_read32); SET32(RT, v);
+               case 0x24: READ_BUS(bus_read8);  SET(RT, v);
+               case 0x25: READ_BUS(bus_read16); SET(RT, v);
+               default:   READ_BUS(bus_read32); SET(RT, v);
+            }
+            break;
+
+write_bus:
+            switch (op >> 26)
+            {
+               case 0x28: WRITE_BUS(bus_write8, (UINT8)c->r[RT]);                     /* SB, SH, SW, SWC1 */
+               case 0x29: WRITE_BUS(bus_write16, (UINT16)c->r[RT]);
+               case 0x2B: WRITE_BUS(bus_write32, (UINT32)c->r[RT]);
+               default:   WRITE_BUS(bus_write32, get_f32(c, RT));
+            }
+            break;
       }
       delay = false;
 next:

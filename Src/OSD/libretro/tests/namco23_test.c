@@ -169,6 +169,97 @@ static UINT32 run_mips(bool saves)
    return hash;
 }
 
+/* A loop that waits and makes random numbers meanwhile is skipped: as it is, and an instruction at a time, which is never skipped */
+static void test_mips_seeds(void)
+{
+   static const UINT32 loop[6]     = { 0x0C000040, 0, 0x3C020000, 0x8C422000, 0x1040FFFB, 0 };
+   static const UINT32 function[9] =
+      { 0x3C030000, 0x8C632004, 0x00031080, 0x00431021, 0x24420001, 0x3C010000, 0xAC222004, 0x03E00008, 0 };
+   static r4650_t both[2];
+   static UINT32 memory[2][0x4000];
+   bus_t bus;
+   bool skipped = false;
+   int i, k, n;
+
+   memset(&bus, 0, sizeof(bus));
+   bus.read32 = mips_read32;
+   seed       = 1;
+   for (k = 0; k < 2; k++)
+   {
+      r4650_init(&both[k], &bus, mips_steady, false);
+      r4650_map(&both[k], 0, 0x10000, memory[k], true);
+      r4650_reset(&both[k]);
+      memcpy(&memory[k][0], loop, sizeof(loop));
+      memcpy(&memory[k][0x100 / 4], function, sizeof(function));
+      /* After the loop the flag is cleared again: SW zero, 2000(zero); J 0; NOP */
+      memory[k][6]          = 0xAC002000;
+      memory[k][7]          = 0x08000000;
+      memory[k][0x2004 / 4] = 12345;
+      both[k].cp0[12]       = 0;
+      both[k].pc            = 0;
+      both[k].next_pc       = 4;
+   }
+   for (n = 0; n < 2000; n++)
+   {
+      const int length = 1 + (int)(next_random() % 3000);
+      const bool flag  = next_random() % 8 == 0;
+
+      for (k = 0; k < 2; k++)
+      {
+         int left = length;
+
+         if (flag)
+            memory[k][0x2000 / 4] = 1;
+         while (left > 0)
+            left -= r4650_run(&both[k], k ? 1 : left);
+         CHECK(!left);
+      }
+      skipped |= both[0].idle.seeds;
+      CHECK(both[0].pc == both[1].pc && both[0].next_pc == both[1].next_pc && both[0].time == both[1].time);
+      CHECK(!memcmp(both[0].r, both[1].r, sizeof(both[0].r)) && !memcmp(memory[0], memory[1], sizeof(memory[0])));
+   }
+   CHECK(skipped);
+   for (i = 0; i < 2; i++)
+      CHECK(!both[i].idle.found);
+}
+
+/* What is too small to be a normal number, by the rounding mode */
+static void test_mips_flush(void)
+{
+   static const UINT32 tests[][3] =
+   {  /* FCR31, and 1.5 * 2^-126 * 0.5 as it is and negative */
+      { 0x00000000, 0x00600000, 0x80600000 },
+      { 0x01000000, 0x00000000, 0x80000000 },
+      { 0x01000001, 0x00000000, 0x80000000 },
+      { 0x01000002, 0x00800000, 0x80000000 },
+      { 0x01000003, 0x00000000, 0x80800000 }
+   };
+   bus_t bus;
+   unsigned i;
+
+   memset(&bus, 0, sizeof(bus));
+   r4650_init(&mips, &bus, mips_steady, false);
+   r4650_map(&mips, 0, 0x10000, mips_ram, true);
+   mips_ram[0] = 0x46020002;             /* MUL.S f0, f0, f2 */
+   mips_ram[1] = 0x46022102;             /* MUL.S f4, f4, f2 */
+   mips_ram[2] = 0x46083180;             /* ADD.S f6, f6, f8: one that is not too small */
+   for (i = 0; i < sizeof(tests) / sizeof(tests[0]); i++)
+   {
+      r4650_reset(&mips);
+      mips.cp0[12] = 0x20000000;
+      mips.pc      = 0;
+      mips.next_pc = 4;
+      mips.fcr31   = tests[i][0];
+      mips.f[0]    = 0x00C00000;
+      mips.f[2]    = 0x3F000000;
+      mips.f[4]    = 0x80C00000;
+      mips.f[6]    = 0x00800000;
+      mips.f[8]    = 0x00800000;
+      r4650_run(&mips, 3);
+      CHECK((UINT32)mips.f[0] == tests[i][1] && (UINT32)mips.f[4] == tests[i][2] && (UINT32)mips.f[6] == 0x01000000);
+   }
+}
+
 /******************************************************************************
  The H8s
 ******************************************************************************/
@@ -1399,6 +1490,8 @@ int main(void)
    check_hash("R4650 with states", run_mips(true), 0x049E4BE0);
    check_hash("H8/3002", run_h8(true, false), 0x422EDDFD);
    check_hash("H8/3002 with states", run_h8(true, true), 0x422EDDFD);
+   test_mips_seeds();
+   test_mips_flush();
    test_h8_wait();
    check_hash("H8/3334", run_h8(false, false), 0x44047246);
    check_hash("H8/3334 with states", run_h8(false, true), 0x44047246);
