@@ -24,8 +24,8 @@ Raspberry Pi and other ARM64 Linux systems.
   same on all machines.
 - **Save states and NVRAM:** full save-state support (also used by RetroArch
   run-ahead and netplay) and persistent NVRAM in the frontend's `.srm` save.
-- **JIT recompiler:** a dynamic recompiler for the PowerPC and the R4650, for x86 and ARM of 32 and 64
-  bits, and for the TMS32025, for those of 64 bits. It does exactly what the interpreter does, which it can be turned off for.
+- **JIT recompiler:** a dynamic recompiler for the PowerPC, the R4650 and the TMS32025, for x86 and ARM
+  of 32 and 64 bits. It does exactly what the interpreter does, which it can be turned off for.
 - **Emulation threading:** sound and drive boards on worker threads, optionally
   overlapping PowerPC emulation with graphics processing. The CPU draws the picture of a
   Namco System 22 or 23 with up to four threads.

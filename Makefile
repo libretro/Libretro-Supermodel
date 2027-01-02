@@ -156,6 +156,7 @@ SOURCES_C := $(CORE_DIR)/Src/CPU/68K/Musashi/m68kcpu.c \
              $(CORE_DIR)/Src/CPU/MIPS3/R4650JitArm64.c \
              $(CORE_DIR)/Src/CPU/MIPS3/R4650JitX86.c \
              $(CORE_DIR)/Src/CPU/MIPS3/R4650JitX86_32.c \
+             $(CORE_DIR)/Src/CPU/Jit/JitEmitArm32.c \
              $(CORE_DIR)/Src/CPU/Jit/JitEmitArm64.c \
              $(CORE_DIR)/Src/CPU/Jit/JitEmitX86.c \
              $(CORE_DIR)/Src/CPU/Jit/JitMemory.c \

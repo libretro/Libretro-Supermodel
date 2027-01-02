@@ -717,7 +717,7 @@ static const struct retro_core_option_v2_definition option_defs[] = {
       "supermodel_jit_enable",
       "JIT Recompiler",
       NULL,
-      "Run the PowerPC of the Model 3 and the R4650 of the Namco System 23 through a recompiler (ARM and x86, of 32 and 64 bits), and the DSPs of the Namco System 21 and 22 (64 bits only). Disable to use the interpreter, the reference for correctness and debugging.",
+      "Run the PowerPC of the Model 3, the R4650 of the Namco System 23 and the DSPs of the Namco System 21 and 22 through a recompiler (ARM and x86, of 32 and 64 bits). Disable to use the interpreter, the reference for correctness and debugging.",
       NULL,
       "cpu",
       {

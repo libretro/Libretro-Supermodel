@@ -22,8 +22,8 @@
 /*
  * JitEmit.h
  *
- * A few operations of 32 bits that recompilers make their code of, for x86 and ARM of 64 bits: JitEmitX86.c and
- * JitEmitArm64.c.
+ * A few operations of 32 bits that recompilers make their code of, for x86 and ARM of 32 and 64 bits: JitEmitX86.c,
+ * JitEmitArm64.c and JitEmitArm32.c.
  *
  * The code works on a structure, the CPU, whose fields it reads and writes by their offset. Most of them have to be in the first
  * 4 KB of it.
@@ -45,22 +45,33 @@ extern "C" {
 /* For the same systems as the PowerPC's recompiler: see ppc_regs.h */
 #if defined(HAVE_PPC_JIT) && defined(__aarch64__)
 #define JIT_EMIT_ARM64
-#elif !defined(NO_PPC_JIT) && (defined(__x86_64__) || defined(_M_X64)) \
-   && (defined(_WIN32) || defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__))
+#elif !defined(NO_PPC_JIT)
+#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__)
+#if defined(__x86_64__) || defined(_M_X64)
+#define JIT_EMIT_X86
+#define JIT_EMIT_X64
+#elif defined(__i386__) || defined(_M_IX86)
 #define JIT_EMIT_X86
 #endif
-#if defined(JIT_EMIT_ARM64) || defined(JIT_EMIT_X86)
+#endif
+#if defined(__arm__) && defined(__ARM_ARCH) && __ARM_ARCH >= 7 && defined(__VFP_FP__) && defined(__linux__)
+#define JIT_EMIT_ARM32
+#endif
+#endif
+#if defined(JIT_EMIT_ARM64) || defined(JIT_EMIT_X86) || defined(JIT_EMIT_ARM32)
 #define JIT_EMIT
 #endif
 
 /* Functions that code calls have the convention of the system. A test can ask for the Windows one elsewhere. */
 #if defined(JIT_TEST_WIN64_ABI) && !defined(_WIN32)
 #define JIT_CALL __attribute__((ms_abi))
+#elif defined(_MSC_VER) && defined(_M_IX86)
+#define JIT_CALL __cdecl
 #else
 #define JIT_CALL
 #endif
 
-/* Jumps with a condition reach no further than this on ARM: the code of a block that rarely runs has to be so near */
+/* Jumps with a condition reach no further than this on ARM of 64 bits: the code of a block that rarely runs has to be so near */
 #define JIT_WINDOW (1024 * 1024)
 
 typedef struct emit
@@ -84,7 +95,7 @@ enum { C_ALWAYS = 0, C_EQ, C_NE, C_LT, C_GE, C_LE, C_GT, C_CARRY, C_BELOW, C_NOT
 void emit_ld(emit_t *e, int size, int d, int ofs);
 void emit_st(emit_t *e, int size, int ofs, int reg);
 void emit_st_imm(emit_t *e, int size, int ofs, UINT32 imm);
-void emit_ld_pointer(emit_t *e, int d, int ofs);                     /* 64 bits */
+void emit_ld_pointer(emit_t *e, int d, int ofs);
 void emit_or_to(emit_t *e, int size, int ofs, int reg);              /* [ofs] |= reg. Flags change. */
 void emit_add16_to(emit_t *e, int ofs, int reg);                     /* These, too */
 void emit_sub16_to(emit_t *e, int ofs, int reg);

@@ -22,8 +22,8 @@
 /*
  * JitEmitX86.c
  *
- * JitEmit.h for x86 of 64 bits. rbx is the CPU + 128, for short offsets. T0 to T2 are eax, ecx and edx, and K0 to K2 r12d, r13d
- * and ebp.
+ * JitEmit.h for x86. rbx is the CPU + 128, for short offsets. T0 to T2 are eax, ecx and edx, and K0 to K2 r12d, r13d and ebp,
+ * or esi, edi and ebp with 32 bits, where the arguments of functions are on the stack.
  */
 
 #include "JitEmit.h"
@@ -32,11 +32,11 @@
 
 #include <string.h>
 
-#ifdef _WIN32
+#ifdef _WIN64
 #include <windows.h>
 #endif
 
-#if defined(_WIN32) || defined(JIT_TEST_WIN64_ABI)
+#if defined(_WIN64) || defined(JIT_TEST_WIN64_ABI)
 #define JIT_WIN64
 #endif
 
@@ -44,7 +44,13 @@ enum { RAX = 0, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11, R12, R13, R
 
 #define BIAS 128
 
+#ifdef JIT_EMIT_X64
+#define WIDE 1                               /* pointers */
 static const UINT8 registers[6] = { RAX, RCX, RDX, R12, R13, RBP };
+#else
+#define WIDE 0
+static const UINT8 registers[6] = { RAX, RCX, RDX, RSI, RDI, RBP };
+#endif
 #define R(n) registers[n]
 
 typedef void (JIT_CALL *enter_t)(void *cpu, const UINT8 *code);
@@ -60,13 +66,13 @@ static void e32(emit_t *e, UINT32 v)
    e->p += 4;
 }
 
-static void e64(emit_t *e, UINT64 v)
+static void e_pointer(emit_t *e, size_t v)
 {
-   memcpy(e->p, &v, 8);
-   e->p += 8;
+   memcpy(e->p, &v, sizeof(v));
+   e->p += sizeof(v);
 }
 
-/* @op: from 100 on with 0F in front */
+/* @op: from 100 on with 0F in front. There is no prefix with 32 bits, as no register is above 7. */
 static void opcode(emit_t *e, int wide, int op, int reg, int base)
 {
    const int rex = wide << 3 | (reg >> 3) << 2 | base >> 3;
@@ -91,6 +97,12 @@ static void op_mem(emit_t *e, int wide, int op, int reg, int ofs)
       E8(0x83 | reg << 3);
       e32(e, (UINT32)ofs);
    }
+}
+
+static void op_mem16(emit_t *e, int op, int reg, int ofs)
+{
+   E8(0x66);
+   op_mem(e, 0, op, reg, ofs);
 }
 
 static void op_reg(emit_t *e, int wide, int op, int reg, int src)
@@ -131,52 +143,47 @@ void emit_st_imm(emit_t *e, int size, int ofs, UINT32 imm)
 
 void emit_ld_pointer(emit_t *e, int d, int ofs)
 {
-   op_mem(e, 1, 0x8B, R(d), ofs);
+   op_mem(e, WIDE, 0x8B, R(d), ofs);
 }
 
-static void op16_to(emit_t *e, int op, int ofs, int reg)
-{
-   E8(0x66);
-   op_mem(e, 0, op, R(reg), ofs);
-}
 
 void emit_or_to(emit_t *e, int size, int ofs, int reg)
 {
    if (size == M_32)
       op_mem(e, 0, 0x09, R(reg), ofs);
    else
-      op16_to(e, 0x09, ofs, reg);
+      op_mem16(e, 0x09, R(reg), ofs);
 }
 
 void emit_add16_to(emit_t *e, int ofs, int reg)
 {
-   op16_to(e, 0x01, ofs, reg);
+   op_mem16(e, 0x01, R(reg), ofs);
 }
 
 void emit_sub16_to(emit_t *e, int ofs, int reg)
 {
-   op16_to(e, 0x29, ofs, reg);
+   op_mem16(e, 0x29, R(reg), ofs);
 }
 
-/* As a load, an operation and a store: one with 16 bits of immediate value is slow to decode */
+/* With 16 bits of immediate value an instruction is slow to decode, and a part that is stored alone is slow to load with the
+ * rest. So these are a load, an operation and a store where there is a register for it, which is esi. */
 static void op16_imm_to(emit_t *e, int kind, int ofs, UINT32 imm)
 {
-   const bool is_short = (INT16)imm >= -128 && (INT16)imm <= 127;
-
-   if (is_short)
+   if ((INT16)imm >= -128 && (INT16)imm <= 127)
    {
-      E8(0x66);
-      op_mem(e, 0, 0x83, kind, ofs);
+      op_mem16(e, 0x83, kind, ofs);
       E8(imm);
+      return;
    }
-   else
-   {
-      op_mem(e, 0, 0x1B7, RSI, ofs);                                /* esi is not used otherwise */
-      E2(0x81, 0xC0 | kind << 3 | RSI);
-      e32(e, imm & 0xFFFF);
-      E8(0x66);
-      op_mem(e, 0, 0x89, RSI, ofs);
-   }
+#ifdef JIT_EMIT_X64
+   op_mem(e, 0, 0x1B7, RSI, ofs);
+   E2(0x81, 0xC0 | kind << 3 | RSI);
+   e32(e, imm & 0xFFFF);
+   op_mem16(e, 0x89, RSI, ofs);
+#else
+   op_mem16(e, 0x81, kind, ofs);
+   E2(imm, imm >> 8);
+#endif
 }
 
 void emit_add16_imm_to(emit_t *e, int ofs, int imm)
@@ -186,19 +193,22 @@ void emit_add16_imm_to(emit_t *e, int ofs, int imm)
 
 void emit_change16(emit_t *e, int ofs, UINT32 clear, UINT32 set)
 {
-   op_mem(e, 0, 0x1B7, RSI, ofs);
-   if (clear)
+#ifdef JIT_EMIT_X64
+   if (clear && set)
    {
+      op_mem(e, 0, 0x1B7, RSI, ofs);
       E2(0x81, 0xE6);                                               /* and esi, ... */
       e32(e, ~clear & 0xFFFF);
-   }
-   if (set)
-   {
       E2(0x81, 0xCE);                                               /* or esi, ... */
       e32(e, set);
+      op_mem16(e, 0x89, RSI, ofs);
+      return;
    }
-   E8(0x66);
-   op_mem(e, 0, 0x89, RSI, ofs);
+#endif
+   if (clear)
+      op16_imm_to(e, 4, ofs, ~clear);
+   if (set)
+      op16_imm_to(e, 1, ofs, set);
 }
 
 void emit_test16(emit_t *e, int ofs, UINT32 bits)
@@ -229,7 +239,8 @@ void emit_store16(emit_t *e, int reg, int base, unsigned index)
 
 void emit_index(emit_t *e, int base, int reg)
 {
-   E3(0x48, 0x8D, 0x04 | R(base) << 3);                             /* lea base, [base + reg * 2] */
+   opcode(e, WIDE, 0x8D, 0, 0);                                     /* lea base, [base + reg * 2] */
+   E8(0x04 | R(base) << 3);
    E8(0x40 | R(reg) << 3 | R(base));
 }
 
@@ -247,8 +258,8 @@ void emit_mov_imm(emit_t *e, int d, UINT32 imm)
 
 void emit_pointer(emit_t *e, int d, const void *to)
 {
-   opcode(e, 1, 0xB8 | (R(d) & 7), 0, R(d));
-   e64(e, (UINT64)(size_t)to);
+   opcode(e, WIDE, 0xB8 | (R(d) & 7), 0, R(d));
+   e_pointer(e, (size_t)to);
 }
 
 void emit_extend(emit_t *e, int size, int d, int a)
@@ -323,14 +334,15 @@ void emit_set(emit_t *e, int condition, int d)
 
 UINT8 *emit_find_page(emit_t *e, int d, int ofs)
 {
-   E4(0x48, 0x8B, 0x84 | R(d) << 3, 0xC3 | R(d) << 3);              /* mov d, [rbx + d * 8 + ofs] */
+   opcode(e, WIDE, 0x8B, 0, 0);                                     /* mov d, [rbx + d * 8 + ofs], or * 4 */
+   E2(0x84 | R(d) << 3, (WIDE ? 0xC3 : 0x83) | R(d) << 3);
    e32(e, (UINT32)(ofs - BIAS));
    return emit_jump_null(e, d);
 }
 
 UINT8 *emit_jump_null(emit_t *e, int pointer)
 {
-   op_reg(e, 1, 0x85, R(pointer), R(pointer));
+   op_reg(e, WIDE, 0x85, R(pointer), R(pointer));
    return emit_jump(e, C_EQ);
 }
 
@@ -368,6 +380,7 @@ void emit_set_limit(UINT8 *at, int limit)
    memcpy(at, &limit, 4);
 }
 
+#ifdef JIT_EMIT_X64
 static void argument(emit_t *e, int reg, int from, INT64 imm)
 {
    if (imm < 0)
@@ -381,9 +394,6 @@ static void argument(emit_t *e, int reg, int from, INT64 imm)
 
 void emit_call(emit_t *e, emit_function_t function, INT64 a, INT64 b)
 {
-   UINT64 address = 0;
-
-   memcpy(&address, &function, sizeof(function));
 #ifdef JIT_WIN64
    argument(e, R8, RDX, b);
    argument(e, RDX, RAX, a);
@@ -394,7 +404,7 @@ void emit_call(emit_t *e, emit_function_t function, INT64 a, INT64 b)
    E4(0x48, 0x8D, 0x7B, -BIAS);                                     /* lea rdi, [rbx - BIAS] */
 #endif
    E2(0x48, 0xB8);                                                  /* mov rax, ... */
-   e64(e, address);
+   e_pointer(e, (size_t)function);
    E2(0xFF, 0xD0);                                                  /* call rax */
 }
 
@@ -443,6 +453,64 @@ void emit_end(emit_t *e)
    memcpy(e->p, code, sizeof(code));
    e->p += sizeof(code);
 }
+#else
+/* To [esp + at] */
+static void argument(emit_t *e, int at, int from, INT64 imm)
+{
+   if (imm < 0)
+      E4(0x89, 0x44 | from << 3, 0x24, at);
+   else
+   {
+      E4(0xC7, 0x44, 0x24, at);
+      e32(e, (UINT32)imm);
+   }
+}
+
+void emit_call(emit_t *e, emit_function_t function, INT64 a, INT64 b)
+{
+   argument(e, 4, RAX, a);
+   argument(e, 8, RDX, b);
+   E3(0x8D, 0x43, -BIAS);                                           /* lea eax, [ebx - BIAS] */
+   E3(0x89, 0x04, 0x24);                                            /* mov [esp], eax */
+   E8(0xE8);                                                        /* call */
+   e32(e, 0);
+   emit_patch(e->p - 4, (const UINT8 *)(size_t)function);
+}
+
+void emit_begin(emit_t *e)
+{
+   static const UINT8 code[] =
+   {
+      0x53,                                  /* push ebx */
+      0x56,                                  /* push esi */
+      0x57,                                  /* push edi */
+      0x55,                                  /* push ebp */
+      0x83, 0xEC, 0x1C,                      /* sub esp, 28 */
+      0x8B, 0x5C, 0x24, 0x30,                /* mov ebx, [esp + 48] */
+      0x83, 0xEB, 0x80,                      /* sub ebx, -BIAS */
+      0xFF, 0x64, 0x24, 0x34                 /* jmp [esp + 52] */
+   };
+
+   memcpy(e->p, code, sizeof(code));
+   e->p += sizeof(code);
+}
+
+void emit_end(emit_t *e)
+{
+   static const UINT8 code[] =
+   {
+      0x83, 0xC4, 0x1C,                      /* add esp, 28 */
+      0x5D,                                  /* pop ebp */
+      0x5F,                                  /* pop edi */
+      0x5E,                                  /* pop esi */
+      0x5B,                                  /* pop ebx */
+      0xC3                                   /* ret */
+   };
+
+   memcpy(e->p, code, sizeof(code));
+   e->p += sizeof(code);
+}
+#endif
 
 void emit_enter(const UINT8 *begin, void *cpu, const UINT8 *code)
 {
@@ -452,7 +520,7 @@ void emit_enter(const UINT8 *begin, void *cpu, const UINT8 *code)
    enter(cpu, code);
 }
 
-#ifdef _WIN32
+#ifdef _WIN64
 typedef struct
 {
    RUNTIME_FUNCTION function;
@@ -466,7 +534,7 @@ typedef struct
 
 void emit_add_unwind(UINT8 *code, size_t size, const UINT8 *begin)
 {
-#ifdef _WIN32
+#ifdef _WIN64
    static const UINT8 codes[10][2] =
    {
       { 16, (40 / 8 - 1) << 4 | 2 },         /* sub rsp, 40 */
@@ -500,7 +568,7 @@ void emit_add_unwind(UINT8 *code, size_t size, const UINT8 *begin)
 
 void emit_remove_unwind(UINT8 *code)
 {
-#ifdef _WIN32
+#ifdef _WIN64
    RtlDeleteFunctionTable(&((unwind_t *)code)->function);
 #else
    (void)code;
