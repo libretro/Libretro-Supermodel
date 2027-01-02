@@ -32,17 +32,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#if defined(_WIN32)
-#include <windows.h>
-#elif defined(__SWITCH__)
-#include "CPU/PowerPC/Jit/switch_jit.h"
-#else
-#include <sys/mman.h>
-#endif
-#if defined(__APPLE__) && defined(__aarch64__)
-#include <pthread.h>
-#endif
-
+#include "CPU/Jit/JitMemory.h"
 #include "OSD/Logger.h"
 
 #define BLOCK_ROOM   (64 * 1024)             /* more than one can have */
@@ -324,54 +314,6 @@ static void jump(cc_t *cc, UINT32 slot)
  Blocks
 ******************************************************************************/
 
-/* A thread of an Apple of 64-bit ARM can either write to the buffer or run it */
-static void set_writable(bool writable)
-{
-#if defined(__APPLE__) && defined(__aarch64__)
-   if (__builtin_available(macOS 11.0, *))
-      pthread_jit_write_protect_np(!writable);
-#else
-   (void)writable;
-#endif
-}
-
-static bool allocate(jit_t *j)
-{
-#if defined(_WIN32)
-   j->code         = (UINT8 *)VirtualAlloc(NULL, CODE_SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
-   return j->code != NULL;
-#elif defined(__SWITCH__)
-   if (!switch_jit_init(CODE_SIZE))
-      return false;
-   j->code         = (UINT8 *)switch_jit_rw();
-   j->run_distance = (UINT8 *)switch_jit_rx() - j->code;
-   return true;
-#else
-   int flags = MAP_PRIVATE | MAP_ANONYMOUS;
-   void *code;
-#ifdef MAP_JIT
-   flags |= MAP_JIT;
-#endif
-   code = mmap(NULL, CODE_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC, flags, -1, 0);
-   if (code == MAP_FAILED)
-      return false;
-   j->code = (UINT8 *)code;
-   return true;
-#endif
-}
-
-static void release(jit_t *j)
-{
-#if defined(_WIN32)
-   VirtualFree(j->code, 0, MEM_RELEASE);
-#elif defined(__SWITCH__)
-   (void)j;
-   switch_jit_close();
-#else
-   munmap(j->code, CODE_SIZE);
-#endif
-}
-
 static void mark(jit_t *j, UINT32 mask, const block_t *b, bool on)
 {
    UINT32 i;
@@ -426,7 +368,7 @@ static const block_t *compile(r4650_t *c, UINT32 key)
    }
    if (j->num_blocks >= MAX_BLOCKS || j->num_links > MAX_LINKS - 4 * MAX_INSTS || j->window >= j->code + CODE_SIZE)
       forget(c);
-   set_writable(true);
+   jit_memory_writable(true);
 
    index      = j->num_blocks++;
    b          = &j->blocks[index];
@@ -513,7 +455,7 @@ static const block_t *compile(r4650_t *c, UINT32 key)
             link = &j->links[i].next;
       }
    }
-   set_writable(false);
+   jit_memory_writable(false);
    return b;
 }
 
@@ -529,17 +471,17 @@ bool r4650_jit_create(r4650_t *c)
       return false;
    /* As much of it is memory as there are programs */
    j->lines = (UINT16 *)calloc(((size_t)c->mask + 1) >> LINE_SHIFT, sizeof(*j->lines));
-   if (!j->lines || !allocate(j))
+   if (!j->lines || !(j->code = jit_memory_take(CODE_SIZE, &j->run_distance)))
    {
       free(j->lines);
       free(j);
       ErrorLog("There is no memory for the R4650's recompiler. The interpreter is used.");
       return false;
    }
-   set_writable(true);
+   jit_memory_writable(true);
    r4650_host_begin(j);
    r4650_host_publish(j, j->code, j->code + FIRST_BLOCK);
-   set_writable(false);
+   jit_memory_writable(false);
    c->jit = j;
    forget(c);
    return true;
@@ -550,7 +492,7 @@ void r4650_jit_free(r4650_t *c)
    jit_t *j = c->jit;
 
    r4650_host_end(j);
-   release(j);
+   jit_memory_give(j->code, CODE_SIZE);
    free(j->lines);
    free(j);
    c->jit = NULL;
