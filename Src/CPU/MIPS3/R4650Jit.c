@@ -445,6 +445,7 @@ static const block_t *compile(r4650_t *c, UINT32 key)
    cc->mode    = key & 3;
    cc->pc      = start;
    cc->s.known = 1;                          /* r0 is 0 */
+   cc->s.words = 1;
    r4650_jit_forget(cc, 0);
 
    hot  = cc->p;

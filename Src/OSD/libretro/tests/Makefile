@@ -69,6 +69,7 @@ m68k_test$(EXE): $(M68K_SOURCES) $(ROOT)/Src/CPU/68K/68K.h $(ROOT)/Src/CPU/68K/6
 # For the ones of other processors, with qemu:
 #   make ppc_jit_test CC="aarch64-linux-gnu-gcc -static -DHAVE_PPC_JIT" && qemu-aarch64 ppc_jit_test 1
 #   make namco23_test CC="aarch64-linux-gnu-gcc -static -DHAVE_PPC_JIT" && qemu-aarch64 namco23_test
+#   make namco23_test CC="arm-linux-gnueabihf-gcc -static -marm" && qemu-arm namco23_test
 #   make ppc_jit_test CC="arm-linux-gnueabihf-gcc -static -marm" && qemu-arm ppc_jit_test 1
 ppc_jit_test$(EXE): $(PPC_SOURCES) $(PPC_HEADERS)
 	$(CC) $(CFLAGS) $(if $(filter win64,$(JIT_ABI)),-DJIT_TEST_WIN64_ABI) $(PPC_SOURCES) $(LDFLAGS) $(LIBS) -lm -o $@

@@ -33,11 +33,23 @@
 /* Which one there is, for the same systems as the PowerPC's: see ppc_regs.h */
 #if defined(HAVE_PPC_JIT) && defined(__aarch64__)
 #define R4650_JIT_ARM64
-#elif !defined(NO_PPC_JIT) && (defined(__x86_64__) || defined(_M_X64)) \
-   && (defined(_WIN32) || defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__))
+#elif !defined(NO_PPC_JIT)
+#if defined(_WIN32) || defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__)
+#if defined(__x86_64__) || defined(_M_X64)
 #define R4650_JIT_X86
+#elif defined(__i386__) || defined(_M_IX86)
+#define R4650_JIT_X86_32
 #endif
-#if defined(R4650_JIT_X86) || defined(R4650_JIT_ARM64)
+#endif
+#if defined(__arm__) && defined(__ARM_ARCH) && __ARM_ARCH >= 7 && defined(__VFP_FP__) && defined(__linux__)
+#define R4650_JIT_ARM32
+#endif
+#endif
+/* Those of 32 bits have the translation in common: R4650Jit32.h */
+#if defined(R4650_JIT_X86_32) || defined(R4650_JIT_ARM32)
+#define R4650_JIT_32
+#endif
+#if defined(R4650_JIT_X86) || defined(R4650_JIT_ARM64) || defined(R4650_JIT_32)
 #define R4650_JIT
 #endif
 

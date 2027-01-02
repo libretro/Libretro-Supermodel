@@ -23,7 +23,7 @@
  * R4650JitBlocks.h
  *
  * What the R4650's recompilers have in common: the blocks and how they are found, joined, run and forgotten, which is in
- * R4650Jit.c. R4650JitX86.c and R4650JitArm64.c have the instructions.
+ * R4650Jit.c. R4650JitX86.c and R4650JitArm64.c have the instructions, and R4650Jit32.c those for hosts of 32 bits.
  *
  * They give the interpreter's results exactly: after any number of cycles the registers, memory and cycles are what the
  * interpreter would have left, and the bus is asked for the same at the same time. What is not translated is done by the
@@ -123,6 +123,12 @@ typedef struct r4650_jit
 #ifdef R4650_JIT_ARM64
 #define NUM_HOSTS    15
 #define NUM_KEPT     3
+#elif defined(R4650_JIT_ARM32)
+#define NUM_HOSTS    4
+#define NUM_KEPT     4
+#elif defined(R4650_JIT_X86_32)
+#define NUM_HOSTS    2
+#define NUM_KEPT     2
 #else
 #define NUM_HOSTS    8
 #define NUM_KEPT     3
@@ -151,6 +157,7 @@ typedef struct
       bool spoiled;                          /* idle.spoiled is set */
       UINT32 known;                          /* registers whose value is known */
       INT32 value[32];
+      UINT32 words;                          /* those that are 32 bits with their sign, for hosts of 32 bits */
       bool slot;                             /* it is in a delay slot, */
       bool to_register;                      /* of a jump to cpu->jit_target, */
       UINT32 target;                         /* or to here */
