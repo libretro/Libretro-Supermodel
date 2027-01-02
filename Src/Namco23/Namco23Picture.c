@@ -963,9 +963,12 @@ static void draw_band(void *data, int band, int thread)
    const int end        = bottom * NAMCO23_WIDTH;
    int i, x, y;
 
-   for (i = top * NAMCO23_WIDTH; i < end; i++)
-      p->image[i] = job->background;
    draw_polygons(p, &p->runs[thread], job, top, bottom);
+   /* What no polygon has */
+   for (y = top; y < bottom; y++)
+      for (x = 0; (i = find_run(p->open[y], &x, NAMCO23_WIDTH)) != 0; )
+         while (x < i)
+            p->image[y * NAMCO23_WIDTH + x++] = job->background;
    if (job->hides)
       for (i = top * NAMCO23_WIDTH; i < end; i++)
          p->hides_text[i] = p->is_over[p->owners[i]];
