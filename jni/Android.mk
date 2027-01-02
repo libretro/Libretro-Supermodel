@@ -183,7 +183,8 @@ LOCAL_MODULE := retro
 
 LOCAL_SRC_FILES := $(SOURCES_C)
 
-LOCAL_CFLAGS   := $(COREFLAGS)
+# A product is rounded before something is added to it, as on other machines: see the Makefile
+LOCAL_CFLAGS   := $(COREFLAGS) -ffp-contract=off
 LOCAL_LDFLAGS  := -Wl,--no-undefined -Wl,-version-script,$(CORE_DIR)/link.T
 LOCAL_LDLIBS   := -lGLESv3 -llog -lm
 

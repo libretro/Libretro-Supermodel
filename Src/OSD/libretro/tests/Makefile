@@ -2,7 +2,7 @@
 ROOT        := ../../../..
 COMMON      := $(ROOT)/Src/OSD/libretro/libretro-common
 CC          ?= gcc
-CFLAGS      += -std=gnu89 -O2 -g -Wall -Wextra -Wno-long-long -DRETRO_EVENTCOUNT_FIXED_SPIN=0 -I$(COMMON)/include -I.. -I$(ROOT)/Src
+CFLAGS      += -std=gnu89 -O2 -g -ffp-contract=off -Wall -Wextra -Wno-long-long -DRETRO_EVENTCOUNT_FIXED_SPIN=0 -I$(COMMON)/include -I.. -I$(ROOT)/Src
 
 ifneq ($(SANITIZER),)
 CFLAGS      += -fsanitize=$(SANITIZER) -fno-omit-frame-pointer
